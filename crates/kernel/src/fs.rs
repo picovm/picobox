@@ -72,7 +72,6 @@ pub enum Kind {
     /// A device: its number is its record's `off` (`pseudo::dev_read`).
     Dev,
     /// A pipe's end.
-    Pipe(crate::pipe::Ends),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
     Socket(crate::socket::SocketRef),
     /// A file of /proc the kernel answers when it is used (/proc/self's for

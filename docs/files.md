@@ -166,10 +166,11 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory (its inode, position,
 and listing's last name, `Target::Dir`; the kind fixed at the open), or
 an object no path names, which has no inode,
-no record, and no inode number (a VMM channel's end, fd 0 to 2's; an eventfd; an epoll; a later change moves the
+no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; an eventfd; an epoll; a later change moves the
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
-pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), an eventfd
+pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
+pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's), an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
 or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's.
@@ -216,7 +217,8 @@ and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
 
 A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is an inode holding a
-pipe, whose opening gives one of its ends (`pipe::open_fifo`). Opening
+pipe, whose opening gives one of its ends (`pipe::open_fifo`), an object
+with no inode of its own, as a pipe2 end. Opening
 doesn't wait for the other end as Linux's does, but until a writer has
 opened a read waits rather than ending, and until a reader has a write
 goes in rather than failing. A new pipe starts once both ends have
@@ -325,12 +327,13 @@ python's directory; a known difference from Linux). The path is resolved before 
 exec of `/proc/self/exe` names the old program's file (Chrome execs its
 helpers so, and finds its data files beside that path).
 `/proc/self/fd/N` followed (an open, a stat, an exec, a name past it)
-is fd N's file itself, not its path walked (a pipe's end is the same
-end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
+is fd N's file itself, not its path walked (bash's `<(...)` hands a pipe
+on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it. An
 object's is an inode made for the walk (`fs::object_inode`), whose stat
 is the object's fstat; a channel's (`/dev/stdout`) opens the channel
-again; an eventfd's or an epoll's doesn't open (`EACCES`, as Linux's
+again, a pipe end's a new end of its pipe as the open asks (a write end's
+to read too, as Linux's); an eventfd's or an epoll's doesn't open (`EACCES`, as Linux's
 anonymous inode).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a

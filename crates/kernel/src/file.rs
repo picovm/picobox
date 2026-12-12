@@ -13,6 +13,7 @@
 
 use crate::fd::{self, install};
 use crate::fs::{self, Found, InodeRef, Kind, Pages, Walk, path_at};
+use crate::pipe::Ends;
 use crate::poll::{Epoll, EventFd};
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
@@ -61,6 +62,8 @@ pub enum Target {
     },
     /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
     Channel(u32),
+    /// A pipe's end (pipe2's, or a named pipe's opened).
+    Pipe(Ends),
     EventFd(EventFd),
     Epoll(Epoll),
 }
@@ -95,11 +98,13 @@ impl OpenFile {
 
     /// An object's number and record, as its fstat says them, made from its
     /// kind, past any tree file's number: a channel a pipe of its own, as
-    /// stdio's pipes are under docker; an eventfd or an epoll Linux's
+    /// stdio's pipes are under docker; a pipe's end its pipe's; an eventfd or an epoll Linux's
     /// anonymous inode, one number for them all. One name, no size, time 0.
     pub fn object_record(&self) -> (u64, Dinode) {
-        let (ino, mode) = match self.target {
-            Target::Channel(channel) => (u64::MAX - 1 - channel as u64, S_IFIFO | 0o600),
+        let (ino, mode) = match &self.target {
+            Target::Channel(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600),
+            // Its pipe's, which both its ends have, as Linux's.
+            Target::Pipe(ends) => (Rc::as_ptr(ends.pipe()) as u64, S_IFIFO | 0o600),
             _ => (u64::MAX, S_IFREG | 0o600),
         };
         (ino, Dinode { mode, nlink: 1, ..Dinode::default() })
@@ -129,6 +134,7 @@ impl OpenFile {
             Target::Dir { .. } => return Err(EISDIR),
             Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
             Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
+            Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, false, false)?.0 as u64),
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             Target::Epoll(_) => return Err(EINVAL),
         };
@@ -150,7 +156,6 @@ impl OpenFile {
                 fs::read(file, *pos, out)
             }
             Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
-            Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Pty(end) => end.read(out, nonblock)?,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             // A symlink with O_PATH (the other kinds open as another).
@@ -174,6 +179,12 @@ impl OpenFile {
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
             Target::Channel(STDIN) => return Ok((bytes.len() as u64, 0)),
             Target::Channel(channel) => return Ok((vmm::out(*channel, bytes) as u64, 0)),
+            // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
+            // which may not want it).
+            Target::Pipe(ends) => {
+                let sent = ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64);
+                return Ok((crate::signal::sigpipe(sent)?, 0));
+            }
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
             Target::Epoll(_) => return Err(EINVAL),
         };
@@ -197,11 +208,6 @@ impl OpenFile {
                 return Ok((n, off));
             }
             Kind::Dev => bytes.len() as u64, // dropped
-            // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
-            // which may not want it).
-            Kind::Pipe(ends) => {
-                crate::signal::sigpipe(ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
-            }
             Kind::Pty(end) => end.write(bytes, nonblock)? as u64,
             Kind::Socket(socket) => socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             // A symlink with O_PATH.
@@ -215,11 +221,9 @@ impl OpenFile {
     /// ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.target {
+            Target::Pipe(ends) => self.ends_ready(ends),
             Target::File { inode: file, .. } => match &file.borrow().kind {
-                Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => {
-                    let broken = ends.broken() && self.writable();
-                    (ends.ready(), if broken { POLLERR } else { 0 })
-                }
+                Kind::Pty(End { ends, .. }) => self.ends_ready(ends),
                 Kind::Socket(socket) => socket::ready(socket),
                 _ => ((true, true), 0),
             },
@@ -229,6 +233,13 @@ impl OpenFile {
         let readable = if read && self.readable() { POLLIN } else { 0 };
         let writable = if write && self.writable() { POLLOUT } else { 0 };
         readable | writable | extra
+    }
+
+    /// What a pipe's ends are ready for, and POLLERR for a write end with no
+    /// reader left.
+    fn ends_ready(&self, ends: &Ends) -> ((bool, bool), u32) {
+        let broken = ends.broken() && self.writable();
+        (ends.ready(), if broken { POLLERR } else { 0 })
     }
 
     /// The host channel a poll of the file asks about (`net::ask`),
@@ -244,8 +255,11 @@ impl OpenFile {
     /// connected in the guest; ENOTTY from anything else (glibc's resolver
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
+        if let Target::Pipe(ends) = &self.target {
+            return Ok(ends.unread());
+        }
         match &self.inode().ok_or(ENOTTY)?.borrow().kind {
-            Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => Ok(ends.unread()),
+            Kind::Pty(End { ends, .. }) => Ok(ends.unread()),
             Kind::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -254,9 +268,13 @@ impl OpenFile {
     /// How much a write may put in now: a pipe's or a socket's room, and
     /// no limit for anything else.
     fn room(&self) -> usize {
-        let Some(file) = self.inode() else { return usize::MAX };
+        let file = match &self.target {
+            Target::Pipe(ends) => return ends.room(),
+            Target::File { inode, .. } => inode,
+            _ => return usize::MAX,
+        };
         match &file.borrow().kind {
-            Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => ends.room(),
+            Kind::Pty(End { ends, .. }) => ends.room(),
             Kind::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
@@ -264,8 +282,12 @@ impl OpenFile {
 
     /// Whether the file is a stream, with no position: a pipe or a socket.
     fn is_stream(&self) -> bool {
-        let Some(file) = self.inode() else { return false };
-        matches!(file.borrow().kind, Kind::Pipe(_) | Kind::Socket(_) | Kind::Pty(_))
+        let file = match &self.target {
+            Target::Pipe(_) => return true,
+            Target::File { inode, .. } => inode,
+            _ => return false,
+        };
+        matches!(file.borrow().kind, Kind::Socket(_) | Kind::Pty(_))
     }
 }
 
@@ -305,19 +327,26 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
     let off = inode.borrow().dinode.off;
     let inode = match &mut inode.borrow_mut().kind {
+        Kind::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
         Kind::Fifo(pipe) => {
-            fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
+            let end = crate::pipe::open_fifo(pipe, flags & O_ACCMODE);
+            return install(open_file(Target::Pipe(end), kept), 0, cloexec);
         }
         Kind::Dev if off == DEV_PTMX => crate::pty::open_master()?,
         Kind::Dev if off == DEV_TTY => crate::pty::open_tty()?,
         Kind::Terminal(pty) => crate::pty::open_terminal(pty)?,
         // /proc/self/fd/N of an object: a channel's (/dev/stdout) opens it
-        // again; an eventfd's or an epoll's doesn't, as Linux's anonymous
-        // inode.
-        Kind::Object(file) => match file.borrow().target {
-            Target::Channel(c) => return install(open_file(Target::Channel(c), kept), 0, cloexec),
-            _ => return Err(EACCES),
-        },
+        // again, a pipe's end a new end of its pipe as the open asks (a
+        // write end's to read too, as Linux's); an eventfd's or an epoll's
+        // doesn't, as Linux's anonymous inode.
+        Kind::Object(file) => {
+            let target = match &file.borrow().target {
+                Target::Channel(c) => Target::Channel(*c),
+                Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
+                _ => return Err(EACCES),
+            };
+            return install(open_file(target, kept), 0, cloexec);
+        }
         _ => inode.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;

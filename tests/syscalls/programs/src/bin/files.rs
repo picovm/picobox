@@ -478,7 +478,24 @@ fn main() -> u64 {
         "an epoll's number the eventfd's {}, its link anon_inode: {link}, its /dev/fd opens {opened}, fchmod {fchmod}",
         id(epoll) == id(eventfd)
     );
-    for fd in [eventfd, other, dup, epoll] {
+    // A pipe's number is its two ends' and its dup's, not another pipe's;
+    // its fstat a FIFO's; its write end opened through /dev/fd to read is a
+    // read end, as Linux's.
+    let (r2, w2) = guest::pipe(0);
+    let dup2 = guest::syscall3(__NR_dup, r2, 0, 0) as u64;
+    let reader = guest::open(guest::path!("/dev/fd/{w2}").cstr(), O_RDONLY).max(0) as u64;
+    guest::write(w2, b"x");
+    let read = guest::read(reader, &mut [0u8; 4]);
+    let mut st: stat = unsafe { core::mem::zeroed() };
+    guest::syscall3(__NR_fstat, r2, &raw mut st as u64, 0);
+    println!(
+        "a pipe's number: its ends' one {}, its dup's {}, another pipe's {}; a FIFO {}; its write end read {read}",
+        id(w2) == id(r2),
+        id(dup2) == id(r2),
+        id(r) == id(r2),
+        st.st_mode & S_IFMT == S_IFIFO
+    );
+    for fd in [eventfd, other, dup, epoll, r2, w2, dup2, reader] {
         guest::close(fd);
     }
     // From the fd directory itself; its "." is a directory, no link.

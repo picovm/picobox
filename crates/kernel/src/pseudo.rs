@@ -209,7 +209,10 @@ pub fn fd_entries() -> Dir {
 fn fd_link(file: &FileRef) -> InodeRef {
     let f = file.borrow();
     let Some(inode) = f.inode() else {
-        let kind = if let Target::Channel(_) = f.target { "pipe" } else { "anon_inode" };
+        let kind = match f.target {
+            Target::Channel(_) | Target::Pipe(_) => "pipe",
+            _ => "anon_inode",
+        };
         let target = alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
         return new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()));
     };
@@ -217,7 +220,6 @@ fn fd_link(file: &FileRef) -> InodeRef {
     let n = inode.borrow();
     let target = match n.kind {
         _ if named => fs::path_of(inode),
-        Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
         Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
         Kind::Pty(ref end) if let Some(path) = end.path() => path,
         _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),

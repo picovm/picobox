@@ -3,8 +3,7 @@
 //! what a Unix socket's write passes besides (files, credentials).
 
 use crate::fd::install_target;
-use crate::file::FileRef;
-use crate::fs::Kind;
+use crate::file::{FileRef, Target};
 use crate::{Result, copy_front, mm, proc, sched, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -124,13 +123,20 @@ impl Pipe {
 /// and the end, for the reader, as Linux's waiting open would. Opening
 /// unblocks no one: a read waits for bytes or the last writer gone, a
 /// write for room, and a pipe made anew has no one in it.
-pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
+pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Ends {
     if pipe.borrow().no_reader() && pipe.borrow().no_writer() {
         *pipe = Pipe::fifo();
     }
+    open_end(pipe, access)
+}
+
+/// A new end of `pipe`, as `access` (an open's flags) asks: a named pipe's
+/// open, or a pipe end's through /proc/self/fd/N.
+pub fn open_end(pipe: &PipeRef, access: u32) -> Ends {
+    let access = access & O_ACCMODE;
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
     pipe.borrow_mut().open(read, write);
-    Kind::Pipe(Ends { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
+    Ends { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) }
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
@@ -138,8 +144,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let pipe = Pipe::new();
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let inode = crate::fs::new_inode(S_IFIFO | 0o600, Kind::Pipe(Ends { rx, tx }));
-        let fd = install_target(crate::file::file(inode), access, flags)?;
+        let fd = install_target(Target::Pipe(Ends { rx, tx }), access, flags)?;
         mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
@@ -154,6 +159,11 @@ pub struct Ends {
 }
 
 impl Ends {
+    /// The pipe it reads or writes (a pipe's end has one).
+    pub fn pipe(&self) -> &PipeRef {
+        self.rx.as_ref().or(self.tx.as_ref()).unwrap()
+    }
+
     /// Ends reading `rx` and writing `tx` (a pseudo-terminal's).
     pub fn open(rx: &PipeRef, tx: &PipeRef) -> Ends {
         rx.borrow_mut().open(true, false);
