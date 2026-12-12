@@ -117,9 +117,9 @@ impl FreeLists {
 }
 
 /// RAM of `ram` bytes, then the image, `image_len` bytes, whose metadata has
-/// `inodes` dinodes; returns their table (`fs::Fs.inodes`), zeroed as the host
-/// left it.
-pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs::Slot] {
+/// `inodes` dinodes; returns the room for their table (`fs::Fs.inodes`), a
+/// word each, zeroed as the host left it.
+pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [u64] {
     let end = ram + image_len.next_multiple_of(PAGE);
     let frames = (end / PAGE) as usize;
     let shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };

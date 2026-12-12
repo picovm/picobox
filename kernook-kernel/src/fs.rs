@@ -291,8 +291,11 @@ struct Fs {
 static FS: Late<Fs> = Late::new();
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
-/// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
-pub fn init(lower: Tree<'static>, inodes: &'static mut [Slot]) {
+/// The tree of the image `lower`, `room` its inodes' table's (`frame::init`'s),
+/// a word a slot, all zero.
+pub fn init(lower: Tree<'static>, room: &'static mut [u64]) {
+    // A slot is a word (the assert above), and zero is `None`.
+    let inodes = unsafe { core::slice::from_raw_parts_mut(room.as_mut_ptr().cast(), room.len()) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
     FS.set(Fs { lower, root: Late::new(), next_ino, perms: lower.perms.to_vec(), inodes });
