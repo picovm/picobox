@@ -85,8 +85,8 @@ kept for the next receive): then reads find the end and sends `EPIPE`.
 A stream never connected (no channel) receives `ENOTCONN` and sends
 `EPIPE`, as Linux's, and polls hung up and writable (`socket::ready`),
 so a poller wakes to find it, not waits on nothing.
-On loopback or a Unix socket or a socketpair a peek copies what waits in
-the stream and leaves it (`pipe::Stream::recv`; Chromium and
+On loopback or a Unix socket or a socketpair a peek copies what a read
+would take and leaves it (`pipe::Stream::recv`; Chromium and
 chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP

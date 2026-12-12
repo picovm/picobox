@@ -182,8 +182,9 @@ from `sendmsg`'s control messages), and the sender's pid, uid, and gid.
 control messages, and the sender's credentials (`SCM_CREDENTIALS`) if
 the reading end set `SO_PASSCRED`; what doesn't fit in the control
 buffer is dropped, `MSG_CTRUNC`. A stream read goes on through messages
-but stops before one with files, or another sender's if credentials are
-asked for; a seqpacket read takes one message and drops the rest of it,
+up to one with files and through it, as Linux's, and stops before
+another sender's if credentials are asked for; a peek copies as far and
+passes nothing (a known gap); a seqpacket read takes one message and drops the rest of it,
 and a seqpacket write goes in whole. Python's multiprocessing, PyTorch's
 DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
 zygote child's pid in its credentials). The rest (`getsockname`,

@@ -14,8 +14,8 @@
 use guest::errno::{ECONNREFUSED, EINVAL, EPIPE};
 use guest::linux::*;
 use guest::net::{
-    AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, SCM_CREDENTIALS, SCM_RIGHTS, SO_PASSCRED,
-    SO_PEERCRED, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS,
+    SO_PASSCRED, SO_PEERCRED, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
 };
 use guest::{println, syscall6};
 
@@ -159,5 +159,18 @@ fn main() -> u64 {
     let s = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
     let r = guest::syscall3(__NR_connect, s, abs.as_ptr() as u64, abs.len() as u64);
     guest::println!("abstract, unbound: ECONNREFUSED {}", -r == ECONNREFUSED as i64);
+
+    // A read goes through a message passing files and stops after it, a
+    // peek as far.
+    let (g, h) = pair(SOCK_STREAM);
+    let (r, _w) = guest::pipe(0);
+    send(g, b"ab", &[]);
+    send(g, b"cd", &rights(r));
+    send(g, b"ef", &[]);
+    let mut eight = [0u8; 8];
+    let (peeked, ..) = recv(h, &mut eight, &mut [], MSG_PEEK);
+    let (read, with, _) = recv(h, &mut eight, &mut control, 0);
+    let (rest, ..) = recv(h, &mut eight, &mut control, 0);
+    println!("files between: peek {peeked}, read {read} with {with} bytes of control, then {rest}");
     0
 }

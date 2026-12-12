@@ -150,11 +150,12 @@ pub struct Stream {
 impl Stream {
     /// Read into `out`, with what was passed with the bytes (a plain read
     /// drops the files, as Linux closes them): a message's files come with
-    /// its first byte. A read stops before a message with files (unless it
-    /// is the first) or from another sender, if credentials are asked for;
-    /// a seqpacket read takes one message. A `peek` (MSG_PEEK) copies what
-    /// waits and leaves it there, passing nothing. With nothing there yet
-    /// but more to come, it waits, or fails if `nonblock`.
+    /// its first byte. A read goes up to a message with files and through
+    /// it, and stops before another sender's if credentials are asked for,
+    /// as Linux's; a seqpacket read takes one message. A `peek` (MSG_PEEK)
+    /// copies what the read would take and leaves it there, passing
+    /// nothing. With nothing there yet but more to come, it waits, or fails
+    /// if `nonblock`.
     pub fn recv(&self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<(usize, Passed)> {
         let Some(rx) = &self.rx else { return Ok((0, Default::default())) };
         let mut pipe = rx.borrow_mut();
@@ -165,41 +166,38 @@ impl Stream {
             sched::waits_on(key(rx));
             return Err(would_block(nonblock));
         }
+        let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
+        let end = match messages {
+            Some(messages) => {
+                let cred = messages.front().unwrap().cred;
+                let mut end = 0;
+                for (i, m) in messages.iter().enumerate() {
+                    if i > 0 && (*packets || *passcred && !same_sender(&m.cred, &cred)) {
+                        break;
+                    }
+                    end += m.len;
+                    if !m.files.is_empty() {
+                        break;
+                    }
+                }
+                end
+            }
+            None => buf.len(),
+        };
+        let n = end.min(out.len());
+        copy_front(buf, &mut out[..n]);
         if peek {
-            // All there is, or a seqpacket's next message.
-            let next = match &pipe.messages {
-                Some(messages) if pipe.packets => messages.front().map_or(0, |m| m.len),
-                _ => pipe.buf.len(),
-            };
-            let n = next.min(out.len());
-            copy_front(&pipe.buf, &mut out[..n]);
             return Ok((n, Default::default()));
         }
-        let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
-        let mut n = buf.len().min(out.len());
-        let mut dropped = 0;
+        // A seqpacket's message goes whole, what didn't fit dropped.
+        let taken = if *packets { end } else { n };
         let mut passed = Passed::default();
         if let Some(messages) = messages {
-            let first = messages.front_mut().unwrap();
-            passed = Passed {
-                files: core::mem::take(&mut first.files),
-                cred: passcred.then_some(first.cred),
-            };
-            let cred = first.cred;
-            let along = messages.iter().enumerate().take_while(|(i, m)| {
-                *i == 0
-                    || !*packets
-                        && m.files.is_empty()
-                        && (!*passcred || same_sender(&m.cred, &cred))
-            });
-            let end: usize = along.map(|(_, m)| m.len).sum();
-            n = n.min(end);
-            if *packets {
-                dropped = end - n;
-            }
-            let mut left = n + dropped;
+            passed.cred = passcred.then_some(messages.front().unwrap().cred);
+            let mut left = taken;
             while left > 0 {
                 let m = messages.front_mut().unwrap();
+                passed.files.append(&mut m.files);
                 let k = left.min(m.len);
                 m.len -= k;
                 left -= k;
@@ -208,8 +206,7 @@ impl Stream {
                 }
             }
         }
-        copy_front(buf, &mut out[..n]);
-        buf.drain(..n + dropped);
+        buf.drain(..taken);
         sched::notify_key(key(rx)); // room for a writer
         Ok((n, passed))
     }
