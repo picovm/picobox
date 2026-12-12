@@ -21,6 +21,28 @@ use std::sync::Mutex;
 use wl::store::EARLIEST;
 use worldline_vmm::{Exit, Host, Mmap, Net, Vm};
 
+/// How much of `vm`'s guest RAM the host holds now and can't take back, in
+/// bytes: resident, less what was freed lazily. RAM is several mappings
+/// (huge pages or not): all of them count.
+pub fn resident(vm: &Vm) -> usize {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let ram = vm.ram();
+    let mut kb = 0;
+    let mut inside = false;
+    for line in smaps.lines() {
+        let mut fields = line.split_whitespace();
+        let (name, value) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
+        match name.split_once('-') {
+            Some((from, to)) => inside = parse(from) < ram.end && parse(to) > ram.start,
+            None if inside && name == "Rss:" => kb += value.parse::<usize>().unwrap(),
+            None if inside && name == "LazyFree:" => kb -= value.parse::<usize>().unwrap(),
+            None => {}
+        }
+    }
+    kb << 10
+}
+
 /// containers.json: for each image, its pinned reference and the cases.
 pub fn spec() -> Value {
     serde_json::from_str(include_str!("../containers.json")).unwrap()

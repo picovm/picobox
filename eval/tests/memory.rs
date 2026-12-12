@@ -3,7 +3,7 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use wl::store::EARLIEST;
-use worldline_eval::{Script, image, reference};
+use worldline_eval::{Script, image, reference, resident};
 use worldline_vmm::{Exit, Vm};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
@@ -17,7 +17,7 @@ fn freed_memory_goes_back() {
             .unwrap();
     let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
     assert_eq!(vm.run(&mut Script::lines(&[dd])).unwrap(), Exit::Paused);
-    let held = vm.resident() >> 20;
+    let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }
 
@@ -49,6 +49,6 @@ fn an_idle_shell_is_small() {
         Vm::new(busybox, &["sh"], &["PATH=/bin"], "/", EARLIEST, true, worldline_vmm::RAM_SIZE)
             .unwrap();
     assert_eq!(vm.run(&mut Script::lines(&[])).unwrap(), Exit::Paused);
-    let held = vm.resident() >> 10;
+    let held = resident(&vm) >> 10;
     assert!(held < 1 << 10, "the host holds {held} KiB");
 }
