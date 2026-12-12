@@ -252,6 +252,25 @@ fn a_failed_branch_leaves_no_journal() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A branch, a snapshot, or a checkpoint that fails before the fork
+/// (here the journal it starts from is gone) fails to its caller alone:
+/// the environment goes on.
+#[test]
+fn a_request_that_fails_leaves_the_environment() {
+    let served = Served::start("gone");
+    let env = &served.env;
+    assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
+    fs::remove_file(&served.record).unwrap();
+    let Err(err) = env.branch() else { panic!("branched without its journal") };
+    assert!(err.to_string().contains("the branch failed"), "{err}");
+    assert!(env.snapshot().is_err());
+    assert!(env.checkpoint(&mut Vec::new()).is_err());
+    assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
 /// bytes came: it lacks the stream's end.
 #[test]

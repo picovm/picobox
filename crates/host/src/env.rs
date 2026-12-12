@@ -290,15 +290,18 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         }
         let (ask, client) = host.host().source.paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };
-        let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
-        // Here, before we go on and may journal more.
-        let from = so_far(&record)?;
-        let state = vm.save()?;
-        match unsafe { libc::fork() } {
-            -1 => return Err(io::Error::last_os_error().into()),
-            0 => respond(ask, vm.snapshot(state), host, from, path, client),
-            _ => drop(client), // theirs: the child responses
-        }
+        let ready = (|| -> Result<_, Box<dyn Error>> {
+            let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
+            // Here, before we go on and may journal more.
+            let from = so_far(&record)?;
+            Ok((path, from, vm.save()?))
+        })();
+        // A request that fails (its journal gone, say) fails alone: its
+        // client, dropped unanswered, hears so, and the environment goes on.
+        let Ok((path, from, state)) = ready else { continue };
+        if unsafe { libc::fork() } == 0 {
+            respond(ask, vm.snapshot(state), host, from, path, client)
+        } // the parent's client dropped: the child's responds, or none did
     }
     let mut env = host.finish()?;
     let stopper = env.source.stopper.take();

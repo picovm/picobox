@@ -168,7 +168,9 @@ each branch's journal replays it from the start; a journal is written a
 record at a time, so the copy has all of it. The original takes its
 length at the stop (`so_far`), and the copy copies that much once its
 socket is bound (`own`), so a copy that fails before it serves leaves no
-journal. A recorded environment can also be branched
+journal. A request that fails before the fork (its journal moved or
+removed, the VM's state unread, no fork) fails to its caller alone: the
+original drops its connection unanswered and goes on serving. A recorded environment can also be branched
 after it is gone, from its journal at any response (`nook branch
 <journal> --at <n>`, `journals.md`): n counts responses, and a harness
 reads its position after a command from the journal's file
