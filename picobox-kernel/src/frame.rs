@@ -242,8 +242,8 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 }
 
 /// RAM a file or program can have: never handed out, and freed. Summed
-/// from the pages' records, not counted as frames come and go: no frame
-/// taken asks it.
+/// from the pages' records, not counted as frames come and go: only
+/// meminfo and sysinfo ask it, never a frame taken or a file written.
 pub fn free_bytes() -> u64 {
     let Frames { pages, frames, .. } = RAM.get();
     let used: usize = pages.iter().map(|page| page.used as usize).sum();

@@ -596,6 +596,23 @@ print(os.waitpid(pid, 0)[1], m[:1])'";
     assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
 }
 
+/// A write to an image file whose copy doesn't fit in what RAM has left is
+/// ENOSPC, and takes nothing: in 128 MiB filled but for 2 MiB, a byte
+/// written into libpython (6 MiB) leaves MemFree as it was, and the file
+/// still the image's, its first byte 0x7f, not the one written.
+#[test]
+fn a_copy_that_does_not_fit_takes_nothing() {
+    let script = "dd if=/dev/zero of=/tmp/fill bs=1M 2>/dev/null; truncate -s -2M /tmp/fill
+f=/usr/local/lib/libpython3.15.so.1.0
+before=$(grep MemFree /proc/meminfo)
+printf x | dd of=$f conv=notrunc 2>&1 | head -1
+[ \"$(grep MemFree /proc/meminfo)\" = \"$before\" ] && echo kept
+[ \"$(head -c 1 $f | od -An -tx1)\" = \" 7f\" ] && echo image";
+    let expected = "dd: error writing '/usr/local/lib/libpython3.15.so.1.0': \
+        No space left on device\nkept\nimage\n";
+    assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
+}
+
 /// RAM's size is `-m`'s, as /proc/meminfo's MemTotal shows it.
 #[test]
 fn mem_total_is_ram_s_size() {

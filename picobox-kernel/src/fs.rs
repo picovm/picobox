@@ -544,15 +544,19 @@ impl Vnode {
         self.pin();
         if let Pages::Image(first) = *self.data() {
             let pages = self.stat.size.min(len).div_ceil(PAGE);
-            if frame::free_bytes() < pages * PAGE {
-                return None;
-            }
-            let copy = |index| {
-                let frame = frame::alloc(frame::Pool::Lasting, false);
+            let mut frames: Vec<Option<NonZeroU64>> = Vec::with_capacity(pages as usize);
+            for index in 0..pages {
+                let Some(frame) = frame::try_alloc(frame::Pool::Lasting, false) else {
+                    // All or none: the frames taken so far go back.
+                    for taken in frames.into_iter().flatten() {
+                        frame::release(taken.get());
+                    }
+                    return None;
+                };
                 frame::bytes(frame).copy_from_slice(frame::bytes(frame::image_page(first, index)));
-                NonZeroU64::new(frame)
-            };
-            *self.data_mut() = Pages::Ram((0..pages).map(copy).collect());
+                frames.push(NonZeroU64::new(frame));
+            }
+            *self.data_mut() = Pages::Ram(frames);
         }
         let Pages::Ram(frames) = self.data_mut() else { unreachable!("copied") };
         Some(frames)
