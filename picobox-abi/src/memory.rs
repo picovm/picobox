@@ -138,6 +138,8 @@ pub const PAGE_SIZE: u64 = 4096;
 /// them, and each of the image's files starts on one, so the host and
 /// KVM map its page cache's 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
+/// A 2 MiB page's frames, which the kernel lists and the host gives back.
+pub const HUGE_PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
 pub const HUGE_PAGE_BYTES: u64 = size_of::<HugePage>() as u64;
 pub const FRAME_BYTES: u64 = 4;
 pub const IMAGE_VNODES_BYTES: u64 = 8;

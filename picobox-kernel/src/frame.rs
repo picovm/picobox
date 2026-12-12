@@ -50,8 +50,6 @@ pub enum Pool {
 const BOTTOM: usize = 0;
 const TOP: usize = 1;
 
-/// A 2 MiB page's frames.
-const PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE) as usize;
 /// The link that names the bottom end's own list record (`Frames.lists`);
 /// the next value names the top's. It is past every page's index.
 const LIST: u16 = u16::MAX - 1;
@@ -117,7 +115,7 @@ impl Frames {
         }
         let page = page as usize;
         let place = self.record(page).head as usize - 1;
-        let index = page * PAGE_FRAMES + place;
+        let index = page * HUGE_PAGE_FRAMES + place;
         // The link out, and the ref count back to 0 (one holder) for its taker.
         let next = mem::take(&mut self.frames[index]) as u16;
         self.record(page).head = next;
@@ -137,9 +135,9 @@ impl Frames {
     /// place on its end's list as its class changes (`relist`).
     fn push(&mut self, frame: u64) {
         let index = ref_index(frame);
-        let page = index / PAGE_FRAMES;
+        let page = index / HUGE_PAGE_FRAMES;
         let record = self.record(page);
-        let first = mem::replace(&mut record.head, (index % PAGE_FRAMES) as u16 + 1);
+        let first = mem::replace(&mut record.head, (index % HUGE_PAGE_FRAMES) as u16 + 1);
         record.allocated -= 1;
         let all_free = record.allocated == 0;
         self.frames[index] = first as u32;
@@ -159,7 +157,7 @@ impl Frames {
     /// instructions).
     #[inline(never)]
     fn relist(&mut self, index: usize, listed: bool) {
-        let page = index / PAGE_FRAMES;
+        let page = index / HUGE_PAGE_FRAMES;
         if listed {
             self.unlink(page);
         }
@@ -211,7 +209,7 @@ impl Frames {
 pub fn init(ram: u64) {
     let huge_pages = (ram / HUGE_PAGE_SIZE) as usize;
     // Whole 2 MiB pages, as the host gives them, each with its record.
-    let frame_count = huge_pages * PAGE_FRAMES;
+    let frame_count = huge_pages * HUGE_PAGE_FRAMES;
     // The tables are at fixed places with room for the limits; the host
     // backs only the pages that get filled.
     // SAFETY: each table within its room in abi's layout, the kernel's
@@ -272,7 +270,7 @@ pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
     // never written, and a freed frame's link is set back to 0 as it is
     // allocated.
     let frame = RAM.get().pop(end, zero).or_else(|| fresh(end, zero))?;
-    RAM.get().record(ref_index(frame) / PAGE_FRAMES).allocated += 1;
+    RAM.get().record(ref_index(frame) / HUGE_PAGE_FRAMES).allocated += 1;
     Some(frame)
 }
 

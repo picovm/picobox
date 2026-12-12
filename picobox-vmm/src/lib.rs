@@ -560,18 +560,18 @@ impl Memory {
     /// once, 10 s after the last command, while nothing waits on the VMM
     /// (one a run of adjacent frames took 125-179 us, for 5 lines more).
     fn give_back_top(&mut self) {
-        const PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
         let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
         // A u16 of the guest's, or a link's low half: a link is below 513.
         let words = self.guest_bytes();
         let read = |at: usize| u16::from_le_bytes([words[at], words[at + 1]]) as usize;
         let record = HUGE_PAGES.0 as usize + top * HUGE_PAGE_BYTES as usize;
         let mut place = read(record + mem::offset_of!(HugePage, head));
-        for _ in 0..PAGE_FRAMES {
-            let Some(offset) = place.checked_sub(1).filter(|&offset| offset < PAGE_FRAMES) else {
+        for _ in 0..HUGE_PAGE_FRAMES {
+            let Some(offset) = place.checked_sub(1) else { break };
+            if offset >= HUGE_PAGE_FRAMES {
                 break;
-            };
-            let index = top * PAGE_FRAMES + offset;
+            }
+            let index = top * HUGE_PAGE_FRAMES + offset;
             let at = RAM_START as usize + index * PAGE_SIZE as usize;
             let frame = self.map.ptr.wrapping_add(at).cast();
             // SAFETY: a frame of RAM's top page (`offset` is within it), the
