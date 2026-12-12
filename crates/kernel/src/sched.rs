@@ -15,16 +15,16 @@ use linux_raw_sys::general::*;
 
 /// The scheduler's own state; the threads themselves are `proc::TASKS`'s.
 struct Sched {
-    /// The threads that may run but the running one, by slot, in the order
-    /// they came to (`enqueue`).
+    /// The threads that may run, other than the running one, by slot, in
+    /// the order they were queued (`enqueue`).
     queue: VecDeque<usize>,
-    /// No waiting thread but the running one has a deadline before this
-    /// (none: none has one), so their deadlines are looked at only once the
-    /// clock reaches it (`next_runnable`).
+    /// No waiting thread, other than the running one, has a deadline before
+    /// this (`None`: none has a deadline), so their deadlines are looked at
+    /// only once the clock reaches it (`next_runnable`).
     soonest: Option<u64>,
-    /// The parked threads but the running one, by slot, in lists by a hash
-    /// of what they wait on (`bucket`), each in the order they parked:
-    /// Linux's futex hash table. A list keeps its room, so parking
+    /// The parked threads, other than the running one, by slot, in lists
+    /// by a hash of what they wait on (`bucket`), each in the order they
+    /// parked: Linux's futex hash table. A list keeps its room, so parking
     /// allocates nothing once warm.
     parked: [VecDeque<usize>; BUCKETS],
     /// Bumped by anything that may unblock a thread (`wake_all`).
@@ -57,15 +57,16 @@ static SCHED: Global<Sched> = Global::new(Sched {
 pub(crate) enum Run {
     /// Running, or ready to.
     Ready,
-    /// Its registers are at a syscall that blocked, to run again once `woken`
-    /// (by a `wake` of what it waits on, or a switch to it) or past
-    /// its `deadline`, which a retried wait keeps (its first).
-    /// `restartable`: a handler with SA_RESTART runs it again, as a read; a
-    /// wait for an event or a time (`wait_until`'s) ends, EINTR.
+    /// Stopped at a syscall that blocked, which it runs again once `woken`
+    /// (by a `wake` of what it waits on, or a switch to it) or once past its
+    /// `deadline` (a retried wait keeps its first deadline).
+    /// `restartable`: after a handler with SA_RESTART the syscall runs
+    /// again, as a read does; a wait for an event or a time (`wait_until`'s)
+    /// is not restartable, and ends with EINTR.
     Blocked { woken: bool, deadline: Option<u64>, restartable: bool },
-    /// Its registers at a syscall woken by `unpark`, which writes its result: a
-    /// futex wait's by a wake of it, a vfork parent's by its child's exec
-    /// or exit. A futex wait also runs again past its deadline (its retry
+    /// Stopped at a syscall that `unpark` ends, writing its result: a futex
+    /// wait, at a wake of its futex; a vfork parent, at its child's exec or
+    /// exit. A futex wait also runs again past its deadline (the retry
     /// returns ETIMEDOUT) or for a signal.
     Parked { on: ParkedOn, deadline: Option<u64> },
     /// Its slot is free once out of the run queue (`Tasks.threads`).
@@ -100,7 +101,8 @@ impl Thread {
             Run::Ready => true,
             Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
             Run::Parked { on, deadline } => {
-                signal && !matches!(on, ParkedOn::Vfork { .. }) || past(deadline)
+                let interruptible = !matches!(on, ParkedOn::Vfork { .. });
+                (signal && interruptible) || past(deadline)
             }
             Run::Exited => false,
         }
@@ -140,7 +142,9 @@ pub fn rouse(bits: u64) {
     let threads = &mut TASKS.get().threads;
     for (i, t) in threads.iter_mut().enumerate().filter(|(_, t)| t.wake_mask & bits != 0) {
         // One woken already is queued, or running (`switch`).
-        if let Run::Blocked { woken: woken @ false, .. } = &mut t.run {
+        if let Run::Blocked { woken, .. } = &mut t.run
+            && !*woken
+        {
             *woken = true;
             enqueue(i);
         }
@@ -187,8 +191,9 @@ fn bucket(on: ParkedOn) -> usize {
     }) as usize
 }
 
-/// No object's bit: a wait with a deadline that found nothing not ready (a
-/// sleep) wakes only at it, for a signal, or for a `wake_all`.
+/// The wake mask's bit that no object has: a wait with a deadline that
+/// named no object (a sleep) waits on it alone, so it wakes only at its
+/// deadline, for a signal, or for a `wake_all`.
 const TIME_ONLY: u64 = 1 << 63;
 
 /// The current syscall found the object of `bit` not ready: its thread, if
@@ -245,7 +250,9 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             regs.rewind_syscall();
             // It found nothing it names not ready (a wait4, an accept, a
             // pause): any change may be its.
-            t.wake_mask = if t.wake_mask == 0 { u64::MAX } else { t.wake_mask };
+            if t.wake_mask == 0 {
+                t.wake_mask = u64::MAX;
+            }
             match &mut t.run {
                 Run::Blocked { woken, .. } => *woken = false,
                 Run::Parked { .. } => {} // until unparked
