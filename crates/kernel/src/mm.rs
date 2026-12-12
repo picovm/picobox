@@ -7,7 +7,7 @@
 
 use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
-use crate::{Global, Result, arch, phys};
+use crate::{Global, Result, arch, phys, user_bytes_mut};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -345,6 +345,50 @@ pub fn find_gap(len: u64) -> Result<u64> {
         top = v.start;
     }
     top.checked_sub(len).filter(|&s| s >= mm.brk).ok_or(ENOMEM)
+}
+
+/// MADV_DONTNEED (and MADV_FREE, which may act so) drops the range's
+/// pages: a private mapping's next touch reads zeros, or the file, again,
+/// as on Linux (allocators count on it), and the frames are free. A shared
+/// mapping's pages stay, not yet written back. Other advice is just that.
+pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
+    let end = len
+        .checked_next_multiple_of(PAGE)
+        .and_then(|l| addr.checked_add(l));
+    let end = end.filter(|_| addr.is_multiple_of(PAGE)).ok_or(EINVAL)?;
+    if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
+        return Ok(0);
+    }
+    let space = SPACE.get();
+    for v in (space.vmas.iter()).filter(|v| v.start < end && addr < v.end && !v.shared) {
+        arch::unmap(
+            space.pml4,
+            v.start.max(addr),
+            v.end.min(end),
+            &mut frame::release,
+        );
+    }
+    Ok(0)
+}
+
+/// Which pages of [addr, addr + len) are in memory, a byte each in `vec`;
+/// ENOMEM if any isn't mapped (GNU grep finds the stack's end so).
+pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
+    if !addr.is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
+    let end = addr.checked_add(len.next_multiple_of(PAGE)).ok_or(ENOMEM)?;
+    let space = SPACE.get();
+    let pages = || (addr..end).step_by(PAGE as usize);
+    let mapped = |p: u64| space.vmas.iter().any(|v| v.start <= p && p < v.end);
+    if !pages().all(mapped) {
+        return Err(ENOMEM);
+    }
+    let out = user_bytes_mut(vec, ((end - addr) / PAGE) as usize);
+    for (b, page) in out.iter_mut().zip(pages()) {
+        *b = arch::frame(space.pml4, page).is_some() as u8;
+    }
+    Ok(0)
 }
 
 pub fn munmap(addr: u64, len: u64) -> Result<u64> {

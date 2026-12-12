@@ -334,15 +334,50 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
     }
 }
 
+/// What the send and receive calls work on: an internet socket, or a
+/// socketpair's end, which reads and writes as the file it is.
+/// (And whether a call that would block fails instead.)
+enum Peer {
+    Inet(SocketRef, bool),
+    Pair(u64, bool),
+}
+
+fn peer(fd: u64, flags: u64) -> Result<Peer> {
+    let file = fd::file(fd)?;
+    let file = file.borrow();
+    let nonblock = file.flags & O_NONBLOCK != 0 || flags as u32 & MSG_DONTWAIT != 0;
+    let node = file.node.borrow();
+    match &node.kind {
+        Kind::Inet(s) => Ok(Peer::Inet(s.clone(), nonblock)),
+        Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => Ok(Peer::Pair(fd, nonblock)),
+        _ => Err(ENOTSOCK),
+    }
+}
+
+fn send_to(peer: &Peer, bytes: &[u8], to: &[u8]) -> Result<u64> {
+    match peer {
+        Peer::Inet(s, nonblock) => send(s, bytes, to, *nonblock),
+        Peer::Pair(fd, _) => crate::file::write_from(*fd, bytes), // never waits
+    }
+}
+
+fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>)> {
+    match peer {
+        Peer::Inet(s, nonblock) => recv(s, out, *nonblock),
+        Peer::Pair(fd, nonblock) => match crate::file::read_into(*fd, out) {
+            Err(BLOCK) if *nonblock => Err(EAGAIN),
+            r => Ok((r?, Vec::new())),
+        },
+    }
+}
+
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
     let to = user_bytes(addr, addr_len as usize);
-    send(&socket, user_bytes(buf, len as usize), to, nonblock)
+    send_to(&peer(fd, flags)?, user_bytes(buf, len as usize), to)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
-    let (n, from) = recv(&socket, user_bytes_mut(buf, len as usize), nonblock)?;
+    let (n, from) = recv_from(&peer(fd, flags)?, user_bytes_mut(buf, len as usize))?;
     if addr != 0 {
         write_addr(&from, addr, addr_len);
     }
@@ -361,15 +396,25 @@ fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
         .map(|v| user_bytes_mut(word(v, 0), word(v, 8) as usize))
 }
 
+/// A send from a struct msghdr `m`: its iovecs, to its address; control
+/// messages are ignored.
+fn send_msg(peer: &Peer, m: &[u8]) -> Result<u64> {
+    let to = user_bytes(word(m, 0), word(m, 8) as u32 as usize);
+    let bytes: Vec<u8> = iovecs(m).flat_map(|b| b.iter().copied()).collect();
+    send_to(peer, &bytes, to)
+}
+
+pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
+    send_msg(&peer(fd, flags)?, user_bytes(msg, 56))
+}
+
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
 /// sent (u32, at 56). glibc's resolver sends its two queries so.
 pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
+    let peer = peer(fd, flags)?;
     let mut sent = 0;
     for m in user_bytes_mut(msgs, count as usize * 64).chunks_mut(64) {
-        let to = user_bytes(word(m, 0), word(m, 8) as u32 as usize);
-        let bytes: Vec<u8> = iovecs(m).flat_map(|b| b.iter().copied()).collect();
-        match send(&socket, &bytes, to, nonblock) {
+        match send_msg(&peer, m) {
             Ok(n) => m[56..60].copy_from_slice(&(n as u32).to_le_bytes()),
             Err(e) if sent == 0 => return Err(e),
             Err(_) => break,
@@ -381,13 +426,14 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
 
 /// A receive into a struct msghdr, spread over its iovecs, with the
 /// sender's address and no control messages (its length, at 40, and the
-/// flags, at 48, become 0). musl's resolver receives so.
+/// flags, at 48, become 0). musl's resolver receives so, and Rust's
+/// spawning from a socketpair.
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    let (socket, nonblock) = socket_of(fd, flags)?;
+    let peer = peer(fd, flags)?;
     let m = user_bytes_mut(msg, 56);
     let room = iovecs(m).map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(IO_BUF_SIZE)];
-    let (n, from) = recv(&socket, &mut buf, nonblock)?;
+    let (n, from) = recv_from(&peer, &mut buf)?;
     let mut rest = &buf[..n as usize];
     for b in iovecs(m) {
         let k = rest.len().min(b.len());

@@ -35,13 +35,18 @@ writes the rest. Pipes have unbounded buffers, so writers never block, and writi
 readers left is `EPIPE` (no `SIGPIPE` yet); a read blocks while the pipe
 is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
 open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl` says nothing is a
-terminal. A `socketpair` (Unix, stream) is two pipes, one each way: an end
-(a `Stream`) reads one buffer and writes the other, where a pipe's read
-end has only the first and its write end only the second. Some answers are fixed: `flock` and `fcntl`'s record
+terminal. A `socketpair` (Unix, stream, or seqpacket as a stream: Rust's
+spawning sends its few bytes so) is two pipes, one each way: an end (a
+`Stream`) reads one buffer and writes the other, where a pipe's read end
+has only the first and its write end only the second; the send and
+receive calls (`sendmsg`, `recvmsg`, ...) read and write it as the file
+it is. Some answers are fixed: `flock` and `fcntl`'s record
 locks always succeed (one environment, few contenders; `F_GETLK` finds
 nothing in the way), `statfs` describes a tmpfs, `fallocate` is
-unsupported (callers fall back), and `utimensat` only checks that the file
-exists (a file's time is its creation's). `chown` and `chmod` change the
+unsupported (callers fall back), and `utimensat` sets the modification
+time, the only one kept (`make` and `tar -x` count on it), and fails on a
+missing file (busybox's `touch` creates one then). `statx` is `stat` in
+its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` change the
 node as for root, with no permission checks (none are made anywhere,
 but on changing ids). A thread has a user and a group id, each real,
 effective, and saved, and supplementary groups (root at first, copied by

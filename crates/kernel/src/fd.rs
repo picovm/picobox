@@ -132,6 +132,34 @@ pub fn chdir(path: u64) -> Result<u64> {
     Ok(0)
 }
 
+pub fn fchdir(fd: u64) -> Result<u64> {
+    let node = file(fd)?.borrow().node.clone();
+    if !fs::is_dir(&node) {
+        return Err(ENOTDIR);
+    }
+    FILES.get().cwd = Some(node);
+    Ok(0)
+}
+
+/// Close (or, with CLOSE_RANGE_CLOEXEC, mark close-on-exec) fds `first`
+/// through `last` (Python's subprocess closes all but the child's so).
+pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
+    if first > last {
+        return Err(EINVAL);
+    }
+    let cloexec = flags as u32 & (1 << 2) != 0; // CLOSE_RANGE_CLOEXEC
+    let fds = fds();
+    let end = (last.saturating_add(1) as usize).min(fds.len());
+    for slot in fds.iter_mut().take(end).skip(first as usize) {
+        if !cloexec {
+            *slot = None;
+        } else if let Some(fd) = slot {
+            fd.cloexec = true;
+        }
+    }
+    Ok(0)
+}
+
 pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     let mut path = fs::path_of(&cwd());
     path.push(0);

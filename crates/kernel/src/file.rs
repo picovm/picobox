@@ -12,7 +12,7 @@ use core::cell::RefCell;
 use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::net::{AF_UNIX, SOCK_STREAM};
+use linux_raw_sys::net::{AF_UNIX, SOCK_SEQPACKET, SOCK_STREAM};
 
 pub struct OpenFile {
     pub node: NodeRef,
@@ -82,7 +82,10 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let out = user_bytes_mut(buf, len as usize);
+    read_into(fd, user_bytes_mut(buf, len as usize))
+}
+
+pub fn read_into(fd: u64, out: &mut [u8]) -> Result<u64> {
     let f = file(fd)?;
     let mut f = f.borrow_mut();
     let n = read_at(&f, out, f.pos)?;
@@ -149,7 +152,11 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    write_bytes(&file(fd)?, user_bytes(buf, len as usize))
+    write_from(fd, user_bytes(buf, len as usize))
+}
+
+pub fn write_from(fd: u64, bytes: &[u8]) -> Result<u64> {
+    write_bytes(&file(fd)?, bytes)
 }
 
 /// A write at `off`, leaving the file position alone.
@@ -233,13 +240,38 @@ pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
     write_stat(buf, &file(fd)?.borrow().node)
 }
 
-pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    let flags = flags as u32;
-    let path = user_cstr(path)?;
-    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return fstat(dirfd, buf);
+/// What stat and statx describe: the file at `path` from `dirfd`, or
+/// `dirfd`'s with AT_EMPTY_PATH and no path.
+fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
+    let (flags, path) = (flags as u32, user_cstr(path)?);
+    match path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        true => Ok(file(dirfd)?.borrow().node.clone()),
+        false => lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0),
     }
-    write_stat(buf, &lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
+}
+
+/// stat's information in statx's form (all it asks for, and no more).
+pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
+    let st = fs::stat(&stat_node(dirfd, path, flags)?);
+    let time = |secs: u64| statx_timestamp {
+        tv_sec: secs as i64,
+        tv_nsec: 0,
+        __reserved: 0,
+    };
+    let mut x: statx = unsafe { core::mem::zeroed() };
+    x.stx_mask = STATX_BASIC_STATS;
+    (x.stx_blksize, x.stx_nlink) = (st.st_blksize as u32, st.st_nlink as u32);
+    (x.stx_uid, x.stx_gid, x.stx_mode) = (st.st_uid, st.st_gid, st.st_mode as u16);
+    (x.stx_ino, x.stx_size, x.stx_blocks) = (st.st_ino, st.st_size as u64, st.st_blocks as u64);
+    (x.stx_atime, x.stx_ctime) = (time(st.st_atime), time(st.st_ctime));
+    x.stx_mtime = time(st.st_mtime);
+    x.stx_dev_minor = st.st_dev as u32;
+    write_struct(buf, &x);
+    Ok(0)
+}
+
+pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
+    write_stat(buf, &stat_node(dirfd, path, flags)?)
 }
 
 fn write_stat(buf: u64, node: &NodeRef) -> Result<u64> {
@@ -376,18 +408,34 @@ fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// File times stay their creation's, but the file must exist (busybox's
-/// touch creates it on ENOENT). A NULL path is `dirfd` itself (futimens).
-pub fn utimensat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    match path {
-        0 => file(dirfd).map(|_| 0),
+/// Sets a file's modification time (the only time kept; make and tar -x
+/// count on it): `times` is two timespecs, access then modification, or
+/// NULL for now. The file must exist (busybox's touch creates it on
+/// ENOENT). A NULL path is `dirfd` itself (futimens).
+pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
+    let node = match path {
+        0 => file(dirfd)?.borrow().node.clone(),
         _ => lookup(
             dirfd,
             user_cstr(path)?,
             flags as u32 & AT_SYMLINK_NOFOLLOW == 0,
-        )
-        .map(|_| 0),
+        )?,
+    };
+    let (secs, nsec) = match times {
+        0 => (0, UTIME_NOW as i64),
+        _ => {
+            let t = user_bytes(times + 16, 16);
+            let word = |i: usize| i64::from_le_bytes(t[i..i + 8].try_into().unwrap());
+            (word(0), word(8))
+        }
+    };
+    let mut n = node.borrow_mut();
+    match nsec as u32 {
+        UTIME_OMIT => {}
+        UTIME_NOW => n.mtime = crate::time::now_secs(),
+        _ => n.mtime = secs,
     }
+    Ok(0)
 }
 
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
@@ -452,11 +500,12 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     install_pair(S_IFIFO | 0o600, ends, flags as u32, fds)
 }
 
-/// Two connected ends, each reading what the other writes (AF_UNIX
-/// SOCK_STREAM only; node uses them for its children's stdio).
+/// Two connected ends, each reading what the other writes: AF_UNIX
+/// SOCK_STREAM (node uses them for its children's stdio), or SOCK_SEQPACKET
+/// as a stream (Rust's spawning sends its few bytes so, read at once).
 pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
     let ty = ty as u32;
-    if domain as u32 != AF_UNIX || ty & 0xf != SOCK_STREAM {
+    if domain as u32 != AF_UNIX || !matches!(ty & 0xf, SOCK_STREAM | SOCK_SEQPACKET) {
         return Err(EOPNOTSUPP);
     }
     let (a, b) = (fs::Pipe::new(), fs::Pipe::new());

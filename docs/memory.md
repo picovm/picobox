@@ -47,7 +47,11 @@ it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
 `mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
 place, or moves its page table entries to a new range. Unmapping walks the page tables and skips
-missing ones; exit and exec free the page tables too.
+missing ones; exit and exec free the page tables too. `madvise(MADV_DONTNEED)`
+(and `MADV_FREE`) drops a private mapping's pages, so they read as zeros,
+or the file, again, as allocators expect (jemalloc checks); `mincore`
+says which pages are present, and `ENOMEM` past a mapping (GNU grep finds
+the stack's end so).
 
 Layout: a program linked at a fixed address lives there; a
 position-independent one at `0x5555_5555_4000`, as Linux does without

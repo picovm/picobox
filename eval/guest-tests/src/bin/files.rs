@@ -133,5 +133,55 @@ fn main() -> u64 {
         println!("lock: {set}, {get}, type {l_type}");
     }
     guest::close(fd);
+
+    // statx, and a NULL path (Rust's standard library probes so: EFAULT).
+    let mut x = [0u8; 256];
+    let path = c"data/hello.txt".as_ptr() as u64;
+    let at = AT_FDCWD as u64;
+    let r = guest::syscall6(
+        __NR_statx,
+        at,
+        path,
+        0,
+        STATX_BASIC_STATS as u64,
+        x.as_mut_ptr() as u64,
+        0,
+    );
+    let mode = u16::from_le_bytes([x[28], x[29]]) as u32;
+    let size = u64::from_le_bytes(x[40..48].try_into().unwrap());
+    println!("statx {r}: {} {:o} size {size}", kind(mode), mode & 0o7777);
+    let null = guest::syscall6(
+        __NR_statx,
+        at,
+        0,
+        0,
+        STATX_BASIC_STATS as u64,
+        x.as_mut_ptr() as u64,
+        0,
+    );
+    let fstatat = guest::syscall4(__NR_newfstatat, at, 0, x.as_mut_ptr() as u64, 0);
+    println!(
+        "NULL path: EFAULT {} {}",
+        -null == EFAULT as i64,
+        -fstatat == EFAULT as i64
+    );
+
+    // close_range: CLOSE_RANGE_CLOEXEC marks, else closes; first > last is EINVAL.
+    let (a, b) = (
+        guest::open(c"data", O_RDONLY) as u64,
+        guest::open(c"data", O_RDONLY) as u64,
+    );
+    guest::syscall3(__NR_close_range, b, b, 1 << 2);
+    println!(
+        "cloexec: {}",
+        guest::syscall3(__NR_fcntl, b, F_GETFD as u64, 0)
+    );
+    guest::syscall3(__NR_close_range, a, !0, 0);
+    let closed = |fd| -guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) == EBADF as i64;
+    println!("closed: {} {}", closed(a), closed(b));
+    println!(
+        "backwards: EINVAL {}",
+        -guest::syscall3(__NR_close_range, b, a, 0) == EINVAL as i64
+    );
     0
 }

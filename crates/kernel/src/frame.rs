@@ -63,6 +63,12 @@ pub fn init() {
     *REFS.get() = vec![0; RAM_PAGES];
 }
 
+/// RAM not in use: between the heap and the frames, and freed frames.
+pub fn free_bytes() -> u64 {
+    let top = HEAP.0.get().top() as u64 - worldline_abi::DIRECT_MAP;
+    *NEXT.get() - top + FREE.get().len() as u64 * PAGE
+}
+
 /// A zeroed frame. Running out panics (there is no OOM killer).
 pub fn alloc() -> u64 {
     let frame = match FREE.get().pop() {

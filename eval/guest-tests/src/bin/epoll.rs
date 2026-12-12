@@ -6,7 +6,7 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::net::{AF_UNIX, SOCK_STREAM};
+use guest::net::{AF_UNIX, MSG_DONTWAIT, SOCK_SEQPACKET, SOCK_STREAM};
 use guest::{println, syscall3};
 
 guest::entry!(main);
@@ -94,6 +94,38 @@ fn main() -> u64 {
     println!("a empty: {}", -guest::read(a, &mut buf) == EAGAIN as i64);
     guest::close(b);
     println!("a after b closed: {}", guest::read(a, &mut buf));
+
+    // A seqpacket pair (Rust's spawning uses one), through sendmsg and
+    // recvmsg (struct msghdr: name, its length, iovecs, how many, control,
+    // its length, flags); MSG_DONTWAIT on a blocking end fails at once.
+    sys(
+        __NR_socketpair,
+        AF_UNIX as u64,
+        SOCK_SEQPACKET as u64,
+        0,
+        fds.as_mut_ptr() as u64,
+    );
+    let (a, b) = (fds[0] as u64, fds[1] as u64);
+    let (h, i) = (*b"h", *b"i");
+    let iov = [h.as_ptr() as u64, 1, i.as_ptr() as u64, 1];
+    let msg = [0, 0, iov.as_ptr() as u64, 2, 0, 0, 0];
+    let sent = sys(__NR_sendmsg, a, msg.as_ptr() as u64, 0, 0);
+    let mut got = [0u8; 8];
+    let iov = [got.as_mut_ptr() as u64, got.len() as u64];
+    let msg = [0, 0, iov.as_ptr() as u64, 1, 0, 0, 0];
+    let n = sys(__NR_recvmsg, b, msg.as_ptr() as u64, 0, 0) as usize;
+    println!(
+        "seqpacket: sent {sent}, got {:?}",
+        core::str::from_utf8(&got[..n])
+    );
+    let empty = sys(
+        __NR_recvfrom,
+        b,
+        got.as_mut_ptr() as u64,
+        8,
+        MSG_DONTWAIT as u64,
+    );
+    println!("MSG_DONTWAIT: EAGAIN {}", -empty == EAGAIN as i64);
 
     // A timeout counts from the start of the wait, even while unrelated
     // events wake it to check again: a child writes to a pipe and reads the

@@ -150,7 +150,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
             | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr
             | __NR_removexattr | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
-            __NR_utimensat => file::utimensat(a0, a1, a3),
+            __NR_utimensat => file::utimensat(a0, a1, a2, a3),
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
             __NR_getdents64 => file::getdents64(a0, a1, a2),
@@ -162,11 +162,14 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
             __NR_renameat => file::renameat(a0, a1, a2, a3),
             __NR_fchmodat => file::fchmodat(a0, a1, a2),
+            __NR_statx => file::statx(a0, a1, a2, a4),
             __NR_fchmod => file::fchmod(a0, a1),
             __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
             __NR_fchown => file::fchown(a0, a1, a2),
             __NR_umask => file::umask(a0),
             __NR_chdir => fd::chdir(a0),
+            __NR_fchdir => fd::fchdir(a0),
+            __NR_close_range => fd::close_range(a0, a1, a2),
             __NR_getcwd => fd::getcwd(a0, a1),
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
@@ -186,7 +189,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_munmap => mm::munmap(a0, a1),
             __NR_mremap => mm::mremap(a0, a1, a2, a3),
             __NR_mprotect => mm::mprotect(a0, a1, a2),
-            __NR_madvise => Ok(0), // only advice
+            __NR_madvise => mm::madvise(a0, a1, a2),
+            __NR_fadvise64 => Ok(0), // only advice
             __NR_clock_gettime => time::clock_gettime(a0, a1),
             __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
@@ -209,6 +213,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_accept4 => net::accept4(a0, a1, a2, a3),
             __NR_sendto => net::sendto(a0, a1, a2, a3, a4, a5),
             __NR_recvfrom => net::recvfrom(a0, a1, a2, a3, a4, a5),
+            __NR_sendmsg => net::sendmsg(a0, a1, a2),
             __NR_sendmmsg => net::sendmmsg(a0, a1, a2, a3),
             __NR_recvmsg => net::recvmsg(a0, a1, a2),
             __NR_shutdown => net::shutdown(a0, a1),
@@ -231,6 +236,10 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getegid => proc::getid(true, 1),
             __NR_getresuid => proc::getresid([a0, a1, a2], false),
             __NR_getresgid => proc::getresid([a0, a1, a2], true),
+            __NR_sysinfo => sys::sysinfo(a0),
+            __NR_getrusage => sys::getrusage(a1),
+            __NR_clock_getres => sys::clock_getres(a1),
+            __NR_mincore => mm::mincore(a0, a1, a2),
             __NR_setuid => proc::setid(a0, false),
             __NR_setgid => proc::setid(a0, true),
             __NR_setreuid => proc::setreid(a0, a1, false),
@@ -338,6 +347,9 @@ fn write_struct<T>(addr: u64, value: &T) {
 /// A NUL-terminated path from the program. Reads only up to the NUL, since
 /// the bytes after it may not be mapped.
 fn user_cstr(addr: u64) -> Result<&'static [u8]> {
+    if addr == 0 {
+        return Err(EFAULT); // probed for so (Rust's standard library does)
+    }
     let len = (0..PATH_MAX as usize)
         .find(|&i| unsafe { *(addr as *const u8).add(i) } == 0)
         .ok_or(ENAMETOOLONG)?;
