@@ -29,7 +29,7 @@ use crate::poll::{Epoll, EventFd};
 use crate::process::{self, files};
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
-use crate::time::SEC;
+use crate::sched::SEC;
 use crate::{Global, Result, hypercall, mm, socket, would_block};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -950,7 +950,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let mut n = fs::change(&inode);
     match nsec as u32 {
         UTIME_OMIT => {}
-        UTIME_NOW => n.stat.mtime = crate::time::realtime_ns(),
+        UTIME_NOW => n.stat.mtime = crate::sched::realtime_ns(),
         _ => n.stat.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
     }
     Ok(0)
@@ -961,9 +961,9 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
     let inode = path_at(AT_FDCWD as u64, mm::path(path)?, true)?;
     let mtime = match times {
-        0 => crate::time::realtime_ns(),
+        0 => crate::sched::realtime_ns(),
         // The second timeval: modification.
-        _ => crate::time::timeval(times + size_of::<timeval>() as u64)?.unwrap() as i64,
+        _ => crate::sched::timeval(times + size_of::<timeval>() as u64)?.unwrap() as i64,
     };
     fs::change(&inode).stat.mtime = mtime;
     Ok(0)

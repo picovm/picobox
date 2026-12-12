@@ -462,7 +462,7 @@ fn new_owned(perm: Perm, body: Body) -> InodeRef {
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
     let perm = perm_at(perm);
-    let mtime = crate::time::realtime_ns();
+    let mtime = crate::sched::realtime_ns();
     let stat = Stat { perm, nlink, mtime, size };
     Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))
 }
@@ -533,7 +533,7 @@ impl Inode {
             }
         }
         self.stat.size = len;
-        self.stat.mtime = crate::time::realtime_ns();
+        self.stat.mtime = crate::sched::realtime_ns();
         Ok(())
     }
 
@@ -637,7 +637,7 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     }
     let stat = &mut inode.borrow_mut().stat;
     stat.size = stat.size.max(off + done as u64);
-    stat.mtime = crate::time::realtime_ns();
+    stat.mtime = crate::sched::realtime_ns();
     Ok(done)
 }
 
@@ -841,7 +841,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
     inode.borrow_mut().name = Name::In { dir: dir.clone(), entry: 0 };
     // A change, so an image directory's kept (`change`).
     let mut n = change(dir);
-    n.stat.mtime = crate::time::realtime_ns();
+    n.stat.mtime = crate::sched::realtime_ns();
     if is_dir(&inode) {
         n.stat.nlink += 1;
     }
@@ -863,7 +863,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
 /// `is_dir`: its time now.
 fn unname(dir: &InodeRef, name: &[u8], spot: Spot, is_dir: bool) {
     let mut n = change(dir); // as name_it's
-    n.stat.mtime = crate::time::realtime_ns();
+    n.stat.mtime = crate::sched::realtime_ns();
     if is_dir {
         n.stat.nlink -= 1;
     }

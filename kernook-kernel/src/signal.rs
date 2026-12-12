@@ -12,7 +12,7 @@ use crate::arch::{Context, Regs};
 use crate::process::threads_of;
 use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Key, Run, enqueue, reschedule, wait_on, wait_until, wake};
-use crate::{Result, mm, time};
+use crate::{Result, mm, sched};
 use alloc::vec::Vec;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -146,7 +146,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         return Ok(sig as u64);
     }
     wait_on(Key::Process(process().pid)); // a signal sent it wakes it
-    wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
+    wait_until(sched::deadline(sched::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
     Err(EAGAIN)
 }
 

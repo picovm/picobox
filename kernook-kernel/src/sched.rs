@@ -4,6 +4,13 @@
 //! cooperative: a thread runs until a syscall blocks, it yields, or a slice
 //! of `SLICE` syscalls is up.
 //!
+//! Virtual time (the clocks programs read, and the deadlines of waits),
+//! the same every run (randomness is pseudo.rs's), is the scheduler's: it
+//! advances time when every thread waits. Two numbers make every clock,
+//! and both are virtual: time since boot (CLOCK_MONOTONIC), and when the
+//! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
+//! comes in only through responses the journal records.
+//!
 //! Sections, in order:
 //! - Where threads are: `Run`, `Key`, and the scheduler's state.
 //! - Blocking and waking: `wait_on`, `wait_until`, `wake`, and the waiters'
@@ -12,10 +19,10 @@
 //! - Futexes and sleeps.
 //! - Interval timers: a process's deadline.
 //! - The one CPU.
+//! - Clocks, and timeouts and deadlines.
 
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
-use crate::time::{self, SEC};
 use crate::{BLOCK, Global, Result, hypercall, mm, net, signal};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -159,7 +166,7 @@ impl Thread {
         // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
         // a poll's report of what is ready by now).
         let signal = self.signals.pending & !self.signals.mask != 0;
-        let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= time::monotonic());
+        let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= monotonic());
         match self.run {
             Run::Ready => true,
             Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
@@ -199,7 +206,7 @@ pub fn wait_on(key: Key) {
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     let t = current();
     let deadline = t.deadline().or(deadline);
-    if deadline.is_some_and(|when| when <= time::monotonic()) {
+    if deadline.is_some_and(|when| when <= monotonic()) {
         return Ok(());
     }
     t.run = Run::Blocked { woken: false, deadline, restartable: false };
@@ -342,7 +349,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             sched.syscalls += 1;
         }
     }
-    let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
+    let alarm = sched.next_alarm.is_some_and(|w| w <= monotonic());
     let signal = t.signals.pending & !t.signals.mask != 0;
     if !matches!(t.run, Run::Ready) || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
         reschedule(regs);
@@ -404,7 +411,7 @@ pub fn sched_yield() -> Result<u64> {
 /// taken by another), once those past their deadlines have joined it.
 fn next_runnable() -> Option<usize> {
     let (tasks, sched) = (TASKS.get(), SCHED.get());
-    let now = time::monotonic();
+    let now = monotonic();
     // The clock reached `Sched.soonest`: the waiting threads past their
     // deadlines join the queue, and the soonest of the rest is found.
     if sched.soonest.is_some_and(|when| when <= now) {
@@ -437,7 +444,7 @@ fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
     let soonest = [earliest, SCHED.get().next_alarm].into_iter().flatten().min();
-    let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
+    let left = soonest.map(|when| when.saturating_sub(monotonic()));
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     let ready = look(wait);
     if ready == Some(true) {
@@ -446,7 +453,7 @@ fn idle(yielded: bool) -> Option<usize> {
     if yielded {
         // A look waited it out already; else the same time passes here.
         if ready.is_none() {
-            time::jump_to(time::monotonic() + wait.unwrap());
+            jump_to(monotonic() + wait.unwrap());
         }
         return Some(tasks.current);
     }
@@ -454,7 +461,7 @@ fn idle(yielded: bool) -> Option<usize> {
         crate::log!("every thread is blocked for good: the run ends, killed");
         hypercall::exit(128 + SIGKILL as u64)
     };
-    time::jump_to(when);
+    jump_to(when);
     fire_alarms();
     None
 }
@@ -520,7 +527,7 @@ fn switch(regs: &mut Regs, next: usize) {
 /// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same futex (`FutexKey`), its
 /// timeout, or a signal; FUTEX_WAKE wakes up to `val` of its waiters.
 /// A bitset is taken as match-any, which glibc passes.
-pub fn futex(addr: u64, op: u64, val: u64, timeout: u64, bitset: u64) -> Result<u64> {
+pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u64> {
     let op = op as u32;
     let cmd = op & FUTEX_CMD_MASK as u32;
     let bitset = bitset as u32;
@@ -535,7 +542,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64, bitset: u64) -> Result<
             let t = current();
             let first = t.deadline();
             t.run = Run::Ready;
-            if first.is_some_and(|when| when <= time::monotonic()) {
+            if first.is_some_and(|when| when <= monotonic()) {
                 return Err(ETIMEDOUT); // its retry, past its deadline
             }
             let word = mm::read_struct::<u32>(addr)?;
@@ -547,8 +554,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64, bitset: u64) -> Result<
             // the wall clock.
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
-            let deadline =
-                first.or(time::deadline(time::timeout(timeout)?, cmd != FUTEX_WAIT, clock));
+            let deadline = first.or(deadline(timeout(utime)?, cmd != FUTEX_WAIT, clock));
             current().run = Run::Parked { on: Key::Futex(futex_key(addr, op)), deadline };
             Err(BLOCK)
         }
@@ -561,7 +567,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64, bitset: u64) -> Result<
 /// if none can, time jumps there.
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
-    wait_until(time::deadline(Some(time::timespec(req)?), absolute, clock as u32))?;
+    wait_until(deadline(Some(timespec(req)?), absolute, clock as u32))?;
     Ok(0)
 }
 
@@ -620,10 +626,10 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     let left = alarm_left();
     mm::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
-        if time::timeval(new)? != Some(0) {
+        if timeval(new)? != Some(0) {
             crate::missing!("setitimer's interval (fires once)");
         }
-        set_alarm(time::timeval(new + size_of::<timeval>() as u64)?.unwrap());
+        set_alarm(timeval(new + size_of::<timeval>() as u64)?.unwrap());
     }
     Ok(0)
 }
@@ -636,14 +642,13 @@ pub fn alarm(secs: u64) -> Result<u64> {
 }
 
 pub(crate) fn set_alarm(value: u64) {
-    process().alarm.0 =
-        if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
+    process().alarm.0 = if value == 0 { None } else { Some(monotonic().saturating_add(value)) };
     alarms_changed();
 }
 
 /// What is left of the current process's alarm.
 fn alarm_left() -> u64 {
-    process().alarm.0.map_or(0, |when| when.saturating_sub(time::monotonic()))
+    process().alarm.0.map_or(0, |when| when.saturating_sub(monotonic()))
 }
 
 /// A process's alarm was set or cleared: find the earliest again.
@@ -654,7 +659,7 @@ fn alarms_changed() {
 /// SIGALRM for each alarm due. Only off the exit path's common case,
 /// which tests `next_alarm` itself.
 fn fire_alarms() {
-    let now = time::monotonic();
+    let now = monotonic();
     for p in processes().filter(|p| p.alarm.0.is_some_and(|when| when <= now)) {
         p.alarm.0 = None;
         signal::send(p.pid, SIGALRM, None);
@@ -690,4 +695,158 @@ pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
         mm::bytes_mut(p, 4)?.fill(0);
     }
     Ok(0)
+}
+
+// ## Clocks
+
+pub const SEC: u64 = 1_000_000_000;
+
+/// The two numbers every clock is made of, in ns, and rdtsc's noise.
+#[repr(C)] // `monotonic` first: the host's trace reads it (kernook-cli/src/profile.rs)
+struct Clock {
+    /// Time since boot: it advances 1 µs per read, so loops waiting for
+    /// time to pass still finish, and jumps to the end of a sleep or
+    /// timeout when every thread waits (sched.rs): waits take no real time.
+    monotonic: u64 = 0,
+    /// When the guest booted, since 1970: at first the boot block's (the
+    /// image's creation), then moved on, never back, by the host's time in
+    /// each response that brings something from outside (a WAIT's, a
+    /// RECV's of stdin or a connection; less time since boot), so that
+    /// what comes from outside (certificates, signed package lists) is not
+    /// from the future. Only those responses bring real time in, and they
+    /// are journaled: runs stay reproducible.
+    boot_time: u64 = 0,
+    /// rdtsc's noise's state (`pseudo::xorshift`'s), apart from the
+    /// random generator's, so that how often a program reads rdtsc doesn't
+    /// change what getrandom gives.
+    noise: u64 = 0x9e37_79b9_7f4a_7c15,
+}
+
+static CLOCK: Global<Clock> = Global::new(Clock { .. });
+
+pub fn init_clock(boot_time: u64) {
+    CLOCK.get().boot_time = boot_time;
+}
+
+pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
+    let ns = read_clock() + offset(clock as u32);
+    mm::write_struct(ts, &[ns / SEC, ns % SEC])?;
+    Ok(0)
+}
+
+/// No vDSO, so glibc asks the kernel.
+pub fn gettimeofday(tv: u64) -> Result<u64> {
+    let us = realtime_ns() as u64 / 1000;
+    mm::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
+    Ok(0)
+}
+
+/// No vDSO, so glibc's time() asks the kernel too.
+pub fn time(t: u64) -> Result<u64> {
+    let secs = realtime_ns() as u64 / SEC;
+    mm::write_unless_null(t, &secs)?;
+    Ok(secs)
+}
+
+/// Every clock reads to the nanosecond. (asyncio fires every timer due
+/// within the resolution: a wrong one fires every timeout at once.)
+pub fn clock_getres(res: u64) -> Result<u64> {
+    mm::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
+    Ok(0)
+}
+
+/// A response from outside came at `host_ns` (ns since 1970): the boot
+/// time moves on so that the wall clock reads it now, if behind.
+pub fn catch_up_boot_time(host_ns: u64) {
+    let Clock { monotonic, boot_time, .. } = CLOCK.get();
+    *boot_time = (*boot_time).max(host_ns.saturating_sub(*monotonic));
+}
+
+/// Time since boot now, without advancing it.
+pub fn monotonic() -> u64 {
+    CLOCK.get().monotonic
+}
+
+/// Time passes to `when` (a timeout ending while every thread waits).
+pub fn jump_to(when: u64) {
+    let now = &mut CLOCK.get().monotonic;
+    *now = (*now).max(when);
+}
+
+/// A clock read: time since boot, advanced by the read's 1 µs first.
+pub fn read_clock() -> u64 {
+    CLOCK.get().monotonic += 1000;
+    CLOCK.get().monotonic
+}
+
+/// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
+/// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
+/// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
+pub fn tsc() -> u64 {
+    read_clock() + crate::pseudo::xorshift(&mut CLOCK.get().noise) % 1000
+}
+
+/// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
+pub fn realtime_ns() -> i64 {
+    (read_clock() + CLOCK.get().boot_time) as i64
+}
+
+/// What `clock` adds to time since boot: the wall clock's offset, or 0.
+fn offset(clock: u32) -> u64 {
+    match clock {
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => CLOCK.get().boot_time,
+        _ => 0,
+    }
+}
+
+// ## Timeouts and deadlines
+
+/// A timespec at `addr`, in nanoseconds (`nanos`).
+pub fn timespec(addr: u64) -> Result<u64> {
+    let t: timespec = mm::read_struct(addr)?;
+    if t.tv_nsec >= SEC as i64 {
+        return Err(EINVAL);
+    }
+    nanos(t.tv_sec, t.tv_nsec)
+}
+
+/// `secs` and `ns` in nanoseconds, at most u64's (`sleep infinity` asks
+/// for i64::MAX seconds); EINVAL if either is negative, as on Linux.
+fn nanos(secs: i64, ns: i64) -> Result<u64> {
+    if secs < 0 || ns < 0 {
+        return Err(EINVAL);
+    }
+    Ok((secs as u64).saturating_mul(SEC).saturating_add(ns as u64))
+}
+
+/// A timeout in ms, negative for none (poll's, epoll_wait's), in ns.
+pub fn timeout_ms(ms: u64) -> Option<u64> {
+    let ms = ms as i32;
+    (ms >= 0).then(|| ms as u64 * 1_000_000)
+}
+
+/// A timeout's timespec at `addr`, or none (NULL: wait for good).
+pub fn timeout(addr: u64) -> Result<Option<u64>> {
+    (addr != 0).then(|| timespec(addr)).transpose()
+}
+
+/// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
+/// none (NULL: wait for good).
+pub fn timeval(addr: u64) -> Result<Option<u64>> {
+    // Microseconds past a second are seconds, as on Linux.
+    let ns = |t: timeval| nanos(t.tv_sec, t.tv_usec.saturating_mul(1000));
+    (addr != 0).then(|| mm::read_struct(addr).and_then(ns)).transpose()
+}
+
+/// A deadline from here on never comes (292 years of virtual time): a
+/// wait for it has none, so time never jumps there.
+const NEVER: u64 = u64::MAX / 2;
+
+/// When a wait for `ns` ends, in time since boot: `ns` from now, or with
+/// `absolute` the time `ns` on `clock` (the wall clock, or else time since
+/// boot); none if there is no `ns` (no limit) or it is `NEVER`.
+pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
+    let when =
+        if absolute { ns?.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns?) };
+    (when < NEVER).then_some(when)
 }

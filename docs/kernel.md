@@ -9,17 +9,16 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | File | Job | Document |
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Late`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
-| **The machine and time** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
+| **The machine** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
-| `time.rs` | virtual clocks | `time.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
 | **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
 | `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
-| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`) | `processes.md` |
+| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); the clocks, virtual time it advances when every thread waits, and timeouts and deadlines | `time.md`, `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
@@ -36,13 +35,13 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 The files are flat; a call into another file mostly names it
 (`sched::wake`), though the process files import each other's few
-common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`,
-`time.rs`) call nothing above them but `main.rs`'s shared
-items, except where the CPU enters the kernel (`arch.rs` hands a page
+common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
+call nothing above them but `main.rs`'s shared items, except the clocks
+(`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
+rdtsc reads them, `arch.rs`), where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
 a syscall to `main.rs`'s `handle_syscall`) and where they read or write
-the program's memory (`time.rs`'s clocks and timers, `arch.rs`'s look at
-a faulting instruction), through `mm.rs`'s helpers.
+the program's memory (`arch.rs`'s look at a faulting instruction), through `mm.rs`'s helpers.
 Threads and processes (`TASKS`) are touched only in `process.rs`,
 `sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
 the rest go through their functions.
@@ -117,7 +116,7 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
-| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
+| Clocks (`CLOCK`) | `sched.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a WAIT's pairs (kept for their room), stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |

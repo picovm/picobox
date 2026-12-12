@@ -34,7 +34,7 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
 
 // ## The random generator
 
-/// The generator's state (rdtsc's noise has its own: `time::Clock`).
+/// The generator's state (rdtsc's noise has its own: `sched::Clock`).
 static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
 /// The boot block's seed, `random`'s start.

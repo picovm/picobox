@@ -32,11 +32,11 @@ threads run, and when none can, the counter jumps to the earliest
 deadline: waits take no real time, but a wait for a host socket, which
 takes real time, and the counter moves on by as much. A wait of 292
 years or more (`sleep infinity` asks for i64::MAX seconds) has no
-deadline (`time::deadline`): it waits for good, as on Linux, and time
+deadline (`sched::deadline`): it waits for good, as on Linux, and time
 never jumps there.
 
 The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
-(`time::Clock.boot_time`): when the guest booted, on the wall clock. Both are
+(`sched::Clock.boot_time`): when the guest booted, on the wall clock. Both are
 virtual. The boot time starts at the image's creation (its config's `created`, but not before
 2026-01-01; the boot block carries it), so no file in the image is from
 the future and a run with no network repeats exactly. Every response
@@ -82,7 +82,7 @@ one seed:
   guard from: the next 16 of the same stream, so each program has its own
   (`exec.rs`).
 - `rdtsc` and `rdtscp`: virtual time plus noise from a second state
-  (`time::tsc`), kept apart so that how often a program reads the clock
+  (`sched::tsc`), kept apart so that how often a program reads the clock
   doesn't change what `getrandom` gives. The seed doesn't reach it: its
   noise is the same under every seed.
 - `RDRAND` and `RDSEED` are absent from the pinned CPUID (`vmm.md`), and
