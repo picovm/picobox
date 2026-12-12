@@ -912,13 +912,14 @@ neither reads nor removes `builds/` (a known gap).
 
 ## Seeing a GUI program
 
-A GUI program's display lives in the guest: an X server (Xvfb), a VNC
-server on it, and noVNC serving that to a browser, all inside the
-environment. noVNC listens in the guest, and a guest's TCP listener is
-also one on the host at its environment's address (`network.md`), which
-`pbox ls` shows: with 127.0.81.1 there, from a laptop `ssh -L
-6080:127.0.81.1:6080 <dev machine>` and http://localhost:6080/vnc.html
-show it. Each `pbox run -d` and each branch takes the first address
+A GUI program's display lives in the guest: an X server and a VNC server
+on it (the desktops' Xvnc, both in one, on 5900; wine-gui's Xvfb and
+x11vnc, with noVNC serving that to a browser on 6080). A guest's TCP
+listener is also one on the host at its environment's address
+(`network.md`), which `pbox ls` shows: with 127.0.81.1 there, from a
+laptop `ssh -L 5900:127.0.81.1:5900 <dev machine>` and a VNC client at
+localhost:5900 show a desktop (for wine-gui, `ssh -L
+6080:127.0.81.1:6080` and http://localhost:6080/vnc.html). Each `pbox run -d` and each branch takes the first address
 from 127.0.81.1 to 127.0.255.255 that no live environment holds
 (`env/start.rs`'s `free_address`); `pbox run -d --publish 127.x.y.z` names one, in 127/8
 but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
@@ -955,7 +956,13 @@ seconds; with openbox a key reaches the window in about 25 ms
 a benchmark image is a Linux desktop the same way: Xfce 4.18 (its
 session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
 Firefox ESR opening a local page, then a site, run with `-m 4g` and
-otherwise started as `wine-gui` is (each with an address of its own). The desktop, the pages, and typing
+otherwise started as `wine-gui` is (each with an address of its own),
+but for its display: TigerVNC's Xvnc, the X server and VNC server in one,
+on :0 and port 5900, with no noVNC or websockify in the guest (a browser
+sees it through noVNC and websockify run on the host:
+a benchmark script, which measured Xvnc against Xvfb and x11vnc,
+the measurements); the password goes in before it starts, as Xvnc takes it
+then. The desktop, the pages, and typing
 and clicks through VNC are as under docker, the captures the same pixels
 but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
 without its compositor: one coming up after Firefox's window has Firefox
@@ -964,9 +971,9 @@ docker 1 start in 3, here every start (the schedule is the same each
 time). a benchmark script runs the same start.sh on Ubuntu 24.04,
 its `$BROWSER` Mozilla's Firefox and no `$SITE` (2026-11-16).
 Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
-without: Xvfb's and Xfce's Xft/DPI, so text and widgets grow on a small
-screen), and `-e VNC_PASSWORD=none`, which starts x11vnc with no
-password (`-nopw`) instead of waiting for one; but every guest listener
+without: Xvnc's and Xfce's Xft/DPI, so text and widgets grow on a small
+screen), and `-e VNC_PASSWORD=none`, which starts Xvnc with no
+password (`-SecurityTypes None`) instead of waiting for one; but every guest listener
 is on the host's loopback, and a shared host has several local
 users, so a desktop without a password is open to every one of them.
 The desktops' Firefox reaches the internet as it starts, unless told
@@ -979,7 +986,7 @@ loopback, where nothing answers (`echo nameserver 127.0.0.1 >
 with its background services off, as a benchmark script
 does.
 A screenshot is taken in the guest and copied out:
-`pbox exec <name> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
+`pbox exec <name> sh -c 'xwd -root -display :0 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (desktop-ubuntu's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`;
 the figure is arranged first by the benchmark harness's script
 (`pbox exec -i <name> sh -s wide < figure.sh`, or

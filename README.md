@@ -80,7 +80,10 @@ GUI program").
 A Linux desktop is started the same way: the benchmarks' desktop-gui image
 (Debian's Xfce and Firefox ESR) or an Ubuntu-based desktop image
 (Ubuntu 24.04's Xfce and Mozilla's Firefox, built from its Dockerfile),
-each run with `-m 4g`.
+each run with `-m 4g`. Their display is TigerVNC's Xvnc, VNC on 5900 at the
+environment's address with no noVNC in the guest: a VNC client reaches it
+through `ssh -L 5900:<its address>:5900`, or a browser through noVNC and
+websockify run on the host (a benchmark script).
 
 Each change is checked on the images and commands in
 [`tests/commands/commands.json`](tests/commands/commands.json) and
