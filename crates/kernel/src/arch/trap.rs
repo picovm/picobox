@@ -154,6 +154,10 @@ impl TrapFrame {
     pub fn restart_syscall(&mut self) {
         self.rip -= 2; // the syscall instruction
     }
+    pub fn finish_syscall(&mut self, ret: u64) {
+        self.rip += 2;
+        self.rax = ret;
+    }
     /// The registers in a signal frame's order (Linux's sigcontext): r8 to
     /// r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags.
     pub fn sigcontext(&self) -> [u64; 18] {

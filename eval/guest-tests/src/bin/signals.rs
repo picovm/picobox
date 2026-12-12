@@ -3,7 +3,7 @@
 //! and after the handler the program's mask is back. Asked for, the
 //! handler runs on the alternate signal stack (Go's do). Last, a handler
 //! writing to a pipe (tokio's self-pipe) runs though its thread waits in a
-//! futex.
+//! futex, and one runs as its thread wakes from a futex wait.
 
 #![no_std]
 #![no_main]
@@ -29,6 +29,34 @@ static mut PIPE: [u32; 2] = [0; 2];
 
 static mut DONE: u32 = 0;
 static mut STACK: [u64; 2048] = [0; 2048];
+static mut WOKEN: u32 = 0;
+static mut CAUGHT: u32 = 0;
+static mut TID: u32 = 0;
+static mut STACK2: [u64; 2048] = [0; 2048];
+
+extern "C" fn count(_: i32) {
+    unsafe { CAUGHT += 1 };
+}
+
+// Wakes the main thread from its futex wait, and makes a SIGCHLD for it
+// before it runs again.
+extern "C" fn waker() {
+    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        guest::exit(0);
+    }
+    unsafe { (&raw mut WOKEN).write_volatile(1) };
+    syscall6(
+        __NR_futex,
+        &raw const WOKEN as u64,
+        FUTEX_WAKE as u64,
+        1,
+        0,
+        0,
+        0,
+    );
+    syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+}
 
 extern "C" fn wake(_: i32) {
     guest::write(unsafe { PIPE[1] } as u64, b"x");
@@ -145,5 +173,48 @@ fn main() -> u64 {
         );
     }
     println!("the other thread read: {}", unsafe { DONE });
+
+    // Woken from a futex wait with a signal waiting: the handler's first
+    // syscall, rt_sigreturn here (Go's handlers), is its own.
+    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
+    syscall6(
+        __NR_rt_sigaction,
+        SIGCHLD as u64,
+        act.as_ptr() as u64,
+        0,
+        8,
+        0,
+        0,
+    );
+    let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
+    let flags = flags | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+    unsafe { guest::spawn(flags as u64, top, &raw mut TID, &raw mut TID, waker) };
+    while unsafe { (&raw const WOKEN).read_volatile() } == 0 {
+        syscall6(
+            __NR_futex,
+            &raw const WOKEN as u64,
+            FUTEX_WAIT as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+    }
+    loop {
+        let t = unsafe { (&raw const TID).read_volatile() };
+        if t == 0 {
+            break;
+        }
+        syscall6(
+            __NR_futex,
+            &raw const TID as u64,
+            FUTEX_WAIT as u64,
+            t as u64,
+            0,
+            0,
+            0,
+        );
+    }
+    println!("handler ran, after the wake: {}", unsafe { CAUGHT });
     0
 }

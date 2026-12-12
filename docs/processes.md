@@ -70,6 +70,8 @@ siginfo), or on the alternate stack (`sigaltstack`) if the handler asks
 busybox sh's `wait` does for SIGCHLD. A thread the signal goes to while it
 waits in a futex or sleeps stops waiting, runs the handler, and makes the
 syscall again (tokio's runtime waits so while its self-pipe's reader waits
-for the handler). Nothing else sends signals yet
+for the handler). One woken from a wait ends that syscall before the
+handler runs, so that the handler's first syscall (Go's `rt_sigreturn`)
+doesn't end with its result. Nothing else sends signals yet
 (`tgkill` is accepted and does nothing), and a fault in a program panics
 the kernel.

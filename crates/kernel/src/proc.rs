@@ -372,6 +372,11 @@ pub fn deliver(frame: &mut TrapFrame) {
     if handler <= 1 {
         return; // SIG_DFL or SIG_IGN: for SIGCHLD, nothing happens
     }
+    // Woken from a wait, the thread's syscall ends first; else the handler's
+    // first syscall (Go's rt_sigreturn) would end with its result.
+    if let Some(ret) = t.woken.take() {
+        frame.finish_syscall(ret.unwrap_or_else(|e| -(e as i64) as u64));
+    }
     let old_mask = t.suspend_mask.take().unwrap_or(t.sigmask);
     let mut cpu = Cpu::default();
     cpu.save();
