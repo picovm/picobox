@@ -28,8 +28,8 @@ served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `wl` shares the store) see
-whole files; the layout's index.json, which every pull changes, is changed
-under a lock held for that alone (readers need none). The tests and the
+whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
+under a lock held for that alone, and for `remove` (readers need none). The tests and the
 the benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
 so it downloads nothing `wl` has, but for images whose manifest is
 Docker's (Terminal-Bench's): podman reads those only from a registry, and
@@ -53,3 +53,15 @@ are read and add the entries once the tree is final.
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
+
+Nothing is deleted on its own. `store::remove` deletes a flattened
+image, which its next use makes again (a VM running it keeps its
+mapping: the file is gone, not its pages; a run opening it at that very
+moment fails). Asked to, it deletes the image as pulled too, under
+index.json's lock: its names in index.json, its manifest, and its config
+and layers that no other manifest there names (images share layers). A
+pull names its manifest under the same lock, and only once all it names
+is here, else it fetches again: a layer it found here may have been
+evicted since. A journal of a run on an image whose blobs are gone
+replays only once the image is pulled again. the benchmark harness's `--evict` uses
+it (the benchmarks).

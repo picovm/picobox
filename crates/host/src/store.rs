@@ -17,13 +17,14 @@
 //! Every `wl` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! index.json, which every pull changes, is changed under a lock
-//! (index.lock), held only for that.
+//! (index.lock), held only for that and for deleting blobs (`remove`).
 
 use crate::{RAM_SIZE, Run, import};
 use ring::digest::{Context, SHA256};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -54,27 +55,62 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     if !layout.exists() {
         write_aside(&layout, |f| Ok(f.write_all(br#"{"imageLayoutVersion":"1.0.0"}"#)?))?;
     }
-    let (hex, descriptor) = fetch(data, &reference)?;
-    name(data, &reference.qualified(), descriptor)?;
-    Ok(hex)
+    loop {
+        let (hex, descriptor) = fetch(data, &reference)?;
+        // An eviction at once (`remove`) may have taken a layer the fetch
+        // found here: then it fetches again.
+        let _lock = lock_index(data)?;
+        if complete(data, &hex)? {
+            edit_index(data, |manifests| name(manifests, &reference.qualified(), descriptor))?;
+            return Ok(hex);
+        }
+    }
 }
 
 /// The annotation an OCI layout's index names a manifest by.
 const REF_NAME: &str = "org.opencontainers.image.ref.name";
 
-/// Name manifest `descriptor` `name` in index.json, in place of what had
-/// that name.
-fn name(data: &Path, name: &str, mut descriptor: Value) -> Result<(), Box<dyn Error>> {
-    let lock = File::create(data.join("oci/index.lock"))?;
-    lock.lock()?; // released when `lock` is dropped
-    let path = data.join("oci/index.json");
-    let mut index: Value =
-        index(data)?.unwrap_or_else(|| json!({"schemaVersion": 2, "manifests": []}));
-    let manifests = index["manifests"].as_array_mut().unwrap();
+/// Name manifest `descriptor` `name` in index.json's `manifests`, in place
+/// of what had that name.
+fn name(manifests: &mut Vec<Value>, name: &str, mut descriptor: Value) {
     manifests.retain(|m| m["annotations"][REF_NAME] != name);
     descriptor["annotations"] = json!({ REF_NAME: name });
     manifests.push(descriptor);
-    write_aside(&path, |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
+}
+
+/// index.json's lock, held until dropped: for each change to it, and for
+/// evicting blobs (`remove`).
+fn lock_index(data: &Path) -> io::Result<File> {
+    let lock = File::create(data.join("oci/index.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Change the manifests index.json names with `edit` (its lock held).
+fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box<dyn Error>> {
+    let mut index: Value =
+        index(data)?.unwrap_or_else(|| json!({"schemaVersion": 2, "manifests": []}));
+    edit(index["manifests"].as_array_mut().unwrap());
+    write_aside(&data.join("oci/index.json"), |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
+}
+
+/// The blobs (hex) manifest `hex` names, its config and layers; None if
+/// the manifest isn't here.
+fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
+    let manifest: Value = match fs::read(blob(data, hex)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let descriptors = manifest["layers"].as_array().unwrap().iter().chain([&manifest["config"]]);
+    let digests = descriptors.map(|d| Ok(sha256_hex(d["digest"].as_str().unwrap())?.to_owned()));
+    Ok(Some(digests.collect::<Result<_, Box<dyn Error>>>()?))
+}
+
+/// Whether manifest `hex` and all it names are here.
+fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
+    let named = named(data, hex)?;
+    Ok(named.is_some_and(|hexes| hexes.iter().all(|h| blob(data, h).exists())))
 }
 
 /// The OCI layout's index.json as `T` (only wl writes it); None if no
@@ -189,12 +225,13 @@ fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn 
         application/vnd.docker.distribution.manifest.list.v2+json, \
         application/vnd.oci.image.manifest.v1+json, \
         application/vnd.docker.distribution.manifest.v2+json";
-    // A manifest pinned by its digest and here already needs no registry
-    // (Docker Hub limits pulls: the benchmarks pin each image it pulled): what
-    // it names is here too, as a manifest is stored last.
+    // A manifest pinned by its digest and here already, with all it names,
+    // needs no registry (Docker Hub limits pulls: the benchmarks pin each image
+    // it pulled).
     if let Some(hex) = reference.version.strip_prefix("sha256:")
-        && let Ok(bytes) = fs::read(blob(data, hex))
+        && complete(data, hex)?
     {
+        let bytes = fs::read(blob(data, hex))?;
         return Ok((
             hex.to_owned(),
             descriptor(&serde_json::from_slice(&bytes)?, hex, bytes.len()),
@@ -463,6 +500,44 @@ pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
+/// Delete our image of manifest `hex` (`images.md` says why that is safe).
+/// With `blobs`, the image as pulled too, under index.json's lock: its
+/// names in index.json, then the manifest, then its config and layers that
+/// no other manifest named there needs (a pull names a manifest under the
+/// lock, once it has all it names).
+pub fn remove(data: &Path, hex: &str, blobs: bool) -> Result<(), Box<dyn Error>> {
+    remove_if_there(&data.join("images").join(format!("{hex}.{FLATTENED}")))?;
+    if !blobs {
+        return Ok(());
+    }
+    let _lock = lock_index(data)?;
+    let digest = format!("sha256:{hex}");
+    let mut others = Vec::new();
+    edit_index(data, |manifests| {
+        manifests.retain(|m| m["digest"] != digest.as_str());
+        others = manifests.iter().map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
+    })?;
+    let ours = named(data, hex)?.unwrap_or_default(); // None: another run's eviction of it
+    remove_if_there(&blob(data, hex))?;
+    let mut kept = HashSet::new();
+    for other in &others {
+        kept.extend(named(data, sha256_hex(other)?)?.unwrap_or_default());
+    }
+    for hex in ours.iter().filter(|h| !kept.contains(*h)) {
+        remove_if_there(&blob(data, hex))?;
+    }
+    Ok(())
+}
+
+/// Delete `path`, if it is there (it may never have been flattened, and
+/// runs at once may evict the same layer).
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,7 +554,11 @@ mod tests {
                 let data = &data;
                 s.spawn(move || {
                     let descriptor = json!({ "digest": format!("sha256:{}", hex(i)) });
-                    name(data, &qualified(&format!("busybox:{i}")).unwrap(), descriptor).unwrap()
+                    let name_it = |m: &mut Vec<Value>| {
+                        name(m, &qualified(&format!("busybox:{i}")).unwrap(), descriptor)
+                    };
+                    let _lock = lock_index(data).unwrap();
+                    edit_index(data, name_it).unwrap()
                 });
             }
         });
@@ -500,12 +579,59 @@ mod tests {
     fn pinned_and_here_pulls_offline() {
         let data = std::env::temp_dir().join(format!("wl-pinned-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        let manifest = br#"{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}"#;
+        let config = sha256(b"{}");
+        fs::write(blob(&data, &config), b"{}").unwrap();
+        let manifest = format!(
+            r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[],"config":{{"digest":"sha256:{config}"}}}}"#
+        );
+        let manifest = manifest.as_bytes();
         let hex = sha256(manifest);
         fs::write(blob(&data, &hex), manifest).unwrap();
         let pinned = format!("busybox@sha256:{hex}");
         assert_eq!(pull(&data, &pinned).unwrap(), hex);
         assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex));
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// Removing an image with its blobs keeps what another image needs: its
+    /// name, its manifest, and the layer they share.
+    #[test]
+    fn remove_keeps_what_others_need() {
+        let data = std::env::temp_dir().join(format!("wl-remove-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        fs::create_dir_all(data.join("images")).unwrap();
+        let store = |bytes: &[u8]| {
+            let hex = sha256(bytes);
+            fs::write(blob(&data, &hex), bytes).unwrap();
+            hex
+        };
+        let (shared, own, config) = (store(b"shared"), store(b"own"), store(b"config"));
+        let manifest = |layers: &[&str]| {
+            let layers: Vec<Value> =
+                layers.iter().map(|h| json!({ "digest": format!("sha256:{h}") })).collect();
+            let config = json!({ "digest": format!("sha256:{config}") });
+            let hex =
+                store(&serde_json::to_vec(&json!({"layers": layers, "config": config})).unwrap());
+            pull(&data, &format!("busybox@sha256:{hex}")).unwrap(); // here: names it
+            fs::write(data.join("images").join(format!("{hex}.{FLATTENED}")), b"").unwrap();
+            hex
+        };
+        let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
+        let pinned = |hex: &str| format!("busybox@sha256:{hex}");
+        remove(&data, &gone, true).unwrap();
+        for hex in [&gone, &own] {
+            assert!(!blob(&data, hex).exists());
+        }
+        assert!(complete(&data, &kept).unwrap());
+        assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
+        assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
+        assert!(!data.join("images").join(format!("{gone}.{FLATTENED}")).exists());
+        remove(&data, &kept, false).unwrap();
+        assert!(!data.join("images").join(format!("{kept}.{FLATTENED}")).exists());
+        assert!(blob(&data, &kept).exists());
+        // A pull that found a layer here which is then evicted fetches again.
+        fs::remove_file(blob(&data, &shared)).unwrap();
+        assert!(!complete(&data, &kept).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
 
