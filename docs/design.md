@@ -60,8 +60,9 @@ structures. So:
 - **The security boundary** is that hypercall: the VMM responds to its seven
   calls and no other exit, bounds every number the guest gives before
   it addresses host memory, and makes only internet sockets (it reads a
-  dial's family; the host's Linux reads the rest of each address, as the
-  program's own would): a guest can reach nothing else.
+  dial's family, and a listen's address, the host's 127.0.0.1 only,
+  which it moves to the environment's `--addr`; the host's Linux reads
+  the rest of each address, as the program's own would): a guest can reach nothing else.
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
@@ -149,7 +150,8 @@ interception.
   its run's seed; secrets a guest needs come in from the host.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
-  readiness, and the host's time. Only one call waits (WAIT), for time
+  readiness, the host's time, and when the host wants memory back (a
+  WAIT answered early: `memory.md`). Only one call waits (WAIT), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
   asks the host for the next input (a RECV of stdin; `nook run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
@@ -287,7 +289,9 @@ socket's connection is a byte channel the VMM dials on a host socket, so
 the host's TCP/IP does the protocol (as gVisor's host network and libkrun's TSI do). Loopback
 stays in the guest, as a container's localhost does; the rest goes
 wherever the host's sockets go, the host's own addresses too (a host
-that runs untrusted code firewalls what it must).
+that runs untrusted code firewalls what it must); in an environment
+started with `--addr`, a guest's TCP listener is one on the host at
+that address too.
 
 ## The parts
 
@@ -319,7 +323,7 @@ per environment): inbound only for an environment started with
 `--addr`, on its own loopback address, where a guest's TCP listener is
 one on the host too, at the same port (a GUI through noVNC in the
 guest, a dev server, Jupyter; a port the host already uses there stays
-the guest's alone), its connections inputs a journal records; without
+the guest's alone; at most 64 a VM, a listen past them `EMFILE`), its connections inputs a journal records; without
 it, an environment's servers are its own, so benchmark runs stay apart. A
 daemon runs between commands too: while the server waits for the
 next command, its timers take real time, as beside any wait for a host
@@ -343,8 +347,9 @@ true today and relied on: one file system and no mounts (every path's
 `link` never `EXDEV` but of /proc's files and of objects, which are no
 file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
-and only /proc, /proc/self, and their constant files (cpuinfo, version,
-net's two, and the mount table: `files.md`) are in our layer, each other name there the kernel's at its lookup, so boot
+and only /proc, /proc/self, /proc/net, and their constant files
+(cpuinfo, version, filesystems, net's two, and the mount table:
+`files.md`) are in our layer, each other name there the kernel's at its lookup, so boot
 makes nothing);
 no `/sys` (a path under it is `ENOENT`, logged); pseudo-terminals as
 tmux and ssh need them, two pipes and a line discipline on write (no

@@ -99,10 +99,11 @@ host would, and a peer that accepted, wrote, and reset in that time made
 where a connect that waited on the host's two minutes of retries failed
 instead. A datagram socket's channel is dialed at its first send or
 connect, only for its family; a datagram the host's socket can't send at
-once is `EAGAIN`.
+once waits, as a stream's send does (`EAGAIN` if non-blocking).
 
 A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
-head), so a read of a busy connection is a VM exit, as each read of a
+head; `MSG_TRUNC` not, so a host datagram's receive says only what it
+copied), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
 takes all there is up to its buffer, a RECV per 64 KiB while each came
 full, as Linux's does (tokio takes a short read as the socket drained
@@ -192,8 +193,8 @@ reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
 way (`Ends`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). A socket's own address (`Local`) is unbound, bound
-with its key in the table, or, an accepted one's, its listener's, not in
-the table. With nothing listening there, a stream's connect goes to
+with its key in the table, or named, not in the table (an accepted one's,
+its listener's; a Unix socket's path). With nothing listening there, a stream's connect goes to
 the host's same port at its loopback, 127.0.0.1 (or ::1, for IPv6),
 whatever own address it named (`ECONNREFUSED` if nothing listens there
 either): never an environment's `--addr` (below), where no other
@@ -210,7 +211,8 @@ reached from the host (a GUI through noVNC, a dev server, Jupyter):
 `listen` DIALs a channel with `DIAL_LISTEN` and 127.0.0.1 at the
 guest's port, whatever address the guest bound, and the host binds that
 port at the environment's address instead (`Net`'s `listen_at`; loopback
-only: nothing beyond the host reaches in), with SO_REUSEADDR, and
+only: nothing beyond the host reaches in, and a DIAL_LISTEN of any
+address but 127.0.0.1 ends the VM), with SO_REUSEADDR, and
 listens, non-blocking. Without `--addr` (`listen_at` none) the host
 answers `EACCES` and the listener is the guest's alone, unlogged:
 benchmark runs stay apart. The address is in 127/8 outside
@@ -243,9 +245,9 @@ events the queue's count and the channel's edges, and its close the
 channel's HANGUP_CLOSE, which closes the host's socket. An accept's
 response is a RECV's, recorded in the journal, so a session with
 incoming connections replays. A branch's copy has lost the host's
-listener (`ECONNRESET` at its next accept): the copy's listener goes on
-in the guest alone. A client in the guest connecting to its own
-listener stays inside, as before. A datagram socket's connect
+listener (the host's `ECONNRESET` at its next accept, which then waits
+or is `EAGAIN`): the copy's listener goes on in the guest alone. A
+client in the guest connecting to its own listener stays inside. A datagram socket's connect
 goes to the VMM always, having no listener to reach. Its bind stays in
 the guest (`getsockname` reads it back), but its sends and receives go
 through its host socket, on a port the host picks: nothing sent to the
@@ -267,6 +269,7 @@ an unbound client) has an empty address in a receive. Abstract names (a
 leading NUL) aren't there: binding one is `EINVAL`, and connecting to one
 is refused, as Linux answers for a name no one bound, so libxcb goes on
 to the X server's path (Xvfb binds both); both are logged as missing.
+One longer than a sockaddr_un is `EINVAL`, as any address that long.
 The abstract name Linux binds an unbound socket to at `listen` isn't
 there either.
 
@@ -282,7 +285,8 @@ names it by path as a stream's. A send goes into the queue of the
 datagram socket bound at its address, or at the path it connected to
 (connecting only names the path, found again at each send), its own
 write half saying only whether it may send: `EPIPE` once shut for
-writing, `ECONNREFUSED` with none bound there or the one there shut for
+writing, `ENOENT` with no file there, `ECONNREFUSED` with none bound
+there or the one there shut for
 reading (Linux's `EPIPE`), neither with SIGPIPE; `EPROTOTYPE` at a
 stream's, `ENOTCONN` with neither address nor peer. A sender to a full
 queue waits on that pipe's write side, which the receiver's read wakes
@@ -299,7 +303,7 @@ as for containers. Refusing them would fail requests' timeout tests
 (they connect to 10.255.255.1, which drops it, and expect the timeout).
 
 Netlink is route sockets alone (`socket.rs`'s `route`), enough for
-`getifaddrs`, `if_nameindex`, and busybox's `ip route`: an `AF_NETLINK` socket of
+`getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
 pipe of its own, a message per send. The answers are canned: an
 RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
@@ -322,8 +326,10 @@ are logged as missing), an RTM_GETLINK of one interface by its index
 (iproute2's `ip route` names a route's device so) is that interface's
 message of the dump, flags 0, and any other request (not a dump, or
 another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
-missing; an answer that doesn't fit what is unread is `ENOBUFS`, and
-files passed with a request go nowhere. Another netlink protocol (audit,
+missing; an answer that doesn't fit beside what is unread is `ENOBUFS`,
+and files passed with a request go nowhere. Its shutdown drops a half,
+as a Unix socket's (Linux's is `EOPNOTSUPP`): shut for writing, a
+request is `ENOBUFS`. Another netlink protocol (audit,
 sock_diag) is `EPROTONOSUPPORT`, as a kernel without it (libaudit takes
 it for no audit), a netlink stream `ESOCKTNOSUPPORT`, both logged as
 missing.

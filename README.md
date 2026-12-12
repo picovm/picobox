@@ -10,8 +10,8 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Branchable.** A live environment copies itself in milliseconds.
-- **Fast and small.** Starts in milliseconds. The kernel is ~7,100 lines, the VMM
-  ~660, and their whole interface is one hypercall.
+- **Fast and small.** Starts in milliseconds. The kernel is ~7,300 lines, the VMM
+  ~700, and their whole interface is one hypercall.
 
 ## Quick start
 
@@ -232,12 +232,12 @@ the related work.
 
 | Part | What | Lines of code |
 |---|---|---|
-| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,700 |
-| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
-| `crates/abi` | the memory map, the hypercall's seven calls and their heads, and how an internet address reads, shared by VMM and kernel | ~120 |
-| `crates/image` | one format for layers' trees and an image's metadata, its layers merged: written on the host, mapped privately one after another into each VM's memory, after its RAM | ~500 |
-| `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
-| `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against the host), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,700 |
+| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~7,300 |
+| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
+| `crates/abi` | the memory map, the hypercall's seven calls and their heads, and how an internet address reads, shared by VMM and kernel | ~100 |
+| `crates/image` | one format for layers' trees and an image's metadata, its layers merged: written on the host, mapped privately one after another into each VM's memory, after its RAM | ~600 |
+| `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~2,500 |
+| `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against the host), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,300, and ~7,500 of test programs |
 
 Lines of code are neither blank nor comments, as `tests/repo/size.rs` counts
 them. `./test.sh` runs everything that must pass before a push, and

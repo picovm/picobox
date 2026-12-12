@@ -13,19 +13,23 @@ the image's manifest digest, then the boot block the guest is handed
 first, in abi's encoding (`vmm.md`: the command and environment as
 resolved from its config, the directory, the wall clock at boot, the
 random seed, `time.md`, and RAM's size; the metadata's place and the log
-level, which aren't the run's, as 0), read back by abi's decoder, so the
+flag, which aren't the run's, as 0), read back by abi's decoder, so the
 journal has no encoding of its own (a checkpoint starts with the same
 record); then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::respond`'s, `vmm.md`: stdin's receive's, a connect's, send's,
 receive's, wait's, or hangup's result and bytes, and the host's time, 0
-where nothing came, `time.md`). Output, frames given back, the calls'
-requests, and the exit aren't recorded. It wraps the `Host`, so it sees
+where nothing came, `time.md`). Output, pages given back (RELEASE), the calls'
+requests, and the exit aren't recorded; a WAIT the host answered early
+for memory back (`memory.md`) is a response as any, so a replay gives
+back where the run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input
 records only its header, a few hundred bytes however much it prints.
 Without `--record`, `nook` records the run to nowhere, so both run the
-same code.
+same code. Journals (`--record`'s, a branch's, a replay's recording) and
+checkpoints are created for their owner alone (0600, whatever the umask:
+`env::private_file`), as they hold all that came in.
 
 `nook replay FILE` boots the same image and command at the same time,
 responds to each such call from the journal in order, whatever it asks,
@@ -88,7 +92,8 @@ exactly with `--log` (`the_log_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. A checkpoint of a recorded environment
-(`running.md`) carries its journal so far, so an environment branched
+(`running.md`) carries its journal so far, streamed from the journal's
+file, never read whole, so an environment branched
 from it records on from there in `<checkpoint>.<id>`; one of an
 environment that wasn't recorded, or read from stdin, isn't recorded.
 

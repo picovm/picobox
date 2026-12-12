@@ -17,7 +17,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, and the mount table) | `files.md` |
+| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
@@ -95,12 +95,16 @@ as the run goes:
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `waits`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
+| Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
+| Absorbed faults (`ABSORBED`) | `mm.rs` | the running syscall's number, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
+| Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`UNUSED_START`, `UNUSED_END`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
-| The file tree | `fs.rs` | the image's metadata, the root, its inodes looked up (`INODES`, off the heap, after the frame lists), the last image directories made (`RECENT`) and the hints of those none holds (`HINTS`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| The file tree | `fs.rs` | the image's metadata, the root, the next inode number, the distinct modes and owners (`PERMS`), its inodes looked up (`INODES`, off the heap, after the frame lists), the last image directories made (`RECENT`) and the hints of those none holds (`HINTS`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
+| Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
@@ -231,7 +235,8 @@ holding zeros from the first bad byte, stops there; the rest may have acted befo
 (a known difference from Linux). A fault in the kernel outside a syscall, or at a kernel
 address, is a kernel bug, and panics. A signal frame the program's stack
 has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't
-be read, kills the process with SIGSEGV, as on Linux, and the tid writes
+be read, kills the process with SIGSEGV (Linux would run a SIGSEGV handler
+first: a known gap), and the tid writes
 of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 `CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
 (the child made all the same): these look at the mappings

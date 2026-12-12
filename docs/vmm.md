@@ -5,7 +5,7 @@ vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
-and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
+and the benchmarks need (`Vm`, `Host`, `Call`, `parse`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
 boundary's interface is the one `host` sees. Responding to the guest's calls
 live, stdin and the network, is the host's (`crates/host/src/respond`),
 counted with the VMM. Its code:
@@ -31,7 +31,7 @@ Before the guest starts, the host gives `Vm::new` the kernel binary
 the boot block as abi encodes it, which the VMM copies in without
 reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and
-RAM's size, with the kernel's log level, written by `Run::boot_block`:
+RAM's size, and whether the kernel sends its log, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then argv,
 envp, and cwd as NUL-ended strings, by abi's `boot_block`; the kernel
 reads it back with abi's `read_boot`), and the image's files: its
@@ -120,10 +120,11 @@ socket), so between commands the guest runs on. `nook run -i`'s
 terminal is read blocking still (`Source::stdin_fd` none): its whole VM
 waits at the RECV, as before. A live environment stops after a RECV of
 stdin it responds to with -EAGAIN; poll says stdin is always readable (a known gap).
-Frames go back by RELEASE, a call of its own (a list of frame
-addresses, wherever they are), not with an input. A listen is a DIAL
+Memory goes back by RELEASE, a call of its own (a list of free 2 MiB
+pages' addresses), not with an input. A listen is a DIAL
 (`DIAL_LISTEN`: the host listens at the environment's `--addr`, or
-answers `EACCES` without one) and an accept a RECV
+answers `EACCES` without one; at most 64 a VM, `MAX_LISTENERS`, a
+listen past them `EMFILE`) and an accept a RECV
 on it, whose response is the new channel and the peer, an input as any
 RECV's (`network.md`); a connection from the guest to its own listener
 stays in the guest.
@@ -144,11 +145,11 @@ address 127.0.0.1 (the host binds the port at the environment's
 `--addr` in its place, so a guest names no other). Any other
 request ends the VM, with an error saying what it was.
 So a guest's request ends its VM, with an error, and never panics the
-VMM; the fuzzer holds it to that (below). A RELEASE's frames outside
-guest memory are skipped. Every number the guest gives that addresses
+VMM; the fuzzer holds it to that (below). A RELEASE's pages not whole
+2 MiB pages of RAM are skipped. Every number the guest gives that addresses
 host memory is checked without overflow first: by `request_len`, by
 `parse`, or by slicing, or, where `release` makes a raw pointer,
-each frame against memory's end before runs of them are made (a run's
+each page against RAM's end before runs of them are made (a run's
 end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
@@ -157,7 +158,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `Host::respond`, a RECV of stdin | `arg`, the most to read | `parse`: at most MAX_RECV |
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `parse`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the response's room past a datagram's sender's |
-| `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
+| `release` (RELEASE) | each 2 MiB page's address | aligned, and a whole page below RAM's end, each before runs are made |
 | the host's `kernel_word` (the profiler's `walk`, the trace) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
 `crates/vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
@@ -178,9 +179,8 @@ response is checked, and the VM's sockets are all closed after. What it
 found is kept in `crates/host/tests/found` (the inputs that panicked the
 VMM before the check that is now `parse`, and a corpus covering what the target reaches),
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
-tier; a unit test in `lib.rs` releases every short run of frames around
-guest
-memory's ends. A request only a taken-over kernel sends harms only its
+tier; `lib.rs`'s unit tests release every short run of 2 MiB pages around
+RAM's ends, and no part of a page. A request only a taken-over kernel sends harms only its
 own guest: a DIAL with DIAL_AGAIN on a datagram channel `connect`s the host's
 UDP socket, which then takes datagrams from that peer alone (the kernel
 connects a datagram socket in the guest and never sends it). What its

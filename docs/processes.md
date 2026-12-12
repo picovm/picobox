@@ -41,8 +41,8 @@ parked) or waits again under a new number, dropped at its list's next
 walk, or when a push would grow the list; so a syscall that never
 waits (a stat, a getdents) pays nothing for the lists at its end.
 Nothing wakes every thread: each wait is woken by its own event, and
-one that names no key only by its deadline or a signal (the audit of
-2026-11-13, and `wake_all`'s removal):
+one that names no key only by its deadline or a signal (a later change's
+audit):
 
 | Wait | What ends it |
 |---|---|
@@ -61,9 +61,10 @@ A futex wait and a vfork parent name their key in their `Run`
 an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (its key `unsent`, by its number: its first send, another
-thread's, dials it), an epoll's set. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
-switch to it), or past its deadline, it retries. Every wake also
-moves the wake count, which only says whether anything happened, for a
+thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
+`Key::Locks`: `files.md`). Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
+switch to it), or past its deadline, it retries. Every `sched::wake`
+(not an unpark) also moves the wake count, which only says whether anything happened, for a
 yield (below); epoll's edges are each file's own count (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, and the scheduler looks
@@ -301,7 +302,8 @@ returns to it.
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
 not present (a `PROT_NONE` one too: a known gap) and `SEGV_ACCERR` for one
-whose protection forbids the access; a general protection fault
+whose protection forbids the access (SIGBUS, `BUS_ADRERR`, for a
+shared mapping's page the file can't be given: `memory.md`); a general protection fault
 SIGSEGV with `SI_KERNEL`; `int3` (a breakpoint, as Chrome crashes)
 SIGTRAP with `SI_KERNEL`, after the instruction; a stack fault (a stack pointer not
 canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE;

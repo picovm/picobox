@@ -68,10 +68,8 @@ record and the table: that read cost startup +0.86% and rm conda
 +1.80%. A
 64-byte one, with the runtime fields it needs (holders, a delta's
 handle) in the metadata too, was not taken: 31% more metadata for zeros no
-image has (python:3-slim's 441 to 580 KB), an in-memory `Inode` past
-its 128-byte heap class (136 bytes), and a later change not needing it, as its
-`UPPER` entry is a `Dinode` with those fields beside it (in
-the archive). Deleting removes the
+image has (python:3-slim's 441 to 580 KB), and an in-memory `Inode` past
+its 128-byte heap class (136 bytes). Deleting removes the
 name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
@@ -198,9 +196,9 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 `/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-/proc's constant files, `cpuinfo` and `version` (below),
-`net/dev` and `net/route` (`network.md`), and the mount table (below), and the
-directories /proc and /proc/self (the kernel answers each other name
+/proc's constant files, `cpuinfo`, `version`, `filesystems`, and the
+mount table (below), and `net/dev` and `net/route` (`network.md`), and the
+directories /proc, /proc/self, and /proc/net (the kernel answers each other name
 in them as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
@@ -390,10 +388,11 @@ start), and `F_SETLKW` waits on the file's locks (`sched::Key::Locks`)
 until one is let go: an unlock wakes its waiters, and so does a close
 or an exit's that lets one go.
 Some answers are fixed: `flock` and open file descriptions' locks
-(`F_OFD_*`) always succeed (one environment, few contenders;
-`F_OFD_GETLK`, which no traced program asks, is unsupported), but a
-write lock on a file open only to read, or a read lock on
-one open only to write, is `EBADF`, as on Linux (SQLite, closing a
+(`F_OFD_SETLK`, `F_OFD_SETLKW`) always succeed (one environment, few
+contenders; `F_OFD_GETLK`, which no traced program asks, is
+unsupported), but an `F_OFD_*` lock, as a record lock, the fd's mode
+can't take (a write lock on a file open only to read, or a read lock on
+one open only to write) is `EBADF`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs (of a path or fd that is there: `ENOENT` or `EBADF`
 otherwise, as Linux's), `fallocate` is unsupported (callers fall back), and
@@ -428,12 +427,13 @@ bit). A new file is its creator's (effective uid and gid), its group the directo
 See `processes.md`.
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
-image: but for `cpuinfo` and `version`, files of our layer, each name in
+image: but for our layer's files (`cpuinfo`, `version`, `filesystems`,
+`net`'s two, /proc/self's `mounts` and `mountinfo`: below), each name in
 /proc, /proc/self, and /proc/<pid> is made as it is looked up, by a
 match on the name (`pseudo::lookup_proc` for /proc's processes,
 `pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
-for the running process, and /proc/self's listing looks up the kernel's
-list of its names (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
+for the running process, and /proc/self's listing adds to our layer's
+names there the kernel's list of its own (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
 where exec found it (`Mm::exe`, a `fs::Program`: the program's inode, and
 the directory its walk ended in with the name there, `fs::At`), its path
 made only when read (`fs::program_path`): the directory's path by the
@@ -491,8 +491,9 @@ its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); both are constant, so our layer
-holds them as files (`import::ours`, from `kernook_abi::UTS_RELEASE`
-and `UTS_VERSION`), their sizes their texts'. So is the mount table,
+holds them as files (`import::ETC`; version's text uname's,
+`kernook_abi::UTS_RELEASE` and `UTS_VERSION`, as a test checks), their
+sizes their texts'. So is the mount table,
 constant as the kernel has no mounts: `/proc/self/mountinfo` and
 `/proc/self/mounts` (`/proc/mounts` a link to it, as Linux's) name one
 tmpfs at / (statfs's answer, its source named overlay, as docker's;
@@ -510,10 +511,10 @@ first read (`OpenFile::make_maps`), so an open never read makes nothing
 unread); stat gives it no size before, as Linux's. Read, it is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
-`(deleted)`, and shared anonymous memory's, which has none, `/dev/zero
+`<dir>/(deleted)`, where Linux's is `<dir>/<name> (deleted)` (a known gap), and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,
 GraalVM's native images their heap). Those are the only files in
-`/proc`; its listing is `self`, `cpuinfo`, `version`, and each process's
+`/proc`; its listing is our layer's names there and each process's
 directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).
 
@@ -544,7 +545,7 @@ time) when nothing is ready: the dispatch turns each one's timeout (ms,
 timespec, or timeval) and its mask's address into a `poll::Wait`, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,
-1,024) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
+1,024 at first) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
 glibc widens -1 with its sign) are `EINVAL`, as Linux's. Epoll's
 `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
@@ -640,7 +641,9 @@ a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
 path is printed (`fs::path_of`) parent by parent, in a loop up them
 (the kernel's one stack has no guard page; getcwd of one past PATH_MAX
-is ENAMETOOLONG, as Linux's), each inode's name in
+is ENAMETOOLONG, as Linux's) that keeps each inode, then each name
+appended into the path once from the root down (each a `Vec` joined a
+byte at a time cost maps +12%: the measurements), each inode's name in
 its parent being the metadata's dentry it was first found by
 (the place's `dentry`, set as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has
