@@ -192,7 +192,8 @@ by the call that wants it, if not; an image symlink's target borrowed
 from the metadata, not copied, and one on the way read from its dinode,
 its inode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
-metadata's children with the map, giving inode and type from the metadata's
+metadata's children with the map (one with no changes lists the
+metadata's alone, no merge: `Dir::list`), giving inode and type from the metadata's
 dentry for an image name (reading no dinode, making no inode), and goes on
 after the last name it gave (`Target::Dir`'s `last_name`; from the start, counting, once
 lseek moves it, not a read that failed), so entries removed meanwhile (`rm -r` deleting as

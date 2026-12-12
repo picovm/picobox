@@ -193,10 +193,6 @@ impl Dir {
         Dir { changes: Some(changes), ..Dir::default() }
     }
 
-    fn is_gone(&self, at: usize) -> bool {
-        self.changes.as_ref().is_some_and(|c| c.is_gone(at))
-    }
-
     /// Its children in the metadata, `stat` its inode's.
     fn image(&self, stat: &Stat) -> &'static [Dentry] {
         &FS.get().lower.dentries[self.first as usize..][..stat.size as usize]
@@ -222,6 +218,7 @@ impl Dir {
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let meta: &'static Tree = &FS.get().lower;
+        let of_image = move |e: &'static Dentry| (meta.name(e), e.ino() as u64, e.ty());
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
         let skip = match after.map(|name| meta.search(image, name)) {
@@ -229,16 +226,20 @@ impl Dir {
             Some(Ok(at)) => at + 1,
             Some(Err(at)) => at,
         };
-        let mut image = (skip..image.len())
-            .filter(move |&i| !self.is_gone(i))
-            .map(move |i| &image[i])
-            .peekable();
+        // With no changes, the image's names alone, one slice, not each
+        // through a merge with none (maps -7.8%, rm conda -3.7%:
+        // the measurements).
+        let unchanged = if self.changes.is_none() { &image[skip..] } else { &[] };
         let after = after.map(|name| (key(name), name));
         let after = after.as_ref().map_or(Bound::Unbounded, |a| Bound::Excluded(a as &dyn Named));
-        let added =
-            self.changes.as_ref().map(|c| c.added.range::<dyn Named, _>((after, Bound::Unbounded)));
-        let mut added = added.into_iter().flatten().peekable();
-        core::iter::from_fn(move || {
+        // Else the image's names not gone, merged with the added ones.
+        let mut merged = self.changes.as_deref().map(|c| {
+            let kept = (skip..image.len()).filter(move |&i| !c.is_gone(i));
+            let added = c.added.range::<dyn Named, _>((after, Bound::Unbounded));
+            (kept.map(move |i| &image[i]).peekable(), added.peekable())
+        });
+        let merged = core::iter::from_fn(move || {
+            let (image, added) = merged.as_mut()?;
             let from_lower = match (image.peek(), added.peek()) {
                 (None, None) => return None,
                 (Some(_), None) => true,
@@ -250,9 +251,9 @@ impl Dir {
                 let n = inode.borrow();
                 return Some((&name[..], n.ino, n.mode() & S_IFMT));
             }
-            let e = image.next().unwrap();
-            Some((meta.name(e), e.ino() as u64, e.ty()))
-        })
+            Some(of_image(image.next().unwrap()))
+        });
+        unchanged.iter().map(of_image).chain(merged)
     }
 }
 
@@ -1518,10 +1519,10 @@ fn push_name(path: &mut Vec<u8>, inode: &InodeRef) {
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
     let image = d.image(&p.stat);
     let at = dentry.wrapping_sub(d.first) as usize;
-    let found = image.get(at).filter(|_| !d.is_gone(at));
+    let gone = d.changes.as_ref().is_some_and(|c| c.is_gone(at));
+    let name = image.get(at).filter(|_| !gone).map(|e| FS.get().lower.name(e));
     // Named here since, or that name gone: another name here for it.
     let walk = || d.list(image, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
-    let name = found.map(|e| FS.get().lower.name(e));
     path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));
 }
 
