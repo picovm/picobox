@@ -731,18 +731,6 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 
 // ## Lookup
 
-/// Where a name is in a directory, or would go, as a lookup found it, so
-/// that naming or unnaming it there needs no search of the metadata again.
-/// The metadata never changes, so a spot stays good while other names come
-/// and go.
-#[derive(Clone, Copy)]
-enum Spot {
-    /// Among the names the program added, or, in neither, to be.
-    Added,
-    /// The metadata's child `at`: this name's, there or removed.
-    Image(u32),
-}
-
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,
 /// found by binary search there, its vnode made if none lives. None if
 /// `dir` is no directory of the tree (a /proc one the kernel makes, or no
@@ -751,13 +739,13 @@ enum Spot {
 /// debug build, whose kernel has little room (inlined, it took 10 KB more
 /// of it).
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Spot, Option<VnodeRef>)> {
+fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeRef>)> {
     let key = key(name);
     let mut n = dir.borrow_mut();
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
     let added = d.changes.as_ref().and_then(|c| c.added.get(as_named(&(key, name))));
     if let Some(vnode) = added {
-        return Some((Spot::Added, Some(vnode.clone())));
+        return Some((None, Some(vnode.clone())));
     }
     let Dir { image: children, hint, changes } = d;
     let meta: &'static Meta = &FS.get().image;
@@ -772,8 +760,8 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Spot, Option<VnodeRef>)> {
     } else {
         meta.search(children, name)
     };
-    let Ok(at) = at else { return Some((Spot::Added, None)) };
-    let spot = Spot::Image(at as u32);
+    let Ok(at) = at else { return Some((None, None)) };
+    let spot = Some(at as u32);
     if changes.as_ref().is_some_and(|c| c.is_gone(at)) {
         return Some((spot, None));
     }
@@ -790,13 +778,13 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Spot, Option<VnodeRef>)> {
 /// Give `vnode` the name `bytes` in `dir`, free at `spot`. `dir` is now its
 /// parent (for a file, the directory that last named it); if `vnode` is a
 /// directory, `dir` counts one more name (its ".."); and `dir`'s time is now.
-fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
+fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
     let ino = vnode.borrow().ino;
     // Its own image name (renamed away and back) is there again; its vnode
     // is still in `Fs.image_vnodes`, because a vnode with no names left
     // isn't linked.
     let dirent = match (spot, &dir.borrow().body) {
-        (Spot::Image(at), Body::Dir(d)) if d.image[at as usize].ino() as u64 == ino => Some(at),
+        (Some(at), Body::Dir(d)) if d.image[at as usize].ino() as u64 == ino => Some(at),
         _ => None,
     };
     vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent };
@@ -818,7 +806,7 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
 
 /// Take away `dir`'s name `name`, at `spot`, which names a directory if
 /// `is_dir`: its time now.
-fn unname(dir: &VnodeRef, name: &[u8], spot: Spot, is_dir: bool) {
+fn unname(dir: &VnodeRef, name: &[u8], spot: Option<u32>, is_dir: bool) {
     let mut n = pin_mut(dir); // as name_it's
     n.stat.mtime = crate::time::realtime_ns();
     if is_dir {
@@ -826,8 +814,8 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Spot, is_dir: bool) {
     }
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     match spot {
-        Spot::Image(at) => d.set_gone(at as usize, true),
-        _ => {
+        Some(at) => d.set_gone(at as usize, true),
+        None => {
             let added = &mut d.changes.as_mut().unwrap().added;
             added.remove(as_named(&(key(name), name)));
         }
@@ -854,10 +842,14 @@ pub struct WalkEnd<'a> {
     /// directory walked to).
     pub dir: VnodeRef,
     pub name: &'a [u8],
-    /// Where the name is in `dir`, or would go. For a name no call may
-    /// change, the error instead: EINVAL for ".", "..", and "/", and EPERM
-    /// for a process's name in /proc (Linux's unlink there).
-    spot: Result<Spot>,
+    /// Where the name is in `dir`, or would go: the place of its image
+    /// dirent, there or removed, or none (among the names the program added,
+    /// or to be). The metadata never changes, so it stays good while other
+    /// names come and go, and naming or unnaming it needs no search again.
+    /// For a name no call may change, the error instead: EINVAL for ".",
+    /// "..", and "/", and EPERM for a process's name in /proc (Linux's
+    /// unlink there).
+    spot: Result<Option<u32>>,
     /// What it names, if anything.
     pub found: Option<VnodeRef>,
 }
@@ -1110,7 +1102,7 @@ pub fn link(vnode: &VnodeRef, w: &WalkEnd) -> Result<()> {
 
 /// Move the name `from` walked to, to `to`'s, replacing what is there
 /// unless `noreplace` (EEXIST). Both spots stay good across the change
-/// (`Spot`).
+/// (`WalkEnd.spot`).
 pub fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
     let vnode = from.found.clone().ok_or(ENOENT)?;
     let (old, new) = (from.spot?, to.spot?);
@@ -1136,7 +1128,7 @@ pub fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
 /// still has a name itself. In a removed directory it is ENOENT, as on
 /// Linux, because a name made there, holding it as its parent, would never
 /// be freed.
-fn vacant_spot(w: &WalkEnd) -> Result<Spot> {
+fn vacant_spot(w: &WalkEnd) -> Result<Option<u32>> {
     if w.found.is_some() {
         return Err(EEXIST);
     }
