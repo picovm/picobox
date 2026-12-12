@@ -396,7 +396,8 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
 /// its pages move with it (glibc's realloc of large blocks).
 pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let (old_len, new_len) = (old_len.next_multiple_of(PAGE), new_len.next_multiple_of(PAGE));
-    if !old.is_multiple_of(PAGE) || new_len == 0 {
+    // A length of 0 copies a shared mapping on Linux; nothing needs it.
+    if !old.is_multiple_of(PAGE) || old_len == 0 || new_len == 0 {
         return Err(EINVAL);
     }
     let old_end = old + old_len;
@@ -430,6 +431,9 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
+    if !addr.is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
     let end = addr.saturating_add(len.next_multiple_of(PAGE));
     split(addr);
     split(end);

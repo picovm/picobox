@@ -78,6 +78,17 @@ fn main() -> u64 {
     guest::println!("shrunk in place: {}, still {}", shrunk == grown as i64, unsafe {
         grown.read()
     });
+    // Errors that must leave the mapping as it was.
+    let zero = guest::syscall6(__NR_mremap, grown as u64, 0, 4096, MREMAP_MAYMOVE as u64, 0, 0);
+    let rw = (PROT_READ | PROT_WRITE) as u64;
+    let unaligned = guest::syscall3(__NR_mprotect, grown as u64 + 1, 4096, rw);
+    let einval = |r: i64| -r == EINVAL as i64;
+    guest::println!(
+        "mremap of 0 bytes: EINVAL {}; unaligned mprotect: EINVAL {}; still {}",
+        einval(zero),
+        einval(unaligned),
+        unsafe { grown.read() }
+    );
 
     // A mapped file whose name is gone is listed too.
     let fd = guest::open(c"data/m", O_RDWR | O_CREAT) as u64;
