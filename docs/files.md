@@ -24,10 +24,14 @@ of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting 
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
 numbers are a layer's entry indices plus one, the layer in the high 32 bits (a
-hard link's are its first entry's), then a counter; directory order is by
-name, and `getdents64` resumes after the last name it returned, so
-entries removed meanwhile (`rm -r` deleting as it reads) don't make it
-skip others; `.` carries its directory's inode (glibc's readdir skips
+hard link's are its first entry's), then a counter; a directory's
+entries are a hash map (`hashbrown`, with `rustc-hash`'s fixed hasher,
+so runs repeat; `fs::Entries`) for lookups, and `getdents64` lists them
+by name from the copy of the names it takes as a listing starts (at 0,
+or a position sought to: `DirCursor`; a directory merged by that listing gives them in order,
+otherwise they are sorted), skipping names removed since, so entries
+removed meanwhile (`rm -r` deleting as it reads) don't make it skip
+others, and names added meanwhile wait for the next listing; `.` carries its directory's inode (glibc's readdir skips
 inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run) are added at boot,
 and `/dev/shm`, where glibc keeps POSIX semaphores (Python's

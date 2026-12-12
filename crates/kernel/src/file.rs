@@ -18,7 +18,6 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -137,12 +136,13 @@ impl OpenFile {
     }
 }
 
-/// Where getdents64 left off in a directory: it resumes after the last
-/// entry it returned, so entries removed meanwhile don't make it skip
-/// others.
+/// A listing of a directory by getdents64: its names as the listing
+/// started (at `pos` 0, or a position sought to), sorted, and the next
+/// one at `pos`, so entries removed meanwhile don't make it skip others.
 struct DirCursor {
     pos: u64,
-    last: Vec<u8>,
+    names: Vec<Rc<[u8]>>,
+    next: usize,
 }
 
 pub type FileRef = Rc<RefCell<OpenFile>>;
@@ -269,33 +269,41 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // (this one among them, so before it is borrowed for writing).
     let links;
     let dir_entries;
+    let mut sorted = Vec::new();
     let entries = if matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)) {
         links = fs::proc_fd_entries();
         &links
     } else {
-        dir_entries = fs::entries(&dir)?;
+        dir_entries = fs::listing(&dir, &mut sorted)?;
         &*dir_entries
     };
-    let mut f = file.borrow_mut();
-    let from = match &f.cursor {
-        Some(cursor) if cursor.pos == f.pos => Some(Excluded(cursor.last.clone())),
-        _ => {
-            let index = f.pos.saturating_sub(DOTS) as usize;
-            entries.keys().nth(index).map(|n| Included(n.clone()))
+    let f = &mut *file.borrow_mut();
+    if !f.cursor.as_ref().is_some_and(|c| c.pos == f.pos) {
+        // Merged just now, the directory gave every name, in order.
+        if sorted.len() != entries.len() {
+            sorted = entries.keys().cloned().collect();
+            sorted.sort_unstable();
         }
-    };
-    // No `from` (past the end): no entries.
-    let mut rest = from.into_iter().flat_map(|from| entries.range((from, Unbounded)));
+        let next = f.pos.saturating_sub(DOTS) as usize;
+        f.cursor = Some(DirCursor { pos: f.pos, names: sorted, next });
+    }
+    let cursor = f.cursor.as_mut().unwrap();
     let out = user::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     loop {
-        let (ino, mode, name): (u64, u32, &[u8]) = match f.pos {
-            0 => (dir_ino, S_IFDIR, b"."),
-            1 => (parent_ino, S_IFDIR, b".."),
-            _ => match rest.next() {
-                Some((name, node)) => (node.borrow().ino, node.borrow().mode, name),
-                None => break,
-            },
+        let (ino, mode, name, next): (u64, u32, &[u8], usize) = match f.pos {
+            0 => (dir_ino, S_IFDIR, b".", cursor.next),
+            1 => (parent_ino, S_IFDIR, b"..", cursor.next),
+            _ => {
+                let mut rest = cursor.names.iter().enumerate().skip(cursor.next);
+                // Names removed since the listing started are skipped.
+                match rest.find_map(|(i, name)| entries.get(name).map(|node| (i, name, node))) {
+                    Some((i, name, node)) => {
+                        (node.borrow().ino, node.borrow().mode, &name[..], i + 1)
+                    }
+                    None => break,
+                }
+            }
         };
         // The name ends in a NUL, and records are padded to 8 bytes.
         let reclen = (NAME + name.len() + 1).next_multiple_of(8);
@@ -305,9 +313,8 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         dirent(&mut out[used..used + reclen], ino, f.pos + 1, mode, name);
         used += reclen;
         f.pos += 1;
-        if f.pos > DOTS {
-            f.cursor = Some(DirCursor { pos: f.pos, last: name.to_vec() });
-        }
+        cursor.pos = f.pos;
+        cursor.next = next;
     }
     Ok(used as u64)
 }

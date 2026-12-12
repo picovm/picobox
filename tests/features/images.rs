@@ -134,6 +134,28 @@ fn two_runs_are_the_same() {
     assert_eq!(run(), first);
 }
 
+/// A directory lists by name (a hash map underneath): one read from the
+/// layers as the listing reads it, one after a lookup in it, one changed
+/// since it was read, and one made here (not docker's: its order is the
+/// file system's).
+#[test]
+fn directories_list_by_name() {
+    let python = image(&reference("python"));
+    let script = "import os\n\
+        s = lambda d: os.listdir(d) == sorted(os.listdir(d))\n\
+        print(s('/etc'))\n\
+        os.stat('/usr/local/bin/python3')\n\
+        print(s('/usr/local/bin'))\n\
+        open('/etc/0new', 'w').close()\n\
+        print(s('/etc'))\n\
+        os.mkdir('/tmp/d')\n\
+        for n in ['b', 'a', '10', '2']: open('/tmp/d/' + n, 'w').close()\n\
+        print(os.listdir('/tmp/d'))\n";
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let out = vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0;
+    assert_eq!(out.output, "True\nTrue\nTrue\n['10', '2', 'a', 'b']\n");
+}
+
 /// fd 1 and fd 2 reach the host apart, as `docker run` keeps them.
 #[test]
 fn stdout_and_stderr_apart() {

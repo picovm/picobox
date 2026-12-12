@@ -16,6 +16,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
+use core::hash::BuildHasherDefault;
 use core::ops::Range;
 use kernook_abi::{STDERR, STDOUT, WRITE};
 use kernook_image::{At, Image, Merged};
@@ -49,7 +50,7 @@ pub enum Kind {
     /// `unread`: the directory's entry in each layer whose entries under
     /// it aren't in `entries` yet (`Merged::sources`), none once read.
     Dir {
-        entries: BTreeMap<Vec<u8>, NodeRef>,
+        entries: Entries,
         unread: Vec<At>,
     },
     Dev(Dev),
@@ -65,6 +66,11 @@ pub enum Kind {
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
 }
+
+/// A directory's entries, by hash: lookups are most of a directory's use
+/// (the measurements). `getdents` lists a copy of the names, sorted. The
+/// hasher is fixed, so runs repeat.
+pub type Entries = hashbrown::HashMap<Rc<[u8]>, NodeRef, BuildHasherDefault<rustc_hash::FxHasher>>;
 
 /// A regular file's contents, in pages on the disk, which mappings of the
 /// file map too: a file from the image starts as its pages there (its
@@ -296,7 +302,7 @@ fn from_image(merged: Merged, parent: Weak<RefCell<Node>>) -> NodeRef {
         return node;
     }
     let kind = match e.mode & S_IFMT {
-        S_IFDIR => Kind::Dir { entries: BTreeMap::new(), unread: sources },
+        S_IFDIR => Kind::Dir { entries: Entries::default(), unread: sources },
         S_IFLNK => Kind::Symlink(img.data(&e).to_vec()),
         _ => {
             let data = img.data(&e);
@@ -327,7 +333,7 @@ fn from_image(merged: Merged, parent: Weak<RefCell<Node>>) -> NodeRef {
 }
 
 pub fn empty_dir() -> Kind {
-    Kind::Dir { entries: BTreeMap::new(), unread: Vec::new() }
+    Kind::Dir { entries: Entries::default(), unread: Vec::new() }
 }
 
 /// A node not (yet) in the tree.
@@ -353,13 +359,21 @@ pub fn is_dir(node: &NodeRef) -> bool {
 /// A directory's entries, merged from the layers the first time it is
 /// listed or changed (a lookup alone uses `child`), the nodes lookups made
 /// kept.
-pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> {
+pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, Entries>> {
+    listing(dir, &mut Vec::new())
+}
+
+/// The same, and if they are merged now, their names in `sorted`, in the
+/// order the merge gives them, so a listing needn't sort them.
+pub fn listing<'a>(dir: &'a NodeRef, sorted: &mut Vec<Rc<[u8]>>) -> Result<RefMut<'a, Entries>> {
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
     if !unread.is_empty() {
         // Names looked up already keep their nodes.
         kernook_image::merge(layers(), &core::mem::take(unread), |name, merged| {
-            entries.entry(name.to_vec()).or_insert_with(|| from_image(merged, Rc::downgrade(dir)));
+            let name: Rc<[u8]> = name.into();
+            entries.entry(name.clone()).or_insert_with(|| from_image(merged, Rc::downgrade(dir)));
+            sorted.push(name);
         });
     }
     Ok(RefMut::map(node, |n| match &mut n.kind {
@@ -380,7 +394,7 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
     }
     let merged = kernook_image::find(layers(), unread, name).ok_or(ENOENT)?;
     let child = from_image(merged, Rc::downgrade(dir));
-    entries.insert(name.to_vec(), child.clone());
+    entries.insert(name.into(), child.clone());
     Ok(child)
 }
 
@@ -490,7 +504,7 @@ fn add(dir: &NodeRef, name: &[u8], node: impl FnOnce() -> NodeRef) -> Result<Nod
         return Err(EEXIST);
     }
     let node = node();
-    entries.insert(name.to_vec(), node.clone());
+    entries.insert(name.into(), node.clone());
     drop(entries);
     touch(dir);
     Ok(node)
@@ -555,7 +569,7 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
     }
     entries(from)?.remove(old);
     node.borrow_mut().parent = Rc::downgrade(to);
-    entries(to)?.insert(new.to_vec(), node);
+    entries(to)?.insert(new.into(), node);
     touch(from);
     touch(to);
     Ok(())
@@ -650,9 +664,9 @@ pub fn proc_maps() -> Result<NodeRef> {
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
-pub fn proc_fd_entries() -> BTreeMap<Vec<u8>, NodeRef> {
+pub fn proc_fd_entries() -> Entries {
     let link = |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node)));
-    fd::open_fds().map(|(n, file)| (alloc::format!("{n}").into_bytes(), link(file))).collect()
+    fd::open_fds().map(|(n, file)| (alloc::format!("{n}").as_bytes().into(), link(file))).collect()
 }
 
 /// What /proc/self/fd/N links to: its file's path, or Linux's
