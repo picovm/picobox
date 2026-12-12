@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "picobox-py"
-license = "Apache-2.0 OR MIT"
+license = "Apache-2.0"
 dynamic = ["version"]
 
 # The Python module is `picobox`; the Rust lib is picobox_py, as the
