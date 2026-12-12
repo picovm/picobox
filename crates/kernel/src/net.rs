@@ -1,9 +1,9 @@
 //! Sockets. The guest has no network stack: an internet socket is a host
 //! socket the VMM holds, and the host's TCP/IP does the protocol
-//! (`net/host.rs`). A stream's connection to a listener at the guest's own
+//! (`net_host.rs`). A stream's connection to a listener at the guest's own
 //! address stays inside it, as a container's localhost does, and so do
-//! Unix sockets and socketpairs (`local.rs`): each such connection is a
-//! pair of pipes.
+//! Unix sockets and socketpairs (`net_local.rs`): each such connection is
+//! a pair of pipes.
 //! We keep what programs see (the fd, the addresses, readiness), so poll
 //! and epoll work as for any file.
 //!
@@ -11,20 +11,17 @@
 //! `State`; then the calls that take a struct msghdr, and the addresses'
 //! reading and writing.
 
-pub mod host;
-mod local;
-
 use crate::file::FileRef;
 use crate::fs::{self, Kind};
+use crate::net_host::HostSocket;
 use crate::pipe::Stream;
-use crate::{Result, fd, user, would_block};
+use crate::{Result, fd, net_local, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use core::net::SocketAddr;
-use host::HostSocket;
 use kernook_abi::{HYPERCALL_BUF_SIZE, SIN6_ADDR, socket_addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -37,23 +34,23 @@ use linux_raw_sys::net::{
 
 pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
-    ty: u32,
-    family: u32,
+    pub(crate) ty: u32,
+    pub(crate) family: u32,
     /// Its own address, once bound.
-    local: Option<Vec<u8>>,
-    state: State,
+    pub(crate) local: Option<Vec<u8>>,
+    pub(crate) state: State,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
     options: BTreeMap<(u32, u32), u32>,
 }
 
-enum State {
+pub(crate) enum State {
     /// Inside the guest, neither listening nor connected: where a Unix
     /// socket starts.
     Unconnected,
     /// Connections waiting for `accept`.
     Listening(VecDeque<SocketRef>),
-    /// Connected inside the guest (`local.rs`), to `peer`.
+    /// Connected inside the guest (`net_local.rs`), to `peer`.
     Connected { stream: Stream, peer: Vec<u8> },
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
@@ -68,7 +65,7 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 const TYPE_MASK: u32 = 0xf;
 
 impl Socket {
-    fn new(ty: u32, family: u32, state: State) -> Socket {
+    pub(crate) fn new(ty: u32, family: u32, state: State) -> Socket {
         Socket { ty, family, local: None, state, options: BTreeMap::new() }
     }
 
@@ -115,7 +112,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     if domain as u32 != AF_UNIX || !matches!(ty, SOCK_STREAM | SOCK_SEQPACKET) {
         return Err(crate::unsupported!(EOPNOTSUPP, "socketpair({domain}, {ty})"));
     }
-    for (i, end) in local::pair(ty).into_iter().enumerate() {
+    for (i, end) in net_local::pair(ty).into_iter().enumerate() {
         let fd = install(Rc::new(RefCell::new(end)), flags)?;
         user::write_struct(sv + 4 * i as u64, &(fd as u32))?;
     }
@@ -133,9 +130,9 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     }
     let addr = user::bytes(addr, len as usize)?;
     if s.family == AF_UNIX {
-        local::bind_path(&socket, &mut s, addr)?;
+        net_local::bind_path(&socket, &mut s, addr)?;
     } else {
-        local::bind_port(&socket, &mut s, addr)?;
+        net_local::bind_port(&socket, &mut s, addr)?;
     }
     Ok(0)
 }
@@ -156,7 +153,7 @@ pub fn listen(fd: u64) -> Result<u64> {
     // A free port, which connects find the listener by.
     if s.local.is_none() && s.family != AF_UNIX {
         let any = any_addr(s.family);
-        local::bind_port(&socket, &mut s, &any)?;
+        net_local::bind_port(&socket, &mut s, &any)?;
     }
     // Replacing a host socket closes it.
     s.state = State::Listening(VecDeque::new());
@@ -202,17 +199,17 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     if s.family == AF_UNIX {
-        let listener = local::unix_listener(&socket, addr)?;
-        local::connect(&socket, &mut s, &listener, addr)?;
+        let listener = net_local::unix_listener(&socket, addr)?;
+        net_local::connect(&socket, &mut s, &listener, addr)?;
         return Ok(0);
     }
     let at = socket_addr(addr).ok_or(EAFNOSUPPORT)?;
     // Only a stream has a listener to reach (a datagram goes to the host).
     if is_own_addr(at)
         && s.ty == SOCK_STREAM
-        && let Some(listener) = local::port_listener(&socket, at)
+        && let Some(listener) = net_local::port_listener(&socket, at)
     {
-        local::connect(&socket, &mut s, &listener, addr)?;
+        net_local::connect(&socket, &mut s, &listener, addr)?;
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
@@ -315,7 +312,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // The peer's credentials: the caller's own, one user's sandbox's
         // (dbus-daemon reads the client's pid and uid by it).
         (SOL_SOCKET, SO_PEERCRED) => {
-            let c = crate::proc::cred::current();
+            let c = crate::cred::current();
             user::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len)?;
             return Ok(0);
         }
@@ -368,8 +365,8 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
 #[derive(Default)]
 pub struct Received {
     pub len: u64,
-    from: Vec<u8>,
-    passed: crate::pipe::Passed,
+    pub(crate) from: Vec<u8>,
+    pub(crate) passed: crate::pipe::Passed,
 }
 
 /// What a read would get now (FIONREAD), from a socket connected inside
@@ -399,7 +396,7 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
     }
 }
 
-/// The host channel a poll of `socket` asks about (`host::ask`), if any.
+/// The host channel a poll of `socket` asks about (`net_host::ask`), if any.
 pub fn channel(socket: &SocketRef) -> Option<u32> {
     match &socket.borrow().state {
         State::Host(host) => host.channel,
@@ -547,10 +544,10 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 }
 
 // Socket addresses as programs give and get them: their family, and any
-// address of one (a bind's and a connect's parts are `local.rs`'s).
+// address of one (a bind's and a connect's parts are `net_local.rs`'s).
 
 /// Every sockaddr starts with its family, in this many bytes.
-const FAMILY_LEN: usize = 2;
+pub(crate) const FAMILY_LEN: usize = 2;
 
 /// An IPv4-mapped IPv6 address's first 12 bytes (::ffff:a.b.c.d).
 const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
@@ -560,19 +557,19 @@ const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
 pub const UNNAMED_UNIX: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
 
 /// Whether `addr` is of `family` (AF_*).
-fn is_family(addr: &[u8], family: u32) -> bool {
+pub(crate) fn is_family(addr: &[u8], family: u32) -> bool {
     addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
 }
 
 /// Whether `at` is the guest's own address: a loopback address, or any
 /// address.
-fn is_own_addr(at: SocketAddr) -> bool {
+pub(crate) fn is_own_addr(at: SocketAddr) -> bool {
     let ip = at.ip().to_canonical();
     ip.is_loopback() || ip.is_unspecified()
 }
 
 /// Any address of `family`, port 0 (a Unix socket's: unnamed).
-fn any_addr(family: u32) -> Vec<u8> {
+pub(crate) fn any_addr(family: u32) -> Vec<u8> {
     let mut addr = match family {
         AF_UNIX => alloc::vec![0; FAMILY_LEN],
         AF_INET => alloc::vec![0; size_of::<sockaddr_in>()],

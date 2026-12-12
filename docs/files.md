@@ -8,7 +8,7 @@ into the image's index, once, at import, and copy-up is per page, by the
 host), no host files, and since it is the VM's memory, it branches with
 the VM. Pipes, sockets' readiness, and polling live here too.
 
-## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
+## Files (`fs.rs`, `procfs.rs`, `dev.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's index's (its layers merged:
@@ -65,7 +65,8 @@ boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
-The tree is `fs.rs`; pipes, and in-guest sockets' streams, `pipe.rs`;
+The tree is `fs.rs`, `/proc`'s files `procfs.rs`, and devices `dev.rs`;
+pipes, and in-guest sockets' streams, `pipe.rs`;
 open files and their syscalls, and syscalls on a file itself (its names
 and metadata), `file.rs`; and each process's file table (fds, at most
 1024, else `EMFILE`; working directory; root, `/` until `chroot`, where
@@ -74,8 +75,8 @@ tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its node's kind, and call that kind's own code, beside its
-type: a regular file's `Node` methods over its `Data` and a device's
-`Dev` in `fs.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
+type: a regular file's `Node` methods over its `Data` in `fs.rs`, a
+device's `Dev` in `dev.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
 `net.rs`, an eventfd's `EventFd` in `poll.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
@@ -184,7 +185,7 @@ on changing ids, and `access(X_OK)`, which fails on a file with no
 execute bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc`'s files are made by the kernel (`fs.rs`'s `make_proc`), not read from
+`/proc`'s files are made by the kernel (`procfs.rs`), not read from
 the image. `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute, with a symlink at its end followed to
 the file ($ORIGIN in a venv's python's RPATH is the real python's
@@ -199,12 +200,12 @@ or, for a nameless one, its kind and inode (`pipe:[ino]`,
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
 the file; `/proc/self/fd`, read as a directory, lists the fds open as it
-is read, each a link (`proc_fd_entries`; Chromium's crash reporter lists it,
+is read, each a link (`procfs::fd_entries`; Chromium's crash reporter lists it,
 and logged an error). `/proc/self/task` is a directory with a link
 count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
-(`proc_lookup`; Chrome's sandbox waits for a stopped thread's to
+(`procfs::child`; Chrome's sandbox waits for a stopped thread's to
 go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
@@ -231,7 +232,7 @@ it to its table's size, so no bit past it is read), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
 time) when nothing is ready; epoll's `EPOLLET` entries report what
 became ready since their last look, or all that is ready if anything
-that may unblock a thread happened since (`proc::notify`). On Linux each
+that may unblock a thread happened since (`sched::notify`). On Linux each
 new event is an edge, even on a file already ready (mio's waker writes
 an eventfd it never reads, and tokio programs slept through it to their
 timeouts); this reports more edges than Linux, never fewer.
@@ -307,7 +308,7 @@ says which is next; the measurements are kept elsewhere.
   of kind Dev; a Unix socket's name reads as an empty regular file;
   eventfd and epoll are S_IFREG), so the mode is asked everywhere, with
   Linux's modes; /proc/self/fd/N two ways (a magic link instead: ProcFile
-  and `in_proc_fd` go); a pipe's end a node rather than the open file's
+  and `procfs::in_fd_dir` go); a pipe's end a node rather than the open file's
   access mode, so FIFOs need a kind of their own; a bound Unix socket
   found by a global table.
 - **(5), the guest's changes as a layer** in the layer format (`nook

@@ -6,7 +6,7 @@ the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`net.rs`, `net/local.rs`, `net/host.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`net.rs`, `net_local.rs`, `net_host.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 A socket is in one of four states (`net.rs`'s `State`), and each socket
 call matches on it:
@@ -14,9 +14,9 @@ call matches on it:
 - `Unconnected`: inside the guest, neither listening nor connected,
   where a Unix socket starts.
 - `Listening`: its queue of connections for `accept`.
-- `Connected`: connected inside the guest (`net/local.rs`: loopback,
+- `Connected`: connected inside the guest (`net_local.rs`: loopback,
   Unix, a socketpair), a `Stream` and the peer's address.
-- `Host`: the VMM's (`net/host.rs`), where an internet socket starts:
+- `Host`: the VMM's (`net_host.rs`), where an internet socket starts:
   a channel once it connects (a datagram socket's, once it sends or
   connects), or none yet.
 
@@ -26,7 +26,7 @@ datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
 once bound, and options are the socket's in every state. The end of
 `net.rs` reads and writes addresses; a bind's and a connect's (an internet
-one's port and IP, a Unix one's path) are `net/local.rs`'s, their only user.
+one's port and IP, a Unix one's path) are `net_local.rs`'s, their only user.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
@@ -60,7 +60,7 @@ host socket was before channels (the measurements). A stream's receive
 takes all there is up to its buffer, a RECV per 64 KiB while each came
 full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so). Read dry, a
-socket's next bytes are a new edge for EPOLLET (`proc::notify`), as on
+socket's next bytes are a new edge for EPOLLET (`sched::notify`), as on
 Linux; but not read dry, they aren't: a WAIT is level-triggered, the
 socket is readable already, and nothing moves the event count when more
 comes, so an epoll_wait waits out its timeout where Linux reports each

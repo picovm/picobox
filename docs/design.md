@@ -266,12 +266,12 @@ that runs untrusted code firewalls what it must).
 | Document | What | Code |
 |---|---|---|
 | `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot | `crates/vmm`, `crates/abi` |
-| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `user.rs`, `proc/exec.rs`, `arch.rs` |
+| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `user.rs`, `exec.rs`, `fixed.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
-| `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `proc/sched.rs`, `proc/signal.rs`, `proc/cred.rs`, `arch.rs` |
-| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `poll.rs` |
+| `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `sched.rs`, `signal.rs`, `cred.rs`, `arch.rs` |
+| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `procfs.rs`, `dev.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/{local,host}.rs`, `crates/vmm/src/net.rs` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net_local.rs`, `net_host.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, converting layers, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `nook run`, live environments, branches, snapshots, checkpoints | `crates/host` |

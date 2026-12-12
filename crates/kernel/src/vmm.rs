@@ -1,6 +1,6 @@
 //! The VMM, as the kernel sees it: its calls through HYPERCALL_BUF and
 //! HYPERCALL (see kernook-abi), output, stdin, the end of the run, and the
-//! kernel's own log and panics. The network's calls are net/host.rs's.
+//! kernel's own log and panics. The network's calls are net_host.rs's.
 
 use crate::{Global, Result, frame, log, phys, time};
 use alloc::collections::{BTreeSet, VecDeque};
@@ -146,7 +146,7 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
         ahead.extend(&data[..n.unwrap()]);
     }
     let n = buf.len().min(ahead.len());
-    crate::pipe::copy_front(ahead, &mut buf[..n]);
+    crate::copy_front(ahead, &mut buf[..n]);
     ahead.drain(..n);
     n
 }

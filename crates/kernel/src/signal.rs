@@ -2,15 +2,28 @@
 //! a fault), and running a handler on the program's stack, or ending the
 //! process.
 
-use super::*;
-use crate::user;
+use crate::arch::{FpuState, TrapFrame};
+use crate::proc::{TASKS, Thread, child_info, cur, end_process, process, processes, threads_of};
+use crate::sched::{Run, notify, reschedule, wait_until};
+use crate::{BLOCK, Result, time, user};
+use alloc::vec::Vec;
 use kernook_abi::{XCR0, XSAVE_SIZE};
+use linux_raw_sys::errno::*;
+use linux_raw_sys::general::*;
+
+/// A child's exit, for its parent's SIGCHLD.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChildExit {
+    pid: u32,
+    /// Its wait status.
+    status: u32,
+}
 
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
 /// field, as the program wrote them): none at first (SS_DISABLE).
 #[derive(Clone)]
 #[repr(C)]
-pub(super) struct AltStack {
+pub(crate) struct AltStack {
     sp: u64,
     flags: u64,
     size: u64,
@@ -31,7 +44,7 @@ const SIG_IGN: u64 = 1;
 /// the mask it runs with.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
-pub(super) struct Action {
+struct Action {
     handler: u64,
     flags: u64,
     restorer: u64,
@@ -41,7 +54,7 @@ pub(super) struct Action {
 /// Every signal's action (Default isn't derived for arrays over 32, hence
 /// the impl).
 #[derive(Clone, Copy)]
-pub(super) struct SigActions([Action; 64]);
+pub(crate) struct SigActions([Action; 64]);
 
 impl Default for SigActions {
     fn default() -> Self {
@@ -56,17 +69,17 @@ impl SigActions {
 }
 
 /// A process's handlers after exec: the default, but for ignored signals.
-pub(super) fn after_exec(actions: &SigActions) -> SigActions {
+pub(crate) fn after_exec(actions: &SigActions) -> SigActions {
     let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action::default() };
     SigActions(actions.0.map(reset))
 }
 
-pub(super) fn bit(sig: u32) -> u64 {
+fn bit(sig: u32) -> u64 {
     1 << (sig - 1)
 }
 
 /// Signals no mask may block.
-pub(super) const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
+const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
 
 pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let sig = sig as u32;
@@ -333,7 +346,7 @@ fn kills(pid: u32, sig: u32) -> bool {
 /// else the first. Returns that thread's index, or None if the signal is
 /// dropped: unblocked, and ignored (explicitly or by default) or, for pid
 /// 1, fatal by default (`kills`).
-pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
+pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
     let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
@@ -359,18 +372,8 @@ pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     Some(i)
 }
 
-/// A child's end as SIGCHLD's siginfo words after si_signo (and waitid's):
-/// si_code, then si_pid and si_uid, si_status: the exit code, or the signal
-/// that killed it.
-pub(super) fn child_info(pid: u32, status: u32) -> [u64; 3] {
-    match status & TERMSIG {
-        0 => [CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
-        sig => [CLD_KILLED as u64, pid as u64, sig as u64],
-    }
-}
-
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
-pub(super) fn sigchld(parent: u32, child: u32, status: u32) {
+pub(crate) fn sigchld(parent: u32, child: u32, status: u32) {
     if let Some(i) = send(parent, SIGCHLD, None) {
         TASKS.get().threads[i].child = ChildExit { pid: child, status };
     }

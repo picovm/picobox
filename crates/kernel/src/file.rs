@@ -1,18 +1,19 @@
 //! Files' syscalls. Open files: opening, reading and writing, seeking,
 //! a directory's entries. Then a file itself, by path or fd: its names
 //! (mkdir, mknod, symlink, link, unlink, rename, readlink), its metadata
-//! (stat, access, chmod, chown, utimensat), and statfs. The fd table is in
-//! fd.rs.
+//! (stat, access, chmod, chown, utimensat). The fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its node's `Kind`, and what each kind does is
-//! with its type: a regular file's `Node` methods over its `Data` and a
-//! device's `Dev` in fs.rs, a
-//! pipe's `Stream` in pipe.rs, a socket's in net.rs, an eventfd's in
-//! poll.rs.
+//! with its type: a regular file's `Node` methods over its `Data` in fs.rs,
+//! a device's `Dev` in dev.rs, a pipe's `Stream` in pipe.rs, a socket's in
+//! net.rs, an eventfd's in poll.rs.
 
-use crate::fd::{self, files, install};
-use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, lookup, start};
+use crate::dev::Dev;
+use crate::fd::{self, install};
+use crate::fs::{self, Data, Kind, NodeRef, lookup, start};
+use crate::proc::files;
+use crate::procfs::{self, ProcFile};
 use crate::time::SEC;
 use crate::{Result, net, user, would_block};
 use alloc::rc::Rc;
@@ -102,7 +103,7 @@ impl OpenFile {
 
     /// What the file is ready for, as POLL* bits (the same values as
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
-    /// ready. A host socket's comes from its poll's `net::host::ask`.
+    /// ready. A host socket's comes from its poll's `net_host::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), broken) = match &self.node.borrow().kind {
             Kind::Pipe(stream) => (stream.ready(), stream.broken()),
@@ -116,7 +117,7 @@ impl OpenFile {
         readable | writable | error
     }
 
-    /// The host channel a poll of the file asks about (`net::host::ask`),
+    /// The host channel a poll of the file asks about (`net_host::ask`),
     /// if any.
     pub fn channel(&self) -> Option<u32> {
         match &self.node.borrow().kind {
@@ -173,7 +174,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Some files open as another: /proc/self/maps as a file of the address
     // space now, a named pipe as an end of its pipe.
     let node = match &mut node.borrow_mut().kind {
-        Kind::Proc(ProcFile::Maps) => fs::proc_maps()?,
+        Kind::Proc(ProcFile::Maps) => procfs::maps()?,
         Kind::Fifo(pipe) => {
             fs::new_node(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
@@ -301,7 +302,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let links;
     let names = match &n.kind {
         Kind::Proc(ProcFile::Fd) => {
-            links = fs::proc_fd_entries();
+            links = procfs::fd_entries();
             &links
         }
         Kind::Dir(names) => names,
@@ -530,7 +531,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let node = lookup(dirfd, name, false)?;
     let target = match fs::link_target(&node) {
         Some(target) => target,
-        None if fs::in_proc_fd(dirfd, name)? => fs::fd_link(&node),
+        None if procfs::in_fd_dir(dirfd, name)? => procfs::fd_link(&node),
         None => return Err(EINVAL),
     };
     let n = target.len().min(len as usize);
@@ -659,20 +660,5 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     };
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, ty | mode & 0o7777 & !files().umask, kind)?;
-    Ok(0)
-}
-
-/// File system statistics: a tmpfs-like answer, the same everywhere.
-pub fn statfs(buf: u64) -> Result<u64> {
-    let mut st: statfs = unsafe { core::mem::zeroed() };
-    st.f_type = TMPFS_MAGIC as _;
-    st.f_bsize = 4096;
-    st.f_frsize = 4096;
-    st.f_namelen = 255;
-    // 4 GiB in 4 KiB blocks, half of them free.
-    st.f_blocks = 1 << 20;
-    st.f_bfree = 1 << 19;
-    st.f_bavail = 1 << 19;
-    user::write_struct(buf, &st)?;
     Ok(0)
 }

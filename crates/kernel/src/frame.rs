@@ -269,16 +269,3 @@ pub fn give_back() {
     crate::vmm::give_back(bytes);
     pool.released = to;
 }
-
-/// Uptime, total and free RAM (bytes), and one process: what programs size
-/// caches and worker pools by.
-pub fn sysinfo(info: u64) -> crate::Result<u64> {
-    let mut si: linux_raw_sys::system::sysinfo = unsafe { core::mem::zeroed() };
-    si.uptime = (crate::time::read_clock() / crate::time::SEC) as _;
-    si.totalram = ram();
-    si.freeram = free_bytes();
-    si.procs = 1;
-    si.mem_unit = 1;
-    crate::user::write_struct(info, &si)?;
-    Ok(0)
-}

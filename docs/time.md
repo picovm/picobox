@@ -59,7 +59,7 @@ Every source a program can draw on gives the same values every run:
   fixed seed (`time::random`).
 - `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
   guard from: the next 16 of the same stream, so each program has its own
-  (`proc/exec.rs`).
+  (`exec.rs`).
 - `rdtsc` and `rdtscp`: virtual time plus noise from a second state
   (`time::tsc`), kept apart so that how often a program reads the clock
   doesn't change what `getrandom` gives.

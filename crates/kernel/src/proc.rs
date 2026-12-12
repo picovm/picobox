@@ -1,95 +1,73 @@
-//! Processes and threads, scheduled cooperatively: a thread runs until a
-//! syscall blocks or it exits. A blocking syscall doesn't wait in the
-//! kernel: it rewinds to its syscall instruction, and the thread retries it
-//! when it next runs, so one kernel stack serves all.
+//! Processes and threads (scheduling them is sched.rs's).
 //!
 //! A `Process` is what its threads share: its pid (its first thread's
 //! tid), parent, group, handlers, alarm timer, address space, and files,
 //! and its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, blocked, waiting, woken, or exited.
 
-pub mod cred;
-pub mod exec;
-pub mod sched;
-pub mod signal;
-
-pub use exec::execve;
-pub use sched::*;
-
 use crate::arch::{FpuState, TrapFrame};
-use crate::{BLOCK, Global, Result, fd, mm, net, time, user, vmm};
-
+use crate::sched::{Run, alarms_changed, futex_at, futex_wake, notify};
+use crate::signal::{self, AltStack, ChildExit, SigActions};
+use crate::{BLOCK, Global, Result, cred, fd, mm, user, vmm};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::prctl::*;
-use signal::{AltStack, SigActions, sigchld};
 
 /// What a process's threads share (Linux's signal_struct and sighand, and
 /// the mm and files its threads point to).
 #[derive(Default)]
-struct Process {
-    pid: u32,
+pub(crate) struct Process {
+    pub(crate) pid: u32,
     ppid: u32,
     /// Its group (kill(-pgid)).
-    pgid: u32,
-    actions: SigActions,
+    pub(crate) pgid: u32,
+    pub(crate) actions: SigActions,
     /// Its real-time timer (setitimer's ITIMER_REAL, alarm): when it fires,
     /// in virtual time, once. A fork's child has none; exec keeps it.
-    alarm: Option<u64>,
+    pub(crate) alarm: Option<u64>,
     /// Its wait status, once it has exited: a zombie until waited for.
-    exit: Option<u32>,
+    pub(crate) exit: Option<u32>,
     /// Its address space (a vfork child shares its parent's) and files;
     /// None once it exits.
-    mm: Option<mm::SpaceRef>,
+    pub(crate) mm: Option<mm::SpaceRef>,
     files: Option<fd::Files>,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
-    ids: cred::Ids,
+    pub(crate) ids: cred::Ids,
 }
 
 type ProcessRef = Rc<Global<Process>>;
 
-struct Thread {
-    tid: u32,
-    process: ProcessRef,
-    run: Run,
+pub(crate) struct Thread {
+    pub(crate) tid: u32,
+    pub(crate) process: ProcessRef,
+    pub(crate) run: Run,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
     clear_tid: u64,
     /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
     /// it runs in its own memory, a fork's copy or not.
-    set_tid: u64,
+    pub(crate) set_tid: u64,
     /// Its alternate signal stack (stack_t), kept for when signals come.
-    sigaltstack: AltStack,
+    pub(crate) sigaltstack: AltStack,
     /// Signals it blocks, and those waiting for it, a bit per signal.
-    sigmask: u64,
-    pending: u64,
+    pub(crate) sigmask: u64,
+    pub(crate) pending: u64,
     /// For a SIGCHLD waiting: the child that exited.
-    child: ChildExit,
+    pub(crate) child: ChildExit,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
-    suspend_mask: Option<u64>,
+    pub(crate) suspend_mask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
-    /// while it is blocked, what it waits on (`net::host::wait`). Cleared
+    /// while it is blocked, what it waits on (`net_host::wait`). Cleared
     /// as each try of a syscall starts, so it keeps its room.
-    awaits: Vec<(u32, u32)>,
-    frame: TrapFrame,
-    fpu: FpuState,
-}
-
-/// A child's exit, for its parent's SIGCHLD.
-#[derive(Clone, Copy, Default)]
-struct ChildExit {
-    pid: u32,
-    /// Its wait status.
-    status: u32,
+    pub(crate) awaits: Vec<(u32, u32)>,
+    pub(crate) frame: TrapFrame,
+    pub(crate) fpu: FpuState,
 }
 
 /// A wait status: the signal that killed the process in its low bits, or
 /// else its exit code above them.
 const TERMSIG: u32 = 0x7f;
-/// A thread's name's size, its NUL included (Linux's).
-const TASK_COMM_LEN: usize = 16;
 const EXIT_SHIFT: u32 = 8;
 
 impl Thread {
@@ -111,37 +89,37 @@ impl Thread {
         }
     }
 
-    fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         self.process.get().pid
     }
 
-    fn live(&self) -> bool {
+    pub(crate) fn live(&self) -> bool {
         self.run != Run::Exited
     }
 }
 
 /// Every thread and process, and the scheduler's state.
-struct Tasks {
-    threads: Vec<Thread>,
+pub(crate) struct Tasks {
+    pub(crate) threads: Vec<Thread>,
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
     /// The running thread's index in `threads`.
-    current: usize,
+    pub(crate) current: usize,
     next_tid: u32,
     /// Bumped by anything that may unblock a thread (`notify`).
-    events: u64,
+    pub(crate) events: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
-    yielded: bool,
+    pub(crate) yielded: bool,
     /// Syscalls since the running thread was switched to (see `SLICE`).
-    syscalls: u32,
+    pub(crate) syscalls: u32,
     /// No thread's wait ends before this (`wait_as`; u64::MAX: none waits),
     /// so a syscall looks for one only once it has passed.
-    soonest: u64,
+    pub(crate) soonest: u64,
     /// The earliest process's alarm (`alarms_changed`).
-    alarm: Option<u64>,
+    pub(crate) alarm: Option<u64>,
 }
 
-static TASKS: Global<Tasks> = Global::new(Tasks {
+pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     threads: Vec::new(),
     processes: Vec::new(),
     current: 0,
@@ -163,36 +141,37 @@ pub fn init(files: fd::Files) {
     tasks.threads.push(Thread::new(1, first));
 }
 
-/// Whether pid 1 is there yet: fs::init's lookups come before it, and an
-/// absolute symlink on their way (some images' /dev/shm) is followed from
-/// `fd::root_dir`, which then has no process to ask.
+/// Whether pid 1 is there yet: the boot's lookups (fs's, dev's, and
+/// procfs's init) come before it, and an absolute symlink on their way
+/// (some images' /dev/shm) is followed from `fd::root_dir`, which then has
+/// no process to ask.
 pub fn started() -> bool {
     !TASKS.get().threads.is_empty()
 }
 
-/// The running thread.
 /// The current thread's `awaits`.
 pub fn awaits() -> &'static mut Vec<(u32, u32)> {
     &mut cur().awaits
 }
 
-fn cur() -> &'static mut Thread {
+/// The running thread.
+pub(crate) fn cur() -> &'static mut Thread {
     let tasks = TASKS.get();
     &mut tasks.threads[tasks.current]
 }
 
 /// The running thread's process.
-fn process() -> &'static mut Process {
+pub(crate) fn process() -> &'static mut Process {
     cur().process.get()
 }
 
 /// The live threads of process `pid`.
-fn threads_of(pid: u32) -> impl Iterator<Item = &'static mut Thread> {
+pub(crate) fn threads_of(pid: u32) -> impl Iterator<Item = &'static mut Thread> {
     TASKS.get().threads.iter_mut().filter(move |t| t.live() && t.pid() == pid)
 }
 
 /// Every process, live or a zombie.
-fn processes() -> impl Iterator<Item = &'static mut Process> {
+pub(crate) fn processes() -> impl Iterator<Item = &'static mut Process> {
     TASKS.get().processes.iter().map(|p| p.get())
 }
 
@@ -300,6 +279,25 @@ fn release_vfork_parent() {
     }
 }
 
+/// The process's part of execve, once the new program is loaded: its
+/// other threads end (it keeps its pid), its close-on-exec fds close, its
+/// handlers are reset, and the old program's thread state goes with it;
+/// its vfork parent may go on.
+pub fn exec() {
+    let t = cur();
+    let p = process();
+    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
+    fd::close_on_exec();
+    p.actions = signal::after_exec(&p.actions);
+    t.suspend_mask = None;
+    // The old program's alternate stack and tid word are gone with it.
+    t.sigaltstack = AltStack::default();
+    t.clear_tid = 0;
+    t.fpu = FpuState::default();
+    t.fpu.restore();
+    release_vfork_parent();
+}
+
 /// exit: the thread ends, and its process with its last thread.
 pub fn exit(code: u64) -> Result<u64> {
     let me = cur();
@@ -329,7 +327,7 @@ fn exited_with(code: u64) -> u32 {
 /// The current process ends, all its threads, with wait `status`: an exit
 /// code, or the signal that killed it. When pid 1 ends, the VM does (128 +
 /// the signal, as a shell reports it).
-fn end_process(status: u32) -> Result<u64> {
+pub(crate) fn end_process(status: u32) -> Result<u64> {
     let p = process();
     if p.pid == 1 {
         vmm::exit(match status & TERMSIG {
@@ -340,16 +338,14 @@ fn end_process(status: u32) -> Result<u64> {
     p.alarm = None;
     alarms_changed();
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
-    // Off this process's page tables before its space is freed.
-    crate::paging::activate(kernook_abi::PAGE_TABLES);
-    p.mm = None;
+    mm::drop_space(&mut p.mm);
     p.files = None;
     release_vfork_parent();
     p.exit = Some(status);
     for child in processes().filter(|c| c.ppid == p.pid) {
         child.ppid = 1;
     }
-    sigchld(p.ppid, p.pid, status);
+    signal::sigchld(p.ppid, p.pid, status);
     notify();
     Ok(0)
 }
@@ -375,7 +371,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
     let mut siginfo = [0u64; 4];
     if let Some((child, status)) = wait_child(pid, options as u32)? {
         siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
-        siginfo[1..].copy_from_slice(&signal::child_info(child, status));
+        siginfo[1..].copy_from_slice(&child_info(child, status));
     }
     user::write_unless_null(info, &siginfo)?;
     Ok(0)
@@ -406,6 +402,16 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
         table.remove(i);
     }
     Ok(Some(found))
+}
+
+/// A child's end as SIGCHLD's siginfo words after si_signo (and waitid's):
+/// si_code, then si_pid and si_uid, si_status: the exit code, or the signal
+/// that killed it.
+pub(crate) fn child_info(pid: u32, status: u32) -> [u64; 3] {
+    match status & TERMSIG {
+        0 => [CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
+        sig => [CLD_KILLED as u64, pid as u64, sig as u64],
+    }
 }
 
 // Ids and groups.
@@ -456,53 +462,4 @@ pub fn getpgid(pid: u64) -> Result<u64> {
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
     getpid()
-}
-
-// The process's limits, usage, and settings, mostly fixed.
-
-/// Limits are fixed: an 8 MiB stack (its VMA's size), 1024 files, the
-/// rest unlimited. They can't be changed.
-pub fn prlimit64(resource: u64, old: u64) -> Result<u64> {
-    let (cur, max) = match resource as u32 {
-        RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (1024, 1024),
-        _ => (u64::MAX, u64::MAX),
-    };
-    user::write_unless_null(old, &[cur, max])?;
-    Ok(0)
-}
-
-/// struct rusage: no usage counted (the benchmarks count instructions).
-pub fn getrusage(usage: u64) -> Result<u64> {
-    user::bytes_mut(usage, size_of::<rusage>())?.fill(0);
-    Ok(0)
-}
-
-/// prctl: settings that change nothing here (a thread's name, a signal at
-/// the parent's exit, no new privileges, ...) succeed, as on Linux for
-/// root; what isn't here is EINVAL, as for an option Linux lacks.
-pub fn prctl(option: u64, arg: u64) -> Result<u64> {
-    match option as u32 {
-        PR_SET_PDEATHSIG
-        | PR_SET_DUMPABLE
-        | PR_SET_NAME
-        | PR_SET_CHILD_SUBREAPER
-        | PR_SET_NO_NEW_PRIVS => Ok(0),
-        PR_GET_PDEATHSIG => {
-            user::bytes_mut(arg, 4)?.fill(0); // none
-            Ok(0)
-        }
-        PR_GET_DUMPABLE => Ok(1),
-        PR_GET_NAME => {
-            // A thread's name isn't kept: the program file's.
-            let exe = mm::exe();
-            let name = exe.rsplit(|&b| b == b'/').next().unwrap_or(&[]);
-            let n = name.len().min(TASK_COMM_LEN - 1); // and a NUL
-            let out = user::bytes_mut(arg, TASK_COMM_LEN)?;
-            out.fill(0);
-            out[..n].copy_from_slice(&name[..n]);
-            Ok(0)
-        }
-        _ => Err(crate::unsupported!(EINVAL, "prctl {option}")),
-    }
 }

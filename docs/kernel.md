@@ -8,32 +8,43 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file; what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
 | `vmm.rs` | the VMM as the kernel reaches it: the calls, output, stdin, the end, the log | here, `vmm.md` |
-| `proc.rs` | threads and processes: clone, exit, wait, ids of process and group; limits, usage, and `prctl` (fixed answers) | `processes.md` |
-| `proc/sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU's affinity | `processes.md` |
-| `proc/exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
-| `proc/signal.rs` | signals | `processes.md` |
-| `proc/cred.rs` | user and group ids | `processes.md` |
-| `frame.rs` | physical frames and the kernel heap; `sysinfo` (RAM, free and total) | `memory.md` |
+| `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group | `processes.md` |
+| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers | `processes.md` |
+| `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
+| `signal.rs` | signals | `processes.md` |
+| `cred.rs` | user and group ids | `processes.md` |
+| `fixed.rs` | the fixed answers, known differences from Linux: `uname`, `sysinfo` (RAM, free and total), limits, usage, `prctl`, the scheduling priority, the one CPU, `statfs` | here |
+| `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the program's memory as syscalls read and write it, checked against the mappings | here |
-| `fs.rs` | the file tree over the image, and path lookup; `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
+| `fs.rs` | the file tree over the image, and path lookup | `files.md` |
+| `procfs.rs` | `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
+| `dev.rs` | devices: `/dev`'s files, and the program's stdin, stdout, and stderr | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
-| `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
-| `net/host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
+| `net_local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
+| `net_host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 
-`main.rs` names the parts inside the directories crate-wide by their short
-names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
+The files are flat; a call into another file mostly names it
+(`sched::notify`), though the process files import each other's few
+common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `vmm.rs`,
+`time.rs`, `user.rs`) call nothing above them but `main.rs`'s shared
+items, except where the CPU enters the kernel (`arch.rs` hands a page
+fault to `mm::page_fault` and a program's fault to `signal::fault`, and
+a syscall to `main.rs`'s `handle_syscall`) and where a program's pointer
+is checked against its mappings (`user.rs`, by `mm::accessible`).
+Threads and processes (`TASKS`) are touched only in `proc.rs`,
+`sched.rs`, and `signal.rs`; the rest go through `proc.rs`'s functions.
 
-## Syscalls (`main.rs`, `user.rs`, `vmm.rs`)
+## Syscalls (`main.rs`, `fixed.rs`, `user.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -42,10 +53,13 @@ their handlers, but those no program in use calls (`epoll_create`,
 `eventfd`: glibc and musl call the newer ones), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
 or else:
 
-- a fixed answer: `uname`, `prlimit64`, `sysinfo` with the RAM and what
-  is free, `getrusage` with nothing counted, `prctl`'s settings accepted
-  (EINVAL for an option not there), `getcpu` CPU 0, node 0 (without it
-  the JVM calls the vsyscall page, which isn't mapped);
+- a fixed answer (`fixed.rs`, and the dispatch's one-liners: `getpriority`,
+  `sched_getscheduler`): `uname`, `prlimit64` (and `getrlimit`),
+  `sysinfo` with the RAM and what is free, `getrusage` with nothing
+  counted, `prctl`'s settings accepted (EINVAL for an option not there),
+  `sched_getparam` priority 0, `sched_getaffinity` one CPU, `getcpu` CPU
+  0, node 0 (without it the JVM calls the vsyscall page, which isn't
+  mapped), `statfs` a tmpfs's;
 - a no-op: `fsync`, `msync`, `fadvise64`, `capset` (Chromium's);
 - the error Linux would give in our situation, when programs cope with
   it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls, as on a
@@ -102,7 +116,7 @@ done anything with it; then they use the memory in place, with no copy.
 Linux faults only on the bytes it copies, so a range checked whole can be
 `EFAULT` where Linux would succeed (a known difference from Linux). A fault in the kernel
 on any address is a kernel bug, and panics. A signal frame the program's
-stack has no room for (`proc/signal.rs`), or a `rt_sigreturn` from one
+stack has no room for (`signal.rs`), or a `rt_sigreturn` from one
 that can't be read, kills the process with SIGSEGV, as on Linux; the
 tid writes of `set_tid_address` and `CLONE_CHILD_SETTID` at a bad address
 are skipped, as Linux skips them. It reaches the
@@ -110,9 +124,9 @@ VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
 `vmm::stdin_read` keeps ahead of the reads (a WAIT on it alone, then a
-RECV); the network's calls are `net/host.rs`'s (`network.md`).
+RECV); the network's calls are `net_host.rs`'s (`network.md`).
 
-## Programs (`proc/exec.rs`)
+## Programs (`exec.rs`)
 
 `exec` finds the program (on `PATH` for the boot command), follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF

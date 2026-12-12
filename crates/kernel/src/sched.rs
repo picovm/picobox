@@ -4,8 +4,13 @@
 //! cooperative: a thread runs until a syscall blocks, it yields, or it has
 //! made `SLICE` syscalls.
 
-use super::*;
-use crate::time::SEC;
+use crate::arch::TrapFrame;
+use crate::proc::{TASKS, Thread, cur, process, processes};
+use crate::time::{self, SEC};
+use crate::{BLOCK, Result, mm, net_host, signal, user, vmm};
+use alloc::rc::Rc;
+use linux_raw_sys::errno::*;
+use linux_raw_sys::general::*;
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.
@@ -14,7 +19,7 @@ use crate::time::SEC;
 // scheduler's matches cost fork 0.3% of its guest instructions.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
-pub(super) enum Run {
+pub(crate) enum Run {
     /// Running, or ready to.
     Ready,
     /// Its frame is at a syscall that blocked, to run again once the event
@@ -42,7 +47,7 @@ pub(super) enum Run {
 /// Python's multiprocessing locks are); another is its process's address,
 /// as is one FUTEX_PRIVATE_FLAG says no other process sees.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Futex {
+pub(crate) enum Futex {
     Shared(u64),
     Private { pid: u32, addr: u64 },
 }
@@ -233,7 +238,7 @@ fn idle(yielded: bool) -> Option<usize> {
     let before_wait = tasks.events;
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    if net::host::wait(wait, awaited) && tasks.events != before_wait {
+    if net_host::wait(wait, awaited) && tasks.events != before_wait {
         return None; // a socket is ready
     }
     // A timer first: time jumps to it, and its signal may wake someone.
@@ -292,7 +297,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
 
 // Futexes and sleeps.
 
-pub(super) fn futex_at(addr: u64, op: u32) -> Futex {
+pub(crate) fn futex_at(addr: u64, op: u32) -> Futex {
     if op & FUTEX_PRIVATE_FLAG == 0
         && let Some(physical) = mm::futex_key(addr)
     {
@@ -328,7 +333,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
 }
 
 /// Wake up to `n` threads waiting on `futex`.
-pub(super) fn futex_wake(futex: Futex, n: u64) -> u64 {
+pub(crate) fn futex_wake(futex: Futex, n: u64) -> u64 {
     let threads = TASKS.get().threads.iter_mut();
     let waiters = threads.filter(|t| matches!(t.run, Run::Futex { futex: f, .. } if f == futex));
     let mut woken = 0;
@@ -365,7 +370,7 @@ fn arm(value: u64) {
 }
 
 /// A process's alarm was set or cleared: find the earliest again.
-pub(super) fn alarms_changed() {
+pub(crate) fn alarms_changed() {
     TASKS.get().alarm = processes().filter_map(|p| p.alarm).min();
 }
 
@@ -412,32 +417,4 @@ fn fire_timers() {
 /// When the next timer fires.
 fn next_timer() -> Option<u64> {
     TASKS.get().alarm
-}
-
-/// Every thread runs under SCHED_NORMAL, at its only priority, 0, and
-/// setting them changes nothing (ZeroMQ's threads read them and set them
-/// back, through pthread_{get,set}schedparam).
-pub fn sched_getparam(param: u64) -> Result<u64> {
-    user::write_struct(param, &0i32)?;
-    Ok(0)
-}
-
-/// One CPU: CPU 0, into a mask of whole longs.
-pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
-    if len == 0 || !len.is_multiple_of(8) {
-        return Err(EINVAL);
-    }
-    let len = len.min(8);
-    let out = user::bytes_mut(mask, len as usize)?;
-    out.fill(0);
-    out[0] = 1;
-    Ok(out.len() as u64)
-}
-
-/// One CPU, on node 0.
-pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
-    for p in [cpu, node].into_iter().filter(|&p| p != 0) {
-        user::bytes_mut(p, 4)?.fill(0);
-    }
-    Ok(0)
 }

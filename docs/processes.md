@@ -5,7 +5,7 @@ starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
 the `syscall` instruction and is retried when something has happened, so
 the kernel needs no threads of its own and one stack.
 
-## Processes and threads (`proc.rs`, `proc/sched.rs`, `arch.rs`)
+## Processes and threads (`proc.rs`, `sched.rs`, `arch.rs`)
 
 One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
@@ -91,10 +91,11 @@ semaphores, which Python's multiprocessing locks are, in `/dev/shm`). A
 thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 (pthread_join), and the last thread's exit ends the process;
 `exit_group` ends them all. `execve` replaces the program after checking
-it can (errors leave the old one), ends the other threads, closes fds
-marked close-on-exec, and starts with the initial FPU state and no TLS
-pointer. An exited process stays a zombie for `wait4` (a pid, or any
-child for pid ≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
+it can (errors leave the old one; `exec.rs`), then ends the other
+threads, closes fds marked close-on-exec, and starts with the initial
+FPU state and no TLS pointer (the process's part, `proc::exec`). An
+exited process stays a zombie for `wait4` (a pid, or any child for pid
+≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
 `WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
 it reaps), and its children go to pid 1. When
 pid 1 exits, the VM does, as a container does with its main process:
@@ -111,7 +112,7 @@ session (`pam_limits`) fails without the three. Every thread is
 succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`.
 
-Whom a process acts as (`proc/cred.rs`): its user and group ids, each
+Whom a process acts as (`cred.rs`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per
 thread, but glibc and musl change every thread's at once) and copied by
 `fork`; root at first. There are no supplementary groups: `getgroups`
@@ -128,7 +129,7 @@ reads them but `getuid` and the like, a socketpair's credentials
 (`cred::current`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
-Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads) go
+Signals (`signal.rs`, which sees the threads, as `proc.rs` and `sched.rs` do) go
 as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
 for ignored ones, as is the alternate signal stack), with their

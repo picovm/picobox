@@ -2,8 +2,10 @@
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
 
+use crate::dev::Dev;
 use crate::file::{FileRef, open_file};
-use crate::fs::{self, Dev, Kind, NodeRef, lookup};
+use crate::fs::{self, Kind, NodeRef, lookup};
+use crate::proc::files;
 use crate::{Result, user};
 use alloc::vec::Vec;
 use kernook_abi::{STDERR, STDOUT};
@@ -29,8 +31,6 @@ pub struct Files {
     root: NodeRef,
     pub umask: u32,
 }
-
-pub use crate::proc::files;
 
 fn fds() -> &'static mut Vec<Option<Fd>> {
     &mut files().fds

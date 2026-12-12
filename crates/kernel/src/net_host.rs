@@ -9,8 +9,8 @@
 //! threads wait on, so only such channels make time pass for real; with
 //! none, time jumps as usual.
 
-use super::Received;
-use crate::{Global, Result, vmm, would_block};
+use crate::net::{self, Received};
+use crate::{Global, Result, proc, sched, vmm, would_block};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use kernook_abi::{
@@ -39,20 +39,20 @@ const SOCKADDR_STORAGE: usize = 128;
 /// The current syscall found `channel` not ready for `events`: what its
 /// thread waits on if it blocks (`wait`).
 fn awaits(channel: u32, events: u32) {
-    crate::proc::awaits().push((channel, events));
+    proc::awaits().push((channel, events));
 }
 
 /// An internet socket's connection, which the VMM holds: a channel once
 /// it connects (or, a datagram socket's, once it sends), hung up with it.
 pub struct HostSocket {
-    pub(super) channel: Option<u32>,
-    pub(super) stream: bool,
+    pub(crate) channel: Option<u32>,
+    pub(crate) stream: bool,
     family: u32,
     /// The peer's address, once connected (or connecting).
-    pub(super) peer: Option<Vec<u8>>,
+    pub(crate) peer: Option<Vec<u8>>,
     /// A connect whose outcome the program hasn't had yet (connect again,
     /// or SO_ERROR, tells it).
-    pub(super) connecting: bool,
+    pub(crate) connecting: bool,
     /// An error a receive took after bytes, for the next.
     error: Option<u32>,
 }
@@ -79,7 +79,7 @@ impl HostSocket {
     /// for its family only: its sends name where to.
     fn datagram_channel(&mut self) -> Result<u32> {
         if self.channel.is_none() {
-            self.dial(&super::any_addr(self.family))?;
+            self.dial(&net::any_addr(self.family))?;
         }
         Ok(self.channel.unwrap())
     }
@@ -137,7 +137,7 @@ impl HostSocket {
         }
     }
 
-    /// A receive (see `super::recv`): a datagram and its sender, or a
+    /// A receive (see `net::recv`): a datagram and its sender, or a
     /// stream's bytes, all there are, up to `out`, as Linux's:
     /// edge-triggered readers (tokio) take a short read as drained, so the
     /// VMM's per-call limit mustn't cut it short.
@@ -156,7 +156,7 @@ impl HostSocket {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
                     if !self.stream {
-                        let v4 = super::is_family(from, AF_INET);
+                        let v4 = net::is_family(from, AF_INET);
                         let from = from[..if v4 { SOCKADDR_IN_SIZE } else { from_len }].to_vec();
                         return Ok(Received { len: n as u64, from, passed: Default::default() });
                     }
@@ -173,7 +173,7 @@ impl HostSocket {
                     // makes the event: two blocked receivers would wake
                     // each other forever.
                     if nonblock {
-                        crate::proc::notify();
+                        sched::notify();
                     }
                     awaits(id, POLLIN);
                     return Err(would_block(nonblock));
@@ -196,7 +196,7 @@ impl HostSocket {
         // Read dry: what comes next is a new edge for EPOLLET, even before
         // the next epoll_wait looks (as on Linux). A peek leaves the bytes.
         if got < out.len() && !peek {
-            crate::proc::notify();
+            sched::notify();
         }
         Ok(Received { len: got as u64, ..Default::default() })
     }
@@ -289,7 +289,7 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)> + Cl
         return false;
     }
     if vmm::wait(timeout.unwrap_or(FOREVER), awaited).any(|ready| ready != 0) {
-        crate::proc::notify();
+        sched::notify();
     }
     true
 }

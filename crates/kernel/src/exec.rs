@@ -1,10 +1,9 @@
 //! Starting a program: find it, load its ELF file, and build its initial
 //! stack.
 
-use super::{AltStack, Run, cur, process, release_vfork_parent, signal, threads_of};
-use crate::arch::{FpuState, TrapFrame};
+use crate::arch::TrapFrame;
 use crate::fs::{self, Kind, NodeRef};
-use crate::{Result, fd, frame, mm, user};
+use crate::{Result, cred, frame, mm, proc, user};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -57,7 +56,7 @@ pub fn exec(
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
     mm::new_space(exe_path(found));
-    super::cred::exec(&elf.node.borrow());
+    cred::exec(&elf.node.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -301,20 +300,8 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
     let (entry, sp) = exec(user::path(path)?, argv, envp, false)?;
-    let t = cur();
-    let p = process();
-    // The process's other threads end (it keeps its pid).
-    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
-    fd::close_on_exec();
-    p.actions = signal::after_exec(&p.actions);
-    t.suspend_mask = None;
-    // The old program's alternate stack and tid word are gone with it.
-    t.sigaltstack = AltStack::default();
-    t.clear_tid = 0;
-    t.fpu = FpuState::default();
-    t.fpu.restore();
+    proc::exec();
     *frame = TrapFrame::new(entry, sp);
-    release_vfork_parent();
     Ok(0)
 }
 

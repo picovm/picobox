@@ -7,8 +7,9 @@
 //! the guest writes no whiteouts, and since the tree lives in guest
 //! memory, a fork of the VM copies it too.
 
-use crate::file::FileRef;
+use crate::dev::Dev;
 use crate::frame::{self, PAGE};
+use crate::procfs::{self, ProcFile};
 use crate::{Global, Result, fd};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -85,6 +86,13 @@ struct Changes {
 }
 
 impl Dir {
+    /// A directory of `names` alone, none of them the image's (/proc/self/fd
+    /// as it is read).
+    pub fn of(names: BTreeMap<Box<[u8]>, NodeRef>) -> Dir {
+        let changes = Changes { added: names, ..Changes::default() };
+        Dir { changes: Some(Box::new(changes)), ..Dir::default() }
+    }
+
     fn is_gone(&self, at: usize) -> bool {
         self.changes.as_ref().is_some_and(|c| c.gone.get(at).copied().unwrap_or(false))
     }
@@ -277,48 +285,6 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
     })
 }
 
-#[derive(Clone, Copy)]
-pub enum Dev {
-    Null,
-    /// Reads zeros; writes go nowhere, as /dev/null's.
-    Zero,
-    /// /dev/random and /dev/urandom: getrandom's bytes.
-    Random,
-    /// fd 0 with `nook run -i`: the VMM's stdin.
-    Stdin,
-    /// fd 1 and 2: the VMM's channel, STDOUT or STDERR; pipes, as under
-    /// `docker run` without `-t`.
-    Out(u32),
-}
-
-impl Dev {
-    /// A read: zeros, random bytes, stdin's next bytes, or the end.
-    pub fn read(self, out: &mut [u8]) -> usize {
-        match self {
-            Dev::Zero => {
-                out.fill(0);
-                out.len()
-            }
-            Dev::Random => {
-                crate::time::random(out);
-                out.len()
-            }
-            Dev::Stdin => crate::vmm::stdin_read(out),
-            Dev::Null | Dev::Out(_) => 0,
-        }
-    }
-
-    /// A write: stdout's and stderr's to the VMM's output, the rest
-    /// dropped; all of it is taken.
-    pub fn write(self, bytes: &[u8]) -> usize {
-        match self {
-            Dev::Out(channel) => crate::vmm::out(channel, bytes),
-            Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
-        }
-        bytes.len()
-    }
-}
-
 /// The image's index, where the boot block says.
 static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
@@ -333,31 +299,13 @@ pub fn tree_root() -> NodeRef {
     ROOT.get().clone().unwrap()
 }
 
-/// The tree of the image's `index`, and the kernel's own files.
+/// The tree of the image's `index`.
 pub fn init(index: Index<'static>) {
     *INDEX.get() = index;
     // The index's inodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = index.inodes.len() as u64;
     *NODES.get() = alloc::vec![None; index.inodes.len()];
     *ROOT.get() = Some(from_image(index.entries[0].ino, Weak::new()));
-    let dev_dir = mkdir_p(b"/dev", 0o755);
-    mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
-    let chr = |dev| (S_IFCHR | 0o666, Kind::Dev(dev));
-    let symlink = |to: &'static [u8]| (S_IFLNK | 0o777, Kind::Symlink(to.into()));
-    for (name, (mode, kind)) in [
-        (&b"null"[..], chr(Dev::Null)),
-        (b"zero", chr(Dev::Zero)),
-        (b"random", chr(Dev::Random)),
-        (b"urandom", chr(Dev::Random)),
-        (b"fd", symlink(b"/proc/self/fd")),
-        (b"stdin", symlink(b"/proc/self/fd/0")),
-        (b"stdout", symlink(b"/proc/self/fd/1")),
-        (b"stderr", symlink(b"/proc/self/fd/2")),
-    ] {
-        // An image may ship /dev links or files of its own: they stay.
-        let _ = insert(&dev_dir, name, mode, kind);
-    }
-    make_proc();
 }
 
 /// Where a symlink points.
@@ -477,6 +425,11 @@ fn unname(dir: &NodeRef, name: &[u8], node: &NodeRef) {
     }
 }
 
+/// Whether `node` has a name in the tree: a parent, or it is the root.
+pub fn has_name(node: &NodeRef) -> bool {
+    node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &tree_root())
+}
+
 pub fn parent(node: &NodeRef) -> NodeRef {
     let parent = node.borrow().parent.upgrade();
     parent.unwrap_or_else(|| node.clone())
@@ -518,7 +471,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b"." => cur,
             b".." if Rc::ptr_eq(&cur, &crate::fd::root_dir()) => cur,
             b".." => parent(&cur),
-            _ if matches!(cur.borrow().kind, Kind::Proc(_)) => proc_lookup(&cur, name)?,
+            _ if matches!(cur.borrow().kind, Kind::Proc(_)) => procfs::child(&cur, name)?,
             _ => {
                 let next = child(&cur, name)?;
                 // A last component that is a symlink is itself the answer,
@@ -676,105 +629,4 @@ pub fn path_of(node: &NodeRef) -> Vec<u8> {
     let name = p.names(None).unwrap().find(|&(_, ino, _)| ino == node.borrow().ino);
     path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _, _)| name));
     path
-}
-
-// /proc's files, which the kernel makes rather than the image holds: those
-// of /proc/self, each answering for the running process when it is used,
-// and /proc's fixed ones, made at boot. Only what programs read is here.
-
-/// A file of /proc/self.
-#[derive(Clone, Copy)]
-pub enum ProcFile {
-    /// exe: a symlink to the running program's file.
-    Exe,
-    /// maps: opened, a file made then from the address space.
-    Maps,
-    /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
-    /// /dev/fd/N, a link here).
-    Fd,
-    /// task: its link count, 2 and one per thread, which Chrome's sandbox
-    /// reads to check a process is single-threaded, and each live thread's
-    /// directory, empty, which it waits on to go.
-    Task,
-}
-
-fn make_proc() {
-    let proc = mkdir_p(b"/proc", 0o555);
-    let me = mkdir_p(b"/proc/self", 0o555);
-    insert(&me, b"exe", S_IFLNK | 0o777, Kind::Proc(ProcFile::Exe)).unwrap();
-    insert(&me, b"maps", S_IFREG | 0o444, Kind::Proc(ProcFile::Maps)).unwrap();
-    insert(&me, b"fd", S_IFDIR | 0o500, Kind::Proc(ProcFile::Fd)).unwrap();
-    insert(&me, b"task", S_IFDIR | 0o555, Kind::Proc(ProcFile::Task)).unwrap();
-    let text = |name, bytes: &[u8]| {
-        let file = insert(&proc, name, S_IFREG | 0o444, Kind::File(Data::default())).unwrap();
-        file.borrow_mut().write(0, bytes).unwrap();
-    };
-    // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
-    // chromium launcher won't start.
-    text(b"cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n");
-    // As uname says; LibreOffice's launcher takes /proc for not mounted
-    // without it.
-    let version =
-        [b"Linux version ", crate::RELEASE.as_bytes(), b" ", crate::VERSION.as_bytes(), b"\n"];
-    text(b"version", &version.concat());
-}
-
-/// `name` in /proc/self/fd or /proc/self/task (`dir`).
-fn proc_lookup(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
-    let name = core::str::from_utf8(name).ok();
-    let Kind::Proc(file) = dir.borrow().kind else { unreachable!() };
-    match file {
-        ProcFile::Fd => {
-            let fd = name.and_then(|n| n.parse().ok());
-            let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
-            Ok(file.borrow().node.clone())
-        }
-        _ => {
-            let tid = name.and_then(|n| n.parse().ok());
-            tid.filter(|&tid| crate::proc::is_thread(tid)).ok_or(ENOENT)?;
-            Ok(new_node(S_IFDIR | 0o555, Kind::Dir(Dir::default())))
-        }
-    }
-}
-
-/// /proc/self/maps, opened: a file of the address space as it is now.
-pub fn proc_maps() -> Result<NodeRef> {
-    let maps = crate::mm::maps();
-    let node = new_node(S_IFREG | 0o444, Kind::File(Data::default()));
-    node.borrow_mut().write(0, &maps)?;
-    Ok(node)
-}
-
-/// /proc/self/fd's entries: each open fd, as it is read, a link to its
-/// file (Chromium's crash reporter lists them).
-pub fn proc_fd_entries() -> Dir {
-    let link =
-        |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node).into()));
-    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
-    let added = fds.collect();
-    Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::default() }
-}
-
-/// What /proc/self/fd/N links to: its file's path, or Linux's
-/// "kind:[inode]" for a nameless file.
-pub fn fd_link(node: &NodeRef) -> Vec<u8> {
-    let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &tree_root());
-    let n = node.borrow();
-    match n.kind {
-        _ if named => path_of(node),
-        Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
-        Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
-        _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
-    }
-}
-
-/// Whether `path` from `dirfd` names an entry of /proc/self/fd, whose
-/// readlink is `fd_link`'s. Only a path through an fd directory takes the
-/// second lookup.
-pub fn in_proc_fd(dirfd: u64, path: &[u8]) -> Result<bool> {
-    if !path.windows(3).any(|w| w == b"fd/") {
-        return Ok(false);
-    }
-    let (dir, _) = resolve_parent(&start(dirfd)?, path)?;
-    Ok(matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)))
 }

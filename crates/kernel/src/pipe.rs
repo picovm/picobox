@@ -5,7 +5,7 @@
 use crate::fd::install_node;
 use crate::file::FileRef;
 use crate::fs::Kind;
-use crate::{Result, user, would_block};
+use crate::{Result, copy_front, cred, sched, user, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -117,7 +117,7 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     }
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
     pipe.borrow_mut().open(read, write);
-    crate::proc::notify(); // a reader waiting for a writer
+    sched::notify(); // a reader waiting for a writer
     Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }
 
@@ -131,17 +131,6 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
         user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
-}
-
-/// Copy the first bytes of `buf` into all of `out`, a slice at a time:
-/// byte by byte, the cost hung on what the compiler inlined (tar | gzip
-/// took 6% more instructions).
-pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
-    let (front, back) = buf.as_slices();
-    let k = front.len().min(out.len());
-    out[..k].copy_from_slice(&front[..k]);
-    let rest = out.len() - k;
-    out[k..].copy_from_slice(&back[..rest]);
 }
 
 /// One end of a byte stream inside the guest: a pipe's end reads or writes
@@ -212,7 +201,7 @@ impl Stream {
         }
         copy_front(buf, &mut out[..n]);
         buf.drain(..n + dropped);
-        crate::proc::notify(); // room for a writer
+        sched::notify(); // room for a writer
         Ok((n, passed))
     }
 
@@ -241,9 +230,9 @@ impl Stream {
         if let Some(messages) = &mut pipe.messages
             && n > 0
         {
-            messages.push_back(Message { len: n, files, cred: crate::proc::cred::current() });
+            messages.push_back(Message { len: n, files, cred: cred::current() });
         }
-        crate::proc::notify();
+        sched::notify();
         Ok(n)
     }
 
@@ -287,6 +276,6 @@ impl Drop for Stream {
         if let Some(tx) = &self.tx {
             tx.borrow_mut().writers -= 1;
         }
-        crate::proc::notify();
+        sched::notify();
     }
 }

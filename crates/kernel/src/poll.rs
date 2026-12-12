@@ -10,8 +10,7 @@
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::net::host;
-use crate::{Result, proc, user, would_block};
+use crate::{Result, net_host, sched, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -24,7 +23,7 @@ use linux_raw_sys::general::*;
 /// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
 fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
     if found == 0 {
-        proc::wait_until(timeout)?;
+        sched::wait_until(timeout)?;
     }
     Ok(found)
 }
@@ -36,7 +35,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
     user::bytes(fds, len)?;
     let at = |i| fds + i * size_of::<pollfd>() as u64;
-    host::ask((0..count).filter_map(|i| {
+    net_host::ask((0..count).filter_map(|i| {
         let p: pollfd = user::read_struct(at(i)).ok()?;
         fd::get(p.fd as u64).ok()?.borrow().channel()
     }));
@@ -73,7 +72,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     let mut got = [[0u8; fd::MAX_FDS / 8]; 3];
     let wanted = |&fd: &usize| want.iter().any(|s| s[fd / 8] & 1 << (fd % 8) != 0);
     let channel = |fd: usize| fd::get(fd as u64).ok()?.borrow().channel();
-    host::ask((0..n).filter(wanted).filter_map(channel));
+    net_host::ask((0..n).filter(wanted).filter_map(channel));
     let mut found = 0;
     for fd in (0..n).filter(wanted) {
         let (byte, bit) = (fd / 8, 1 << (fd % 8));
@@ -148,7 +147,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
     let mut map = map.borrow_mut();
     // EFAULT before any interest is marked reported.
     user::bytes_mut(events, max as usize * EVENT_SIZE)?;
-    host::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
+    net_host::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {
@@ -156,11 +155,11 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         }
         let Some(f) = interest.file.upgrade() else { continue }; // closed
         let now = f.borrow().ready() & (interest.events | EPOLLERR | EPOLLHUP);
-        let fresh = proc::event_count() != interest.seen;
+        let fresh = sched::event_count() != interest.seen;
         let edge = interest.events & EPOLLET != 0;
         let report = if edge && !fresh { now & !interest.reported } else { now };
         interest.reported = now;
-        interest.seen = proc::event_count();
+        interest.seen = sched::event_count();
         if report != 0 {
             let event = epoll_event { events: report, data: interest.data };
             user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
@@ -200,7 +199,7 @@ impl EventFd {
     pub fn write(&mut self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
         self.0 = self.0.checked_add(add).ok_or(EAGAIN)?;
-        proc::notify();
+        sched::notify();
         Ok(bytes.len())
     }
 

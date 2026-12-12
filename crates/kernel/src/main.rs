@@ -23,24 +23,33 @@ const fn phys(p: u64) -> *mut u8 {
 const BOOT: *mut u8 = phys(kernook_abi::BOOT);
 
 mod arch;
+mod cred;
+mod dev;
+mod exec;
 mod fd;
 mod file;
+mod fixed;
 mod frame;
 mod fs;
 mod mm;
 mod net;
+mod net_host;
+mod net_local;
 mod paging;
 mod pipe;
 mod poll;
 mod proc;
+mod procfs;
+mod sched;
+mod signal;
 mod time;
 mod user;
 mod vmm;
-use proc::cred::{self, EFFECTIVE, Id, REAL};
-use proc::{exec, signal};
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::TrapFrame;
+use cred::{EFFECTIVE, Id, REAL};
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -62,6 +71,17 @@ impl<T> Global<T> {
     pub fn get(&self) -> &mut T {
         unsafe { &mut *self.0.get() }
     }
+}
+
+/// Copy the first bytes of `buf` into all of `out` (a pipe's read,
+/// stdin's), a slice at a time: byte by byte, the cost hung on what the
+/// compiler inlined (tar | gzip took 6% more instructions).
+pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
+    let (front, back) = buf.as_slices();
+    let k = front.len().min(out.len());
+    out[..k].copy_from_slice(&front[..k]);
+    let rest = out.len() - k;
+    out[k..].copy_from_slice(&back[..rest]);
 }
 
 /// A syscall's result: a value or an errno.
@@ -107,6 +127,8 @@ extern "C" fn kmain() -> ! {
     let index = unsafe { kernook_image::index::Index::at(phys(boot.memory + boot.index)) };
     frame::init(boot.memory, boot.index + index.span() as u64);
     fs::init(index);
+    dev::init();
+    procfs::init();
     proc::init(fd::init(boot.stdin));
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
@@ -136,7 +158,7 @@ extern "C" fn kmain() -> ! {
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     proc::awaits().clear(); // a new try, which finds anew
     // A thread woken from a wait finishes the syscall it blocked in.
-    let ret = match proc::woken() {
+    let ret = match sched::woken() {
         Some(ret) => ret,
         None => syscall(frame),
     };
@@ -144,13 +166,13 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         trace(frame, ret);
     }
     match ret {
-        Err(BLOCK) => proc::block(frame),
+        Err(BLOCK) => sched::block(frame),
         _ => {
-            proc::syscall_done();
+            sched::syscall_done();
             frame.set_result(ret);
         }
     }
-    proc::reschedule(frame);
+    sched::reschedule(frame);
     signal::deliver(frame); // a handler first, if a signal waits
 }
 
@@ -214,7 +236,6 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
-        __NR_statfs | __NR_fstatfs => file::statfs(a1),
         __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
         __NR_access => file::faccessat(CWD, a0, a1),
         __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
@@ -285,28 +306,28 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_madvise => mm::madvise(a0, a1, a2),
         __NR_mincore => mm::mincore(a0, a1, a2),
 
-        // Time and randomness: time.rs; sleeping and timers, proc/sched.rs
+        // Time and randomness: time.rs; sleeping and timers, sched.rs
         __NR_clock_gettime => time::clock_gettime(a0, a1),
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
         __NR_clock_getres => time::clock_getres(a1),
-        __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
-        __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
-        __NR_setitimer => proc::setitimer(a0, a1, a2),
-        __NR_alarm => proc::alarm(a0),
+        __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
+        __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
+        __NR_setitimer => sched::setitimer(a0, a1, a2),
+        __NR_alarm => sched::alarm(a0),
         __NR_getrandom => time::getrandom(a0, a1),
 
-        // Processes and threads: proc.rs, proc/sched.rs, proc/exec.rs
+        // Processes and threads: proc.rs, sched.rs, exec.rs
         __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
         __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
-        __NR_execve => proc::execve(frame, a0, a1, a2),
+        __NR_execve => exec::execve(frame, a0, a1, a2),
         __NR_exit => proc::exit(a0),
         __NR_exit_group => proc::exit_group(a0),
         __NR_wait4 => proc::wait4(a0, a1, a2),
         __NR_waitid => proc::waitid(a0, a1, a2, a3),
-        __NR_futex => proc::futex(a0, a1, a2, a3),
-        __NR_sched_yield => proc::sched_yield(),
+        __NR_futex => sched::futex(a0, a1, a2, a3),
+        __NR_sched_yield => sched::sched_yield(),
         __NR_set_tid_address => proc::set_tid_address(a0),
         __NR_getpid => proc::getpid(),
         __NR_gettid => proc::gettid(),
@@ -319,7 +340,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setsid => proc::setsid(),
         __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
 
-        // User and group ids: proc/cred.rs
+        // User and group ids: cred.rs
         __NR_getuid => cred::getid(Id::User, REAL),
         __NR_geteuid => cred::getid(Id::User, EFFECTIVE),
         __NR_getgid => cred::getid(Id::Group, REAL),
@@ -333,7 +354,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getgroups => Ok(0), // no supplementary groups (cred::setgroups)
         __NR_setgroups => cred::setgroups(),
 
-        // Signals: proc/signal.rs
+        // Signals: signal.rs
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
         __NR_rt_sigreturn => signal::rt_sigreturn(frame),
@@ -364,19 +385,19 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setsockopt => net::setsockopt(a0, a1, a2, a3, a4),
         __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
 
-        // Fixed answers: the system here, the process's in
-        // proc.rs, the one CPU in proc/sched.rs
-        __NR_uname => uname(a0),
-        __NR_sysinfo => frame::sysinfo(a0),
-        __NR_prlimit64 => proc::prlimit64(a1, a3),
-        __NR_getrlimit => proc::prlimit64(a0, a1),
-        __NR_getrusage => proc::getrusage(a1),
-        __NR_prctl => proc::prctl(a0, a1),
-        __NR_sched_getaffinity => proc::sched_getaffinity(a1, a2),
-        __NR_sched_getparam => proc::sched_getparam(a1),
+        // Fixed answers: fixed.rs, and one-liners here
+        __NR_uname => fixed::uname(a0),
+        __NR_sysinfo => fixed::sysinfo(a0),
+        __NR_prlimit64 => fixed::prlimit64(a1, a3),
+        __NR_getrlimit => fixed::prlimit64(a0, a1),
+        __NR_getrusage => fixed::getrusage(a1),
+        __NR_prctl => fixed::prctl(a0, a1),
+        __NR_sched_getaffinity => fixed::sched_getaffinity(a1, a2),
+        __NR_sched_getparam => fixed::sched_getparam(a1),
         __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
         __NR_sched_setscheduler => Ok(0),
-        __NR_getcpu => proc::getcpu(a0, a1),
+        __NR_getcpu => fixed::getcpu(a0, a1),
+        __NR_statfs | __NR_fstatfs => fixed::statfs(a1),
         // Every process has nice 0, which getpriority gives as 20 - nice,
         // and setting it changes nothing (CPU time isn't counted).
         __NR_getpriority => Ok(20),
@@ -405,26 +426,10 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
     }
 }
 
-/// Not an errno: the syscall must wait (see proc/sched.rs).
+/// Not an errno: the syscall must wait (see sched.rs).
 pub const BLOCK: u32 = u32::MAX;
 
 /// What a call that would block does: fail, or wait.
 pub fn would_block(nonblock: bool) -> u32 {
     if nonblock { EAGAIN } else { BLOCK }
-}
-
-/// The kernel's release and version as programs see them (uname,
-/// /proc/version): a Linux new enough for what they check.
-pub const RELEASE: &str = "6.8.0";
-pub const VERSION: &str = "#1 SMP";
-
-/// The system, as programs ask about it (fixed; sysinfo is frame.rs's).
-pub fn uname(buf: u64) -> Result<u64> {
-    let fields = ["Linux", "kernook", RELEASE, VERSION, "x86_64", "(none)"];
-    let out = user::bytes_mut(buf, 6 * 65)?; // struct new_utsname
-    out.fill(0);
-    for (field, f) in out.chunks_mut(65).zip(fields) {
-        field[..f.len()].copy_from_slice(f.as_bytes());
-    }
-    Ok(0)
 }
