@@ -23,7 +23,8 @@ real programs have needed so far.
 
 ## Numbers
 
-Seconds, and below them how much slower than `wl` (− is faster): median
+Seconds, and below them (in parentheses) how much slower than `wl` (− is
+faster): median
 of 5 runs of the benchmark harness (x86-64 with KVM, October
 2026); `exec` is the median of 20 (`wl exec`, `podman exec`); SWE-bench
 is one run of `eval/swebench`, whose tasks report the same test results
@@ -33,11 +34,11 @@ held to one core each (the next ones are).
 
 | | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
 |---|---|---|---|---|---|---|
-| Start and exit (`busybox true`) | **0.004** | 0.011<br>+175% | 0.010<br>+150% | 0.068<br>+1,600% | 0.091<br>+2,175% | 0.54<br>+13,400% |
-| One command in a live environment (`exec true`) | **0.0025** | — | — | — | — | 0.77<br>+30,700% |
-| `pip --version` | **1.17** | 1.20<br>+2.6% | 1.22<br>+4.3% | 1.39<br>+19% | 1.43<br>+22% | 2.0<br>+71% |
-| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13<br>+83% | 0.12<br>+69% | 0.73<br>+928% | 0.41<br>+477% | 0.62<br>+773% |
-| SWE-bench astropy-12907: its tests, gold patch applied | **94.6** | — | — | 116.5<br>+23% | — | 92.2<br>−2.5% |
+| Start and exit (`busybox true`) | **0.004** | 0.011<br>(+175%) | 0.010<br>(+150%) | 0.068<br>(+1,600%) | 0.091<br>(+2,175%) | 0.54<br>(+13,400%) |
+| One command in a live environment (`exec true`) | **0.0025** | — | — | — | — | 0.77<br>(+30,700%) |
+| `pip --version` | **1.17** | 1.20<br>(+2.6%) | 1.22<br>(+4.3%) | 1.39<br>(+19%) | 1.43<br>(+22%) | 2.0<br>(+71%) |
+| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13<br>(+83%) | 0.12<br>(+69%) | 0.73<br>(+928%) | 0.41<br>(+477%) | 0.62<br>(+773%) |
+| SWE-bench astropy-12907: its tests, gold patch applied | **94.6** | — | — | 116.5<br>(+23%) | — | 92.2<br>(−2.5%) |
 
 ## Quick start
 
