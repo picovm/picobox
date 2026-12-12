@@ -46,7 +46,7 @@ in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet (a known gap: imports not yet by the rule). The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s shared items, except the clocks
 (`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
-rdtsc reads them, `arch.rs`), stdin's wait (`hypercall::stdin_read` waits as a host socket's reader, `net::awaits`), where the CPU enters the kernel (`arch.rs` hands a page
+rdtsc reads them, `arch.rs`), where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
 a syscall to `main.rs`'s `handle_syscall`) and where they read or write
 the program's memory (`arch.rs`'s look at a faulting instruction), through `user.rs`.
