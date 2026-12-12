@@ -1,6 +1,6 @@
 # test.sh's unit tier on each push and pull request to main: formatting,
 # shellcheck, clippy, the unit tests (release and debug), and the
-# repository's checks (docs, public, data). The other tiers need the
+# repository's checks (docs, data). The other tiers need the
 # images (data/) and a host set up by setup.sh, so they run on one.
 name: ci
 on:
