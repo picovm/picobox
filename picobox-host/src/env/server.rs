@@ -446,16 +446,8 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         host.host().after_branch = AfterBranch::Cut;
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
-        for _ in 0..copies {
-            // SAFETY: the server is one thread, so the child has every lock
-            // and allocator state as it was.
-            match unsafe { libc::fork() } {
-                // The child answers and exits, never returning into our
-                // code with our socket to remove.
-                0 => exit(answer(vm.freeze(state), host, journal.clone(), client)),
-                -1 => break, // the client hears fewer names than it asked for
-                _ => {}
-            }
+        if forked(copies) {
+            exit(answer(vm.freeze(state), host, journal, client))
         } // the parent's client dropped: the children's respond, or none did
     }
     let mut env = host.finish()?;
@@ -468,6 +460,22 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     // the answer, as `pbox run` exits before it.
     drop(vm);
     Ok(())
+}
+
+/// Fork `copies` children: true in each, to answer and exit, never into
+/// our code with our socket to remove; false in the parent, once they are
+/// or one fails (the client hears fewer names than it asked for).
+fn forked(copies: u32) -> bool {
+    for _ in 0..copies {
+        // SAFETY: the server is one thread, so the child has every lock
+        // and allocator state as it was.
+        match unsafe { libc::fork() } {
+            0 => return true,
+            -1 => break,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Exit once a server or a forked child is done: never returning into
@@ -671,14 +679,8 @@ pub(super) fn hold(
             }
             _ => continue,
         };
-        // Each child answers (or a fork fails: no more are made).
-        for _ in 0..copies {
-            // SAFETY: as `serve`'s fork.
-            match unsafe { libc::fork() } {
-                0 => exit(answer(snapshot, host, from, client)),
-                -1 => break,
-                _ => {}
-            }
+        if forked(copies) {
+            exit(answer(snapshot, host, from, client))
         }
     }
 }
