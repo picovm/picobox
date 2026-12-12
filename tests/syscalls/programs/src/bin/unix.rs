@@ -6,7 +6,7 @@
 //! MSG_NOSIGNAL spares a sender to a closed peer. Python's
 //! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
 //! so; Python's forkserver passes them on a socket bound to a path,
-//! connected. Last, getresuid and getgroups write only their ids.
+//! connected; its file opens as nothing. Last, getresuid and getgroups write only their ids.
 
 #![no_std]
 #![no_main]
@@ -94,6 +94,8 @@ fn main() -> u64 {
     println!(
         "SO_PASSCRED before connect: {n} byte, {len} bytes of control, SCM_CREDENTIALS {cred}"
     );
+    // Its file opens as nothing (ENXIO, where it opened as an empty file).
+    println!("its file opens: {}", guest::open(c"data/sock", O_RDONLY));
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/sock".as_ptr() as u64, 0);
 
     // With SO_PASSCRED, the sender's credentials: its pid, uid, and gid.

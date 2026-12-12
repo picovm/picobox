@@ -143,7 +143,8 @@ place of the image's, as Docker does in every container, so `localhost` resolves
 
 Unix stream sockets work the same way, by path: `bind` makes a socket
 file, `connect` finds its listener by the file's inode (`ENOENT` with no
-file, `ECONNREFUSED` with no listener), and once connected they pass
+file, `ECONNREFUSED` with no listener), an open of the file is `ENXIO`,
+as Linux's, and once connected they pass
 files as a socketpair does (Python's multiprocessing forkserver passes
 fds so). A
 `socketpair` is two Unix sockets, stream or seqpacket, connected at
