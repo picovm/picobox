@@ -6,10 +6,8 @@ Picobox runs unmodified Linux container images by co-designing a guest kernel
 (**7.8 kLoC**) and VMM (**0.8 kLoC**) in Rust.
 
 - **Lightweight:**
-  - **Minimal kernel:** About the size of xv6 or Linux 0.01 (~20x smaller than
+  - **Minimal:** Kernel about the size of xv6 or Linux 0.01 (~20x smaller than
     gVisor).
-  - **Minimal VMM:** Over 60x smaller than Firecracker and 2,000x smaller than
-    QEMU.
   - **Fast:** Cold-start in **1.58 ms**, launching **25.6k** environments in
     30 s.
   - **Dense:** Idle Python environment in **~1 MB**, fitting **32k**
