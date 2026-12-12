@@ -28,3 +28,8 @@ opt-level = 1
 
 [profile.release]
 panic = "abort"
+
+# Shipped as the instruction count measures it: 16 units move guest instructions by
+# layout with unrelated edits (measured).
+[profile.release.package.kernook-kernel]
+codegen-units = 1
