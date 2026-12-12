@@ -507,24 +507,27 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     if let Map::Private { inode, offset, .. } | Map::Shared { inode, offset, .. } = &v.map {
         let mut inode = inode.borrow_mut();
         let at = offset + page - v.start;
+        let index = at / PAGE;
+        let held = inode.page(index);
+        let in_image = held.is_some_and(frame::in_image);
         // A shared mapping maps the file's own pages, but a read of one in
         // the image (a lower file's, never written) maps it read-only, as a
         // private one does: a write then copies the file up (I1), as a read
         // past a lower file's end does (SIGBUS on Linux).
-        if v.map.is_shared() && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
+        if v.map.is_shared() && (write || !in_image) {
             // None where RAM can't hold it (a page far past the file's end,
             // or RAM full): the process's SIGBUS, as Linux's past the end,
             // not the environment's end.
-            let frame = inode.page_for_write(at / PAGE).ok_or(SIGBUS)?;
+            let frame = inode.page_for_write(index).ok_or(SIGBUS)?;
             frame::get(frame);
             paging::set_entry(e, page, frame, v.prot);
-        } else if !write && inode.page(at / PAGE).is_none() && at < inode.stat.size {
+        } else if !write && held.is_none() && at < inode.stat.size {
             // A private read of a hole: the file's page, made now and
             // mapped in place, so a later write through a shared mapping
             // shows here, as on Linux (Wine's session memory). A file in
             // the image has every page, so this copies nothing up.
-            inode.page_for_write(at / PAGE).ok_or(SIGBUS)?;
-        } else if write || inode.page(at / PAGE).is_none() {
+            inode.page_for_write(index).ok_or(SIGBUS)?;
+        } else if write || held.is_none() {
             let frame = frame::alloc(frame::Pool::Programs);
             inode.read(at, frame::bytes(frame));
             paging::set_entry(e, page, frame, v.prot);
