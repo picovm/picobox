@@ -22,10 +22,10 @@
 //! them, which takes back the pages all free (abi's `FREE_COUNTS`).
 //! docs/memory.md says why each is so.
 
-use crate::Global;
 use crate::paging::phys;
+use crate::{Global, OneCpu};
 use core::ops::Range;
-use core::slice;
+use core::{cell::Cell, slice};
 use picobox_abi::*;
 
 pub const PAGE: u64 = picobox_abi::PAGE_SIZE;
@@ -88,7 +88,7 @@ const _: () = assert!(size_of::<u16>() == FREE_COUNT_BYTES as usize);
 /// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
 /// whose lines the copyup test counts: a truncate of a file from the
 /// image copies only what it keeps (files.md).
-pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
+pub static FRAMES_TAKEN: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 /// Freed frames, each end's reused last freed first: two stacks in one
 /// buffer with a slot for every frame of RAM, the bottom's from its start,
@@ -212,7 +212,7 @@ pub fn alloc(pool: Pool, zero: bool) -> u64 {
 /// once RAM is all used.
 pub fn take(pool: Pool, zero: bool) -> Option<u64> {
     if cfg!(debug_assertions) {
-        *FRAMES_TAKEN.get() += 1;
+        FRAMES_TAKEN.update(|n| n + 1);
     }
     let end = if pool == Pool::Programs { TOP } else { BOTTOM };
     // Its count is 0 (one holder) either way: never written, or set back

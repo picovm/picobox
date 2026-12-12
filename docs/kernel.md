@@ -110,8 +110,8 @@ part where a file has several: `Frames`, `Fs`, `Clock`), and what they
 hold; "boot" is set at boot and never reset, only changed as the run
 goes. The statics are of two kinds, each meaning one thing. `OneCpu`
 holds `Cell`s, state read and written through `&` alone, safe with no
-rule to keep: the scalars (the random generator, the counters, and
-/proc's numbers) and the structs of `Cell`s
+rule to keep: the scalars (the random generator, the counters, the
+debug ones too, and /proc's numbers) and the structs of `Cell`s
 (`CLOCK`), or of `Cell`s and `Global`s (`SCHED`, `ABSORBED`, `CALLS`),
 whose `Global` fields keep `Global`'s rule. `Global` holds the
 containers, whose `get` hands out `&mut` on the rule above: `TASKS`,

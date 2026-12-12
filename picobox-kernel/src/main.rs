@@ -60,7 +60,7 @@ use picobox_abi::*;
 /// with no rule to keep (a `Global` field in such a struct keeps
 /// `Global`'s). The other kind is `Global`.
 /// Transparent, so a static's address is its `T`'s: the host's trace reads
-/// `CLOCK` there (picobox-host/src/profile.rs).
+/// `CLOCK` and the debug counters there (picobox-host/src/profile.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 

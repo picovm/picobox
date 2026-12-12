@@ -385,6 +385,20 @@ fn hot_paths_allocate_nothing() {
     assert!(allocating.is_empty(), "{allocating:#?}");
 }
 
+/// The trace counts the kernel's allocations (`heap::HEAP_ALLOCS`, read at
+/// its symbol), so the hot paths' 0s are counted ones: hot.rs's warm-up,
+/// which makes a thread, a pipe and a socket, allocates. In debug only.
+#[test]
+fn a_trace_counts_allocations() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (_, log) = vm_trace(image(&program("hot")), &["/prog"]);
+    let counted = log.lines().filter(|l| l.contains(" allocs "));
+    let allocating = counted.filter(|l| !l.ends_with(" allocs 0")).count();
+    assert!(allocating > 0, "{log}");
+}
+
 /// A wait past its deadline ends once, with its result, and isn't tried
 /// again on the scheduler's later passes: timedout.rs's poll (0 ready) and
 /// futex wait (ETIMEDOUT), each thread's tries in the trace (then each

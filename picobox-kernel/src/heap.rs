@@ -1,11 +1,11 @@
 //! The kernel heap, a user of RAM's frames: its large blocks are mapped
 //! at HEAP_VIRT. docs/memory.md says why.
 
-use crate::Global;
 use crate::frame::{PAGE, kernel, out_of_memory};
 use crate::paging::{self, phys};
+use crate::{Global, OneCpu};
 use core::alloc::{GlobalAlloc, Layout};
-use core::ptr;
+use core::{cell::Cell, ptr};
 use picobox_abi::{BOOT_PAGE_TABLES, MEMORY_MAX};
 
 /// Where the kernel heap is mapped: a top-level page table entry of its
@@ -51,7 +51,7 @@ static HEAP: KernelHeap = KernelHeap { .. };
 
 /// The heap's allocations so far, counted in debug builds only (0 in
 /// release): hot paths make none (memory.md), as the trace's lines show.
-pub static HEAP_ALLOCS: Global<u64> = Global::new(0);
+pub static HEAP_ALLOCS: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 // SAFETY: a block is at least its layout's size and aligned to it (a
 // class's size is a power of two at least both, and every block is aligned
@@ -61,7 +61,7 @@ pub static HEAP_ALLOCS: Global<u64> = Global::new(0);
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if cfg!(debug_assertions) {
-            *HEAP_ALLOCS.get() += 1;
+            HEAP_ALLOCS.update(|n| n + 1);
         }
         let class = class(layout);
         let free = &mut self.free.get()[class];
