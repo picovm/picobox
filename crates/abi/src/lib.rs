@@ -149,7 +149,7 @@ pub struct Boot {
 /// syscall (`nook run --log`, `--log=trace`). Only someone reading it
 /// asks, so a run nobody watches spends nothing on it.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Log {
     #[default]
     Off,

@@ -10,8 +10,8 @@ offline, and check it.
 `nook run --record FILE` writes a journal (`journal.rs`, whose module
 comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
-whether it had stdin, the wall clock at boot, RAM's size, and its base,
-below); then a record per answer from outside (`R`, one kind for every call's,
+whether it had stdin, the wall clock at boot, RAM's size, what the
+kernel logged, and its base, below); then a record per answer from outside (`R`, one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given
@@ -49,6 +49,15 @@ replayed, and the two must match, kernel log and all (`vm` in
 time and which socket is ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
+
+A replay's kernel logs as the run's did, or as `--log` asks if that is
+more (`host::start`), and shows the log only if asked: the kernel's log
+takes its heap (each missing path kept, to log it once), so a run that
+ran out of memory, replayed with less logging, ran out elsewhere and
+diverged (filter-js-from-html's journal, recorded with `--log` as
+Harbor's runs are, replayed without it). A replay asking more than the
+run logged (`--log=trace` of an unlogged run) can still diverge so where
+the run ran out of memory.
 
 A journal starts where its run starts: at boot, or, for an environment
 branched from a checkpoint (`running.md`), at that checkpoint, which its

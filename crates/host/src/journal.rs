@@ -13,7 +13,7 @@
 //! output and calls: replay answers from the journal and checks the hash.
 //! Output isn't kept: the replay makes it again.
 
-use kernook_vmm::{Exit, Host, Net, Run};
+use kernook_vmm::{Exit, Host, Log, Net, Run};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -24,6 +24,11 @@ pub struct Header {
     /// reference.
     pub image: String,
     pub run: Run,
+    /// What the kernel logged as it ran (`nook run --log`): its log uses
+    /// the kernel's heap, so the run is that run only with it, and a
+    /// replay boots with it too, whether it shows the log or not
+    /// (`host::start`).
+    pub log: Log,
     /// Where the run starts: empty, at boot; else the checkpoint (its
     /// file's path) of a restored environment, which the run goes on from.
     pub base: String,
@@ -44,6 +49,7 @@ pub fn header_record(header: &Header) -> Vec<u8> {
             &[run.stdin as u8],
             &run.time.to_le_bytes(),
             &run.memory.to_le_bytes(),
+            &[header.log as u8],
             header.base.as_bytes(),
         ],
     )
@@ -183,7 +189,8 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         time: u64::from_le_bytes(field()?.try_into()?),
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
-    let header = Header { image, run, base: string(field()?)? };
+    let log = [Log::Off, Log::On, Log::Trace][field()?[0] as usize];
+    let header = Header { image, run, log, base: string(field()?)? };
     Ok((header, records))
 }
 
@@ -369,7 +376,7 @@ mod tests {
             time: 7,
             memory: 1 << 30,
         };
-        Header { image: "ab".into(), run, base: String::new() }
+        Header { image: "ab".into(), run, log: Log::Trace, base: String::new() }
     }
 
     fn record() -> Vec<u8> {

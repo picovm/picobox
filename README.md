@@ -180,7 +180,8 @@ or `/sys` path that isn't there (`missing /proc/...`); most programs
 carry on without them. Without `--log` the kernel doesn't send it at all.
 `--log=trace` adds a line per syscall (virtual time in ns, thread,
 number, three arguments, result), for a run that hangs or spins; a
-journal recorded without it replays with it (`nook replay --log=trace`).
+journal recorded without it replays with it (`nook replay --log=trace`),
+and one recorded with it replays logging as it did, shown or not.
 
 ## How it works
 

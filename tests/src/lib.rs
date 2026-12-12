@@ -142,7 +142,7 @@ pub fn vm_log(
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
     let run = test_run(cmd, env, cwd, stdin.is_some());
-    let header = Header { image: String::new(), run, base: String::new() };
+    let header = Header { image: String::new(), run, log: Default::default(), base: String::new() };
     let mut journal = Vec::new();
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();

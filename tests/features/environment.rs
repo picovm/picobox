@@ -258,6 +258,7 @@ impl Served {
                 time: EARLIEST,
                 memory: host::RAM_SIZE,
             },
+            log: Default::default(),
             base: String::new(),
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None) }

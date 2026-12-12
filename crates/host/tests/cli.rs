@@ -35,7 +35,8 @@ fn log_only_when_asked() {
 }
 
 /// `--log=trace` adds a line per syscall, which `--log` doesn't, and a
-/// journal recorded without it replays with it: the log isn't journaled.
+/// journal recorded without it replays with it: the log isn't journaled,
+/// only how much there was (`a_logged_run_replays_unlogged`).
 #[test]
 fn trace_only_when_asked() {
     let image = pinned("busybox");
@@ -121,6 +122,40 @@ fn replay_log() {
     let replay = nook_command().args(["replay", "--log", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
+}
+
+/// A journal recorded with `--log` replays without it: the kernel logs in
+/// the replay as it did in the run, unasked, since its log takes its heap
+/// (each missing path kept, to log it once) and so moves where a run runs
+/// out of memory; replayed without it, this one printed more lines before
+/// its end, and diverged (Harbor's runs are logged).
+#[test]
+fn a_logged_run_replays_unlogged() {
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/logged.nook");
+    let program = "import sys
+held = []
+for line in sys.stdin:
+    for i in range(5000):
+        try: open('/proc/nothing-%s-%d' % (line.strip(), i))
+        except OSError: pass
+    held.append(b'x' * (1 << 20))
+    print(len(held), flush=True)";
+    let image = pinned("python");
+    let args = ["run", "-i", "--log", "--record", journal, "-m", "128m", &image, "python3", "-c"];
+    let mut run = nook_command()
+        .args(args)
+        .arg(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let lines: String = (0..1000).map(|i| format!("{i}\n")).collect();
+    let _ = run.stdin.take().unwrap().write_all(lines.as_bytes()); // it may end first
+    assert_eq!(run.wait().unwrap().code(), Some(137), "out of memory");
+    let replay = nook_command().args(["replay", journal]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&replay.stderr);
+    assert_eq!(replay.status.code(), Some(137), "{stderr}");
 }
 
 /// A step that never ends (a harness gave up on it) doesn't take the
