@@ -187,28 +187,34 @@ Memory goes back to the host when the VM has been idle a while (a live
 environment between commands): when no thread can run and none
 waits on a timer sooner, the scheduler first waits `GIVE_BACK_AFTER`
 (10 s) for the host channels its threads await, stdin among them, and
-only if nothing came does the kernel send the frames freed since then. Not at once: each
-4 KiB frame given back splits the host's 2 MiB page it is in, and the
-next step finds 4 KiB pages there (a 300 MiB toucher's second run 352
-ms against 167, see the measurements); an agent's next command, seconds
-away, finds them whole. A run whose stdin is a terminal or a file
+only if nothing came (and more than 32 MiB were freed since the last
+time) does the kernel send the 2 MiB pages whose frames are all free.
+Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
+it is in, and the next step pays an EPT fault for each 4 KiB of it (a
+300 MiB toucher's second run 70,000 of them, 352 ms against 167,
+the measurements); a page given back whole costs one. Not at once
+either: an agent's next command, seconds away, finds its memory as it
+left it. A run whose stdin is a terminal or a file
 (`nook run -i`, a one-shot run) waits for its input in the host, not
 in a WAIT, so it never gives back: left idle it keeps its memory
 (`nook run -d` for a long-lived one; a known gap). The kernel sends them (RELEASE, a
-call of its own, `vmm::give_back`: a list of frames' addresses,
-straight from its free list, since a copy of GBs' worth could run out),
-and the VMM frees
+call of its own, `vmm::give_back`: a list of 2 MiB pages' addresses,
+found by counting each page's free frames in the free list's unused
+room; the free list itself, and what is allocated from it, stay as they
+were, and nothing comes from the heap, since which frames the heap gets
+moves its blocks' addresses, which the kernel shows (wake bits, a pipe's
+inode number) and a journal would see), and the VMM frees
 them lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses (but copy-on-write's copy, which overwrites it whole:
-`frame::alloc_to_overwrite`), which keeps runs the same either way. The 32 MiB freed last stay,
-since they are reused first: giving all back
-cost the next Python step 9%, and a step writing and deleting a 32 MiB
-file 33 ms against 15. So an environment holds what it uses plus 32
-MiB, not the most it ever used (the tests' `resident` counts what the host can't take back:
-resident less `LazyFree`). Asking for memory needs no request: the host gives a
+`frame::alloc_to_overwrite`), which keeps runs the same either way. So
+an environment holds what it uses and the rest of the 2 MiB pages that
+holds, not the most it ever used (the tests' `resident` counts what the
+host can't take back: resident less `LazyFree`). Page tables and files'
+pages are taken from the same end as programs' pages, so a long-lived
+file's pages keep partial the 2 MiB pages they are in (pip's). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
