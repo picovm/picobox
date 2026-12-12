@@ -360,7 +360,7 @@ pub fn resolve(start: &NodeRef, path: &[u8], follow: bool) -> Result<NodeRef> {
 }
 
 fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Result<NodeRef> {
-    let mut cur = if path.starts_with(b"/") { root() } else { start.clone() };
+    let mut cur = if path.starts_with(b"/") { crate::fd::root() } else { start.clone() };
     let mut parts = path.split(|&b| b == b'/').filter(|c| !c.is_empty()).peekable();
     while let Some(name) = parts.next() {
         let last = parts.peek().is_none();
@@ -369,7 +369,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
         }
         cur = match name {
             b"." => cur,
-            b".." if Rc::ptr_eq(&cur, &root()) => cur,
+            b".." if Rc::ptr_eq(&cur, &crate::fd::root()) => cur,
             b".." => parent(&cur),
             _ if matches!(cur.borrow().kind, Kind::SelfFd) => {
                 let fd = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
@@ -513,7 +513,7 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
 /// The absolute path of a directory, from its parents.
 pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     let parent = parent(dir);
-    if Rc::ptr_eq(&parent, dir) || Rc::ptr_eq(dir, &root()) {
+    if Rc::ptr_eq(&parent, dir) || Rc::ptr_eq(dir, &crate::fd::root()) {
         return b"/".to_vec();
     }
     let mut path = path_of(&parent);

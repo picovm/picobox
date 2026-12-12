@@ -160,6 +160,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_close => fd::close(a0),
             __NR_umask => fd::umask(a0),
             __NR_chdir => fd::chdir(a0),
+            __NR_chroot => fd::chroot(a0),
             __NR_fchdir => fd::fchdir(a0),
             __NR_close_range => fd::close_range(a0, a1, a2),
             __NR_getcwd => fd::getcwd(a0, a1),
