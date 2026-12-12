@@ -22,9 +22,9 @@ pub const STACK_SIZE: u64 = 8 << 20;
 const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
 const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;
-/// A read fault in a private file mapping maps the file's pages in this
-/// aligned window around it, as Linux's fault-around does (Linux's 16
-/// pages took no fewer guest cycles here, and more instructions).
+/// A read fault in a file mapping maps the file's pages in this aligned
+/// window around it, as Linux's fault-around does (Linux's 16 pages took
+/// no fewer guest cycles here, and more instructions).
 const FAULT_AROUND: u64 = 8 * PAGE;
 
 #[derive(Clone)]
@@ -251,11 +251,17 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             let frame = data.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
             paging::map(space.pml4, page, frame, v.prot);
+        } else if write || data.page(at / PAGE).is_none() {
+            let frame = frame::alloc();
+            data.read(at, frame::bytes(frame));
+            paging::map(space.pml4, page, frame, v.prot);
             return true;
         }
-        // A read maps the file's page in place, read-only (a write faults
-        // and copies it), with those around it the file has, not mapped yet.
-        if !write && data.page(at / PAGE).is_some() {
+        // A read maps the file's page in place, with those around it the
+        // file has, not mapped yet, read-only: a write faults, and copies
+        // the page or, in a shared mapping, makes it writable (LMbench's
+        // lat_pagefault reads a shared mapping).
+        if !write {
             let around = page & !(FAULT_AROUND - 1);
             let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
             for p in pages.step_by(PAGE as usize) {
@@ -265,11 +271,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
                     frame::share(frame);
                 }
             }
-            return true;
         }
-        let frame = frame::alloc();
-        data.read(at, frame::bytes(frame));
-        paging::map(space.pml4, page, frame, v.prot);
         return true;
     }
     paging::map(space.pml4, page, frame::alloc(), v.prot);

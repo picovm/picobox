@@ -42,6 +42,17 @@ fn main() -> u64 {
     guest::println!("munmap {}", guest::syscall3(__NR_munmap, base as u64, SIZE, 0));
     let again = mmap(4096) as *mut u64;
     guest::println!("fresh page reads {}", unsafe { again.read() });
+    // Unmapped past the TLB's page-by-page flush and mapped again at the
+    // same place: the new pages read as zero, none as the old.
+    const PAGES: u64 = 64;
+    let old = mmap(PAGES * 4096) as u64;
+    let page = |i: u64| (old + i * 4096) as *mut u8;
+    (0..PAGES).for_each(|i| unsafe { page(i).write_volatile(1) });
+    guest::syscall3(__NR_munmap, old, PAGES * 4096, 0);
+    let fixed = (flags | MAP_FIXED) as u64;
+    guest::syscall6(__NR_mmap, old, PAGES * 4096, prot as u64, fixed, u64::MAX, 0);
+    let stale = (0..PAGES).filter(|&i| unsafe { page(i).read_volatile() } != 0).count();
+    guest::println!("pages of a mapping gone, read again: {stale}");
 
     // An address hint: taken when the range is free, another when not;
     // MAP_FIXED_NOREPLACE at a free range, the same.
@@ -266,6 +277,18 @@ fn main() -> u64 {
     guest::syscall4(__NR_pread64, fd, file.as_mut_ptr() as u64, 1, 9 * 4096);
     guest::syscall4(__NR_pread64, fd, file[1..].as_mut_ptr() as u64, 1, 11 * 4096);
     guest::println!("private file mapping around a read: {bytes:?}, the file {file:?}");
+    // Shared, the same: a read maps those around it, and a write to one of
+    // them is the file's.
+    let shared_map = rw + WINDOW as u64;
+    let fixed = (MAP_SHARED | MAP_FIXED) as u64;
+    let rw_prot = (PROT_READ | PROT_WRITE) as u64;
+    guest::syscall6(__NR_mmap, shared_map, WINDOW as u64, rw_prot, fixed, fd, 0);
+    let first = unsafe { (shared_map as *const u8).read_volatile() };
+    guest::syscall3(__NR_mincore, shared_map, WINDOW as u64, resident.as_mut_ptr() as u64);
+    let around = resident.iter().sum::<u8>();
+    unsafe { ((shared_map + 2 * 4096) as *mut u8).write_volatile(55) };
+    guest::syscall4(__NR_pread64, fd, file.as_mut_ptr() as u64, 1, 2 * 4096);
+    guest::println!("shared file mapping: {first}, {around} pages mapped, the file {}", file[0]);
     guest::close(fd);
 
     // A shared mapping of a file from the image: a write through it is in
