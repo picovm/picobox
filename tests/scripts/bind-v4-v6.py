@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # An IPv4 and a v6-only IPv6 socket bind the same port.
 import socket
 

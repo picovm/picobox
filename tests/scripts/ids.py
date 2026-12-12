@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # Root gives up its ids for good, and a child inherits them.
 import os
 

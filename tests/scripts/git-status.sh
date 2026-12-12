@@ -1,4 +1,3 @@
-#!/bin/sh
 # A change of the same size after a commit shows: git sees it in the
 # file's times.
 set -e

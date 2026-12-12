@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # A TCP connection over loopback, both ways, then its end.
 import socket
 

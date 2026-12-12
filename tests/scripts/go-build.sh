@@ -1,4 +1,3 @@
-#!/bin/sh
 set -e
 mkdir /tmp/h
 cd /tmp/h
