@@ -64,7 +64,7 @@ path = "repo/size.rs"
 
 [dependencies]
 serde_json = "1.0.154"
-kernook-host = { path = "../kernook-host" }
+kernook-cli = { path = "../kernook-cli" }
 kernook-abi.workspace = true
 kernook-image = { workspace = true, features = ["std"] }
 libc = "0.2"

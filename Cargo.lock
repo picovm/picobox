@@ -257,7 +257,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "kernook-abi",
- "kernook-host",
+ "kernook-cli",
  "kernook-image",
  "kernook-tests",
  "libc",
@@ -269,7 +269,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernook-host"
+name = "kernook-cli"
 version = "0.1.0"
 dependencies = [
  "flate2",
@@ -315,7 +315,7 @@ name = "kernook-tests"
 version = "0.1.0"
 dependencies = [
  "kernook-abi",
- "kernook-host",
+ "kernook-cli",
  "kernook-image",
  "kernook-syscall-programs",
  "libc",

@@ -5,8 +5,8 @@
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use host::journal::{Header, Record};
-use host::{Exit, Layer, Live, Source, Tracing};
+use cli::journal::{Header, Record};
+use cli::{Exit, Layer, Live, Source, Tracing};
 use kernook_abi::Stream;
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
@@ -134,7 +134,7 @@ fn expected_is_the_hosts() {
 /// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
     let (vm, log) = vm_log(&image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
@@ -242,14 +242,14 @@ fn a_trace_changes_nothing() {
         let mut journal = Vec::new();
         let mut record =
             Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-        let mut vm = host::boot(&image, &header.run, false).unwrap();
+        let mut vm = cli::boot(&image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            host::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
+            cli::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
         } else {
-            host::run(&mut vm, &mut record)
+            cli::run(&mut vm, &mut record)
         };
-        let host::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
+        let cli::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
         let output = record.finish().unwrap().source.output;
         (journal, output, exit, String::from_utf8(trace).unwrap())
     };
@@ -266,12 +266,12 @@ fn a_trace_changes_nothing() {
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
-    let mut vm = host::boot(&image, &test_run(&["/prog"], &[], "/"), false).unwrap();
-    vm.probe(&[host::profile::HANDLE_SYSCALL]).unwrap();
+    let mut vm = cli::boot(&image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    vm.probe(&[cli::profile::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
-    let at = host::profile::HANDLE_SYSCALL;
-    assert_eq!(vm.run(&mut host).unwrap(), host::Ran::Probe(at));
-    let report = host::profile::report(&vm).unwrap();
+    let at = cli::profile::HANDLE_SYSCALL;
+    assert_eq!(vm.run(&mut host).unwrap(), cli::Ran::Probe(at));
+    let report = cli::profile::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in kernook_kernel::handle_syscall\n");
     assert!(report.ends_with(&named), "{report} (llvm-addr2line, LLVM's, names it)");

@@ -2,8 +2,8 @@
 //! and replayed; the internet's (DNS upstream, PyPI) in `the_internet`,
 //! which ./test.sh leaves out (its header says when to run it).
 
-use host::Exit;
-use host::journal::Header;
+use cli::Exit;
+use cli::journal::Header;
 use kernook_tests::{Captured, LISTEN_AT, Outcome, image, record, reference, replay, run_on, vm};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -124,8 +124,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     });
     use kernook_abi::{Hypercall, Response, Stream};
     /// Counts the WAITs a run makes.
-    struct Waits<'a>(host::Live<Captured>, &'a mut usize);
-    impl host::Host for Waits<'_> {
+    struct Waits<'a>(cli::Live<Captured>, &'a mut usize);
+    impl cli::Host for Waits<'_> {
         fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(stream, bytes)
         }
@@ -133,7 +133,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             &mut self,
             call: Hypercall,
             data: &mut [u8],
-        ) -> std::io::Result<(Response, usize, host::Then)> {
+        ) -> std::io::Result<(Response, usize, cli::Then)> {
             *self.1 += matches!(call, Hypercall::Wait { .. }) as usize;
             self.0.respond(call, data)
         }
@@ -141,7 +141,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     let reference = reference("python");
     let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
     let mut waits = 0;
-    let counting = Waits(host::Live::new(Captured::default()), &mut waits);
+    let counting = Waits(cli::Live::new(Captured::default()), &mut waits);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -930,7 +930,7 @@ c.sendall(b'inside')
 print(a.recv(6).decode())"
         )
     };
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
@@ -1009,7 +1009,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
@@ -1059,7 +1059,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");

@@ -7,7 +7,7 @@ members = ["kernook-*", "tests", "tests/syscalls/programs", "bench", "study"]
 # The kernel and guest test programs build for bare-metal targets, so plain
 # `cargo build`/`cargo test` skip them; nook embeds the kernel and the
 # tests run the guest programs, each built for its own target.
-default-members = ["kernook-abi", "kernook-image", "kernook-vmm", "kernook-host", "tests", "bench", "study"]
+default-members = ["kernook-abi", "kernook-image", "kernook-vmm", "kernook-cli", "tests", "bench", "study"]
 resolver = "3"
 
 [workspace.package]
@@ -39,7 +39,7 @@ panic = "abort"
 [profile.release.package.kernook-kernel]
 codegen-units = 1
 
-# The kernel and the test programs build as build dependencies (kernook-host's,
+# The kernel and the test programs build as build dependencies (kernook-cli's,
 # tests'), whose settings are these and not the profile's: here, release's.
 [profile.release.build-override]
 opt-level = 3

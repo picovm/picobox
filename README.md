@@ -17,7 +17,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 
 ```sh
 ./setup.sh                                 # what's missing: gcc, curl, rustup, KVM access
-cargo install --locked --path kernook-host  # nook into ~/.cargo/bin
+cargo install --locked --path kernook-cli  # nook into ~/.cargo/bin
 nook run busybox:musl echo hello           # pulls the image, runs it: hello
 ```
 
@@ -239,7 +239,7 @@ the related work.
 | `kernook-vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
 | `kernook-abi` | the memory map, the hypercall's sixteen calls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
 | `kernook-image` | a layer's blocks (its files' data) and changeset, and an image's tree, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
-| `kernook-host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~2,500 |
+| `kernook-cli` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~2,500 |
 | `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against what they give natively, `tests/syscalls/expected`; host checks those files still are the host's), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,300, and ~7,500 of test programs |
 
 Lines of code are neither blank nor comments, as `tests/repo/size.rs` counts

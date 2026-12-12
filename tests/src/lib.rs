@@ -6,9 +6,9 @@
 
 pub mod cases;
 
-use host::journal::{self, Header, Record, Replay};
-use host::store::EARLIEST;
-use host::{Exit, Host, Layer, Live, Ran, Run, Source, Vm};
+use cli::journal::{self, Header, Record, Replay};
+use cli::store::EARLIEST;
+use cli::{Exit, Host, Layer, Live, Ran, Run, Source, Vm};
 use kernook_abi::*;
 use kernook_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;
@@ -32,9 +32,9 @@ pub fn root() -> PathBuf {
 }
 
 /// The config of `reference`, which must have been pulled.
-pub fn config(reference: &str) -> host::store::Config {
-    let hex = host::store::resolve(&host::store::data_dir(), reference).unwrap().unwrap();
-    host::store::config(&host::store::data_dir(), &hex).unwrap()
+pub fn config(reference: &str) -> cli::store::Config {
+    let hex = cli::store::resolve(&cli::store::data_dir(), reference).unwrap().unwrap();
+    cli::store::config(&cli::store::data_dir(), &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -44,9 +44,9 @@ pub fn config(reference: &str) -> host::store::Config {
 pub fn image(reference: &str) -> &'static [Layer] {
     static CACHE: Mutex<BTreeMap<String, &'static [Layer]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
-    cache.entry(reference.into()).or_insert_with(|| {
-        host::store::image(&host::store::data_dir(), reference).unwrap().1.leak()
-    })
+    cache
+        .entry(reference.into())
+        .or_insert_with(|| cli::store::image(&cli::store::data_dir(), reference).unwrap().1.leak())
 }
 
 #[derive(Debug, PartialEq)]
@@ -108,7 +108,7 @@ impl Source for Captured {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and the kernel's log (tests read it).
 pub fn boot(image: &[Layer], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
-    host::boot(image, &test_run(cmd, env, cwd), true).unwrap()
+    cli::boot(image, &test_run(cmd, env, cwd), true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -121,7 +121,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         cwd: cwd.into(),
         boot_time_ns: EARLIEST,
         seed: 0,
-        ram: host::RAM_SIZE,
+        ram: cli::RAM_SIZE,
     }
 }
 
@@ -129,7 +129,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
 pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
     vm_log(image, cmd, &env, "/", None).0
 }
 
@@ -156,14 +156,14 @@ pub fn vm_log(
     first
 }
 
-/// Run `cmd` on `image` once, with the host's trace (`host::Tracing`): a line per
+/// Run `cmd` on `image` once, with the host's trace (`cli::Tracing`): a line per
 /// syscall after the kernel's log: the outcome, and the log.
 pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
-    let mut vm = host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
+    let mut vm = cli::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
-    let trace_to = Some((host::Tracing::Lines, &mut trace as &mut dyn io::Write));
-    let exit = exited(host::run_with(&mut vm, &mut host, trace_to, None).unwrap());
+    let trace_to = Some((cli::Tracing::Lines, &mut trace as &mut dyn io::Write));
+    let exit = exited(cli::run_with(&mut vm, &mut host, trace_to, None).unwrap());
     let (outcome, log) = outcome(host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
@@ -172,12 +172,12 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
 /// instructions (perf's `instructions:G`, as the benchmarks count them),
 /// the same every run.
 pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
-    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", cli::store::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
-    let mut vm = host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
-    let counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
-    let exit = exited(host::run(&mut vm, &mut host).unwrap());
-    (outcome(host.source, exit).0, host::profile::count(&counter).unwrap())
+    let mut vm = cli::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
+    let counter = cli::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
+    let exit = exited(cli::run(&mut vm, &mut host).unwrap());
+    (outcome(host.source, exit).0, cli::profile::count(&counter).unwrap())
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
@@ -190,8 +190,8 @@ pub fn run_on<H: Host>(
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = host::boot(image, run, log).unwrap();
-    let exit = exited(host::run(&mut vm, &mut host).unwrap());
+    let mut vm = cli::boot(image, run, log).unwrap();
+    let exit = exited(cli::run(&mut vm, &mut host).unwrap());
     outcome(finish(host, &exit).unwrap(), exit)
 }
 
@@ -231,8 +231,8 @@ pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 pub fn replay(image: &[Layer], journal: &[u8], log: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = host::boot(image, &header.run, log).unwrap();
-    let exit = exited(host::run(&mut vm, &mut replay).unwrap());
+    let mut vm = cli::boot(image, &header.run, log).unwrap();
+    let exit = exited(cli::run(&mut vm, &mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)
 }
 
@@ -326,21 +326,21 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
         tree.insert(at, node);
     }
     let changeset = serde_json::to_vec(&tree.finish().unwrap()).unwrap();
-    fs::write(host::store::changeset(&path), changeset).unwrap();
+    fs::write(cli::store::changeset(&path), changeset).unwrap();
     Layer::open(&path).unwrap()
 }
 
 /// The changesets of `layers` (blocks), from beside each one's file, as
 /// the store and `layer_of` keep them.
 pub fn changesets(layers: &[Layer]) -> Vec<Changeset> {
-    let read = |l: &Layer| fs::read(host::store::changeset(&l.path)).unwrap();
+    let read = |l: &Layer| fs::read(cli::store::changeset(&l.path)).unwrap();
     layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap()).collect()
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
-    let ours = host::store::ours(&host::store::data_dir()).unwrap();
+    let ours = cli::store::ours(&cli::store::data_dir()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
@@ -348,7 +348,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's.
 pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));
-    host::store::write_tree(&path, &layers).unwrap();
+    cli::store::write_tree(&path, &layers).unwrap();
     layers.push(Layer::open(&path).unwrap());
     layers
 }

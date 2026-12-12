@@ -1,13 +1,13 @@
 //! A live environment, as `nook run -d`, `nook exec`, and `nook branch` make one,
-//! served in-process by `host::env::serve`. Its own binary, and its tests
+//! served in-process by `cli::env::serve`. Its own binary, and its tests
 //! one at a time (`FORKING`): a branch forks the process, and no other
 //! test's threads may be running then.
 
-use host::Run;
-use host::checkpoint;
-use host::env::{Client, Env, Server};
-use host::journal::{Header, Record};
-use host::store::DEFAULT_PATH;
+use cli::Run;
+use cli::checkpoint;
+use cli::env::{Client, Env, Server};
+use cli::journal::{Header, Record};
+use cli::store::DEFAULT_PATH;
 use kernook_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
@@ -283,7 +283,7 @@ impl Served {
             image: reference("busybox"),
             run: Run {
                 // Its own command ends at once; the environment lives on.
-                cmd: host::env::command(NONCE, &["true".into()]),
+                cmd: cli::env::command(NONCE, &["true".into()]),
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
         };
@@ -298,7 +298,7 @@ impl Served {
     }
 
     /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`.
-    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<host::State>) -> Served {
+    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<cli::State>) -> Served {
         let socket = dir.join(format!("{name}.sock"));
         let record =
             dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });
@@ -310,14 +310,14 @@ impl Served {
             let record = record.clone();
             move || {
                 let log = File::create(socket.with_extension("log")).unwrap();
-                let env = host::Live::new(Server::new(listener, socket, NONCE, Some(log)));
+                let env = cli::Live::new(Server::new(listener, socket, NONCE, Some(log)));
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => host::boot(image(&header.image), &header.run, true).unwrap(),
+                    None => cli::boot(image(&header.image), &header.run, true).unwrap(),
                 };
-                host::env::serve(vm, host, Some(record)).unwrap();
+                cli::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness
                 }
@@ -341,7 +341,7 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output and the server's markers.
 fn replay(file: &str) -> String {
-    let journal = host::journal::read(file.as_ref()).unwrap();
+    let journal = cli::journal::read(file.as_ref()).unwrap();
     kernook_tests::replay(image(&reference("busybox")), &journal, true).0.output
 }
 

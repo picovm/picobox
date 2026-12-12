@@ -83,7 +83,7 @@ pub enum Tracing {
     Summary,
 }
 
-/// A trace under way (`host::run_with`'s): a line to `out` for each syscall:
+/// A trace under way (`cli::run_with`'s): a line to `out` for each syscall:
 /// the journal's position at its entry (the responses before it: its
 /// first response, if it has one, is the journal's at that index, and
 /// `nook branch --at` it stops just before it), virtual time (ns), the

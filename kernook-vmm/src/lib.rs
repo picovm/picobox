@@ -121,7 +121,7 @@ pub trait Host {
     /// errors (STDERR, fd 2), or kernel messages (LOG).
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
-    /// RELEASE, and the end): a live host's (the host crate's `respond`),
+    /// RELEASE, and the end): a live host's (the cli crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
     /// whether the VM stops after it. The VMM checks it (`check`) and
@@ -184,7 +184,7 @@ impl Vm {
     /// system of `image` (kernook-image format, which the VMM doesn't
     /// read), handing it `boot`, the boot block as abi encodes it (what to
     /// run, and RAM's size, which the VM takes from it). Neither is checked
-    /// here: the host checks both fit (`host::boot`).
+    /// here: the host checks both fit (`cli::boot`).
     pub fn new(kernel: &[u8], image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         let ram = read_head::<Boot>(boot).ram;
         let mut memory = Mmap::memory(ram as usize, image)?;

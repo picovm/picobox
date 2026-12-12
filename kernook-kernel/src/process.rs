@@ -158,7 +158,7 @@ impl Thread {
 }
 
 /// Every thread and process (the scheduler's own state is sched.rs's).
-#[repr(C)] // `current` first: the host's trace reads it (host/src/trace.rs)
+#[repr(C)] // `current` first: the host's trace reads it (kernook-cli/src/profile.rs)
 pub(crate) struct Tasks {
     /// The running thread's slot in `threads`.
     pub(crate) current: usize,

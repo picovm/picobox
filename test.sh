@@ -26,7 +26,7 @@
 # Once the images are pulled (into data/), nothing here reaches beyond this
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or the host's respond.rs. Harbor's trials of a
+# touches socket.rs, net.rs, or kernook-cli's respond.rs. Harbor's trials of a
 # task built by docker (two sharing its image, one cancelled in its build)
 # run on the host's docker and its load: `cargo test --release -p
 # kernook-bench --lib -- --ignored attempts_at_one_task an_image_whose`,

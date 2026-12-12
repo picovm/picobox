@@ -9,7 +9,7 @@
 //! too: `NOOK_CASE=golang cargo test --release --test commands`.
 
 use crate::{Outcome, image, root, vm_log};
-use host::Exit;
+use cli::Exit;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};

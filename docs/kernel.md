@@ -115,7 +115,7 @@ as the run goes:
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
 | The VMM's side | `hypercall.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `host/src/profile.rs`) | boot |
+| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
 
 Pipes, sockets, and open file descriptions are no static's: their
 holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
@@ -190,7 +190,7 @@ it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_log_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `nook run --trace` (and `nook replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`host/src/profile.rs`, `vmm.md`), so the
+reads the line from guest memory (`kernook-cli/src/profile.rs`, `vmm.md`), so the
 kernel runs and allocates the same traced or not (`debugging.md`).
 
 

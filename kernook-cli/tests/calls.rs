@@ -4,13 +4,13 @@
 //! at once, -EAGAIN for none yet); only responses that bring something from
 //! outside carry the host's time.
 
-use host::{Host, Live, Source, Then};
+use cli::{Host, Live, Source, Then};
 use kernook_abi::*;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-use host::respond;
+use cli::respond;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its

@@ -26,13 +26,13 @@ The data directory's images go as docker's do: `nook rmi` removes one
 --dry-run` to list them first) the files of older format versions and
 what no name reaches (`images.md`).
 
-## Live environments (`kernook-host/src/env.rs`)
+## Live environments (`kernook-cli/src/env.rs`)
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
 forks a process that boots the VM, listens on `run/<id>.sock` in the
-data directory, and serves the environment (`host::env::serve`); `nook`
+data directory, and serves the environment (`cli::env::serve`); `nook`
 prints the id once the VM is up. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
@@ -62,7 +62,7 @@ it was a third of a step, and its stdin's byte count), then those bytes,
 which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
-which the host strips. The client side is `host::env`'s: an `Env`, a
+which the host strips. The client side is `cli::env`'s: an `Env`, a
 live environment's (`Env::open` finds only `<id>.sock`), runs commands
 (`exec`) and keeps snapshots of itself (`snapshot`, which gives the
 snapshot's `Client`, `<id>.snap`, below); a `Client` (an `Env`'s

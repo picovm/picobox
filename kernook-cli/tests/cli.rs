@@ -139,8 +139,8 @@ fn profile_leaves_the_run_unchanged() {
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
-        let (hash, samples) = host::profile::read(&file).unwrap();
-        assert_eq!(hash, host::profile::hash(host::KERNEL), "the samples' kernel");
+        let (hash, samples) = cli::profile::read(&file).unwrap();
+        assert_eq!(hash, cli::profile::hash(cli::KERNEL), "the samples' kernel");
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
@@ -238,7 +238,7 @@ fn stop_a_busy_environment() {
     endless.wait().unwrap();
     // A stop that hangs ends in test.sh's timeout.
     nook_command().args(["stop", &id]).status().unwrap();
-    let socket = host::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = cli::store::data_dir().join(format!("run/{id}.sock"));
     assert!(!socket.exists(), "{} is left", socket.display());
     let pattern = format!("--name {name} ");
     let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();
@@ -426,7 +426,7 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut before = None;
     let none_yet = -libc::EAGAIN as i64;
     let waiting = |journal: &[u8]| {
-        host::journal::parse(journal).is_ok_and(|(_, records)| {
+        cli::journal::parse(journal).is_ok_and(|(_, records)| {
             let responses = records_of(records);
             responses.last().is_some_and(|(result, _)| *result == none_yet)
         })
@@ -469,7 +469,7 @@ fn commands_bring_the_time() {
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
     nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
-    let socket = host::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = cli::store::data_dir().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let len = (request.len() as u64).to_le_bytes();
@@ -539,7 +539,7 @@ if os.fork() == 0:
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
-        let _ = std::fs::remove_file(host::store::data_dir().join(format!("run/{id}.sock")));
+        let _ = std::fs::remove_file(cli::store::data_dir().join(format!("run/{id}.sock")));
     }
     assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
@@ -623,7 +623,7 @@ fn a_stuck_command_ends_the_environment() {
 
 /// A VM's RAM below 64 MiB, or a command past the boot block's 512 KiB
 /// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
-/// why (`host::boot`).
+/// why (`cli::boot`).
 #[test]
 fn ram_and_command_must_fit() {
     let fails = |args: &[&str]| {
@@ -720,8 +720,8 @@ fn out_of_memory() {
 /// command; a stopped snapshot is gone, and so is a stopped environment.
 #[test]
 fn snapshot_and_branch() {
-    use host::env::Env;
-    let data = host::store::data_dir();
+    use cli::env::Env;
+    let data = cli::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
@@ -749,7 +749,7 @@ fn snapshot_and_branch() {
     cli.client.stop().unwrap();
 
     snapshot.stop().unwrap();
-    assert!(host::env::Client::open(&data, snapshot.id()).is_err(), "the snapshot is left");
+    assert!(cli::env::Client::open(&data, snapshot.id()).is_err(), "the snapshot is left");
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.client.stop().unwrap();
@@ -900,8 +900,8 @@ fn fresh(path: &str) -> &str {
 /// The responses `journal` holds so far: a position after the commands
 /// that have returned.
 fn position(journal: &str) -> usize {
-    let bytes = host::journal::read(journal.as_ref()).unwrap();
-    host::journal::responses(host::journal::parse(&bytes).unwrap().1)
+    let bytes = cli::journal::read(journal.as_ref()).unwrap();
+    cli::journal::responses(cli::journal::parse(&bytes).unwrap().1)
 }
 
 /// `cmd` run in environment `id`, by `nook exec --position`: the position
@@ -1120,7 +1120,7 @@ fn stdin_read_ahead() {
 /// The responses after a journal's header, each from outside (here a read
 /// of the host's stdin): its result and its data, past the response's head.
 fn records(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    records_of(host::journal::parse(journal).unwrap().1)
+    records_of(cli::journal::parse(journal).unwrap().1)
 }
 
 /// `records`' responses in a journal's responses, the whole ones.
@@ -1192,7 +1192,7 @@ fn remove_an_image() {
     // The blobs as pulled, unconverted, in a store of the test's own: the
     // shared store keeps a layer's blob only until it is converted.
     let pulled = home.join("pulled");
-    host::store::pull(&pulled, &pinned).unwrap();
+    cli::store::pull(&pulled, &pinned).unwrap();
     let blobs = pulled.join("oci/blobs/sha256");
     let manifest = std::fs::read(blobs.join(hex)).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
@@ -1221,10 +1221,10 @@ fn remove_an_image() {
         left.sort();
         left
     };
-    assert_eq!(left(host::store::converted(&store, "")), Vec::<String>::new(), "a layer is left");
+    assert_eq!(left(cli::store::converted(&store, "")), Vec::<String>::new(), "a layer is left");
     // Our layer, which every image gets, stays: no image names it.
-    assert_eq!(left(host::store::tree_path(&store, "")), ["ours", "ours.json"], "a tree is left");
-    assert_eq!(left(host::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
+    assert_eq!(left(cli::store::tree_path(&store, "")), ["ours", "ours.json"], "a tree is left");
+    assert_eq!(left(cli::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");
     std::fs::remove_dir_all(&home).unwrap();
@@ -1277,17 +1277,17 @@ fn a_bad_manifest_fails_the_load() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
     let store = home.join(".local/share/kernook");
-    assert_eq!(host::store::resolve(&store, "localhost/bad").unwrap(), None, "named");
+    assert_eq!(cli::store::resolve(&store, "localhost/bad").unwrap(), None, "named");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
 /// `nook run -d args`, with the `nook` at `nook`: a new environment.
-fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<host::env::Env> {
+fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<cli::env::Env> {
     let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;
     if !run.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
     }
-    host::env::Env::open(&host::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
+    cli::env::Env::open(&cli::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
 }
 
 /// Journals and checkpoints are the owner's alone (0600), whatever the

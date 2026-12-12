@@ -334,17 +334,17 @@ that address too.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its sixteen calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-host/src/respond.rs` |
+| `vmm.md` | the boundary: one hypercall and its sixteen calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-cli/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `kernook-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `kernook-host/src/respond.rs` |
-| `images.md` | pulling, converting layers, the image format | `kernook-image`, `kernook-host/src/{store,import}.rs` |
-| `journals.md` | record and replay | `kernook-host/src/journal.rs` |
-| `debugging.md` | tracing a run's syscalls, two traces compared, a panic's report | `kernook-host/src/profile.rs` |
-| `running.md` | `nook run`, live environments, branches, snapshots, checkpoints, seeing a GUI program | `kernook-host` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `kernook-cli/src/respond.rs` |
+| `images.md` | pulling, converting layers, the image format | `kernook-image`, `kernook-cli/src/{store,import}.rs` |
+| `journals.md` | record and replay | `kernook-cli/src/journal.rs` |
+| `debugging.md` | tracing a run's syscalls, two traces compared, a panic's report | `kernook-cli/src/profile.rs` |
+| `running.md` | `nook run`, live environments, branches, snapshots, checkpoints, seeing a GUI program | `kernook-cli` |
 | `plans/` | open proposals, numbered, a page each | |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |

@@ -4,16 +4,16 @@
 vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
-hypercall. Only `kernook-host` uses it, re-exporting what `nook`, the tests,
+hypercall. Only `kernook-cli` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `check`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
-boundary's interface is the one `host` sees. Responding to the guest's calls
-live, stdin and the network, is the host's (`kernook-host/src/respond.rs`),
+boundary's interface is the one `cli` sees. Responding to the guest's calls
+live, stdin and the network, is the host's (`kernook-cli/src/respond.rs`),
 counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
 | `kernook-vmm/src/lib.rs` | in this order: the Policy section (`request_len`, `check`, `outside`, where an address goes on the host: the host's own addresses only at the gateway, `request_len`, `check`, and RELEASE's range check `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU, its boot page tables and 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
-| `kernook-host/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
+| `kernook-cli/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in five sections, in this order: the calls (the port; the op numbers and `OP_NAMES`; WAIT's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `WAIT_ROOM`; the call area, `Shared`; `Channel`, `Protocol`, `Stream`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`), the request and response heads (`Request`, `Response` and its one constructor `Response::to`, `read_head`, `write_head`), internet addresses as sockaddrs (`inet_addr`, `sockaddr`), the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the MSRs the kernel sets and `GUEST_MSRS`, all the guest may touch; the release programs see) |
 
 ## The boundary
@@ -27,7 +27,7 @@ journal are trusted: the VMM checks a response's shape only so that a
 corrupted journal fails loudly.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
-(`nook` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
+(`nook` embeds it, `cli::KERNEL`; the VMM doesn't build or choose it),
 which the VMM copies to `KERNEL_SLOT`'s start,
 the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s start without
 reading but for RAM's size (the host's `Run`, the command, its
@@ -40,7 +40,7 @@ layers, then its metadata, as `Image` (each file's fd and length, and
 the metadata's inode count, which the host reads: the host's `Layer`
 holds each open and mapped), which the VMM maps without reading. The
 host checks RAM's size (64 MiB at least, `MEMORY_MAX` with the image)
-and the boot block's length (`host::boot`: the whole call area, 512 KiB, at most); the VMM takes them as given. The
+and the boot block's length (`cli::boot`: the whole call area, 512 KiB, at most); the VMM takes them as given. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
 in the VM's own RAM (the image's files mapped private and read-only after it, each from a 2 MiB boundary), so nothing on the host changes under it and
@@ -90,7 +90,7 @@ docker). The VMM can also stop the guest where it is about to run an address
 debugging; `run` returns `Ran::Probe` and goes on from there with the
 instruction run once, so a probe's exit adds no guest instruction). With a
 probe armed KVM sends every debug exception to the VMM, a program's own trap
-flag's too, which it injects back into the guest. `host/src/profile.rs`'s
+flag's too, which it injects back into the guest. `kernook-cli/src/profile.rs`'s
 syscall trace is two or three of them (`debugging.md`). The guest numbers the channels it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, 8,190 of them (below
 `net::PAST_DIALED`; with STDIN, the 8,191 pairs one WAIT lists,
@@ -249,9 +249,9 @@ panics and writes nothing of guest memory but the response area, every
 request `decode` refuses is Refused, and every response `check` refuses
 is an `Err`, never handed to the guest.
 `calls` makes bytes all a guest hands the
-VMM and a live host but the exit's kind, with no KVM (`kernook-host/tests/fuzz`,
+VMM and a live host but the exit's kind, with no KVM (`kernook-cli/tests/fuzz`,
 and the host's `src/respond.rs` included by path, since the fuzz cannot
-depend on the host crate, whose build.rs refuses the sanitizer's
+depend on the cli crate, whose build.rs refuses the sanitizer's
 RUSTFLAGS): a
 memory of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
@@ -260,7 +260,7 @@ the request area, then `hypercall`, a stop gone on from as
 at its own loopback peers, through the gateway, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
-found is kept in `kernook-host/tests/fuzz/found` (the inputs that panicked the
+found is kept in `kernook-cli/tests/fuzz/found` (the inputs that panicked the
 VMM before the checks that are now `decode`, rewritten in the new format, with a corpus covering what the target reaches),
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
@@ -296,7 +296,7 @@ other call but RELEASE, EXIT, and PANIC goes to `Host::respond` as its `Hypercal
 with the response area's data, where the response's data goes; the
 host returns the response's head (`Response::to`'s), its data's length,
 and whether to stop, and the VMM checks it and writes the head. A live host
-(`Live`, the host crate's) responds to it: a READ_STDIN by its
+(`Live`, the cli crate's) responds to it: a READ_STDIN by its
 `Source::stdin` (at once, a response of -EAGAIN for `WouldBlock` from a source with
 a `stdin_fd`), with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,
@@ -370,7 +370,7 @@ the guest gets it, as it would have: slower, and the same every run.
 ## Profiling
 
 The sampling profiler (`nook run --profile`; the measurements, "How it's
-measured", says how to use it) is the host's (`kernook-host/src/profile.rs`),
+measured", says how to use it) is the host's (`kernook-cli/src/profile.rs`),
 the VMM's part two calls: `Vm::signal_mask` lets a signal reach KVM_RUN,
 which then returns `EINTR` and `run` with `Ran::Signal`, and `regs` and
 `guest_memory` let the host look (its `kernel_word`). What sends the signal is a perf
@@ -397,7 +397,7 @@ alone.
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,
 trace, and guest instruction and branch counts are an unprofiled run's
-(`kernook-host/tests/cli.rs`' `profile_leaves_the_run_unchanged`). A
+(`kernook-cli/tests/cli.rs`' `profile_leaves_the_run_unchanged`). A
 sample costs a return to the VMM, about a call's cost (the measurements).
 
 ## Memory map and boot
