@@ -88,22 +88,17 @@ extern "C" fn kmain() -> ! {
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
     let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
-    assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
+    assert!(argc >= 1, "no boot command");
     let mut next = BOOT.wrapping_add(20);
-    let strings: [&[u8]; 257] = core::array::from_fn(|i| {
-        if i > argc + envc {
-            return &[][..];
-        }
-        let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
-        next = next.wrapping_add(s.len() + 1);
-        s
-    });
-    let argv: Vec<Vec<u8>> = strings[..argc].iter().map(|s| s.to_vec()).collect();
-    let envp = strings[argc..argc + envc]
-        .iter()
-        .map(|s| s.to_vec())
+    let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
+        .map(|_| {
+            let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
+            next = next.wrapping_add(s.len() + 1);
+            s.to_vec()
+        })
         .collect();
-    fd::set_cwd(strings[argc + envc]);
+    fd::set_cwd(&argv.pop().unwrap());
+    let envp = argv.split_off(argc);
     // As docker writes them: localhost resolves (loopback is ours), and
     // names go to docker's fallback resolvers, Google's, which are public,
     // so the VMM's policy needs no exception for them.
