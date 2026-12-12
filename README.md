@@ -93,6 +93,9 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
 ## Limits
 
 - x86-64 Linux hosts with KVM only.
+- Linux 6.7 or later on the host: it places a large anonymous mapping on
+  a 2 MiB boundary, so guest RAM gets whole 2 MiB pages, and a checkpoint
+  finds its pages with `PAGEMAP_SCAN`.
 - One vCPU per environment. Threads switch at system calls; a thread that
   spins without making one keeps the CPU until it does.
 - Picobox implements the Linux interface that programs were found to
