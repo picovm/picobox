@@ -42,14 +42,12 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     let mut found = execfn.clone();
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
-    let mut depth = 0;
-    loop {
+    for depth in 0.. {
         let head = head(&program.file);
         let Some(line) = head.strip_prefix(b"#!") else { break };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
         }
-        depth += 1;
         let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
         let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
             Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
