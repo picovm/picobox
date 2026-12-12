@@ -5,10 +5,9 @@
 use crate::file::{FileRef, open_file};
 use crate::fs::{self, InodeRef, Kind, lookup};
 use crate::proc::files;
-use crate::pseudo::Dev;
 use crate::{Result, mm};
 use alloc::vec::Vec;
-use kernook_abi::{STDERR, STDOUT};
+use kernook_abi::{STDERR, STDIN, STDOUT};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::{FIOASYNC, FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
@@ -50,14 +49,14 @@ pub fn root_dir() -> InodeRef {
     files().root.clone()
 }
 
-/// stdin, stdout, and stderr are the VMM's (pipes, as under `docker run
-/// -i`), stdin at its end at once for a run with none.
+/// stdin, stdout, and stderr are the VMM's channels (pipes, as under
+/// `docker run -i` without `-t`), stdin at its end at once for a run with
+/// none.
 pub fn init() -> Files {
-    let out = |to| open_file(fs::new_inode(S_IFIFO | 0o600, Kind::Dev(Dev::Out(to))), O_WRONLY);
-    let stdin = open_file(fs::new_inode(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)), O_RDONLY);
-    let fd = |file| Some(Fd { file, cloexec: false });
+    let end = |c, flags| open_file(fs::new_inode(S_IFIFO | 0o600, Kind::Channel(c)), flags);
+    let fd = |c, flags| Some(Fd { file: end(c, flags), cloexec: false });
     Files {
-        fds: alloc::vec![fd(stdin), fd(out(STDOUT)), fd(out(STDERR))],
+        fds: alloc::vec![fd(STDIN, O_RDONLY), fd(STDOUT, O_WRONLY), fd(STDERR, O_WRONLY)],
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,

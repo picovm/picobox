@@ -9,7 +9,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | File | Job | Document |
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subject, I/O first, each group naming its file; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
-| `vmm.rs` | the VMM as the kernel reaches it: the calls, output, stdin, the end, the log | here, `vmm.md` |
+| `vmm.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `fs::Kind::Channel`), the end, the log | here, `vmm.md` |
 | `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`) | `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
@@ -17,7 +17,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, checked against the mappings | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (from the image's base layer) and the program's stdin, stdout, and stderr; then `/proc`'s, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
+| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (from the image's base layer); then `/proc`'s, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |

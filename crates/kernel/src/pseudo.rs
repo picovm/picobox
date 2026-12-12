@@ -10,43 +10,26 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 // The devices: /dev's files, which the layer beneath every image names
-// (`import::base`), and the program's stdin, stdout, and stderr, the VMM's
-// channels.
+// (`import::base`).
 
 #[derive(Clone, Copy)]
 pub enum Dev {
     Null,
-    /// Reads zeros; writes go nowhere, as /dev/null's.
+    /// Reads zeros.
     Zero,
     /// /dev/random and /dev/urandom: getrandom's bytes.
     Random,
-    /// fd 0 with `nook run -i`: the VMM's stdin.
-    Stdin,
-    /// fd 1 and 2: the VMM's channel, STDOUT or STDERR; pipes, as under
-    /// `docker run` without `-t`.
-    Out(u32),
 }
 
 impl Dev {
-    /// A read: zeros, random bytes, stdin's next bytes, or the end.
+    /// A read: zeros, random bytes, or the end.
     pub fn read(self, out: &mut [u8]) -> usize {
         match self {
             Dev::Zero => out.fill(0),
             Dev::Random => crate::time::random(out),
-            Dev::Stdin => return crate::vmm::stdin_read(out),
-            Dev::Null | Dev::Out(_) => return 0,
+            Dev::Null => return 0,
         }
         out.len()
-    }
-
-    /// A write: stdout's and stderr's to the VMM's output, the rest
-    /// dropped; all of it is taken.
-    pub fn write(self, bytes: &[u8]) -> usize {
-        match self {
-            Dev::Out(channel) => crate::vmm::out(channel, bytes),
-            Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
-        }
-        bytes.len()
     }
 
     /// The device of number `number`, one of the base layer's

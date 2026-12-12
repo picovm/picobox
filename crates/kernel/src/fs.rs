@@ -62,6 +62,8 @@ pub enum Kind {
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
     Dev(Dev),
+    /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
+    Channel(u32),
     /// A pipe's end.
     Pipe(crate::pipe::Ends),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).

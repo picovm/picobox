@@ -109,12 +109,13 @@ pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> impl Iterator<Item = u32> 
     answer.as_chunks::<4>().0[..channels.len()].iter().map(|e| u32::from_le_bytes(*e))
 }
 
-/// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
-/// HYPERCALL_BUF full.
-pub fn out(channel: u32, bytes: &[u8]) {
+/// Bytes out on STDOUT, STDERR, or LOG, all taken (their count returned),
+/// a SEND per HYPERCALL_BUF full.
+pub fn out(channel: u32, bytes: &[u8]) -> usize {
     for chunk in bytes.chunks(MAX_SEND) {
         let _ = call(SEND, channel, 0, 0, &[chunk]);
     }
+    bytes.len()
 }
 
 /// Give the host back free frames (their addresses, as u64s).

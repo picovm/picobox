@@ -117,7 +117,8 @@ copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
-device's `Dev` in `pseudo.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
+device's `Dev` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
+`Kind::Channel`) in `vmm.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end

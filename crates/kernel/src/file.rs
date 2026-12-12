@@ -6,19 +6,21 @@
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its inode's `Kind`, and what each kind does is
 //! with its type: a regular file's `Inode` methods over its `Pages` in fs.rs,
-//! a device's `Dev` in pseudo.rs, a pipe's `Ends` in pipe.rs, a socket's
-//! in socket.rs, an eventfd's in poll.rs.
+//! a device's `Dev` in pseudo.rs, a VMM channel's (fd 0 to 2) in vmm.rs, a
+//! pipe's `Ends` in pipe.rs, a socket's in socket.rs, an eventfd's in
+//! poll.rs.
 
 use crate::fd::{self, install};
 use crate::fs::{self, InodeRef, Kind, Pages, lookup, start_dir};
 use crate::proc::files;
-use crate::pseudo::{self, Dev, ProcFile};
+use crate::pseudo::{self, ProcFile};
 use crate::time::SEC;
-use crate::{Result, mm, socket, would_block};
+use crate::{Result, mm, socket, vmm, would_block};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
+use kernook_abi::STDIN;
 use kernook_image::index::Dinode;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -61,6 +63,8 @@ impl OpenFile {
                 fs::read(&self.inode, off, out)
             }
             Kind::Dev(dev) => dev.read(out),
+            Kind::Channel(STDIN) => vmm::stdin_read(out),
+            Kind::Channel(_) => 0, // stdout's or stderr's, reopened to read
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
@@ -85,7 +89,9 @@ impl OpenFile {
                 drop(inode); // fs::write borrows it
                 return Ok((fs::write(&self.inode, at, bytes)? as u64, at));
             }
-            Kind::Dev(dev) => dev.write(bytes) as u64,
+            // Dropped: a device's write, and stdin's reopened to write (/proc/self/fd/0).
+            Kind::Dev(_) | Kind::Channel(STDIN) => bytes.len() as u64,
+            Kind::Channel(channel) => vmm::out(*channel, bytes) as u64,
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
             // which may not want it).
             Kind::Pipe(ends) => {
@@ -260,7 +266,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         Kind::File(_) => f.inode.borrow().dinode.size as i64,
         Kind::Dir(_) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
-        Kind::Dev(Dev::Null | Dev::Zero | Dev::Random) => return Ok(0),
+        Kind::Dev(_) => return Ok(0),
         _ => return Err(ESPIPE),
     };
     let base = match whence as u32 {
