@@ -37,20 +37,20 @@ pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 /// Inside the kernel's slot, past `_start`'s page: the kernel's file
 /// holds them (picobox-kernel's paging.rs).
 pub const BOOT_PAGE_TABLES: (u64, u64) = (KERNEL_SLOT.0 + PAGE_SIZE, KERNEL_SLOT.0 + 4 * PAGE_SIZE);
-pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, FREE_COUNTS.0);
+pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_FREE.0);
 /// Each 2 MiB page of RAM's frames on the kernel's free lists, a u16 a
 /// page, kept as frames are freed and taken: a page whose count is
 /// `HUGE_PAGE_FRAMES` is all free, and the host takes it back while the
 /// guest waits idle and before a branch (picobox-vmm's `give_back`),
 /// reading the counts only while the vCPU is stopped at a call, never
 /// inside an allocation. Read as the guest's words, never trusted.
-pub const FREE_COUNTS: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, FREE_COUNT_BYTES);
+pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_FREE_BYTES);
 /// How many hold each frame from RAM's first to the layers' last, less
 /// one (picobox-kernel's frame.rs), by its place past RAM's start: the
 /// bases follow one another, so one subtraction finds any frame's (the
 /// metadata's are never counted, as no program maps them).
-pub const SHARE_COUNTS: (u64, u64) =
-    table(4 << 20, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, SHARE_COUNT_BYTES);
+pub const FRAME_REFS: (u64, u64) =
+    table(4 << 20, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
 /// The free lists' slots, a frame's address each, one for each frame of RAM.
 pub const FREE_SLOTS: (u64, u64) = table(256 << 20, RAM_MAX_FRAMES, FREE_SLOT_BYTES);
 /// The image's inodes' slots, one for each of the metadata's: a pointer
@@ -62,7 +62,7 @@ pub const INODE_SLOTS: (u64, u64) = table(512 << 20, INODES_MAX, INODE_SLOT_BYTE
 /// a smaller one (tests/syscalls' deepdirs.rs).
 const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
 const LAYOUT: [(u64, u64); 7] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, FREE_COUNTS, SHARE_COUNTS, FREE_SLOTS, INODE_SLOTS];
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, FREE_SLOTS, INODE_SLOTS];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -103,9 +103,9 @@ pub const PAGE_SIZE: u64 = 4096;
 /// the image's files starts on one, so the host and KVM map its page
 /// cache's 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
-pub const FREE_COUNT_BYTES: u64 = 2;
+pub const HUGE_FREE_BYTES: u64 = 2;
 pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;
-pub const SHARE_COUNT_BYTES: u64 = 4;
+pub const FRAME_REF_BYTES: u64 = 4;
 pub const FREE_SLOT_BYTES: u64 = 8;
 pub const INODE_SLOT_BYTES: u64 = 8;
 

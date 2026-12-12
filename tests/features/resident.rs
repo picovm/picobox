@@ -95,7 +95,7 @@ impl Host for Idle {
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited and the shell has
 /// waited idle a while, their pages go back to the host, but those in
-/// 2 MiB pages still partly in use (abi's `FREE_COUNTS`).
+/// 2 MiB pages still partly in use (abi's `HUGE_FREE`).
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));

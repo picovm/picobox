@@ -472,7 +472,7 @@ impl Memory {
     }
 
     /// Give the host back each 2 MiB page of RAM whose frames are all
-    /// free, by the kernel's free counts (abi's `FREE_COUNTS`). Only ever
+    /// free, by the kernel's free counts (abi's `HUGE_FREE`). Only ever
     /// with the vCPU stopped at a call, never inside an allocation, so the
     /// counts are a finished state: `&mut`, which only the run loop (a
     /// host's wait, through `Host::respond`'s `give_back`) and the host
@@ -491,11 +491,11 @@ impl Memory {
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
         // SAFETY: the counts, a u16 for each of RAM's 2 MiB pages from
-        // FREE_COUNTS, lie in the kernel's part (abi's layout: room for the
+        // HUGE_FREE, lie in the kernel's part (abi's layout: room for the
         // most RAM), which the mapping holds (`over`), past the call area a
         // caller may hold.
         let counts = unsafe {
-            let at = self.map.ptr.add(FREE_COUNTS.0 as usize);
+            let at = self.map.ptr.add(HUGE_FREE.0 as usize);
             slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
         };
         for run in free_runs(counts) {
@@ -920,7 +920,7 @@ mod tests {
         memory.writable_mut()[RAM_START as usize..].fill(1);
         let all = HUGE_PAGE_FRAMES;
         for (page, count) in [all, all - 1, all, u16::MAX, all, all].into_iter().enumerate() {
-            let at = FREE_COUNTS.0 as usize + page * FREE_COUNT_BYTES as usize;
+            let at = HUGE_FREE.0 as usize + page * HUGE_FREE_BYTES as usize;
             memory.writable_mut()[at..][..2].copy_from_slice(&count.to_le_bytes());
         }
         memory.give_back(libc::MADV_DONTNEED);

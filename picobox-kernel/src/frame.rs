@@ -19,7 +19,7 @@
 //! same reason.
 //! Frames are counted (fork shares them), each end's freed ones reused
 //! first, and each 2 MiB page's free ones counted where the host reads
-//! them, which takes back the pages all free (abi's `FREE_COUNTS`).
+//! them, which takes back the pages all free (abi's `HUGE_FREE`).
 //! docs/memory.md says why each is so.
 
 use crate::paging::phys;
@@ -65,24 +65,24 @@ struct Frames {
     ram: u64 = 0,
     free: FreeLists,
     /// How many hold each frame, less one, RAM's and then the image's
-    /// (`extra_refs`): a file's frame counts the file (`fs::Pages`) and
+    /// (`refs`): a file's frame counts the file (`fs::Pages`) and
     /// each mapping. Less one, so that an image page, held by its file (or
     /// the image, once its file is copied: never freed) until a mapping
     /// shares it, needs no count written: the host gave them all zero. At
-    /// abi's SHARE_COUNTS, not on the heap, which counts the frames it
+    /// abi's FRAME_REFS, not on the heap, which counts the frames it
     /// takes.
-    extra_refs: &'static mut [u32],
+    refs: &'static mut [u32],
 }
 
 // No RAM until boot's: every allocation fails as out of memory.
 static FRAMES: Global<Frames> = Global::new(Frames {
     free: FreeLists { slots: &mut [], counts: &mut [], .. },
-    extra_refs: &mut [],
+    refs: &mut [],
     ..
 });
-const _: () = assert!(size_of::<u32>() == SHARE_COUNT_BYTES as usize);
+const _: () = assert!(size_of::<u32>() == FRAME_REF_BYTES as usize);
 const _: () = assert!(size_of::<u64>() == FREE_SLOT_BYTES as usize);
-const _: () = assert!(size_of::<u16>() == FREE_COUNT_BYTES as usize);
+const _: () = assert!(size_of::<u16>() == HUGE_FREE_BYTES as usize);
 
 /// The frames `take` handed out so far (not the kernel's runs'), counted
 /// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
@@ -97,7 +97,7 @@ struct FreeLists {
     /// Each a frame's address: a frame number would cost a shift at each
     /// push and pop.
     slots: &'static mut [u64],
-    /// Each 2 MiB page of RAM's frames on the lists (abi's `FREE_COUNTS`).
+    /// Each 2 MiB page of RAM's frames on the lists (abi's `HUGE_FREE`).
     counts: &'static mut [u16],
     /// Each list's length, by end.
     len: [usize; 2] = [0; 2],
@@ -152,21 +152,21 @@ impl FreeLists {
 pub fn init(ram: u64) {
     let frames = (ram / PAGE) as usize;
     let pages = (ram / HUGE_PAGE_SIZE) as usize;
-    let all_counted = ((SHARE_COUNTS.1 - SHARE_COUNTS.0) / SHARE_COUNT_BYTES) as usize;
+    let all_counted = ((FRAME_REFS.1 - FRAME_REFS.0) / FRAME_REF_BYTES) as usize;
     // Off the heap, which takes freed frames; the host backs only the
     // pages that fill.
     // SAFETY: each table within its room in abi's layout, the kernel's
     // alone below RAM; the rooms are disjoint, aligned, each made once, at
     // boot; zeros (as the host gave them) are values.
-    let counts = unsafe { slice::from_raw_parts_mut(phys(FREE_COUNTS.0).cast(), pages) };
+    let counts = unsafe { slice::from_raw_parts_mut(phys(HUGE_FREE.0).cast(), pages) };
     // SAFETY: as above.
-    let extra_refs = unsafe { slice::from_raw_parts_mut(phys(SHARE_COUNTS.0).cast(), all_counted) };
+    let refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_REFS.0).cast(), all_counted) };
     // SAFETY: as above.
     let slots = unsafe { slice::from_raw_parts_mut(phys(FREE_SLOTS.0).cast(), frames) };
     let free = FreeLists { slots, counts, .. };
     let kernel = RAM_START..RAM_START + FIRST_KERNEL_RUN;
     let unused = kernel.end..RAM_START + ram;
-    *FRAMES.get() = Frames { unused, kernel, ram, free, extra_refs };
+    *FRAMES.get() = Frames { unused, kernel, ram, free, refs };
 }
 
 /// RAM's size.
@@ -268,35 +268,35 @@ fn unused(end: usize) -> Option<u64> {
 
 /// One more mapping of `frame`.
 pub fn get(frame: u64) {
-    *extra_refs(frame) += 1;
+    *refs(frame) += 1;
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
 pub fn held_elsewhere(frame: u64) -> bool {
-    *extra_refs(frame) > 0
+    *refs(frame) > 0
 }
 
 /// One holder of `frame` fewer; the last frees it.
 pub fn put(frame: u64) {
-    let refs = extra_refs(frame);
+    let count = refs(frame);
     // Subtract in place, then branch on the wrap, and set the count back
     // to 0 for the frame's next user: testing for 0 first, or
     // `overflowing_sub`, compiles to a load, test, branch, and store where
     // this is one subtract and branch (fork +0.56% guest instructions).
-    *refs = refs.wrapping_sub(1);
-    if *refs == u32::MAX {
-        *refs = 0;
+    *count = count.wrapping_sub(1);
+    if *count == u32::MAX {
+        *count = 0;
         let Frames { free, unused, .. } = FRAMES.get();
         free.push(frame, unused.end);
     }
 }
 
-/// `frame`'s share count, RAM's or a layer's: by its place past RAM's
-/// start (abi's SHARE_COUNTS), no compare on the paths that take and free
+/// `frame`'s reference count, less one, RAM's or a layer's: by its place past RAM's
+/// start (abi's FRAME_REFS), no compare on the paths that take and free
 /// every frame (a compare cost fork 4% in guest instructions).
-fn extra_refs(frame: u64) -> &'static mut u32 {
+fn refs(frame: u64) -> &'static mut u32 {
     let index = (frame - RAM_START) / PAGE;
-    &mut FRAMES.get().extra_refs[index as usize]
+    &mut FRAMES.get().refs[index as usize]
 }
 
 /// RAM is all used, by the kernel (its heap, page tables made outside a

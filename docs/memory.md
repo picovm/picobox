@@ -48,8 +48,8 @@ frames, each at a fixed base with room for the limits (RAM 63 GiB, the
 image's layers 128 GiB and its metadata 1 GiB, which the host checks
 before a boot, `picobox_host::boot`, and 4 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
-counts of RAM's 2 MiB pages at 2 MiB (`FREE_COUNTS`), each frame's share count at
-4 MiB (`SHARE_COUNTS`), the free lists' slots at 256 MiB
+counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one at
+4 MiB (`FRAME_REFS`), the free lists' slots at 256 MiB
 (`FREE_SLOTS`), and the image's inodes' at 512 MiB (`INODE_SLOTS`).
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages and the kernel's own page tables, and in
@@ -124,11 +124,11 @@ the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
 list's pages cost startup 4% in guest instructions). Each has room for
 its limit at a fixed base (2 bytes for each 2 MiB page of RAM; 4, a
-share count, for each frame from RAM's first to the layers' last, by
+reference count less one, for each frame from RAM's first to the layers' last, by
 its place past RAM's start, as the bases follow one another: one
 subtraction, no compare, on the paths that take and free every frame
 (a compare cost fork 4% in guest instructions), the metadata's never
-written, `frame::extra_refs`; 8, a frame's
+written, `frame::refs`; 8, a frame's
 address, for each frame of RAM in the free lists), and the host backs only what
 they fill, so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
@@ -235,7 +235,7 @@ and evictable as any clean page cache); and the gaps between files
 (under 2 MiB a file: 1.39 GiB over the 129 images in the old host's store,
 56 MiB at most for one) are guest address space the host never backs,
 reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`;
-their frames' share counts, in the tables' fixed room, never written). The kernel never writes them (`files.md`'s I1):
+their frames' reference counts, in the tables' fixed room, never written). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
@@ -272,7 +272,7 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 at fixed bases cost it about 12 KB of the serving process's memory at 2
 GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB
 pages of the guest's at 2 GiB): the tables no longer share pages, and
-RAM's top frames' share counts end on a page's end, so the image's
+RAM's top frames' reference counts end on a page's end, so the image's
 start the next.
 
 Memory goes back to the host when the VM has been idle a while (a live
@@ -280,7 +280,7 @@ environment between commands), and before a branch or a snapshot, both the host'
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
 frames on its free lists as it frees and takes them (abi's
-`FREE_COUNTS`, a u16 a page at 2 MiB, `FreeLists::count`), and
+`HUGE_FREE`, a u16 a page at 2 MiB, `FreeLists::count`), and
 a page whose count is all its frames is free whole. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`net::wait`); a live host's wait
