@@ -77,16 +77,8 @@ pub const FRAMES: (u64, u64) = table(HUGE_PAGES.1, RAM_MAX / PAGE_SIZE, FRAME_BY
 /// heap.
 pub const IMAGE_VNODES: (u64, u64) = table(FRAMES.1, INODES_MAX, IMAGE_VNODES_BYTES);
 /// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
-/// part, 926 MiB, outside RAM, so `-m` doesn't bound it; its first
-/// `HEAP_SMALL_PAGES` bytes end on a 2 MiB boundary.
-pub const HEAP: (u64, u64) = (HEAP_HUGE_PAGES - HEAP_SMALL_PAGES, RAM_START);
-/// The heap's room the host backs by 4 KiB pages, an idle environment's
-/// heap (36-88 KB) and more; past it, 2 MiB pages, which a grown heap
-/// faults in one at a time (docs/memory.md has the table that chose it).
-pub const HEAP_SMALL_PAGES: u64 = 256 << 10;
-/// Where the heap's 2 MiB host pages start.
-pub const HEAP_HUGE_PAGES: u64 =
-    (IMAGE_VNODES.1 + HEAP_SMALL_PAGES).next_multiple_of(HUGE_PAGE_SIZE);
+/// part, outside RAM, so `-m` doesn't bound it.
+pub const HEAP: (u64, u64) = (IMAGE_VNODES.1, RAM_START);
 /// All the room below the kernel: the kernel recurses (a vnode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).

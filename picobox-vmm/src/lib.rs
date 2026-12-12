@@ -456,26 +456,25 @@ impl Memory {
     /// a guest write to one ends the run (`kvm_vm`'s read-only slot) where
     /// the host would have copied it. RAM is in 2 MiB host pages where
     /// possible: shorter EPT walks make memory-heavy programs up to 20%
-    /// faster, as the kernel heap past its first part (abi's
-    /// `HEAP_HUGE_PAGES`). Not where an idle environment's few pages are:
-    /// the rest of the kernel's part, whose tables are written sparsely,
-    /// the heap's first part, RAM's top 2 MiB, where program pages start
-    /// (frames go from the top down) and an idle shell holds a few hundred
-    /// KB, nor RAM's first 2 MiB, where files' frames start and a python
-    /// start writes about 24 KB: whole 2 MiB pages there would cost each
-    /// VM MBs for nothing.
+    /// faster. Not where an idle environment's few pages are: the kernel's
+    /// part, whose tables are written sparsely and whose heap holds a few
+    /// hundred KB, RAM's top 2 MiB, where program pages start (frames go
+    /// from the top down) and an idle shell holds a few hundred KB, nor
+    /// RAM's first 2 MiB, where files' frames start and a python start
+    /// writes about 24 KB: whole 2 MiB pages there would cost each VM MBs
+    /// for nothing.
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
         let m = reserve(ram_end, RW)?;
-        let low = HEAP_HUGE_PAGES as usize;
+        let low = RAM_START as usize + huge;
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         // The rest refuse them outright, else a host whose THP is always
-        // gives them 2 MiB pages: below the heap's 2 MiB pages, and RAM's
-        // first and top 2 MiB.
-        for (at, len) in [(0, low), (RAM_START as usize, huge), (high, huge)] {
+        // gives them 2 MiB pages: the kernel's part and RAM's first 2 MiB,
+        // and RAM's top 2 MiB.
+        for (at, len) in [(0, low), (high, huge)] {
             // SAFETY: as the hint above.
             unsafe { libc::madvise(m.ptr.wrapping_add(at).cast(), len, libc::MADV_NOHUGEPAGE) };
         }

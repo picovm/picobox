@@ -896,15 +896,14 @@ fn ram_is_aligned_for_2_mib_pages() {
     assert_eq!(vm.image_place().start as usize % picobox_abi::HUGE_PAGE_SIZE as usize, 0);
 }
 
-/// RAM's first and top 2 MiB, the kernel's tables and the heap's first
-/// part are never in 2 MiB host pages, whatever the host's THP mode
+/// The kernel's part (its tables and its heap) and RAM's first and top
+/// 2 MiB are never in 2 MiB host pages, whatever the host's THP mode
 /// (always would give the top a whole page a VM, where an idle shell's
 /// program pages hold a few hundred KB, and the first one where a python
-/// start's files hold 24 KB): smaps' VmFlags `nh` there; `hg` from the
-/// heap's 2 MiB pages (`HEAP_HUGE_PAGES`) up to RAM, and in RAM between
-/// its first and top 2 MiB.
+/// start's files hold 24 KB): smaps' VmFlags `nh` there; `hg` in RAM
+/// between its first and top 2 MiB.
 #[test]
-fn rams_ends_and_the_kernels_tables_are_not_huge_pages() {
+fn the_kernels_part_and_rams_ends_are_not_huge_pages() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
     let memory = place(&vm);
     let huge = picobox_abi::HUGE_PAGE_SIZE as usize;
@@ -925,13 +924,13 @@ fn rams_ends_and_the_kernels_tables_are_not_huge_pages() {
         }
         panic!("no mapping at {at:#x}:\n{smaps}");
     };
-    let huge_heap = memory.start + picobox_abi::HEAP_HUGE_PAGES as usize;
+    let heap = memory.start + picobox_abi::HEAP.0 as usize;
     let rams_ends = [ram.start, ram.start + huge - 1, ram.end - huge, ram.end - 1];
-    for small in [memory.start, huge_heap - 1].into_iter().chain(rams_ends) {
+    for small in [memory.start, heap, ram.start - 1].into_iter().chain(rams_ends) {
         let at = small - memory.start;
         assert!(flags(small).contains(&"nh"), "{at:#x}: {:?}", flags(small));
     }
-    for big in [huge_heap, ram.start - 1, ram.start + huge, ram.end - huge - 1] {
+    for big in [ram.start + huge, ram.end - huge - 1] {
         let at = big - memory.start;
         assert!(flags(big).contains(&"hg"), "{at:#x}: {:?}", flags(big));
     }

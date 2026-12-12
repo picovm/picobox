@@ -21,13 +21,12 @@ run gets the same addresses.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The rule:
 4 KiB pages where an idle environment's few pages live, 2 MiB pages
-where data grows. So the kernel's tables in the first GiB (written
-sparsely), the heap's first 256 KiB (`HEAP_SMALL_PAGES`), RAM's top
-2 MiB, where programs' frames start, and its first 2 MiB, where files'
-frames start, are 4 KiB pages (an idle shell's few hundred KB, or the
-24 KB of .pyc files a python start writes, would take a whole 2 MiB
-page); the heap past its first 256 KiB and the rest of RAM, the files'
-past their first 2 MiB among it, are 2 MiB pages. The cost: the first
+where data grows. So the first GiB, the kernel's (its tables, written
+sparsely, and its heap, below), RAM's top 2 MiB, where programs' frames
+start, and its first 2 MiB, where files' frames start, are 4 KiB pages
+(an idle shell's few hundred KB, or the 24 KB of .pyc files a python
+start writes, would take a whole 2 MiB page); the rest of RAM, the
+files' past their first 2 MiB among it, is 2 MiB pages. The cost: the first
 2 MiB of files take 4 KiB at a time, an EPT fault each, where one
 page's fault was all of them. The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM. The
@@ -69,8 +68,7 @@ each frame's reference count less one (`FRAMES`, through which each
 page's freed frames are linked), and a
 pointer to the vnode of each image inode while one lives
 (`IMAGE_VNODES`, ending at 97.25 MiB). Then
-the kernel heap, to RAM's start (`HEAP`, its 2 MiB host pages from
-98 MiB, `HEAP_HUGE_PAGES`):
+the kernel heap, to RAM's start (`HEAP`):
 the two pieces that grow are at the ends, the stack down toward page 0
 and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
@@ -128,26 +126,22 @@ startup 3.3% of its guest instructions); a larger one is whole pages,
 aligned to its size. Both come from one bump pointer up the room
 (`KernelHeap.top`): a freed block stays on its class's list, never
 given back (not fixed), and the room used up ends the run, as RAM used
-up does (`frame::out_of_memory`). The host backs the heap's first
-256 KiB a 4 KiB page at a time, as it is touched, and the rest a 2 MiB
-page at a time, so the heap holds the pages it touched (an alignment's
-gap costs room, not host memory). Why 256 KiB: the heap's high-water
-mark (its room handed out at the end) is 36 KB for an idle shell, 88
-for `import django`, 36-904 KB for the benchmarks' commands but rm conda's
-2,272, and 748-1,440 KB for the sessions below; a 4 KiB page's first
-touch costs an EPT fault, about 3 µs, and a 2 MiB page's about 350 µs
-(the host zeroing it). The cost of the heap's faults, by how much of it
-is 4 KiB pages:
-
-| Heap's 4 KiB part | rm conda | untar | a session's heap held (pip, sympy, venv) |
-|---|---|---|---|
-| 256 KiB | 0.54 ms | 0.54 | 2.3 MB each |
-| 512 KiB | 0.73 | 0.73 | 2.6 each |
-| 1 MiB | 1.12 | 0.68 | 3.1, 3.1, 0.7 |
-| 2 MiB (all 4 KiB here) | 1.89 | 0.68 | 1.3, 1.4, 0.7 |
-
-256 KiB keeps every idle environment and small command on 4 KiB pages,
-and costs a grown heap one 2 MiB page.
+up does (`frame::out_of_memory`). The host backs all of the heap a 4 KiB page at a time, as it is
+touched, so the heap holds only the pages it touched (an alignment's
+gap costs room, not host memory). The heap's high-water mark (its room
+handed out at the end) is 36 KB for an idle shell, 88 for `import
+django`, 36-904 KB for the benchmarks' commands but rm conda's 2,272, and
+748-1,440 KB for longer sessions; a 4 KiB page's first touch costs an
+EPT fault, about 3 µs, where a 2 MiB page's costs about 350 µs (the host
+zeroing it) and holds the whole page. All 4 KiB pages, against 2 MiB
+pages past the heap's first 256 KiB (wall time on the timed core, 21
+interleaved pairs; peak host memory): rm conda +1.38 ms
+(+7.9%, its first touches of 2.2 MiB of heap), untar +0.36 (+1.0%), git
+checkout, tar, rm pycache, python and startup within 0.7%, and 1.5-1.9
+MB less held where the heap passes 256 KiB without filling a 2 MiB
+page (rm pycache 24.5 to 22.6 MB, untar 34.4 to 32.9, git checkout
+172.0 to 170.2). The cost is once per environment; the memory, for as
+long as it lives.
 And no 2 MiB page of
 RAM holds a heap page, so files deleted leave theirs whole to give
 back: in RAM, the heap's frames, never freed, had kept the 2 MiB pages
