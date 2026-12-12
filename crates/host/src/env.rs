@@ -275,7 +275,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         match unsafe { libc::fork() } {
             -1 => return Err(io::Error::last_os_error().into()),
             0 => answer(ask, vm.snapshot(state), host, from, path, client),
-            _ => drop(client), // theirs: the copy or the snapshot answers
+            _ => drop(client), // theirs: the child answers
         }
     };
     let mut env = host.finish(&exit)?;

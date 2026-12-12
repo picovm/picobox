@@ -33,8 +33,8 @@ pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0,
 /// Write `snapshot`, of a run of `header`, to `out`. The pages are found
 /// before anything is written.
 pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::Result<()> {
-    let memory = &snapshot.memory[..];
-    let extents = extents(&memory[..snapshot.ram as usize])?;
+    let ram = &snapshot.memory[..snapshot.ram as usize];
+    let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     field(&mut out, &journal::header_record(header))?;
     out.write_all(&snapshot.ram.to_le_bytes())?;
@@ -43,7 +43,7 @@ pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::R
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
-        out.write_all(&memory[extent])?;
+        out.write_all(&ram[extent])?;
     }
     out.write_all(&END)?;
     out.flush()

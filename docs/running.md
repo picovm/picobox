@@ -237,8 +237,9 @@ for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
 the guest never writes (`files.md`'s I1). Branching one reads the
-stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping the file instead would split
-RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
+stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping
+the file instead would split RAM's 2 MiB pages into 4 KiB ones on the
+guest's writes), a
 `kernook_vmm::Snapshot`, which resumes as a branch's copy does: host
 connections reset, the kernel's log as it was (`nook branch` takes no
 `--log`: the kernel read its flag at boot). The stream ends in a mark
