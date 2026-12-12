@@ -441,7 +441,7 @@ impl Config {
 }
 
 /// The config of manifest `hex`. Docker's defaults fill in what it leaves
-/// out: PATH, HOME, and `/`.
+/// out: PATH, HOME, HOSTNAME (the name `uname` and /etc/hosts give), and `/`.
 pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     let json = |hex: &str| -> Result<Value, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
@@ -453,7 +453,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()
     };
     let mut env = strings(&config["Env"]);
-    for (name, default) in [("PATH", DEFAULT_PATH), ("HOME", "/root")] {
+    for (name, default) in [("PATH", DEFAULT_PATH), ("HOME", "/root"), ("HOSTNAME", "kernook")] {
         if !env.iter().any(|e| e.starts_with(&format!("{name}="))) {
             env.push(format!("{name}={default}"));
         }
