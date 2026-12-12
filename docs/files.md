@@ -98,6 +98,11 @@ and checks that it can't). Files are still created as root. `/proc/self/exe` is 
 program's file, by the path exec found it at, made absolute, with a
 symlink at its end followed to the file ($ORIGIN in a venv's python's
 RPATH is the real python's directory).
+`/proc/self/fd/N` is fd N's file, opened again (a pipe's end is the
+same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
+`/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it.
+Unlike Linux's, `/proc/self/fd/N` is no link (`readlink` is EINVAL) and
+`/proc/self/fd` can't be opened (ENOTDIR).
 `/proc/self/maps`, opened, is a file made then from the address space
 (`mm::maps`: each mapping, its permissions, offset, and file, by
 `fs::path_of`, which names a file whose first name is gone `(deleted)`;

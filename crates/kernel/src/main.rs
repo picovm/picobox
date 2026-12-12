@@ -187,24 +187,15 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_setitimer => proc::setitimer(a0, a1, a2),
             __NR_getitimer => proc::setitimer(a0, 0, a1),
             __NR_alarm => proc::alarm(a0),
-            __NR_pause => proc::pause(),
+            __NR_pause => proc::rt_sigsuspend(None),
             __NR_rt_sigtimedwait => proc::sigtimedwait(a0, a1, a2),
             __NR_capget => sys::capget(a1),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
-            __NR_ppoll => {
-                proc::masked(a3, poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))))
-            }
+            __NR_ppoll => proc::masked(a3, poll::poll(a0, a1, time::timeout(a2))),
             __NR_pselect6 => {
                 // Its sigmask argument is a struct: the sigset's address, then size.
-                let set = if a5 == 0 {
-                    0
-                } else {
-                    u64::from_le_bytes(user_bytes(a5, 8).try_into().unwrap())
-                };
-                proc::masked(
-                    set,
-                    poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timespec(a4))),
-                )
+                let set = if a5 == 0 { 0 } else { user_u64(a5) };
+                proc::masked(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
             }
             __NR_epoll_create1 => poll::epoll_create1(a0),
             __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
@@ -261,7 +252,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
             __NR_rt_sigaction => proc::rt_sigaction(a0, a1, a2),
             __NR_rt_sigprocmask => proc::rt_sigprocmask(a0, a1, a2),
-            __NR_rt_sigsuspend => proc::rt_sigsuspend(a0),
+            __NR_rt_sigsuspend => proc::rt_sigsuspend(Some(user_u64(a0))),
             __NR_rt_sigreturn => proc::rt_sigreturn(frame),
             __NR_set_tid_address => proc::set_tid_address(a0),
             __NR_getpid => proc::getpid(),
@@ -383,6 +374,11 @@ fn write_struct<T>(addr: u64, value: &T) -> Result<u64> {
     let bytes = unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
     user_bytes_mut(addr, bytes.len()).copy_from_slice(bytes);
     Ok(0)
+}
+
+/// A u64 from the program's memory at `addr`.
+fn user_u64(addr: u64) -> u64 {
+    u64::from_le_bytes(user_bytes(addr, 8).try_into().unwrap())
 }
 
 /// A NUL-terminated path from the program.

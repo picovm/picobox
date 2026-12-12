@@ -139,5 +139,5 @@ which run again otherwise and would wait on. Timers: `setitimer`'s and
 `alarm`'s real-time timer is a deadline in virtual time per process,
 with its interval (`signal::fire_timers` sends SIGALRM; the scheduler
 jumps time to the next one when every thread waits), and `pause` waits
-for a signal; `ITIMER_VIRTUAL` and `ITIMER_PROF` never fire, CPU time
+for a signal (`rt_sigsuspend` with the mask it has); `ITIMER_VIRTUAL` and `ITIMER_PROF` never fire, CPU time
 not being counted, and `timer_create` isn't there.

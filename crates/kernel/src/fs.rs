@@ -61,6 +61,9 @@ pub enum Kind {
     SelfExe,
     /// /proc/self/maps: opened, a file made then from the address space.
     SelfMaps,
+    /// /proc/self/fd: each name N is fd N's file (bash's <(...) hands a
+    /// pipe on as /dev/fd/N, a link here).
+    SelfFd,
     /// eventfd: a counter (and EFD_SEMAPHORE).
     EventFd(u64, bool),
     Epoll(crate::poll::Epoll),
@@ -301,6 +304,15 @@ pub fn init() {
     let me = mkdir_p(b"/proc/self", 0o555);
     insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
     insert(&me, b"maps", S_IFREG | 0o444, Kind::SelfMaps).unwrap();
+    insert(&me, b"fd", S_IFDIR | 0o500, Kind::SelfFd).unwrap();
+    for (name, to) in [
+        (&b"fd"[..], &b"/proc/self/fd"[..]),
+        (b"stdin", b"/proc/self/fd/0"),
+        (b"stdout", b"/proc/self/fd/1"),
+        (b"stderr", b"/proc/self/fd/2"),
+    ] {
+        let _ = insert(&dev_dir, name, S_IFLNK | 0o777, Kind::Symlink(Data::Owned(to.to_vec())));
+    }
 }
 
 /// Where a symlink points.
@@ -361,7 +373,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
 }
 
 pub fn is_dir(node: &NodeRef) -> bool {
-    matches!(node.borrow().kind, Kind::Dir { .. })
+    matches!(node.borrow().kind, Kind::Dir { .. } | Kind::SelfFd)
 }
 
 /// A directory's entries, read from the image on first use.
@@ -403,6 +415,11 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
         cur = match name {
             b"." => cur,
             b".." => parent(&cur),
+            _ if matches!(cur.borrow().kind, Kind::SelfFd) => {
+                let fd = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
+                let file = fd.and_then(|fd| crate::fd::file(fd).ok()).ok_or(ENOENT)?;
+                file.borrow().node.clone()
+            }
             _ => {
                 let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;
                 // A last component that is a symlink is itself the answer,

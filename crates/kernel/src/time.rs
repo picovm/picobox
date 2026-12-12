@@ -53,6 +53,11 @@ pub fn timespec(addr: u64) -> u64 {
     secs * 1_000_000_000 + ns
 }
 
+/// A timeout's timespec at `addr`, or none (NULL: wait for good).
+pub fn timeout(addr: u64) -> Option<u64> {
+    (addr != 0).then(|| timespec(addr))
+}
+
 /// A timeval (seconds, microseconds) at `addr`, in nanoseconds.
 pub fn timeval(addr: u64) -> u64 {
     let [secs, us] = pair(addr);

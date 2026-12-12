@@ -22,8 +22,8 @@ use linux_raw_sys::general::*;
 mod signal;
 use signal::{Actions, AltStack, sigchld};
 pub use signal::{
-    alarm, deliver, fault, kill, masked, pause, rt_sigaction, rt_sigprocmask, rt_sigreturn,
-    rt_sigsuspend, setitimer, sigaltstack, sigpipe, sigtimedwait, tkill,
+    alarm, deliver, fault, kill, masked, rt_sigaction, rt_sigprocmask, rt_sigreturn, rt_sigsuspend,
+    setitimer, sigaltstack, sigpipe, sigtimedwait, tkill,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -555,7 +555,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
 fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = u64::from_le_bytes(user_bytes(ptr, 8).try_into().unwrap());
+        let s = crate::user_u64(ptr);
         if s == 0 {
             break;
         }

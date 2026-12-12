@@ -74,7 +74,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = cur();
     let mask = t.sigmask;
     if set != 0 {
-        let set = u64::from_le_bytes(user_bytes(set, 8).try_into().unwrap());
+        let set = crate::user_u64(set);
         t.sigmask = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -86,11 +86,12 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Wait with `mask` until a signal comes; its handler runs, and then the
-/// old mask is back (busybox sh's `wait` waits for SIGCHLD so).
-pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
-    let mask = u64::from_le_bytes(user_bytes(mask, 8).try_into().unwrap()) & !UNBLOCKABLE;
+/// Wait with `mask` (or none: the thread's own, as pause) until a signal
+/// comes; its handler runs, and then the old mask is back (busybox sh's
+/// `wait` waits for SIGCHLD so).
+pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     let t = cur();
+    let mask = mask.unwrap_or(t.sigmask) & !UNBLOCKABLE;
     if t.pending & !mask == 0 {
         return Err(BLOCK);
     }
@@ -107,7 +108,7 @@ pub fn masked(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
-    rt_sigsuspend(set)
+    rt_sigsuspend(Some(crate::user_u64(set)))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -410,7 +411,7 @@ pub fn alarm(secs: u64) -> Result<u64> {
 /// `set` that waits, taken, its number back; or a wait for one, until the
 /// timeout if any (EAGAIN).
 pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = u64::from_le_bytes(user_bytes(set, 8).try_into().unwrap()) & !UNBLOCKABLE;
+    let set = crate::user_u64(set) & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's
     // waits on a thread of its own, the others blocking it too).
     let pid = cur().pid;
@@ -421,18 +422,12 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         crate::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
-    let wait = (timeout != 0).then(|| time::timespec(timeout));
+    let wait = time::timeout(timeout);
     if wait == Some(0) || timed_out() {
         return Err(EAGAIN);
     }
     set_timeout(wait.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
     Err(BLOCK)
-}
-
-/// Wait until a signal comes (pause).
-pub fn pause() -> Result<u64> {
-    let t = cur();
-    if t.pending & !t.sigmask == 0 { Err(BLOCK) } else { Err(EINTR) }
 }
 
 /// SIGALRM for each timer due; it fires again after its interval, if any.

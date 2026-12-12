@@ -478,8 +478,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    let at =
-        |off: u64| (off != 0).then(|| u64::from_le_bytes(user_bytes(off, 8).try_into().unwrap()));
+    let at = |off: u64| (off != 0).then(|| crate::user_u64(off));
     // No more than a pipe out has room for: what was read would be lost.
     let room = match &out.borrow().node.borrow().kind {
         Kind::Pipe(stream) => stream.room(),

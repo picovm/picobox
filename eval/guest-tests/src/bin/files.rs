@@ -239,5 +239,31 @@ fn main() -> u64 {
         "mknod fifo {made}, a fifo {fifo}: {:?}",
         core::str::from_utf8(&buf[..(n.max(0) + m.max(0)) as usize])
     );
+    // /proc/self/fd/N is fd N's file (bash's <(...) hands a pipe on so,
+    // as /dev/fd/N); /dev/stdout is fd 1's.
+    let mut fds = [0u32; 2];
+    guest::syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
+    guest::write(fds[1] as u64, b"abc");
+    // The fd's number as a name (Linux takes no leading zero), then a
+    // closed fd's (999), which isn't there.
+    let mut path = *b"/dev/fd/999\0\0";
+    let mut end = 8;
+    for d in [fds[0] / 100, fds[0] / 10 % 10, fds[0] % 10] {
+        if d != 0 || end > 8 {
+            path[end] = b'0' + d as u8;
+            end += 1;
+        }
+    }
+    path[end] = 0;
+    let again = guest::open(core::ffi::CStr::from_bytes_until_nul(&path).unwrap(), O_RDONLY);
+    let mut buf = [0u8; 3];
+    let n = guest::read(again.max(0) as u64, &mut buf);
+    let stdout = guest::open(c"/dev/stdout", O_WRONLY);
+    let closed = guest::open(c"/dev/fd/999", O_RDONLY);
+    println!(
+        "/dev/fd/N of a pipe: {:?}; /dev/stdout opens {}; a closed fd's: {closed}",
+        core::str::from_utf8(&buf[..n.max(0) as usize]),
+        stdout >= 0
+    );
     0
 }
