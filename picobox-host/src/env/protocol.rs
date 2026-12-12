@@ -1,6 +1,6 @@
 //! The VM API's wire format, the API socket's: messages as our init's
 //! are (picobox-init: a type byte, a u32 length, then the payload,
-//! little-endian), an ask's type a `request`, a reply's a `reply`.
+//! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
 use crate::counts::Count;
 use picobox_init::{HEAD, head, payload_len};
