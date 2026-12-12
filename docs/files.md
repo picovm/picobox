@@ -245,7 +245,7 @@ and logged an error). `/proc/self/task` is a directory with a link
 count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
-(`pseudo::child`; Chrome's sandbox waits for a stopped thread's to
+(`pseudo::proc_child`; Chrome's sandbox waits for a stopped thread's to
 go). Each process has a directory, `/proc/<pid>`, made as it is looked up
 (a miss in /proc with the number of a process, running or exited but
 not yet reaped) or listed (/proc's listing adds each such process's),

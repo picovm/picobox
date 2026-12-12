@@ -128,7 +128,7 @@ pub fn wake_count() -> u64 {
 
 /// The current thread's syscall must wait; it runs again later.
 pub fn block(regs: &mut Regs) {
-    regs.restart_syscall();
+    regs.rewind_syscall();
     let t = current();
     // It found nothing it names not ready (a wait4, an accept, a pause):
     // any change may be its.
@@ -183,7 +183,7 @@ const SLICE: u32 = 1000;
 /// this too, so spinning on sched_yield lets a sleeper wake.
 pub fn reschedule(regs: &mut Regs) {
     let tasks = TASKS.get();
-    fire_timers();
+    fire_alarms();
     let wakes_before = tasks.wakes;
     let yielded = core::mem::take(&mut tasks.yielded);
     if current().runnable() && !yielded {
@@ -240,7 +240,7 @@ const YIELD_WAIT: u64 = 1_000_000;
 fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
-    let soonest = [earliest, next_timer()].into_iter().flatten().min();
+    let soonest = [earliest, tasks.next_alarm].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
@@ -261,7 +261,7 @@ fn idle(yielded: bool) -> Option<usize> {
 fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
     if let Some(when) = soonest {
         time::jump_to(when);
-        fire_timers();
+        fire_alarms();
         return None;
     }
     if yielded {
@@ -276,7 +276,7 @@ fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
 /// the table (the current one may have been one).
 fn switch(regs: &mut Regs, next: usize) {
     let tasks = TASKS.get();
-    let mut set_tid = 0;
+    let mut set_child_tid = 0;
     if next != tasks.current {
         let me = &mut tasks.threads[tasks.current];
         if me.live() {
@@ -293,7 +293,7 @@ fn switch(regs: &mut Regs, next: usize) {
         // Current from here: a fault writing its memory is in its space.
         tasks.current = next;
         tasks.syscalls = 0;
-        set_tid = core::mem::take(&mut t.set_tid);
+        set_child_tid = core::mem::take(&mut t.set_child_tid);
         t.fpu.restore();
         *regs = t.regs.clone();
     }
@@ -306,8 +306,8 @@ fn switch(regs: &mut Regs, next: usize) {
     tasks.current = tasks.threads.iter().position(|t| t.tid == tid).unwrap();
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
-    if set_tid != 0 {
-        let _ = mm::write_struct(set_tid, &tid);
+    if set_child_tid != 0 {
+        let _ = mm::write_struct(set_child_tid, &tid);
     }
 }
 
@@ -391,19 +391,19 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
 
 // Interval timers: a process's deadline.
 
-/// What is left of the current process's timer.
-fn timer() -> u64 {
+/// What is left of the current process's alarm.
+fn alarm_left() -> u64 {
     process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
 }
 
-fn arm(value: u64) {
+fn set_alarm(value: u64) {
     process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
     alarms_changed();
 }
 
 /// A process's alarm was set or cleared: find the earliest again.
 pub(crate) fn alarms_changed() {
-    TASKS.get().alarm = processes().filter_map(|p| p.alarm).min();
+    TASKS.get().next_alarm = processes().filter_map(|p| p.alarm).min();
 }
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
@@ -414,40 +414,35 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     // struct itimerval: the interval, then the value, as timevals.
-    let left = timer();
+    let left = alarm_left();
     mm::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
         if time::timeval(new)? != Some(0) {
             crate::missing!("setitimer's interval (fires once)");
         }
-        arm(time::timeval(new + size_of::<timeval>() as u64)?.unwrap());
+        set_alarm(time::timeval(new + size_of::<timeval>() as u64)?.unwrap());
     }
     Ok(0)
 }
 
 /// alarm: the seconds left of the timer before, rounded up.
 pub fn alarm(secs: u64) -> Result<u64> {
-    let left = timer();
-    arm(secs as u32 as u64 * SEC);
+    let left = alarm_left();
+    set_alarm(secs as u32 as u64 * SEC);
     Ok(left.div_ceil(SEC))
 }
 
-/// SIGALRM for each timer due.
-fn fire_timers() {
+/// SIGALRM for each alarm due.
+fn fire_alarms() {
     let now = time::monotonic();
-    if next_timer().is_none_or(|when| when > now) {
-        return; // on every syscall: mostly no timer at all
+    if TASKS.get().next_alarm.is_none_or(|when| when > now) {
+        return; // on every syscall: mostly no alarm at all
     }
     for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
         p.alarm = None;
         signal::send(p.pid, SIGALRM, None);
     }
     alarms_changed();
-}
-
-/// When the next timer fires.
-fn next_timer() -> Option<u64> {
-    TASKS.get().alarm
 }
 
 // The one CPU.

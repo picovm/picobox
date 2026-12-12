@@ -323,7 +323,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
     let (entry, sp) = exec(mm::path(path)?, argv, envp, false)?;
-    proc::exec();
+    proc::begin_new_exec();
     *regs = Regs::new(entry, sp);
     Ok(0)
 }

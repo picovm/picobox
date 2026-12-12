@@ -51,17 +51,17 @@ pub(crate) struct Thread {
     pub(crate) process: ProcessRef,
     pub(crate) run: Run,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
-    clear_tid: u64,
+    clear_child_tid: u64,
     /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
     /// it runs in its own memory, a fork's copy or not.
-    pub(crate) set_tid: u64,
+    pub(crate) set_child_tid: u64,
     /// Its alternate signal stack (stack_t), kept for when signals come.
     pub(crate) sigaltstack: AltStack,
     /// Signals it blocks, and those waiting for it, a bit per signal.
     pub(crate) sigmask: u64,
     pub(crate) pending: u64,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
-    pub(crate) suspend_mask: Option<u64>,
+    pub(crate) saved_sigmask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
     /// while it is blocked, what it waits on (`outbound::wait`). Cleared
     /// as each try of a syscall starts, so it keeps its room.
@@ -85,12 +85,12 @@ impl Thread {
             tid,
             process,
             run: Run::Ready,
-            clear_tid: 0,
-            set_tid: 0,
+            clear_child_tid: 0,
+            set_child_tid: 0,
             sigaltstack: AltStack::default(),
             sigmask: 0,
             pending: 0,
-            suspend_mask: None,
+            saved_sigmask: None,
             awaits: Vec::new(),
             wake_mask: 0,
             regs: Regs::default(),
@@ -122,7 +122,7 @@ pub(crate) struct Tasks {
     /// Syscalls since the running thread was switched to (see `SLICE`).
     pub(crate) syscalls: u32,
     /// The earliest process's alarm (`alarms_changed`).
-    pub(crate) alarm: Option<u64>,
+    pub(crate) next_alarm: Option<u64>,
 }
 
 pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
@@ -133,7 +133,7 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     wakes: 0,
     yielded: false,
     syscalls: 0,
-    alarm: None,
+    next_alarm: None,
 });
 
 /// The first process, pid 1, is the one running at boot.
@@ -210,7 +210,7 @@ pub fn is_thread(tid: u32) -> bool {
 /// clone's flags: glibc's clone() takes an int, whose register's upper half
 /// the x86-64 ABI leaves undefined (Linux's lower_32_bits); clone3's are 64
 /// bits.
-pub const CLONE_FLAGS: u64 = u32::MAX as u64;
+pub const CLONE_LEGACY_FLAGS: u64 = u32::MAX as u64;
 
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
@@ -282,8 +282,8 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if has(CLONE_SETTLS) {
         t.fpu.fs_base = tls;
     }
-    t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
-    t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
+    t.clear_child_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
+    t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
     if has(CLONE_VFORK) {
         me.run = Run::Parked { on: On::Vfork { child: tid }, deadline: None };
@@ -311,7 +311,7 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     if a.set_tid | a.set_tid_size != 0 {
         return Err(crate::unsupported!(EINVAL, "clone3's set_tid"));
     }
-    if a.flags & !(CLONE_FLAGS | CLONE_CLEAR_SIGHAND) != 0 {
+    if a.flags & !(CLONE_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND) != 0 {
         return Err(crate::unsupported!(EINVAL, "clone3 flags {:#x}", a.flags));
     }
     if (a.stack == 0) != (a.stack_size == 0) {
@@ -326,16 +326,16 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 /// other threads end (it keeps its pid), its close-on-exec fds close, its
 /// handlers are reset, and the old program's thread state goes with it;
 /// its vfork parent may go on.
-pub fn exec() {
+pub fn begin_new_exec() {
     let t = current();
     let p = process();
     threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
     fd::close_on_exec();
     p.actions = signal::after_exec(&p.actions);
-    t.suspend_mask = None;
+    t.saved_sigmask = None;
     // The old program's alternate stack and tid word are gone with it.
     t.sigaltstack = AltStack::default();
-    t.clear_tid = 0;
+    t.clear_child_tid = 0;
     t.fpu = FpuState::default();
     t.fpu.restore();
     unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
@@ -344,10 +344,10 @@ pub fn exec() {
 /// exit: the thread ends, and its process with its last thread.
 pub fn exit(code: u64) -> Result<u64> {
     let me = current();
-    if me.clear_tid != 0 {
+    if me.clear_child_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
-        let _ = mm::write_struct(me.clear_tid, &0u32);
-        futex_wake(futex_at(me.clear_tid, 0), 1);
+        let _ = mm::write_struct(me.clear_child_tid, &0u32);
+        futex_wake(futex_at(me.clear_child_tid, 0), 1);
     }
     me.run = Run::Exited;
     if threads() > 0 {
@@ -466,7 +466,7 @@ pub fn getppid() -> Result<u64> {
 }
 
 pub fn set_tid_address(addr: u64) -> Result<u64> {
-    current().clear_tid = addr;
+    current().clear_child_tid = addr;
     gettid()
 }
 

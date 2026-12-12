@@ -118,7 +118,7 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     if t.pending & !mask == 0 {
         wait_until(None)?; // no deadline (a poll's has not passed): it waits
     }
-    t.suspend_mask = Some(t.sigmask);
+    t.saved_sigmask = Some(t.sigmask);
     t.sigmask = mask;
     Err(EINTR)
 }
@@ -127,8 +127,8 @@ impl Thread {
     /// The mask a handler's return brings back (Linux's sigmask_to_save):
     /// the one before a wait's (rt_sigsuspend's), which goes, or the
     /// thread's own.
-    fn saved_mask(&mut self) -> u64 {
-        self.suspend_mask.take().unwrap_or(self.sigmask)
+    fn sigmask_to_save(&mut self) -> u64 {
+        self.saved_sigmask.take().unwrap_or(self.sigmask)
     }
 }
 
@@ -197,7 +197,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
         // and a futex wait runs again (`futex`).
-        t.sigmask = t.saved_mask();
+        t.sigmask = t.sigmask_to_save();
         return;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
@@ -216,7 +216,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
             regs.finish_syscall(Err(EINTR));
         }
     }
-    let old_mask = t.saved_mask();
+    let old_mask = t.sigmask_to_save();
     t.fpu.save();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.

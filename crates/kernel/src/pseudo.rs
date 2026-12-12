@@ -130,19 +130,19 @@ pub fn init_proc() {
 
 /// Whether inode `ino` is /proc (0) or /proc/self (1), which also has the
 /// running process's files of /proc/<pid> (ps checks /proc/self/stat).
-pub fn which(ino: u64) -> Option<usize> {
+pub fn proc_which(ino: u64) -> Option<usize> {
     PROC.get().iter().position(|&proc| proc == ino)
 }
 
 /// /proc's names as it is listed: its own, and each process's directory.
-pub fn entries() -> Dir {
+pub fn proc_entries() -> Dir {
     let own = OWN.get().iter().map(|(name, inode)| (name.to_vec(), inode.clone()));
     let pids =
         proc::processes().map(|p| (alloc::format!("{}", p.pid).into_bytes(), pid_dir(p.pid)));
     Dir::of(own.chain(pids).map(|(name, inode)| (name.into(), inode)))
 }
 
-/// A name not their own in /proc (`which` 0), the directory of the
+/// A name not their own in /proc (`proc_which` 0), the directory of the
 /// process it numbers, or in /proc/self, the running one's file.
 pub fn pid(which: usize, name: &[u8]) -> Result<InodeRef> {
     if which == 1 {
@@ -197,7 +197,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
 }
 
 /// `name` in /proc/self/fd or /proc/self/task (`dir`).
-pub fn child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
+pub fn proc_child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
     let name = core::str::from_utf8(name).ok();
     let Kind::Proc(file) = dir.borrow().kind else { unreachable!() };
     match file {

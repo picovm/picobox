@@ -334,7 +334,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_msync => Ok(0), // nothing to persist
 
         // Processes and threads: proc.rs, exec.rs, arch.rs
-        __NR_clone => proc::clone(regs, a0 & proc::CLONE_FLAGS, a1, a2, a3, a4),
+        __NR_clone => proc::clone(regs, a0 & proc::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
         __NR_clone3 => proc::clone3(regs, a0, a1),
         __NR_fork => proc::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => proc::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),

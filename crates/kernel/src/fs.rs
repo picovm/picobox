@@ -582,10 +582,10 @@ fn resolve_depth(start: &InodeRef, path: &[u8], follow: bool, depth: u32) -> Res
             b"." => cur,
             b".." if Rc::ptr_eq(&cur, &crate::fd::root_dir()) => cur,
             b".." => parent(&cur),
-            _ if matches!(cur.borrow().kind, Kind::Proc(_)) => pseudo::child(&cur, name)?,
+            _ if matches!(cur.borrow().kind, Kind::Proc(_)) => pseudo::proc_child(&cur, name)?,
             _ => {
                 let next = match child(&cur, name) {
-                    Err(ENOENT) if let Some(at) = pseudo::which(cur.borrow().ino) => {
+                    Err(ENOENT) if let Some(at) = pseudo::proc_which(cur.borrow().ino) => {
                         pseudo::pid(at, name)?
                     }
                     found => found?,

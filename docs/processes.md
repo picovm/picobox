@@ -130,7 +130,7 @@ thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 `exit_group` ends them all. `execve` replaces the program after checking
 it can (errors leave the old one; `exec.rs`), then ends the other
 threads, closes fds marked close-on-exec, and starts with the initial
-FPU state and no TLS pointer (the process's part, `proc::exec`). An
+FPU state and no TLS pointer (the process's part, `proc::begin_new_exec`). An
 exited process stays a zombie for `wait4` (a pid, or any child for pid
 ≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
 `WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
@@ -244,8 +244,9 @@ a timeout restart; a futex wait with one and a wait through
 again, otherwise. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
 time per process, firing once (an interval is logged as missing;
-`sched::fire_timers` sends SIGALRM; the earliest is kept, found again
-when one is set, fires, or its process exits; the scheduler jumps time
+`sched::fire_alarms` sends SIGALRM; the earliest is kept
+(`Tasks.next_alarm`), found again when one is set, fires, or its
+process exits; the scheduler jumps time
 to it when every thread waits), and `pause` waits for a signal
 (`rt_sigsuspend` with the mask it has); the timers of CPU time
 (`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being

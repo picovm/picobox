@@ -338,7 +338,7 @@ pub fn enter_user(regs: &Regs) -> ! {
 
 /// The program's registers, saved by `syscall_entry` or
 /// `exception_entry`, in one layout (as Linux's pt_regs): with the FpuState, all of a
-/// process's state. Linux syscall ABI: number in rax, arguments in rdi,
+/// thread's state. Linux syscall ABI: number in rax, arguments in rdi,
 /// rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
@@ -393,7 +393,7 @@ impl Regs {
 
     /// Run the syscall again when the program resumes (rax still holds its
     /// number).
-    pub fn restart_syscall(&mut self) {
+    pub fn rewind_syscall(&mut self) {
         self.rip -= 2; // the syscall instruction
     }
     /// A syscall's result as the program sees it: a value, or -errno.
@@ -439,7 +439,7 @@ impl Regs {
     }
 }
 
-/// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as
+/// The rest of a thread's CPU state: the FPU, SSE, and AVX registers (as
 /// xsave saves them; kernook-abi's XCR0), and the TLS pointer (fs's base,
 /// which `arch_prctl` keeps). Kernel code uses neither.
 #[derive(Clone)]
