@@ -320,9 +320,14 @@ http://localhost:6080/vnc.html show it. The benchmarks' wine-gui is such an
 image, Notepad++ under Wine (the README's commands build, load, and run
 it with `nook run -d`). Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
-then openbox, `x11vnc -noshm -localhost`, websockify on 0.0.0.0:6080, and
-Notepad++. The window manager is for Wine: without one, winex11 waits up
-to 2 s for a WM_STATE change only a window manager sends, so typing
-lagged by seconds; with openbox a key reaches the window in about 25
-ms (2026-11-14). x11vnc's 5900 is on the host's 127.0.0.1 too, as
-every listen is.
+then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
+0.0.0.0:6080, and Notepad++. Every guest listener is on the host's
+loopback, where any local user can reach it, so the VNC server takes a
+password, random at each start, in the guest's `/root/vnc-password`
+(the guest's randomness is the run's `--seed`, `time.md`: started
+without one, every run has the same password, so the README gives a
+random one).
+The window manager is for Wine: without one, winex11 waits up to 2 s
+for a WM_STATE change only a window manager sends, so typing lagged by
+seconds; with openbox a key reaches the window in about 25 ms
+(2026-11-14).
