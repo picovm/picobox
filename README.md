@@ -132,13 +132,13 @@ builds each for its own target and the VMM embeds the kernel.
   code by them, so pin the ID registers), and the kernel and VMM version.
 - **Fork versus the network.** Open connections can't be duplicated; fork
   needs defined semantics.
-- **Architecture.** Most agent images are `linux/amd64`; this is arm64-only.
+- **Architecture.** Most agent images are `linux/amd64`; the prototype
+  started on arm64 and is moving to x86-64 (arm64 kept as a second backend).
 - **Startup alone is a weak argument.** Firecracker restores a snapshot in
   milliseconds. Determinism, fork, and density are the stronger case.
 
 ## Open questions
 
-- Deploy on arm64, x86-64, or both?
 - How exactly does virtual time advance?
 - Which images and commands are the first target?
 - What happens to open connections on fork?
