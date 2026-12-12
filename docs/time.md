@@ -51,8 +51,9 @@ a branch, nothing ready) still carries the host's time. So the wall clock catche
 POLL finds something ready or something is read (journaled with the response, so a replay
 sees the same), and the boot time moves forward (never
 back) so that the wall clock reads it (`catch_up_boot_time`). A blocking
-connect waits in the VMM, whose DIAL response carries no time, so no
-virtual time passes over it: a test timing one reads near zero. What comes from outside has real dates (TLS certificates'
+connect's DIAL answers at once and carries no time (the host connects in
+the background), but the connect then waits in the idle POLL, whose
+response carries the host's time, so the wait moves the clock. What comes from outside has real dates (TLS certificates'
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
 Input brings it too: a RECV on CONTROL on a host that keeps real time

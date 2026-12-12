@@ -353,8 +353,9 @@ is unmeasured.
 ### Docker's interface, kept outside the kernel
 
 Harnesses call `docker run -d` and `docker exec`; `pbox` takes the same
-arguments. A live environment's program is a small shell script that
-reads commands on stdin and runs them; `pbox exec` feeds it over a socket.
+arguments. A live environment's program is our init (`/pbox-init`), which
+runs each command the environment's server sends it on CONTROL (the
+exec protocol); `pbox exec` asks the server on its API socket.
 So the kernel knows nothing of environments, and a whole agent session is
 one run: journaled, replayable, and branchable like any other. Commands
 are the interface, as `docker exec`'s: each one a request, its output

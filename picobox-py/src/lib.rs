@@ -93,8 +93,11 @@ impl Env {
 
     /// Run `argv` (in `cwd`, or the image's directory; with `env`'s
     /// variables added), `stdin` its input, as `pbox exec` does. Past
-    /// `timeout` seconds the environment is stopped (nothing ends a
-    /// command alone), and `Timeout` raised. A command that didn't finish
+    /// `timeout` seconds the environment is stopped and `Timeout` raised:
+    /// a client that hangs up ends its command's process group, but a
+    /// command spinning without syscalls isn't ended until the host stops
+    /// the environment (a busy loop under a guest
+    /// timer). A command that didn't finish
     /// raises with its `stdout` and `stderr` as far as they came.
     #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None))]
     fn exec(
