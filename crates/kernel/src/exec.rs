@@ -50,13 +50,13 @@ pub fn exec(
         (inode, found) = find_program(interp, &envp, false)?;
     }
     let elf = parse(inode).ok_or(ENOEXEC)?;
-    let interp = |path| parse(fs::lookup(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
+    let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
 
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
     let argv = Rc::new(argv);
-    mm::new_space(exe_path(found), argv.clone());
+    mm::new_space(exe_path(found)?, argv.clone());
     proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
@@ -69,26 +69,21 @@ pub fn exec(
 }
 
 /// /proc/self/exe: the path absolute, as Linux gives it (glibc's ld.so
-/// asserts it starts with '/'), and the file's, not a symlink's ($ORIGIN in
-/// a venv's python's RPATH is the real python's directory). A symlink in a
-/// directory on the way stays.
-fn exe_path(found: Vec<u8>) -> Vec<u8> {
-    let mut path = if found.starts_with(b"/") {
-        found
-    } else {
-        [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat()
+/// asserts it starts with '/'), and the file's, not a symlink's ($ORIGIN
+/// in a venv's python's RPATH is the real python's directory): through a
+/// symlink, the path of the directory the walk ended in, as Linux gives
+/// any; else the path run, so that a symlink in a directory on the way
+/// stays (a known difference from Linux), and an exec lists no directory for it.
+fn exe_path(found: Vec<u8>) -> Result<Vec<u8>> {
+    let link = fs::link_target(&fs::path_at(AT_FDCWD as u64, &found, false)?);
+    let (dir, name) = match link {
+        Some(_) => fs::walk_at(AT_FDCWD as u64, &found, true, |w| {
+            Ok((fs::path_of(&w.dir), w.name.to_vec()))
+        })?,
+        None if found.starts_with(b"/") => return Ok(found),
+        None => (fs::path_of(&crate::fd::cwd()), found),
     };
-    for _ in 0..fs::MAX_SYMLINKS {
-        let inode = fs::lookup(AT_FDCWD as u64, &path, false);
-        let Some(to) = inode.ok().and_then(|n| crate::fs::link_target(&n)) else { break };
-        path = if to.starts_with(b"/") {
-            to
-        } else {
-            let dir = path.iter().rposition(|&b| b == b'/').unwrap();
-            [&path[..=dir], &to].concat()
-        };
-    }
-    path
+    Ok([&dir[..], if dir.len() > 1 { b"/" } else { b"" }, &name].concat())
 }
 
 /// The file's first page, where a #! line is, read where it is.
@@ -103,7 +98,7 @@ fn head(inode: &InodeRef) -> &'static [u8] {
 /// has no slash.
 fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(InodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
-        let inode = fs::lookup(AT_FDCWD as u64, path, true)?;
+        let inode = fs::path_at(AT_FDCWD as u64, path, true)?;
         let mode = inode.borrow().dinode.mode;
         let program = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
         program.then(|| (inode, path.to_vec())).ok_or(EACCES)

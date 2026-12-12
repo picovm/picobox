@@ -216,14 +216,3 @@ pub fn fd_link(inode: &InodeRef) -> Vec<u8> {
         _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
     }
 }
-
-/// Whether `path` from `dirfd` names an entry of /proc/self/fd, whose
-/// readlink is `fd_link`'s. Only a path through an fd directory takes the
-/// second lookup.
-pub fn in_fd_dir(dirfd: u64, path: &[u8]) -> Result<bool> {
-    if !path.windows(3).any(|w| w == b"fd/") {
-        return Ok(false);
-    }
-    let (dir, _) = fs::resolve_parent(&fs::start_dir(dirfd)?, path)?;
-    Ok(matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)))
-}

@@ -3,7 +3,7 @@
 //! (and offset) with the original.
 
 use crate::file::{FileRef, open_file};
-use crate::fs::{self, InodeRef, Kind, lookup};
+use crate::fs::{self, InodeRef, Kind};
 use crate::proc::files;
 use crate::{Result, mm};
 use alloc::vec::Vec;
@@ -123,7 +123,7 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = dir(lookup(AT_FDCWD as u64, mm::path(path)?, true)?)?;
+    files().cwd = dir(fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -134,7 +134,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = dir(lookup(AT_FDCWD as u64, mm::path(path)?, true)?)?;
+    files().root = dir(fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?)?;
     Ok(0)
 }
 

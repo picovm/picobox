@@ -32,6 +32,19 @@ fn show(path: &core::ffi::CStr) {
 fn main() -> u64 {
     println!("mkdir: {}", at(__NR_mkdirat, c"data/w", 0o755));
     println!("mkdir again: {}", at(__NR_mkdirat, c"data/w", 0o755));
+    // A path with no last name to make: ".", "..", and "/" are there
+    // (EEXIST), "" names nothing (ENOENT); for each call that makes one.
+    for path in [c"data/w/.", c"data/w/..", c"/", c""] {
+        let p = path.as_ptr() as u64;
+        let (cwd, hello) = (AT_FDCWD as u64, c"data/hello.txt".as_ptr() as u64);
+        let made = [
+            at(__NR_mkdirat, path, 0o755),
+            syscall3(__NR_symlinkat, hello, cwd, p),
+            guest::syscall6(__NR_linkat, cwd, hello, cwd, p, 0, 0),
+            syscall4(__NR_mknodat, cwd, p, (S_IFIFO | 0o644) as u64, 0),
+        ];
+        println!("make {path:?}: mkdir, symlink, link, mknod {:?}", made.map(|r| -r));
+    }
     let new = |path: &core::ffi::CStr, flags: u32| {
         syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags as u64, 0o644) as u64
     };
@@ -68,9 +81,51 @@ fn main() -> u64 {
     let fd = new(c"data/w/dangling", O_CREAT | O_WRONLY);
     println!("through a dangling symlink: write {}", guest::write(fd, b"made"));
     guest::close(fd);
-    show(c"data/w/target.txt");
+    // Unlinking the link, now to a file, leaves the file.
     at(__NR_unlinkat, c"data/w/dangling", 0);
+    show(c"data/w/target.txt");
     at(__NR_unlinkat, c"data/w/target.txt", 0);
+    // Through a chain of dangling links, the last into a directory: the
+    // file is made there; with O_NOFOLLOW the link is the file (ELOOP),
+    // and nothing is made.
+    at(__NR_mkdirat, c"data/w/t", 0o755);
+    symlink(c"d2", c"data/w/d1");
+    symlink(c"t/f", c"data/w/d2");
+    let nofollow = new(c"data/w/d1", O_CREAT | O_WRONLY | O_NOFOLLOW) as i64;
+    let made = guest::open(c"data/w/t/f", O_RDONLY);
+    println!("O_NOFOLLOW: ELOOP {}, made nothing {}", -nofollow == ELOOP as i64, made < 0);
+    let fd = new(c"data/w/d1", O_CREAT | O_WRONLY);
+    guest::write(fd, b"chain");
+    guest::close(fd);
+    show(c"data/w/t/f");
+    for path in [c"data/w/d1", c"data/w/d2", c"data/w/t/f"] {
+        at(__NR_unlinkat, path, 0);
+    }
+    at(__NR_unlinkat, c"data/w/t", AT_REMOVEDIR as u64);
+    // With O_CREAT a trailing slash is a directory's, there or not (EISDIR).
+    let slashed = [c"data/w/a.txt/", c"data/w/none/"].map(|p| -(new(p, O_CREAT | O_WRONLY) as i64));
+    println!("O_CREAT with a trailing slash: {slashed:?}");
+    // At most 40 symlinks in a path, however they nest.
+    symlink(c".", c"data/w/s");
+    let mut path = [0u8; 128];
+    for (n, expect) in [(40, "opens"), (41, "ELOOP")] {
+        let at = b"data/w/".len();
+        path[..at].copy_from_slice(b"data/w/");
+        (0..n).for_each(|i| path[at + 2 * i..][..2].copy_from_slice(b"s/"));
+        path[at + 2 * n..][..6].copy_from_slice(b"a.txt\0");
+        let path = core::ffi::CStr::from_bytes_until_nul(&path).unwrap();
+        let fd = guest::open(path, O_RDONLY);
+        let got = if fd >= 0 {
+            "opens"
+        } else if -fd == ELOOP as i64 {
+            "ELOOP"
+        } else {
+            "?"
+        };
+        guest::close(fd as u64);
+        println!("{n} symlinks: {got} (as {expect})");
+    }
+    at(__NR_unlinkat, c"data/w/s", 0);
     // creat: open with O_CREAT | O_WRONLY | O_TRUNC (GNU tar makes its
     // archive so), here over a.txt, emptying it.
     let fd = syscall3(__NR_creat, c"data/w/a.txt".as_ptr() as u64, 0o644, 0);
@@ -136,6 +191,10 @@ fn main() -> u64 {
     );
     let nlink = guest::stat(c"data/w/c.txt", 0).map(|st| st.st_nlink);
     println!("link: {link}, links: {nlink:?}");
+    // RENAME_NOREPLACE onto another name of the same file, or its own.
+    let same = [c"data/w/c.txt", c"data/w/b.txt"]
+        .map(|to| -rename2(c"data/w/b.txt", to, RENAME_NOREPLACE));
+    println!("noreplace onto the same file: {same:?}");
     at(__NR_unlinkat, c"data/w/c.txt", 0);
     println!("links after unlink: {:?}", guest::stat(c"data/w/b.txt", 0).map(|st| st.st_nlink));
 

@@ -67,6 +67,14 @@ fn main() -> u64 {
         buf.len() as u64,
     ) as usize;
     println!("link -> {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    // A trailing slash follows the link, to a file here: ENOTDIR.
+    let (ptr, len) = (buf.as_mut_ptr() as u64, buf.len() as u64);
+    let slashed = c"data/link/".as_ptr() as u64;
+    println!(
+        "readlink link/: {}",
+        -guest::syscall4(__NR_readlinkat, AT_FDCWD as u64, slashed, ptr, len)
+    );
+    show_stat(c"data/link/", AT_SYMLINK_NOFOLLOW);
 
     // `..` and a symlink in the middle of a path.
     let fd = guest::open(c"data/sub/../link", O_RDONLY) as u64;
@@ -111,9 +119,10 @@ fn main() -> u64 {
         guest::syscall6(__NR_linkat, at, from.as_ptr() as u64, at, to.as_ptr() as u64, 0, 0)
     };
     println!(
-        "link onto a name: EEXIST {}; of a directory: EPERM {}",
+        "link onto a name: EEXIST {}; of a directory: EPERM {}, onto a name EEXIST {}",
         -link(c"data/hello.txt", c"data/link") == EEXIST as i64,
-        -link(c"data/sub", c"data/sub2") == EPERM as i64
+        -link(c"data/sub", c"data/sub2") == EPERM as i64,
+        -link(c"data/sub", c"data/link") == EEXIST as i64
     );
 
     // Record locks (dpkg's): granted. struct flock: l_type, l_whence
@@ -411,6 +420,23 @@ fn main() -> u64 {
     let named = fd_link(hello, &mut target).ends_with(b"/data/hello.txt");
     let pipe = fd_link(r as i64, &mut target).starts_with(b"pipe:[");
     println!("/proc/self/fd/N links to its file: {named}, a pipe's: {pipe}");
+    // From the fd directory itself; its "." is a directory, no link.
+    let fds = guest::open(c"/proc/self/fd", O_RDONLY | O_DIRECTORY) as u64;
+    let (ptr, len) = (target.as_mut_ptr() as u64, target.len() as u64);
+    let n = guest::syscall4(
+        __NR_readlinkat,
+        fds,
+        guest::path!("{hello}").cstr().as_ptr() as u64,
+        ptr,
+        len,
+    );
+    let named = target[..n.max(0) as usize].ends_with(b"/data/hello.txt");
+    let dot = -guest::syscall4(__NR_readlinkat, fds, c".".as_ptr() as u64, ptr, len);
+    println!(
+        "from the fd directory: links to its file {named}, its \".\" EINVAL {}",
+        dot == EINVAL as i64
+    );
+    guest::close(fds);
     // nginx's master asks for SIGIO on its channel to a worker, and gives
     // up on the worker if it can't have it.
     let mut pair = [0u32; 2];

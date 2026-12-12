@@ -448,10 +448,10 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
         return Err(EINVAL);
     }
     let path = unix_path(addr)?;
-    let (dir, name) = fs::resolve_parent(&fd::cwd(), path)?;
     let mode = S_IFSOCK | 0o777 & !proc::files().umask;
-    let inode = fs::create(&dir, name, mode, Kind::File(fs::Pages::default()));
-    let inode = inode.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
+    let new = |w: fs::Walk| fs::create(&w, mode, Kind::File(fs::Pages::default()));
+    let inode = fs::walk_at(AT_FDCWD as u64, path, false, new)
+        .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
     UNIX.get().insert(inode.borrow().ino, Rc::downgrade(socket));
     s.local = Some([&UNNAMED_UNIX[..], path, b"\0"].concat());
     Ok(())
@@ -502,7 +502,7 @@ fn unix_listener(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
     if is_abstract_unix(addr) {
         return Err(ECONNREFUSED);
     }
-    let inode = fs::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
+    let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
     let listener = UNIX.get().get(&inode.borrow().ino).and_then(Weak::upgrade);
     listener.filter(|listener| can_accept(socket, listener)).ok_or(ECONNREFUSED)
 }

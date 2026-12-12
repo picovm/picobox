@@ -73,7 +73,7 @@ fn main() -> u64 {
         println!(
             "exe absolute: {}, the file, not the symlink run: {}",
             link.first() == Some(&b'/'),
-            link.ends_with(b"/b")
+            link.ends_with(b"/sub/b")
         );
         let mut buf = [0u8; 4];
         let fd = guest::open(c"../shared", O_RDONLY) as u64;
@@ -139,9 +139,11 @@ fn main() -> u64 {
     guest::syscall6(__NR_linkat, at, a, at, b, 0, 0);
     syscall3(__NR_unlinkat, at, a, 0);
     syscall3(__NR_chdir, c"data/sub".as_ptr() as u64, 0, 0);
-    // Run through symlinks, m to l to b: /proc/self/exe names the file
-    // ($ORIGIN in a venv's python's RPATH is the real python's directory).
-    syscall3(__NR_symlinkat, c"b".as_ptr() as u64, AT_FDCWD as u64, c"l".as_ptr() as u64);
+    // Run through symlinks, m to l to b, l's by a directory's symlink:
+    // /proc/self/exe names the file, in its own directory ($ORIGIN in a
+    // venv's python's RPATH is the real python's directory).
+    syscall3(__NR_symlinkat, c".".as_ptr() as u64, AT_FDCWD as u64, c"here".as_ptr() as u64);
+    syscall3(__NR_symlinkat, c"here/b".as_ptr() as u64, AT_FDCWD as u64, c"l".as_ptr() as u64);
     syscall3(__NR_symlinkat, c"l".as_ptr() as u64, AT_FDCWD as u64, c"m".as_ptr() as u64);
     let (at, path) = (AT_FDCWD as u64, c"../shared".as_ptr() as u64);
     let shared = guest::syscall4(__NR_openat, at, path, (O_RDWR | O_CREAT) as u64, 0o644) as u64;

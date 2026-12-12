@@ -14,7 +14,7 @@ live here too.
 One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's index's (its layers merged:
 `images.md`), read in place, under the program's changes; a lookup finds
-its one name there by binary search (`fs::child`; below) and makes that
+its one name there by binary search (`fs::lookup_one`; below) and makes that
 inode alone, so running `/bin/sh` doesn't make busybox's 400 others
 (startup 0.9M to 0.1M guest instructions), and a listing makes none; and
 a file's data is its pages: a file from the image is its pages where
@@ -56,6 +56,28 @@ whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
 being guest memory, will branch with the VM.
+Every call that takes a path walks it once (`fs::walk`), the cwd's or
+a dirfd's, or the root's for an absolute path, following the symlinks on
+the way (40 in all, as Linux; the only place one is followed), and one
+at its end if the call follows it (a lookup's trailing slash does, and
+wants a directory), and hands where it ended to the call: the directory,
+the last name, that name's place there (the index's child it is, there
+or removed, or the added names, where a new one goes), and the inode, if
+any. A lookup takes the inode (`fs::path_at`); a call that makes or
+changes a name takes the place too (`fs::create`, `link`, `remove`,
+`rename`), so no name is searched for twice: `O_CREAT` of a new file had
+walked twice and searched the name four times, an unlink or a rename of
+an image name twice. The index never changes, so a place stays good
+while other names come and go (rename's two, across its removal of what
+was there). The walk hands its end to a closure rather than returning
+it, so that a lookup builds nothing it doesn't use (returned, the walk's
+end had cost every lookup about 20 instructions: the measurements). A
+path with no last name to make is one Linux has there: ".", "..", and
+"/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`, a Unix socket's
+`bind`; tar makes "." first), and unlinking or renaming one `EINVAL`
+(a known gap); "" is `ENOENT`. A process's names in /proc are none to
+make (`ENOENT`) or remove (`EPERM`), as Linux's. A missing path in
+/proc, /sys, or /dev is logged however it was walked.
 Inode numbers are the index's inode indices plus one (a hard link's two
 names in the image are one dinode there, and one inode), then a counter
 from there, so an image's are the same whatever a run did first, and
@@ -219,7 +241,8 @@ describes a tmpfs, `fallocate` is unsupported (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
 (busybox's `touch` creates one then). `open` with `O_CREAT` through a
 dangling symlink makes the file at its target, followed from the link's
-directory; with `O_EXCL` too, the link's name is taken (`EEXIST`).
+directory; with `O_EXCL` too, the link's name is taken (`EEXIST`); with
+a trailing slash it is `EISDIR`, as Linux's.
 
 An inode keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
@@ -240,9 +263,10 @@ bit). Files are created as root, whatever ids a process took
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from
 the image. `/proc/self/exe` is a symlink to the running program's file, by the path
-exec found it at, made absolute, with a symlink at its end followed to
-the file ($ORIGIN in a venv's python's RPATH is the real python's
-directory). The path is resolved before the old program is gone, so an
+exec found it at, made absolute; through a symlink at its end, the
+file's own path, its directory's from the tree (`fs::path_of`), as
+Linux gives any ($ORIGIN in a venv's python's RPATH is the real
+python's directory; a known difference from Linux). The path is resolved before the old program is gone, so an
 exec of `/proc/self/exe` names the old program's file (Chrome execs its
 helpers so, and finds its data files beside that path).
 `/proc/self/fd/N` is fd N's file, opened again (a pipe's end is the same
@@ -412,7 +436,7 @@ it is memory, and after I1 RAM's frames alone.
 **The next steps are plans**, in the order the user approved
 (2026-11-11), each an experiment kept only if lines and the instruction count
 agree: `SLOT` and `UPPER` and one path
-walk; the objects as a trait
+walk, built (above); the objects as a trait
 was rejected on lines, the `Kind` matches staying.
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook

@@ -11,7 +11,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{ECONNREFUSED, EINVAL, EPIPE};
+use guest::errno::{EADDRINUSE, ECONNREFUSED, EINVAL, EPIPE};
 use guest::linux::*;
 use guest::net::{
     AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS,
@@ -97,6 +97,10 @@ fn main() -> u64 {
     // Its file opens as nothing (ENXIO, where it opened as an empty file).
     println!("its file opens: {}", guest::open(c"data/sock", O_RDONLY));
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/sock".as_ptr() as u64, 0);
+    // A path that is there with no name to make: in use, as any file there.
+    addr[2..9].copy_from_slice(b"data/.\0");
+    let taken = syscall6(__NR_bind, socket(), at, 16, 0, 0, 0);
+    println!("bind to data/.: EADDRINUSE {}", -taken == EADDRINUSE as i64);
 
     // With SO_PASSCRED, the sender's credentials: its pid, uid, and gid.
     syscall6(__NR_setsockopt, b, level, name, &raw const one as u64, 4, 0);

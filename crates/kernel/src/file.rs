@@ -11,7 +11,7 @@
 //! poll.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, InodeRef, Kind, Pages, lookup, start_dir};
+use crate::fs::{self, InodeRef, Kind, Pages, Walk, path_at};
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
 use crate::time::SEC;
@@ -215,36 +215,23 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
-/// (EEXIST if it was there with O_EXCL).
+/// (EEXIST if it was there with O_EXCL), where it is a dangling symlink at
+/// its target (Django's FileSystemStorage saves through one, retrying for
+/// as long as it gets EEXIST: django-16493), but with O_EXCL, whose name
+/// is the link's.
 fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<InodeRef> {
-    let create = flags & O_CREAT != 0;
-    match lookup(dirfd, path, flags & O_NOFOLLOW == 0) {
-        Ok(_) if create && flags & O_EXCL != 0 => Err(EEXIST),
-        Err(ENOENT) if create => {
-            let mode = S_IFREG | mode & 0o7777 & !files().umask;
-            create_file(&start_dir(dirfd)?, path, mode, flags & O_EXCL == 0, 0)
-        }
-        found => found,
+    if flags & O_CREAT == 0 {
+        return path_at(dirfd, path, flags & O_NOFOLLOW == 0);
     }
-}
-
-/// A new empty file at `path`, or where it is a dangling symlink, if
-/// `follow`, at its target (Django's FileSystemStorage saves through one,
-/// retrying for as long as it gets EEXIST: django-16493).
-fn create_file(
-    start: &InodeRef,
-    path: &[u8],
-    mode: u32,
-    follow: bool,
-    depth: u32,
-) -> Result<InodeRef> {
-    let (dir, name) = fs::resolve_parent(start, path)?;
-    let target = fs::child(&dir, name).ok().and_then(|n| fs::link_target(&n));
-    match target {
-        Some(_) if follow && depth == fs::MAX_SYMLINKS => Err(ELOOP),
-        Some(target) if follow => create_file(&dir, &target, mode, follow, depth + 1),
-        _ => fs::create(&dir, name, mode, Kind::File(Pages::default())),
+    // A file is no directory, there or not, as Linux has it.
+    if path.ends_with(b"/") {
+        return Err(EISDIR);
     }
+    let mode = S_IFREG | mode & 0o7777 & !files().umask;
+    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.inode {
+        Some(inode) if flags & O_EXCL == 0 => Ok(inode.clone()),
+        _ => fs::create(&w, mode, Kind::File(Pages::default())),
+    })
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
@@ -462,8 +449,10 @@ fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -
     Ok(total)
 }
 
-fn parent_at(dirfd: u64, path: u64) -> Result<(InodeRef, &'static [u8])> {
-    fs::resolve_parent(&start_dir(dirfd)?, mm::path(path)?)
+/// Walk a path argument to its last name, a symlink there not followed:
+/// what a call that changes the name takes (`fs::walk`).
+fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(Walk) -> Result<T>) -> Result<T> {
+    fs::walk_at(dirfd, mm::path(path)?, false, last)
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
@@ -474,7 +463,7 @@ fn lookup_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         Ok(fd::get(dirfd)?.borrow().inode.clone())
     } else {
-        lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
+        path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
 }
 
@@ -571,12 +560,17 @@ pub fn statfs(buf: u64) -> Result<u64> {
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = mm::path(path)?;
-    let inode = lookup(dirfd, name, false)?;
-    let target = match fs::link_target(&inode) {
-        Some(target) => target,
-        None if pseudo::in_fd_dir(dirfd, name)? => pseudo::fd_link(&inode),
-        None => return Err(EINVAL),
-    };
+    // A trailing slash follows the link, as for any lookup (`fs::path_at`).
+    let target = fs::walk_at(dirfd, name, name.ends_with(b"/"), |w| {
+        let inode = w.inode.ok_or(ENOENT)?;
+        let fd = matches!(w.dir.borrow().kind, Kind::Proc(ProcFile::Fd))
+            && !matches!(w.name, b"." | b"..");
+        match fs::link_target(&inode) {
+            Some(target) => Ok(target),
+            None if fd => Ok(pseudo::fd_link(&inode).into()),
+            None => Err(EINVAL),
+        }
+    })?;
     let n = target.len().min(len as usize);
     mm::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
     Ok(n as u64)
@@ -584,7 +578,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let inode = lookup(dirfd, mm::path(path)?, true)?;
+    let inode = path_at(dirfd, mm::path(path)?, true)?;
     let m = inode.borrow().dinode.mode;
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
@@ -593,43 +587,36 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    // ".", "..", and "/" exist (tar makes "." first).
-    let (dir, name) = parent_at(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    fs::create(&dir, name, mode, Kind::Dir(fs::Dir::default()))?;
+    walk(dirfd, path, |w| fs::create(&w, mode, Kind::Dir(fs::Dir::default())))?;
     Ok(0)
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     let link = Kind::Symlink(mm::path(target)?.to_vec().into());
-    let (dir, name) = parent_at(dirfd, path)?;
-    fs::create(&dir, name, S_IFLNK | 0o777, link)?;
+    walk(dirfd, path, |w| fs::create(&w, S_IFLNK | 0o777, link))?;
     Ok(0)
 }
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let inode = lookup(olddirfd, mm::path(old)?, follow)?;
-    let (dir, name) = parent_at(newdirfd, new)?;
-    fs::link(&inode, &dir, name)?;
+    let inode = path_at(olddirfd, mm::path(old)?, follow)?;
+    walk(newdirfd, new, |w| fs::link(&inode, &w))?;
     Ok(0)
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    let (dir, name) = parent_at(dirfd, path)?;
-    fs::remove(&dir, name, flags as u32 & AT_REMOVEDIR != 0)?;
+    walk(dirfd, path, |w| fs::remove(&w, flags as u32 & AT_REMOVEDIR != 0))?;
     Ok(0)
 }
 
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target.
 pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
-    let (from, old) = parent_at(olddirfd, old)?;
-    let (to, new) = parent_at(newdirfd, new)?;
-    match flags as u32 {
-        RENAME_NOREPLACE if fs::child(&to, new).is_ok() => return Err(EEXIST),
-        0 | RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
-        _ => return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}")),
+    if flags as u32 & !RENAME_NOREPLACE != 0 {
+        return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}"));
     }
+    let noreplace = flags as u32 != 0;
+    walk(olddirfd, old, |from| walk(newdirfd, new, |to| fs::rename(&from, &to, noreplace)))?;
     Ok(0)
 }
 
@@ -659,7 +646,7 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let inode = match path {
         0 => fd::get(dirfd)?.borrow().inode.clone(),
-        _ => lookup(dirfd, mm::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
+        _ => path_at(dirfd, mm::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
@@ -703,8 +690,8 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     if mode & S_IFMT != S_IFIFO {
         return Err(crate::unsupported!(EPERM, "mknod of a file not a FIFO"));
     }
-    let (dir, name) = parent_at(dirfd, path)?;
     let fifo = Kind::Fifo(crate::pipe::Pipe::fifo());
-    fs::create(&dir, name, S_IFIFO | mode & 0o7777 & !files().umask, fifo)?;
+    let mode = S_IFIFO | mode & 0o7777 & !files().umask;
+    walk(dirfd, path, |w| fs::create(&w, mode, fifo))?;
     Ok(0)
 }
