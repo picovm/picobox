@@ -116,7 +116,7 @@ const INIT: &[u8] = b"/pbox-init";
 extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, control) = read_boot(hypercall::boot_block());
-    time::init_clock(boot.boot_time_ns);
+    time::catch_up_boot_time(boot.boot_time_ns); // both clocks 0 until now
     // SAFETY: the image's metadata is at META, whole, and never written
     // while the run lasts.
     let meta = unsafe { picobox_image::meta::Meta::at(arch::phys(picobox_abi::META)) };

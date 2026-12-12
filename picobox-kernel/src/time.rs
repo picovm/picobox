@@ -59,10 +59,6 @@ struct Clock {
 
 static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
 
-pub fn init_clock(boot_time: u64) {
-    CLOCK.boot_time.set(boot_time);
-}
-
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = monotonic() + offset(clock as u32);
     user::write_struct(ts, &[ns / SEC, ns % SEC])?;
