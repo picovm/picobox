@@ -2,7 +2,8 @@
 //! keeping the others. Runs itself again with an argument, by a relative
 //! path to a symlink to a hard link: /proc/self/exe is still absolute
 //! (glibc's ld.so asserts it), and names the file. A thread other than the first execs, after writing through
-//! a shared file mapping: the new program reads what it wrote.
+//! a shared file mapping: the new program reads what it wrote, and has no
+//! alternate signal stack.
 
 #![no_std]
 #![no_main]
@@ -20,6 +21,10 @@ fn main() -> u64 {
     let fd_open = |fd| syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) >= 0;
     if guest::args().count() > 1 {
         println!("after exec: fd 3 open: {}, fd 4 open: {}", fd_open(3), fd_open(4));
+        // stack_t: sp, flags (then padding), size.
+        let mut old = [0u64; 3];
+        syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);
+        println!("no alternate signal stack: {}", old[1] as u32 == SS_DISABLE);
         let mut link = [0u8; 256];
         let exe = c"/proc/self/exe".as_ptr() as u64;
         let at = AT_FDCWD as u64;
@@ -103,7 +108,12 @@ fn main() -> u64 {
     }
 }
 
+static mut ALT_STACK: [u8; 16384] = [0; 16384];
+
 extern "C" fn thread() {
+    // The new program starts without the old one's alternate stack.
+    let stack = [(&raw mut ALT_STACK) as u64, 0, 16384];
+    syscall3(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0);
     unsafe { core::ptr::copy_nonoverlapping(b"new\n".as_ptr(), MAP as *mut u8, 4) };
     let me = c"./l";
     let argv = [me.as_ptr(), c"again".as_ptr(), core::ptr::null()];

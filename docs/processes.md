@@ -49,7 +49,7 @@ a thread in another address space loads its page tables.
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
 writes (glibc's report of a failed exec) reach the parent, which waits
-(`CLONE_VFORK`) until the child execs or exits; `clone` with
+(`CLONE_VFORK`) until the child execs or exits (from any of its threads); `clone` with
 `CLONE_VM | CLONE_THREAD` creates a thread. `CLONE_SETTLS` and
 `CLONE_PARENT_SETTID` are as Linux's; `CLONE_CHILD_SETTID`'s tid is
 written when the child first runs, so it lands in the child's memory.
@@ -68,7 +68,7 @@ session), and `getpgrp` and `getpgid` 1 (one process group).
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
 go as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
-for ignored ones), with their `sa_mask`, `SA_NODEFER`, and
+for ignored ones, as is the alternate signal stack), with their `sa_mask`, `SA_NODEFER`, and
 `SA_RESETHAND` as Linux's, and `rt_sigprocmask` each thread's mask;
 SIGKILL and SIGSTOP can't be caught or blocked, and a signal the process
 ignores is dropped when sent. A child's exit makes SIGCHLD pending on its

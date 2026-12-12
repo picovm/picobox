@@ -3,13 +3,15 @@
 //! and collects the code; a variable both write stays separate, and so
 //! does the umask the child sets. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
-//! Last, a parent spinning on sched_yield must not keep a sleeping child
-//! from waking. First, getpgid(0) answers as getpgrp, and FIONREAD on a
+//! Then a parent spinning on sched_yield must not keep a sleeping child
+//! from waking, and last, a vfork child ended by another of its threads
+//! must let its parent go on. First, getpgid(0) answers as getpgrp, and FIONREAD on a
 //! pipe.
 
 #![no_std]
 #![no_main]
 
+use core::ptr::null_mut;
 use guest::linux::*;
 use guest::{println, syscall3};
 
@@ -105,5 +107,29 @@ fn main() -> u64 {
     });
     println!("a yielding parent let the sleeper wake: {woke}");
     guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
+
+    // A vfork child ended by a thread other than its first: its parent
+    // goes on (it waited forever).
+    let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
+    let top = unsafe { (&raw mut STACKS[0]).add(1) } as u64;
+    unsafe { guest::spawn(flags, top, null_mut(), null_mut(), vfork_child) };
+    let mut status = 0u32;
+    guest::syscall6(__NR_wait4, u64::MAX, &raw mut status as u64, 0, 0, 0, 0);
+    println!("the vfork parent went on: status {:#x}", status);
     0
+}
+
+static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
+
+extern "C" fn vfork_child() {
+    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+    let top = unsafe { (&raw mut STACKS[1]).add(1) } as u64;
+    unsafe { guest::spawn(flags as u64, top, null_mut(), null_mut(), ends_its_process) };
+    loop {
+        syscall3(__NR_sched_yield, 0, 0, 0);
+    }
+}
+
+extern "C" fn ends_its_process() {
+    syscall3(__NR_exit_group, 7, 0, 0);
 }

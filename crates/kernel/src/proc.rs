@@ -470,9 +470,9 @@ pub fn clone(
 
 /// The vfork parent of the current process may go on.
 fn release_vfork_parent() {
-    let tid = cur().tid;
+    let pid = cur().pid; // its last thread may not be its first
     for t in &mut PROCS.get().list {
-        if t.vfork_child == Some(tid) {
+        if t.vfork_child == Some(pid) {
             t.vfork_child = None;
         }
     }
@@ -502,6 +502,8 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     let t = cur();
     t.actions = signal::after_exec(&t.actions);
     (t.handler_cpus, t.suspend_mask) = (Vec::new(), None);
+    // The old program's alternate stack and tid word are gone with it.
+    (t.sigaltstack, t.clear_tid) = (SS_NONE, 0);
     Cpu::default().restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
