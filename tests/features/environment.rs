@@ -704,7 +704,8 @@ fn in_background(env: &Env, script: &str, up: &str) {
 /// A checkpoint, of an environment with files written (one of the image's
 /// in place) and a process running with memory, restored from its file:
 /// the restored environment goes on as the original does, given the same
-/// commands.
+/// commands. The kernel's pages it never wrote (its entry's, code) are not
+/// in it: the restored VM maps the kernel's file as the original did.
 #[test]
 fn checkpoints() {
     let served = Served::start("checkpoints");
@@ -717,6 +718,11 @@ fn checkpoints() {
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = served.dir.join("checkpoint");
     env.checkpoint(&file).unwrap();
+    let mut input = File::open(&file).unwrap();
+    checkpoint::header(&mut input).unwrap();
+    let entry = picobox_abi::KERNEL_SLOT.0 as usize;
+    checkpoint::pages(&mut input, |at, _| assert_ne!(at, entry, "the kernel's entry page"))
+        .unwrap();
     let steps = [
         "cat /tmp/f; tail -1 /etc/passwd",
         "echo a > /tmp/p; sleep 1; echo b > /tmp/p; sleep 1; cat /tmp/out",

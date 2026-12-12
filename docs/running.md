@@ -673,7 +673,9 @@ having dropped its free memory before the fork, as for any snapshot
 The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of the guest's writable memory (its first GiB, the
 kernel's, and RAM), before it writes anything: pages
-present or swapped out, not the shared zero page, and not all zeros (RAM
+present or swapped out, not the shared zero page nor a file's (the
+kernel's slot's pages never written, still its file's, mapped again on a
+restore), and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
 the guest never writes (`files.md`'s I1). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer

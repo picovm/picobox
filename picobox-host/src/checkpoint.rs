@@ -11,7 +11,7 @@
 //! extents are the present pages of the kernel's first GiB and RAM but
 //! those all zeros (a restored VM's memory starts zeroed) outside the
 //! kernel's slot (which starts as the
-//! kernel's file, `picobox_host::kernel`: its pages never touched aren't in it).
+//! kernel's file, `picobox_host::kernel`: its pages never written aren't in it).
 //! The image isn't in it (the guest never writes it, `files.md`'s I1):
 //! the target maps its own copy, by digest; nor its journal, which must be at its path there
 //! (`pbox journal --flatten` to move one alone). A branch of it records
@@ -136,8 +136,9 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
 /// The pages of guest `memory` (in this process: the kernel's first
 /// GiB and RAM, `Memory::writable`) a checkpoint holds, as
 /// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
-/// out, not the shared zero page; then not those all zeros, as RAM's 2 MiB
-/// pages are mostly.
+/// out, not the shared zero page nor a file's (the kernel's slot's pages
+/// never written, still its file's, which a restore maps again); then not
+/// those all zeros, as RAM's 2 MiB pages are mostly.
 fn extents(memory: &[u8]) -> io::Result<Vec<Range<usize>>> {
     let pagemap = File::open("/proc/self/pagemap")?;
     let base = memory.as_ptr() as u64;
@@ -152,8 +153,8 @@ fn extents(memory: &[u8]) -> io::Result<Vec<Range<usize>>> {
             end,
             vec: regions.as_mut_ptr() as u64,
             vec_len: regions.len() as u64,
-            category_inverted: PAGE_IS_PFNZERO,
-            category_mask: PAGE_IS_PFNZERO,
+            category_inverted: PAGE_IS_FILE | PAGE_IS_PFNZERO,
+            category_mask: PAGE_IS_FILE | PAGE_IS_PFNZERO,
             category_anyof_mask: PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
             ..PmScanArg::default()
         };
@@ -187,6 +188,7 @@ fn extents(memory: &[u8]) -> io::Result<Vec<Range<usize>>> {
 /// /proc/<pid>/pagemap filling `vec` with the ranges in `start..end`
 /// whose pages match the categories, `walk_end` where it stopped.
 const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610; // _IOWR('f', 16, struct pm_scan_arg)
+const PAGE_IS_FILE: u64 = 1 << 2;
 const PAGE_IS_PRESENT: u64 = 1 << 3;
 const PAGE_IS_SWAPPED: u64 = 1 << 4;
 const PAGE_IS_PFNZERO: u64 = 1 << 5;
