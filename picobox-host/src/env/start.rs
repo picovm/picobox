@@ -12,7 +12,7 @@ use crate::oci;
 use crate::record::Record;
 use crate::replay::Replay;
 use crate::store;
-use crate::{Frozen, Layer};
+use crate::{Frozen, ImageFile};
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
 use picobox_vmm::live::{Live, Source};
 use picobox_vmm::{Ran, Vm};
@@ -123,7 +123,7 @@ pub struct Options<'a> {
 }
 
 /// A run planned: its image's layers, and its header.
-pub(super) type Planned = (Vec<Layer>, Header);
+pub(super) type Planned = (Vec<ImageFile>, Header);
 
 /// As `docker run`: the image's layers and a run of it, whose config
 /// decides the command (with `args` and `--entrypoint` overriding it), the
@@ -168,7 +168,7 @@ pub fn plan(
 pub fn start(
     data: &Path,
     reference: &str,
-    image: &[Layer],
+    image: &[ImageFile],
     mut header: Header,
     opts: &Options,
 ) -> Result<Env, Box<dyn Error>> {

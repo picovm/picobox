@@ -86,7 +86,7 @@ pub fn header(input: &mut dyn Read) -> Result<(Header, Parent, u64), Box<dyn Err
 pub fn read(
     input: &mut BufReader<File>,
     header: &Header,
-    image: &[crate::Layer],
+    image: &[crate::ImageFile],
     kept: bool,
 ) -> io::Result<Frozen> {
     let ram = header.run.ram;

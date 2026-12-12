@@ -327,8 +327,8 @@ mod tests {
 
     /// The metadata of `layers` (blocks), made from the changesets beside
     /// them, as `merge` reads them (the changesets kept for the test's life).
-    fn tables_of(layers: &[crate::Layer]) -> Vec<MetaBuilder<'static>> {
-        let read = |l: &crate::Layer| fs::read(crate::store::changeset(&l.path)).unwrap();
+    fn tables_of(layers: &[crate::ImageFile]) -> Vec<MetaBuilder<'static>> {
+        let read = |l: &crate::ImageFile| fs::read(crate::store::changeset(&l.path)).unwrap();
         let changesets = layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap());
         changesets.map(|c| layer_meta(Box::leak(Box::new(c)))).collect()
     }
@@ -357,7 +357,7 @@ mod tests {
     }
 
     /// An image's layers' blocks, its metadata, and its layers' metadata.
-    struct View(Vec<crate::Layer>, crate::Layer, Vec<MetaBuilder<'static>>);
+    struct View(Vec<crate::ImageFile>, crate::ImageFile, Vec<MetaBuilder<'static>>);
 
     /// What `View::check` saw: each layer inode's inode in the metadata, and
     /// back, and how many names each file has there.

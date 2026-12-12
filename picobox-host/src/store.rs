@@ -51,7 +51,7 @@
 //! (names.lock), held only for that and for `gc`. A version
 //! is a directory, so `gc` removes an older one's files at once.
 
-use crate::Layer;
+use crate::ImageFile;
 use crate::oci::{
     blob, digest, import, lock_names, named, names, pull, qualified, resolve, sha256_hex,
     write_names,
@@ -131,7 +131,7 @@ pub(crate) fn install(tmp: &Path, path: &Path) -> io::Result<()> {
 
 /// An image in the store: its manifest's digest (hex) and our files of
 /// it, mapped (`layers`).
-pub type Stored = (String, Vec<Layer>);
+pub type Stored = (String, Vec<ImageFile>);
 
 /// The image `reference`: pulled and converted on first use.
 pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
@@ -179,7 +179,7 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
 /// them (`converted_layers`), its layers converted first unless already
 /// there, a thread each.
-pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
+pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
     if let Some(files) = converted_layers(data, hex)? {
         return Ok(files);
     }
@@ -199,7 +199,7 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
 /// its metadata (last, as the VMM lays them out in the guest), ours and
 /// the metadata made unless already there; None if a layer isn't converted
 /// (`layers` converts it).
-pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<Layer>>, Box<dyn Error>> {
+pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the versions' directories.
     let ours = ours(data)?;
@@ -207,7 +207,7 @@ pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<Layer>>, Bo
     let mut files = Vec::with_capacity(descriptors.len() + 2);
     for descriptor in descriptors {
         let blocks = converted(data, sha256_hex(digest(descriptor)?)?);
-        let Some(layer) = if_there(Layer::open(&blocks))? else { return Ok(None) };
+        let Some(layer) = if_there(ImageFile::open(&blocks))? else { return Ok(None) };
         files.push(layer);
     }
     files.push(ours);
@@ -215,14 +215,14 @@ pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<Layer>>, Bo
     if !meta.exists() {
         write_meta(&meta, &files)?;
     }
-    files.push(Layer::open(&meta)?);
+    files.push(ImageFile::open(&meta)?);
     Ok(Some(files))
 }
 
 /// The image of manifest `hex`'s layers (`converted_layers`), or an error
 /// saying to pull it: a replay's or a restore's, which names it by its
 /// digest alone, so `pbox` pulls nothing for it.
-pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
+pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
     let pull_it = |why| format!("image sha256:{hex} (pbox pull it): {why}");
     let layers = converted_layers(data, hex).map_err(pull_it)?;
     Ok(layers.ok_or_else(|| pull_it("a layer not converted".into()))?)
@@ -230,8 +230,8 @@ pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>
 
 /// Write to `path` the metadata of `layers` (their blocks, oldest first), from
 /// their changesets.
-pub fn write_meta(path: &Path, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
-    let read = |blocks: &Layer| -> Result<Changeset, Box<dyn Error>> {
+pub fn write_meta(path: &Path, layers: &[ImageFile]) -> Result<(), Box<dyn Error>> {
+    let read = |blocks: &ImageFile| -> Result<Changeset, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(changeset(&blocks.path))?)?)
     };
     let changesets = layers.iter().map(read).collect::<Result<Vec<_>, _>>()?;
@@ -299,14 +299,14 @@ pub(crate) fn step_cache(data: &Path) -> PathBuf {
 /// Our layer over every image (`import::ours`), mapped, written unless
 /// already there: kept under `META`, so a change to it makes the metadata again,
 /// and no image's layer is converted again for it.
-pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
+pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
     let path = ours_path(data);
     fs::create_dir_all(converted(data, ""))?;
     fs::create_dir_all(meta_path(data, ""))?;
     if !path.exists() {
         convert(&path, |f| Ok(import::ours(f)?))?;
     }
-    Ok(Layer::open(&path)?)
+    Ok(ImageFile::open(&path)?)
 }
 
 /// `pbox gc`, the one way anything in the store is deleted: first the
@@ -775,7 +775,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "a5892a107c2f6cf5"));
-        assert_eq!((META, digest(&meta).as_str()), (39, "d1e6b897b7fac40b"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "c0a8f77e404f0bbc"));
+        assert_eq!((META, digest(&meta).as_str()), (39, "352783d6f2f83bd5"));
     }
 }

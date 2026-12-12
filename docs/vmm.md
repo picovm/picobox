@@ -46,7 +46,7 @@ CONTROL's first message, the entrypoint's EXEC (its flags, then the
 command, its environment and directory, `picobox-init`), by abi's `boot_block`; init searches `PATH`, in the
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its
 layers and its metadata, as `Image` (each file's fd and length: the
-host's `Layer` holds each open and mapped), which the VMM maps without reading. The
+host's `ImageFile` holds each open and mapped), which the VMM maps without reading. The
 host checks RAM's size (64 MiB to 63 GiB), the image's within the
 room guest memory has for it (its layers 128 GiB, its metadata 1 GiB: abi's
 limits, `picobox_host::within_limits`; its inodes, 4 million at most,

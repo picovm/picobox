@@ -4,7 +4,7 @@
 //! `listings`), and the new image named in the store.
 
 use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
-use crate::Layer;
+use crate::ImageFile;
 use crate::env::{Entry, bytes, read_entry};
 use crate::store::{self, write_aside};
 use picobox_abi::HUGE_PAGE_SIZE;
@@ -72,7 +72,7 @@ fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>
 /// from it unchanged.
 struct Base<'a> {
     meta: Meta<'a>,
-    blocks: &'a [Layer],
+    blocks: &'a [ImageFile],
 }
 
 impl Base<'_> {
@@ -222,7 +222,7 @@ fn entry(
 /// --from): a directory as what is in it, not itself (as `host_files`),
 /// each entry as `entry` writes it, a hard link within the subtree a link.
 pub(crate) fn image_files(
-    image: &[Layer],
+    image: &[ImageFile],
     path: &str,
     name: &str,
     tar: &mut tar::Builder<impl Write>,
@@ -317,7 +317,7 @@ pub(crate) fn host_files(
 /// `dump`'s entries, so a file changed in a moved directory is the dump's;
 /// then a whiteout for each of the image's names gone.
 pub(crate) fn layer(
-    image: &[Layer],
+    image: &[ImageFile],
     dump: impl Read,
     listing: &[u8],
     out: impl Write,
@@ -551,7 +551,7 @@ mod tests {
     struct Store {
         data: PathBuf,
         base: String,
-        image: Vec<Layer>,
+        image: Vec<ImageFile>,
     }
 
     fn put(data: &Path, bytes: &[u8]) -> String {
@@ -632,7 +632,7 @@ mod tests {
         }
     }
 
-    struct Image(Vec<Layer>);
+    struct Image(Vec<ImageFile>);
 
     impl Image {
         fn base(&self) -> Base<'_> {

@@ -5,7 +5,7 @@
 //! (`pbox build`), and an image's USER.
 
 use picobox_host::env::{DIR, END, ENTRY, FILE, Head};
-use picobox_host::{Exit, Layer};
+use picobox_host::{Exit, ImageFile};
 use picobox_image::meta::{Meta, MetaBuilder, ROOT};
 use picobox_image::{layer_meta, merge, root};
 use picobox_tests::{Outcome, changesets, image, reference, served, vm, vm_console, with_meta};
@@ -15,7 +15,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn busybox() -> &'static [Layer] {
+fn busybox() -> &'static [ImageFile] {
     image(&reference("busybox"))
 }
 

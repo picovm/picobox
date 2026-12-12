@@ -7,7 +7,7 @@
 
 use picobox_host::journal::Header;
 use picobox_host::record::Record;
-use picobox_host::{Exit, Input, Layer, Live, Source, Tracing};
+use picobox_host::{Exit, ImageFile, Input, Live, Source, Tracing};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
@@ -57,15 +57,15 @@ fn run_in_vm_with(program: &str, args: &[&str]) -> Outcome {
 }
 
 /// An image with `program` as /prog and FIXTURE.
-fn image(program: &str) -> &'static [Layer] {
+fn image(program: &str) -> &'static [ImageFile] {
     image_named(program, program.rsplit('/').next().unwrap())
 }
 
 /// `image`, under `name`: built once a process, then shared, so tests of
 /// one program running at once never write its files while another maps
 /// them (an mmap of a file another build has just truncated is EINVAL).
-fn image_named(program: &str, name: &str) -> &'static [Layer] {
-    static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Vec<Layer>>>> =
+fn image_named(program: &str, name: &str) -> &'static [ImageFile] {
+    static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Vec<ImageFile>>>> =
         Mutex::new(BTreeMap::new());
     let once = {
         let mut built = BUILT.lock().unwrap();

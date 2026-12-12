@@ -198,7 +198,7 @@ fn store_layer(
 /// `image` (its files as `store::layers` maps them) and its target
 /// (`oci::image_files`).
 fn copy_files(
-    image: &[crate::Layer],
+    image: &[crate::ImageFile],
     copies: &[(String, String)],
     tar: &mut tar::Builder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
@@ -374,7 +374,7 @@ impl Building<'_> {
     }
 
     /// The image so far stored: its manifest's hex and its files, mapped.
-    fn stored(&mut self) -> Result<(String, Vec<crate::Layer>), Box<dyn Error>> {
+    fn stored(&mut self) -> Result<(String, Vec<crate::ImageFile>), Box<dyn Error>> {
         let hex = self.image.store(self.data)?;
         let layers = store::layers(self.data, &hex)?;
         Ok((hex, layers))

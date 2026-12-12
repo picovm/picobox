@@ -11,7 +11,7 @@ use picobox_host::journal::{self, Header};
 use picobox_host::oci::EARLIEST;
 use picobox_host::record::Record;
 use picobox_host::replay::Replay;
-use picobox_host::{Exit, Input, Layer, Live, Ran, Responder, Run, Source, Vm};
+use picobox_host::{Exit, ImageFile, Input, Live, Ran, Responder, Run, Source, Vm};
 use picobox_image::{Changeset, Kind, LayerBuilder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -72,8 +72,8 @@ pub fn config(reference: &str) -> picobox_host::oci::Config {
 /// (`name@sha256:...`): pulled into data/ on first use, its layers
 /// converted and merged into its metadata, and mapped, as `pbox run`
 /// does (its layers, then its metadata); once per process.
-pub fn image(reference: &str) -> &'static [Layer] {
-    static CACHE: Mutex<BTreeMap<String, &'static [Layer]>> = Mutex::new(BTreeMap::new());
+pub fn image(reference: &str) -> &'static [ImageFile] {
+    static CACHE: Mutex<BTreeMap<String, &'static [ImageFile]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
         picobox_host::store::image(&picobox_host::store::data_dir(), reference).unwrap().1.leak()
@@ -152,7 +152,7 @@ impl Source for Captured {
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and the kernel's console (tests read it).
-pub fn boot(image: &[Layer], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
+pub fn boot(image: &[ImageFile], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
     picobox_host::boot(image, &test_run(cmd, env, cwd), true).unwrap()
 }
 
@@ -174,7 +174,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
-pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
+pub fn vm(image: &[ImageFile], cmd: &[&str]) -> Outcome {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     vm_console(image, cmd, &env, "/", None).0
 }
@@ -182,7 +182,7 @@ pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
 /// The same, with an environment, a directory, and stdin (or none), and
 /// returning the kernel's messages too.
 pub fn vm_console(
-    image: &[Layer],
+    image: &[ImageFile],
     cmd: &[&str],
     env: &[&str],
     cwd: &str,
@@ -204,7 +204,7 @@ pub fn vm_console(
 
 /// Run `cmd` on `image` once, with the host's trace (`picobox_host::Tracing`): a line per
 /// syscall after the kernel's console: the outcome, and the console.
-pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
+pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
@@ -217,7 +217,7 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
 /// instructions (perf's `instructions:G`),
 /// the same every run.
-pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
+pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
@@ -230,7 +230,7 @@ pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's console
 /// (if `console`).
 pub fn run_on<H: Responder>(
-    image: &[Layer],
+    image: &[ImageFile],
     run: &Run,
     console: bool,
     mut host: H,
@@ -256,7 +256,7 @@ fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
 /// Run `header`'s run on `image`, served by `host` and recorded: the
 /// outcome and the kernel's console, and the journal.
 pub fn record(
-    image: &[Layer],
+    image: &[ImageFile],
     header: &Header,
     host: Captured,
     console: bool,
@@ -284,7 +284,7 @@ pub fn free_port() -> u16 {
 /// Replay `journal` on `image`: the outcome, and the kernel's console. A
 /// replay that errors keeps the journal (in target/tmp/failed-journals),
 /// the case to look at again: the failures it finds are rare.
-pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, String) {
+pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
     let mut vm = picobox_host::boot(image, &header.run, console).unwrap();
@@ -399,7 +399,7 @@ fn images() -> PathBuf {
 /// and its changeset beside them, written aside (`fresh`) and renamed over
 /// the last: copies of a test binary running at once make the same layer,
 /// and one written in place would change under another's VM mapping it.
-pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
+pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
     let path = images().join(format!("{name}.layer"));
     let fresh = fresh(&path);
     let write = |out: &mut fs::File| -> Result<Changeset, Box<dyn std::error::Error>> {
@@ -427,7 +427,7 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let changeset = picobox_host::store::changeset;
     fs::rename(changeset(&fresh), changeset(&path)).unwrap();
     fs::rename(&fresh, &path).unwrap();
-    Layer::open(&path).unwrap()
+    ImageFile::open(&path).unwrap()
 }
 
 /// A path beside `path` of this call's alone, of its extension: a test's
@@ -443,14 +443,14 @@ fn fresh(path: &Path) -> PathBuf {
 
 /// The changesets of `layers` (blocks), from beside each one's file, as
 /// the store and `layer_of` keep them.
-pub fn changesets(layers: &[Layer]) -> Vec<Changeset> {
-    let read = |l: &Layer| fs::read(picobox_host::store::changeset(&l.path)).unwrap();
+pub fn changesets(layers: &[ImageFile]) -> Vec<Changeset> {
+    let read = |l: &ImageFile| fs::read(picobox_host::store::changeset(&l.path)).unwrap();
     layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap()).collect()
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
-pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
+pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
     let ours = picobox_host::store::ours(&picobox_host::store::data_dir()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
@@ -458,12 +458,12 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
 /// An image of `layers` (oldest first): them, then their metadata, at
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's
 /// (but `fresh`).
-pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
+pub fn with_meta(name: &str, mut layers: Vec<ImageFile>) -> Vec<ImageFile> {
     let path = images().join(format!("{name}.meta"));
     let fresh = fresh(&path);
     picobox_host::store::write_meta(&fresh, &layers).unwrap();
     fs::rename(&fresh, &path).unwrap();
-    layers.push(Layer::open(&path).unwrap());
+    layers.push(ImageFile::open(&path).unwrap());
     layers
 }
 

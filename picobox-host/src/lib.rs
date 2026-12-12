@@ -146,7 +146,7 @@ pub fn argv(payload: &[u8]) -> Vec<String> {
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says. Its RAM and image must be within abi's limits
 /// (`within_limits`), and its command within the call area.
-pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
+pub fn boot(layers: &[ImageFile], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
     let (meta_file, layer_files) = layers.split_last().unwrap();
     let layers_len = files_end(layer_files);
     within_limits(run.ram, layers_len, meta_file.len() as u64)?;
@@ -174,7 +174,7 @@ fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
 
 /// Where an image's `files` end in its disk, each from a 2 MiB boundary (the
 /// VMM's `map_image`).
-fn files_end(files: &[Layer]) -> u64 {
+fn files_end(files: &[ImageFile]) -> u64 {
     files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
 }
 
@@ -217,23 +217,23 @@ fn kernel_file() -> io::Result<File> {
 
 /// An image's file (a layer, or its metadata), open and mapped read-only,
 /// rounded up to whole pages: each VM maps it again into its disk.
-pub struct Layer {
+pub struct ImageFile {
     map: Mmap,
     file: File,
     /// Where it was opened: a layer's changeset is beside its blocks.
     pub path: PathBuf,
 }
 
-impl Layer {
+impl ImageFile {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
         let map = Mmap::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
-        Ok(Layer { map, file, path: path.into() })
+        Ok(ImageFile { map, file, path: path.into() })
     }
 }
 
-impl std::ops::Deref for Layer {
+impl std::ops::Deref for ImageFile {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         &self.map
@@ -242,9 +242,9 @@ impl std::ops::Deref for Layer {
 
 /// An image's files `layers` (its layers, then its metadata) as a VM maps
 /// them: each one's fd and length, and the kernel's file (`kernel`).
-pub fn image(layers: &[Layer]) -> io::Result<Image> {
+pub fn image(layers: &[ImageFile]) -> io::Result<Image> {
     let (meta, rest) = layers.split_last().unwrap();
-    let file = |layer: &Layer| (layer.file.as_raw_fd(), layer.len());
+    let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
     let layers = rest.iter().map(file).collect();
     Ok(Image { layers, meta: file(meta), kernel: kernel()? })
 }
