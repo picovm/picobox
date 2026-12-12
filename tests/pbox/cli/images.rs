@@ -117,6 +117,22 @@ fn a_loaded_layer_left_a_blob_converts_at_its_run() {
     std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
+/// A build FROM scratch is the first thing a data directory sees: its
+/// blob directory made by the build, not by a pull before it.
+#[test]
+fn a_build_from_scratch_on_a_new_data_directory() {
+    let store = own_store("scratch");
+    let context = store.parent().unwrap().join("context");
+    std::fs::create_dir_all(&context).unwrap();
+    std::fs::write(context.join("Dockerfile"), "FROM scratch\nCOPY f /f\n").unwrap();
+    std::fs::write(context.join("f"), "f").unwrap();
+    let mut build = on(&store, pbox_command());
+    let built = build.args(["build", context.to_str().unwrap()]).output().unwrap();
+    let err = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{err}");
+    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
+}
+
 /// What `docker save` writes: an OCI layout as a tar, `files` its blobs
 /// (each `blobs/sha256/<hex>` and its bytes) and its index naming manifest
 /// `hex` (`size` bytes, of `media_type`).

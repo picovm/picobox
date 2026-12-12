@@ -57,6 +57,8 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
     }
     let record = store::aside(&data.join("builds/build"));
     fs::create_dir_all(&record)?;
+    // A build FROM scratch may be the data directory's first: no pull made it.
+    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     // Each stage's image so far, named as each step makes it
     // (`Building::push`), so that no `pbox gc` at once takes it; forgotten
     // as the build ends.
