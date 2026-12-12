@@ -19,6 +19,7 @@ use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::time::SEC;
 use crate::{Result, mm, socket, vmm, would_block};
+use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -29,22 +30,35 @@ use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
+/// An open file: what it is of, with that kind's own state, and the flags
+/// every kind has.
 pub struct OpenFile {
     pub target: Target,
-    pos: u64,
     pub flags: u32,
-    /// A directory's listing by getdents64, in order of name: the last
-    /// name it gave, so it goes on after that name though names were
-    /// removed meanwhile (`rm -r` deleting as it reads); none once lseek
-    /// moves it.
-    last_name: Option<Vec<u8>>,
 }
+
+// An open file is made per open, and fits in 48 bytes (`last_name` boxed).
+const _: () = assert!(size_of::<OpenFile>() <= 48);
 
 /// What an open file is of: a file of the tree, or an object no path
 /// names, which has no inode, no record, and no inode number (an earlier line
-/// B moves the objects here a kind at a time).
+/// B moves the objects here a kind at a time). Which, a file or a
+/// directory, is fixed at the open.
 pub enum Target {
-    File(InodeRef),
+    /// A file of the tree that isn't a directory, at its position `pos`.
+    File {
+        inode: InodeRef,
+        pos: u64,
+    },
+    /// A directory: its listing's position (".", "..", then its entries),
+    /// and the last name getdents64 gave, in order of name, so it goes on
+    /// after that name though names were removed meanwhile (`rm -r`
+    /// deleting as it reads); none once lseek moves it.
+    Dir {
+        inode: InodeRef,
+        pos: u64,
+        last_name: Option<Box<[u8]>>,
+    },
     /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
     Channel(u32),
     EventFd(EventFd),
@@ -55,7 +69,15 @@ impl OpenFile {
     /// The file of the tree it is of; none for an object.
     pub fn inode(&self) -> Option<&InodeRef> {
         match &self.target {
-            Target::File(inode) => Some(inode),
+            Target::File { inode, .. } | Target::Dir { inode, .. } => Some(inode),
+            _ => None,
+        }
+    }
+
+    /// Its position, a file's or a directory's; none for a stream.
+    fn pos(&mut self) -> Option<&mut u64> {
+        match &mut self.target {
+            Target::File { pos, .. } | Target::Dir { pos, .. } => Some(pos),
             _ => None,
         }
     }
@@ -63,7 +85,7 @@ impl OpenFile {
     /// What fstat says: a tree file's stat, or an object's.
     pub fn stat(&self) -> stat {
         match &self.target {
-            Target::File(inode) => stat_of(inode),
+            Target::File { inode, .. } | Target::Dir { inode, .. } => stat_of(inode),
             _ => {
                 let (ino, record) = self.object_record();
                 stat(ino, &record)
@@ -95,58 +117,84 @@ impl OpenFile {
         self.flags & O_NONBLOCK != 0
     }
 
-    /// Read into `out`, a regular file from `off` (other kinds have no
-    /// position): the bytes read.
-    fn read_at(&self, out: &mut [u8], off: u64) -> Result<u64> {
+    /// Read into `out`, a regular file from `at`, or from its position,
+    /// moved on (other kinds have no position): the bytes read.
+    fn read_at(&mut self, out: &mut [u8], at: Option<u64>) -> Result<u64> {
         if !self.readable() {
             return Err(EBADF);
         }
         let nonblock = self.nonblock();
-        let file = match &self.target {
-            Target::File(file) => file,
+        let (file, pos) = match &mut self.target {
+            Target::File { inode, pos } => (&*inode, pos),
+            Target::Dir { .. } => return Err(EISDIR),
             Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
             Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             Target::Epoll(_) => return Err(EINVAL),
         };
         make_maps(file)?;
+        // The position to read or write at, moved on past it: the file's own,
+        // or for pread's and pwrite's, a copy left behind.
+        let mut copy;
+        let pos = match at {
+            Some(at) => {
+                copy = at;
+                &mut copy
+            }
+            None => pos,
+        };
         let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
             Kind::File(_) => {
                 drop(inode); // fs::read borrows it
-                fs::read(file, off, out)
+                fs::read(file, *pos, out)
             }
             Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Pty(end) => end.read(out, nonblock)?,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
-            // A directory, /proc's too (the other kinds open as another).
+            // A symlink with O_PATH (the other kinds open as another).
             _ => return Err(EISDIR),
         };
+        *pos += n as u64;
         Ok(n as u64)
     }
 
-    /// Write `bytes` at `off` (a regular file's; its end with O_APPEND, a
-    /// pwrite's too, as Linux's): the bytes taken, and where they went.
-    fn write_at(&self, bytes: &[u8], off: u64) -> Result<(u64, u64)> {
+    /// Write `bytes` at `at`, or at its position, moved on past them (a
+    /// regular file's; its end with O_APPEND, a pwrite's too, as Linux's):
+    /// the bytes taken, and where they went.
+    fn write_at(&mut self, bytes: &[u8], at: Option<u64>) -> Result<(u64, u64)> {
         if !self.writable() {
             return Err(EBADF);
         }
-        let nonblock = self.nonblock();
-        let file = match &self.target {
-            Target::File(file) => file,
+        let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
+        let (file, pos) = match &mut self.target {
+            Target::File { inode, pos } => (&*inode, pos),
+            Target::Dir { .. } => return Err(EINVAL), // not opened to write
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
-            Target::Channel(STDIN) => return Ok((bytes.len() as u64, off)),
-            Target::Channel(channel) => return Ok((vmm::out(*channel, bytes) as u64, off)),
-            Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, off)),
+            Target::Channel(STDIN) => return Ok((bytes.len() as u64, 0)),
+            Target::Channel(channel) => return Ok((vmm::out(*channel, bytes) as u64, 0)),
+            Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
             Target::Epoll(_) => return Err(EINVAL),
+        };
+        // The position to read or write at, moved on past it: the file's own,
+        // or for pread's and pwrite's, a copy left behind.
+        let mut copy;
+        let pos = match at {
+            Some(at) => {
+                copy = at;
+                &mut copy
+            }
+            None => pos,
         };
         let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
             Kind::File(_) => {
-                let at = if self.flags & O_APPEND != 0 { inode.dinode.size } else { off };
+                let off = if append { inode.dinode.size } else { *pos };
                 drop(inode); // fs::write borrows it
-                return Ok((fs::write(file, at, bytes)? as u64, at));
+                let n = fs::write(file, off, bytes)? as u64;
+                *pos = off + n;
+                return Ok((n, off));
             }
             Kind::Dev => bytes.len() as u64, // dropped
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
@@ -156,10 +204,10 @@ impl OpenFile {
             }
             Kind::Pty(end) => end.write(bytes, nonblock)? as u64,
             Kind::Socket(socket) => socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?,
-            // A directory isn't opened to write; a symlink with O_PATH.
+            // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
-        Ok((n, off))
+        Ok((n, *pos))
     }
 
     /// What the file is ready for, as POLL* bits (the same values as
@@ -167,7 +215,7 @@ impl OpenFile {
     /// ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.target {
-            Target::File(file) => match &file.borrow().kind {
+            Target::File { inode: file, .. } => match &file.borrow().kind {
                 Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => {
                     let broken = ends.broken() && self.writable();
                     (ends.ready(), if broken { POLLERR } else { 0 })
@@ -176,7 +224,7 @@ impl OpenFile {
                 _ => ((true, true), 0),
             },
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
-            Target::Channel(_) | Target::Epoll(_) => ((true, true), 0),
+            Target::Dir { .. } | Target::Channel(_) | Target::Epoll(_) => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
         let writable = if write && self.writable() { POLLOUT } else { 0 };
@@ -236,7 +284,12 @@ fn make_maps(file: &InodeRef) -> Result<()> {
 pub type FileRef = Rc<RefCell<OpenFile>>;
 
 pub fn open_file(target: Target, flags: u32) -> FileRef {
-    Rc::new(RefCell::new(OpenFile { target, pos: 0, flags, last_name: None }))
+    Rc::new(RefCell::new(OpenFile { target, flags }))
+}
+
+/// A file of the tree opened, at its start.
+pub fn file(inode: InodeRef) -> Target {
+    Target::File { inode, pos: 0 }
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
@@ -284,7 +337,8 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     drop(n);
-    install(open_file(Target::File(inode), kept), 0, cloexec)
+    let target = if dir { Target::Dir { inode, pos: 0, last_name: None } } else { file(inode) };
+    install(open_file(target, kept), 0, cloexec)
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
@@ -308,34 +362,30 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let f = fd::get(fd)?;
-    let mut f = f.borrow_mut();
-    let n = f.read_at(mm::bytes_mut(buf, len as usize)?, f.pos)?;
-    f.pos += n;
-    Ok(n)
+    fd::get(fd)?.borrow_mut().read_at(mm::bytes_mut(buf, len as usize)?, None)
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
     let out = mm::bytes_mut(buf, len as usize)?;
-    fd::get(fd)?.borrow().read_at(out, off)
+    fd::get(fd)?.borrow_mut().read_at(out, Some(off))
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let f = fd::get(fd)?;
-    let mut f = f.borrow_mut();
-    let (n, at) = f.write_at(mm::bytes(buf, len as usize)?, f.pos)?;
-    f.pos = at + n;
-    Ok(n)
+    Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, None)?.0)
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    Ok(fd::get(fd)?.borrow().write_at(mm::bytes(buf, len as usize)?, off)?.0)
+    Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, Some(off))?.0)
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let inode = f.inode().ok_or(ESPIPE)?;
+    let (inode, pos, last_name) = match &mut f.target {
+        Target::File { inode, pos } => (&*inode, pos, None),
+        Target::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
+        _ => return Err(ESPIPE),
+    };
     let size = match &inode.borrow().kind {
         Kind::File(_) => inode.borrow().dinode.size as i64,
         Kind::Dir(_) => 0,
@@ -349,14 +399,15 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     };
     let base = match whence as u32 {
         SEEK_SET => 0,
-        SEEK_CUR => f.pos as i64,
+        SEEK_CUR => *pos as i64,
         SEEK_END => size,
         _ => return Err(crate::unsupported!(EINVAL, "lseek's whence {whence}")),
     };
-    let pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)?;
-    f.pos = pos as u64;
-    f.last_name = None;
-    Ok(pos as u64)
+    *pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)? as u64;
+    if let Some(last_name) = last_name {
+        *last_name = None;
+    }
+    Ok(*pos)
 }
 
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
@@ -398,15 +449,16 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         _ => return Err(ENOTDIR),
     };
     let f = &mut *file.borrow_mut();
+    let Target::Dir { pos, last_name, .. } = &mut f.target else { unreachable!("a directory") };
     // Going on where it was; else from the start, to the position sought.
-    let mut last = f.last_name.take();
-    let skip = if last.is_some() { 0 } else { f.pos.saturating_sub(DOTS) as usize };
+    let mut last = last_name.take();
+    let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
     let mut rest = names.list(&n.dinode, last.as_deref()).skip(skip);
     let out = mm::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     let mut given = None;
     let full = loop {
-        let (name, ino, ty) = match f.pos {
+        let (name, ino, ty) = match *pos {
             0 => (&b"."[..], dir_ino, S_IFDIR),
             1 => (&b".."[..], parent_ino, S_IFDIR),
             _ => match rest.next() {
@@ -419,17 +471,17 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         if used + reclen > out.len() {
             break true;
         }
-        dirent(&mut out[used..used + reclen], ino, f.pos + 1, ty, name);
+        dirent(&mut out[used..used + reclen], ino, *pos + 1, ty, name);
         used += reclen;
-        f.pos += 1;
-        if f.pos > DOTS {
+        *pos += 1;
+        if *pos > DOTS {
             given = Some(name);
         }
     };
     if let Some(name) = given {
-        last = Some(name.to_vec());
+        last = Some(name.into());
     }
-    f.last_name = last;
+    *last_name = last;
     if full && used == 0 { Err(EINVAL) } else { Ok(used as u64) }
 }
 
@@ -467,17 +519,19 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
-    let pos = if in_off == 0 { input.borrow().pos } else { mm::read_struct(in_off)? };
-    let n = input.borrow().read_at(&mut buf[..len], pos)?;
+    let at = |file: &FileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
+    let pos = if in_off == 0 { at(&input) } else { mm::read_struct(in_off)? };
+    let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
     let bytes = &buf[..n as usize];
-    let to = if out_off == 0 { out.borrow().pos } else { mm::read_struct(out_off)? };
-    let (written, to) = out.borrow().write_at(bytes, to)?;
+    let to = if out_off == 0 { at(&out) } else { mm::read_struct(out_off)? };
+    let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
+    let moved = |file: &FileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
     match out_off {
-        0 => out.borrow_mut().pos = to + written,
+        0 => drop(moved(&out, to + written)),
         _ => mm::write_struct(out_off, &(to + written))?,
     }
     match in_off {
-        0 => input.borrow_mut().pos = pos + written,
+        0 => drop(moved(&input, pos + written)),
         _ => mm::write_struct(in_off, &(pos + written))?,
     }
     Ok(written)

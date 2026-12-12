@@ -129,7 +129,7 @@ on the way read from its record, its inode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map, giving inode and type from the metadata's
 dentry for an image name (reading no dinode, making no inode), and goes on
-after the last name it gave (`OpenFile.last_name`; from the start, counting, once
+after the last name it gave (`Target::Dir`'s `last_name`; from the start, counting, once
 lseek moves it), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
@@ -161,8 +161,11 @@ and metadata), `file.rs`; and each process's file table (fds, at most
 1024, else `EMFILE`; working directory; root, `/` until `chroot`, where
 absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
-copied by `fork`) `fd.rs`. An open file is of a `Target`: a file of
-the tree (its inode), or an object no path names, which has no inode,
+copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
+the one thing every kind has) and a `Target`: a file of the tree (its
+inode and position, `Target::File`), a directory (its inode, position,
+and listing's last name, `Target::Dir`; the kind fixed at the open), or
+an object no path names, which has no inode,
 no record, and no inode number (a VMM channel's end, fd 0 to 2's; an eventfd; an epoll; a later change moves the
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a

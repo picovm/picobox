@@ -3,7 +3,7 @@
 //! what a Unix socket's write passes besides (files, credentials).
 
 use crate::fd::install_target;
-use crate::file::{FileRef, Target};
+use crate::file::FileRef;
 use crate::fs::Kind;
 use crate::{Result, copy_front, mm, proc, sched, would_block};
 use alloc::collections::VecDeque;
@@ -139,7 +139,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
         let inode = crate::fs::new_inode(S_IFIFO | 0o600, Kind::Pipe(Ends { rx, tx }));
-        let fd = install_target(Target::File(inode), access, flags)?;
+        let fd = install_target(crate::file::file(inode), access, flags)?;
         mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
