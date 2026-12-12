@@ -240,6 +240,10 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if clear && has(CLONE_THREAD) {
         return Err(EINVAL);
     }
+    // As arch_prctl's: the switch's wrmsr would fault on a non-canonical base.
+    if has(CLONE_SETTLS) && tls >= crate::arch::TASK_SIZE_MAX {
+        return Err(EPERM);
+    }
     let exit_signal = flags as u32 & CSIGNAL;
     if !has(CLONE_THREAD) && exit_signal != SIGCHLD {
         crate::missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");

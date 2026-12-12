@@ -158,7 +158,8 @@ for a thread is `EINVAL`, as on Linux. A child's exit sends SIGCHLD
 whatever exit signal it asked for (clone's low byte, clone3's
 `exit_signal`; another is logged as missing); clone's flags are 32 bits,
 as Linux's.
-`CLONE_SETTLS` and `CLONE_PARENT_SETTID` are as Linux's;
+`CLONE_SETTLS` (a base past the program's half `EPERM`, as for
+`arch_prctl`) and `CLONE_PARENT_SETTID` are as Linux's;
 `CLONE_CHILD_SETTID`'s tid is written when the child first runs, so it
 lands in the child's memory. A futex is its address in its process,
 unless it is in a shared mapping and not `FUTEX_PRIVATE_FLAG`: then its

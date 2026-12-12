@@ -4,12 +4,13 @@
 //! ("segue") point at their memory: read through it, inherited by a forked
 //! child, and kept across the switch to it, though the child sets its own.
 //! An address outside the program's half is EPERM, for either base (the
-//! kernel's wrmsr of a non-canonical one would fault).
+//! kernel's wrmsr of a non-canonical one would fault), and so is a clone's
+//! (CLONE_SETTLS).
 
 #![no_std]
 #![no_main]
 
-use guest::linux::__NR_arch_prctl;
+use guest::linux::{__NR_arch_prctl, __NR_clone, CLONE_SETTLS, SIGCHLD};
 use guest::{println, syscall3};
 
 guest::entry!(main);
@@ -49,5 +50,11 @@ fn main() -> u64 {
         let past_the_end = syscall3(__NR_arch_prctl, code, 1 << 47, 0);
         println!("{code:#x} outside: {kernel_half} {past_the_end}");
     }
+    let flags = (CLONE_SETTLS | SIGCHLD) as u64;
+    let clone = guest::syscall6(__NR_clone, flags, 0, 0, 0, 1 << 63, 0);
+    if clone == 0 {
+        guest::exit(0);
+    }
+    println!("clone with its TLS outside: {clone}");
     0
 }

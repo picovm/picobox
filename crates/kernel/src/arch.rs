@@ -35,7 +35,7 @@ const MSR_GS_BASE: u32 = 0xc000_0101;
 /// has only ARCH_SET_FS).
 const ARCH_SET_GS: u32 = 0x1001;
 /// Linux's highest user address plus one, less a guard page.
-const TASK_SIZE_MAX: u64 = (1 << 47) - 4096;
+pub const TASK_SIZE_MAX: u64 = (1 << 47) - 4096;
 
 /// rflags bits: TF single-steps (a trap after each instruction); IF lets
 /// interrupts in; DF makes string instructions run backwards; IOPL is a
