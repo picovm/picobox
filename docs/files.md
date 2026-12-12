@@ -366,7 +366,15 @@ another inode, or across a copy to or from the program's memory (that
 copy can fault into the file system: a read of a file into an untouched
 page of its own mapping did, 2026-11-11).
 rmdir sets a directory's `nlink` to 0, as Linux does (it reports 1
-today). Its cost is in pages, which guest instructions don't count: a
+today). With references inode numbers, a name the run adds is
+then the index's own `Dentry`: the same record
+(key, name, length, inode number, type), its name in an upper names
+area appended to, held in the directory's ordered map in place of a
+name and a node, and compared by the same key-then-name function as the
+lower range, so one search serves both layers, getdents emits one record
+either way, a listing reads a type without looking at a node, and a
+commit writes upper dentries as they are. Removal stays a bit per lower
+name (the one map with whiteouts lost: see the measurements). Its cost is in pages, which guest instructions don't count: a
 path's components land one per level, not packed as today's nodes are,
 so it is judged by start time, resident memory (the idle shell, `import
 django`), and host page faults and table pages touched (startup, the
