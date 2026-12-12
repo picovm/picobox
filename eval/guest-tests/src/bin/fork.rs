@@ -3,7 +3,8 @@
 //! and collects the code; a variable both write stays separate. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
 //! Last, a parent spinning on sched_yield must not keep a sleeping child
-//! from waking. First, getpgid(0) answers as getpgrp.
+//! from waking. First, getpgid(0) answers as getpgrp, and FIONREAD on a
+//! pipe.
 
 #![no_std]
 #![no_main]
@@ -25,6 +26,14 @@ fn main() -> u64 {
     let mut fds = [0u32; 2];
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     let (r, w) = (fds[0] as u64, fds[1] as u64);
+    // FIONREAD: what a read would get now (the JDK's available() asks).
+    const FIONREAD: u32 = 0x541b;
+    guest::write(w, b"hello");
+    let mut n = 0u32;
+    syscall3(__NR_ioctl, r, FIONREAD as u64, &raw mut n as u64);
+    let mut buf = [0u8; 5];
+    guest::read(r, &mut buf);
+    println!("FIONREAD: {n}");
     unsafe { VALUE = 2 };
     let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {

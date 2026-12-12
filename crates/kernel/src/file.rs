@@ -75,13 +75,18 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => node.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
-    match &mut node.borrow_mut().kind {
+    let mut n = node.borrow_mut();
+    match &mut n.kind {
         Kind::Symlink(_) | Kind::SelfExe => return Err(ELOOP),
         Kind::Dir { .. } if writable => return Err(EISDIR),
         k if flags & O_DIRECTORY != 0 && !matches!(k, Kind::Dir { .. }) => return Err(ENOTDIR),
-        Kind::File(d) if writable && flags & O_TRUNC != 0 => d.owned().clear(),
+        Kind::File(d) if writable && flags & O_TRUNC != 0 => {
+            d.owned().clear();
+            crate::mm::refresh(&mut n, 0, u64::MAX);
+        }
         _ => {}
     }
+    drop(n);
     install(open_file(node, flags), 0, flags & O_CLOEXEC != 0)
 }
 
@@ -190,6 +195,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
                 data.resize(pos + bytes.len(), 0);
             }
             data[pos..pos + bytes.len()].copy_from_slice(bytes);
+            crate::mm::refresh(&mut node, pos as u64, (pos + bytes.len()) as u64);
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
@@ -234,10 +240,12 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = file(fd)?;
     let f = f.borrow();
-    match &mut f.node.borrow_mut().kind {
+    let mut node = f.node.borrow_mut();
+    match &mut node.kind {
         Kind::File(d) if f.flags & O_ACCMODE != O_RDONLY => d.owned().resize(len as usize, 0),
         _ => return Err(EINVAL),
     }
+    crate::mm::refresh(&mut node, len, u64::MAX);
     Ok(0)
 }
 

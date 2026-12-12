@@ -29,8 +29,10 @@ struct Vma {
     prot: u32,
     /// A file mapping: the file, and the offset of `start` in it.
     file: Option<(NodeRef, u64)>,
-    /// MAP_SHARED and writable: its pages are written back to the file when
-    /// it is unmapped (not earlier: read() meanwhile sees the old data).
+    /// MAP_SHARED: it maps the file's own frames (`Node::pages`), as every
+    /// shared mapping of the file does, in any process; writable, they are
+    /// written back to the file when it is unmapped (not earlier: read()
+    /// meanwhile sees the old data).
     shared: bool,
 }
 
@@ -92,6 +94,7 @@ impl Space {
             write_back(self.pml4, v);
         }
         arch::unmap(self.pml4, 0, USER_END, &mut frame::release);
+        self.vmas.iter().for_each(uncache);
         arch::free_tables(self.pml4);
         frame::release(self.pml4);
     }
@@ -121,23 +124,22 @@ pub fn share() -> u32 {
 }
 
 /// A copy of the current space, for fork: both share its pages, read-only,
-/// until one of them writes. The child's shared file mappings become
-/// private: only the parent writes them back.
+/// until one of them writes; a shared mapping's stay writable in both.
 pub fn fork() -> u32 {
     let cur = SPACE.get();
     let mut new = Space::new();
     (new.brk_start, new.brk) = (cur.brk_start, cur.brk);
-    let private = |v: &Vma| Vma {
-        shared: false,
-        ..v.clone()
-    };
-    new.vmas = cur.vmas.iter().map(private).collect();
+    new.vmas = cur.vmas.clone();
     for v in &cur.vmas {
-        let read_only = v.prot & !PROT_WRITE;
+        let prot = if v.shared {
+            v.prot
+        } else {
+            v.prot & !PROT_WRITE
+        };
         for (addr, frame) in arch::pages(cur.pml4, v.start, v.end) {
             frame::share(frame);
-            arch::map(new.pml4, addr, frame, read_only);
-            arch::protect(cur.pml4, addr, read_only);
+            arch::map(new.pml4, addr, frame, prot);
+            arch::protect(cur.pml4, addr, prot);
         }
     }
     let id = new.id;
@@ -226,13 +228,22 @@ fn unmap(start: u64, end: u64) {
     for v in gone {
         write_back(space.pml4, &v);
         arch::unmap(space.pml4, v.start, v.end, &mut frame::release);
+        uncache(&v);
+    }
+}
+
+/// Free the frames of a shared mapping's file that no mapping maps now.
+fn uncache(v: &Vma) {
+    if let (true, Some((node, _))) = (v.shared, &v.file) {
+        let pages = &mut node.borrow_mut().pages;
+        pages.retain(|_, &mut f| frame::shared(f) || (frame::release(f), false).1);
     }
 }
 
 /// Copy a shared file mapping's pages that were touched into the file, up to
 /// its end.
 fn write_back(pml4: u64, v: &Vma) {
-    let (true, Some((node, off))) = (v.shared, &v.file) else {
+    let (true, Some((node, off))) = (v.shared && v.prot & PROT_WRITE != 0, &v.file) else {
         return;
     };
     let Kind::File(data) = &mut node.borrow_mut().kind else {
@@ -265,11 +276,33 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         return false;
     }
     if let Some(frame) = arch::frame(space.pml4, page) {
-        // Present: a write to a page shared since fork, or from the image.
+        // Present: a write to a page shared since fork, or from the image,
+        // or one a shared mapping made writable maps.
         if !write {
             return false;
         }
-        unshare(space.pml4, page, frame, v.prot);
+        match v.shared {
+            true => arch::protect(space.pml4, page, v.prot),
+            false => _ = unshare(space.pml4, page, frame, v.prot),
+        }
+        return true;
+    }
+    if let (true, Some((node, off))) = (v.shared, &v.file) {
+        let mut node = node.borrow_mut();
+        let at = off + page - v.start;
+        let frame = match node.pages.get(&at) {
+            Some(&frame) => frame,
+            None => {
+                let Kind::File(data) = &node.kind else {
+                    return false;
+                };
+                let frame = filled(data.bytes(), at as usize);
+                node.pages.insert(at, frame);
+                frame
+            }
+        };
+        frame::share(frame);
+        arch::map(space.pml4, page, frame, v.prot);
         return true;
     }
     let file = v
@@ -290,18 +323,37 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             }
             return true;
         }
-        Some((Kind::File(data), from)) => {
-            let frame = frame::alloc();
-            let data = data.bytes();
-            let from = from.min(data.len());
-            let n = (data.len() - from).min(PAGE as usize);
-            unsafe { phys(frame).copy_from_nonoverlapping(data[from..].as_ptr(), n) };
-            frame
-        }
+        Some((Kind::File(data), from)) => filled(data.bytes(), from),
         _ => frame::alloc(),
     };
     arch::map(space.pml4, page, frame, v.prot);
     true
+}
+
+/// A new frame holding the page of `data` at `from` (zeros past its end).
+fn filled(data: &[u8], from: usize) -> u64 {
+    let frame = frame::alloc();
+    fill(frame, data, from);
+    frame
+}
+
+fn fill(frame: u64, data: &[u8], from: usize) {
+    let from = from.min(data.len());
+    let n = (data.len() - from).min(PAGE as usize);
+    let page = unsafe { core::slice::from_raw_parts_mut(phys(frame), PAGE as usize) };
+    page[..n].copy_from_slice(&data[from..from + n]);
+    page[n..].fill(0);
+}
+
+/// The file changed in [from, to) (written or truncated): its frames for
+/// shared mappings there read it again, so that they see it.
+pub fn refresh(node: &mut crate::fs::Node, from: u64, to: u64) {
+    let Kind::File(data) = &node.kind else {
+        return;
+    };
+    for (&at, &frame) in node.pages.range(from & !(PAGE - 1)..to) {
+        fill(frame, data.bytes(), at as usize);
+    }
 }
 
 pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Result<u64> {
@@ -316,7 +368,8 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         0 => Some((crate::file::node(fd)?, off)),
         _ => None,
     };
-    let shared = file.is_some() && flags & MAP_SHARED != 0 && prot as u32 & PROT_WRITE != 0;
+    let regular = |(node, _): &(NodeRef, u64)| matches!(node.borrow().kind, Kind::File(_));
+    let shared = flags & MAP_SHARED != 0 && file.as_ref().is_some_and(regular);
     let start = match flags & MAP_FIXED {
         0 => find_gap(len)?,
         _ => {
@@ -371,8 +424,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// /proc/self/maps's lines: each mapping, its permissions, and its file
-/// (`s` only for a writable shared one, the only kind written back).
+/// /proc/self/maps's lines: each mapping, its permissions, and its file.
 pub fn maps() -> Vec<u8> {
     let mut out = Vec::new();
     for v in &SPACE.get().vmas {
@@ -460,12 +512,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let pages = arch::pages(space.pml4, old, old_end);
     arch::unmap(space.pml4, old, old_end, &mut |_| {}); // the frames move, not free
     for (addr, frame) in pages {
-        arch::map(
-            space.pml4,
-            new + (addr - old),
-            frame,
-            page_prot(frame, v.prot),
-        );
+        arch::map(space.pml4, new + (addr - old), frame, page_prot(&v, frame));
     }
     (v.start, v.end) = (new, new + new_len);
     insert(v.start, v.end, v.prot, v.file, v.shared);
@@ -482,20 +529,25 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
         .iter_mut()
         .filter(|v| addr <= v.start && v.end <= end)
     {
+        // Made read-only, a shared mapping is written back now (only a
+        // writable one is, at its unmap).
+        if prot as u32 & PROT_WRITE == 0 {
+            write_back(space.pml4, v);
+        }
         v.prot = prot as u32;
         for (addr, frame) in arch::pages(space.pml4, v.start, v.end) {
-            arch::protect(space.pml4, addr, page_prot(frame, v.prot));
+            arch::protect(space.pml4, addr, page_prot(v, frame));
         }
     }
     Ok(0)
 }
 
-/// The protection for a mapped frame: a shared one stays read-only, so a
-/// write copies it first.
-fn page_prot(frame: u64, prot: u32) -> u32 {
-    match frame::shared(frame) {
-        true => prot & !PROT_WRITE,
-        false => prot,
+/// The protection for a mapped frame: one mapped more than once stays
+/// read-only, so a write copies it first, unless the mapping is shared.
+fn page_prot(v: &Vma, frame: u64) -> u32 {
+    match !v.shared && frame::shared(frame) {
+        true => v.prot & !PROT_WRITE,
+        false => v.prot,
     }
 }
 

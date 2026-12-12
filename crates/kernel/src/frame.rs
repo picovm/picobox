@@ -33,7 +33,8 @@ static NEXT: Global<u64> = Global::new(worldline_abi::RAM_SIZE);
 static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// FREE[..RELEASED] went back to the host: they read as zero.
 static RELEASED: Global<usize> = Global::new(0);
-/// How many mappings share each frame of RAM.
+/// How many mappings share each frame of RAM (a file's frame for shared
+/// mappings counts one more, the file's own: see `Node::pages`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
 /// It carves allocations from the bottom, which touches few host pages (a
@@ -104,7 +105,7 @@ pub fn share(frame: u64) {
     }
 }
 
-/// Whether a write must copy `frame` first.
+/// Whether a write must copy `frame` first (a shared mapping's never is).
 pub fn shared(frame: u64) -> bool {
     REFS.get()
         .get((frame / PAGE) as usize)

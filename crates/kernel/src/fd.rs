@@ -7,7 +7,7 @@ use crate::{Global, Result, user_bytes, user_bytes_mut, user_cstr};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX};
+use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
 
 #[derive(Clone)]
 struct Fd {
@@ -175,6 +175,16 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             let f = file(fd)?;
             let mut f = f.borrow_mut();
             f.flags = f.flags & !O_NONBLOCK | if on { O_NONBLOCK } else { 0 };
+            Ok(0)
+        }
+        // What a read would get now (the JDK's available() asks a pipe).
+        FIONREAD => {
+            let f = file(fd)?;
+            let n = match &f.borrow().node.borrow().kind {
+                Kind::Pipe(s) => s.rx.as_ref().map_or(0, |p| p.borrow().buf.len()),
+                _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
+            };
+            user_bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());
             Ok(0)
         }
         _ => file(fd).and(Err(ENOTTY)), // nothing is a terminal

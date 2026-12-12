@@ -20,7 +20,8 @@ and written file data, grows up from 2 MiB, 2 MiB at a time, and page
 frames are handed out from the top of RAM down; RAM runs out (a panic)
 when they meet, whatever the mix. Never used frames need no zeroing, and
 freed ones are reused first, so the same run gets the same addresses;
-they carry a reference count, since fork shares them. The image's pages
+they carry a reference count, since fork shares them (and a file's frames
+for shared mappings count the file's own reference). The image's pages
 are mapped in place and never counted. `busybox true` touches 3 of the host's 2 MiB pages.
 
 Memory goes back to the host when the program waits for input (a live
@@ -38,21 +39,27 @@ page the first time the guest touches it.
 
 A process's address space (`Space`) is its page table plus a sorted `Vec`
 of VMAs: a range, its protection, and optionally a file and offset (for
-`mmap` of a file), which is a snapshot of the file: nothing else writes it
-meanwhile, we assume. A writable `MAP_SHARED` file mapping copies its
+`mmap` of a file). A private mapping is a snapshot of the file: nothing
+else writes it meanwhile, we assume. A `MAP_SHARED` mapping of a file
+maps the file's own frames (`Node::pages`, made on first touch and freed
+when no mapping maps them), as every shared mapping of the file does, in
+any process and across `fork`: they see each other's writes (mvnd's
+client and its daemon meet in a shared file), and `write`, `ftruncate`,
+and `O_TRUNC` update them (`mm::refresh`). A writable one copies its
 touched pages back into the file when it is unmapped (`munmap`, exit,
-exec), which is enough for Go's linker, which writes its output that way;
-a `read` before then sees the old data, and a forked child's copy is
-private. Pages are allocated on first touch, in the page fault
+exec) or made read-only, which is enough for Go's linker, which writes its
+output that way; a `read` before then sees the old data. Pages are allocated on first touch, in the page fault
 handler:
 
 - anonymous: a zeroed frame;
+- a shared file mapping's: the file's frame for that page;
 - a file page whose data in the image is a whole, page-aligned page: the
   image's own frame, mapped read-only (a write copies it);
 - any other file page: a copy of the data (the tail past the end of the
   file reads as zero).
 
-`fork` shares every mapped page, read-only in both processes; a write fault
+`fork` shares every mapped page, read-only in both processes (but a shared
+mapping's, which stay writable); a write fault
 on a shared page copies it, or just makes it writable if no one else maps
 it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,

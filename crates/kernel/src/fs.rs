@@ -28,6 +28,9 @@ pub struct Node {
     /// Dangling for the root, whose parent is itself.
     parent: Weak<RefCell<Node>>,
     pub kind: Kind,
+    /// The frames shared mappings of the file map, by offset: one copy of
+    /// each page, which all of them see (see mm.rs).
+    pub pages: BTreeMap<u64, u64>,
 }
 
 pub enum Kind {
@@ -235,6 +238,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         mtime: e.mtime,
         parent,
         kind,
+        pages: BTreeMap::new(),
     }));
     if linked {
         LINKED.get().insert(e.ino, Rc::downgrade(&node));
@@ -262,6 +266,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
         mtime: crate::time::now_secs(),
         parent: Weak::new(),
         kind,
+        pages: BTreeMap::new(),
     }))
 }
 

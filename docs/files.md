@@ -35,8 +35,10 @@ transfer, as Linux does: a socket takes what it can, and the program
 writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no
 readers left is `EPIPE` (no `SIGPIPE` yet); a read blocks while the pipe
 is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
-open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl` says nothing is a
-terminal. A `socketpair` (Unix, stream, or seqpacket as a stream: Rust's
+open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says how
+much a read would get from a pipe (the JDK's `available()` asks), and
+is `ENOTTY` for anything else (glibc's resolver asks a UDP socket, and
+copes; an answer of 0 broke it). `ioctl` says nothing is a terminal. A `socketpair` (Unix, stream, or seqpacket as a stream: Rust's
 spawning sends its few bytes so) is two pipes, one each way: an end (a
 `Stream`) reads one buffer and writes the other, where a pipe's read end
 has only the first and its write end only the second; the send and

@@ -1,6 +1,8 @@
 //! A mapping larger than the VM's RAM works as long as little of it is
 //! touched: pages are allocated on first use. /proc/self/maps lists the
 //! mappings (glibc finds the main thread's stack there, GraalVM its image).
+//! Two processes mapping a file shared see each other's writes (mvnd's
+//! client and daemon meet so).
 
 #![no_std]
 #![no_main]
@@ -120,5 +122,33 @@ fn main() -> u64 {
         perms(main as *const () as u64)
     );
     guest::println!("unlinked file mapped: {:?}", perms(file as u64));
+
+    let fd = guest::open(c"data/shared", O_RDWR | O_CREAT) as u64;
+    guest::write(fd, &[0; 4096]);
+    let shared = (PROT_READ | PROT_WRITE) as u64;
+    let map = || guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 0) as *mut u64;
+    let mine = map();
+    unsafe { mine.write_volatile(1) };
+    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        let theirs = map();
+        unsafe { theirs.add(1).write_volatile(theirs.read_volatile() + 41) };
+        unsafe { mine.add(2).write_volatile(7) }; // inherited, still shared
+        guest::exit(0);
+    }
+    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    let word = |i| unsafe { mine.add(i).read_volatile() };
+    guest::println!(
+        "shared mapping, the child's writes: {} {}",
+        word(1),
+        word(2)
+    );
+    // A write() shows in the mapping; unmapped, the mapping's in the file.
+    guest::syscall4(__NR_pwrite64, fd, [9u8; 8].as_ptr() as u64, 8, 24);
+    guest::println!("after pwrite: {}", word(3) == u64::from_ne_bytes([9; 8]));
+    guest::syscall3(__NR_munmap, mine as u64, 4096, 0);
+    let mut back = [0u64; 3];
+    guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
+    guest::println!("written back: {back:?}");
     0
 }
