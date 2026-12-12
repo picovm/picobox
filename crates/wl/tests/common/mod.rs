@@ -13,14 +13,15 @@ pub struct Outcome {
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.
 pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
-    vm_log(image, cmd).0
+    vm_log(image, cmd, &[PATH], "/").0
 }
 
-/// The same, with the kernel's messages.
-pub fn vm_log(image: &Mmap, cmd: &[&str]) -> (Outcome, String) {
+/// The same, with an environment and a directory, and returning the
+/// kernel's messages too.
+pub fn vm_log(image: &Mmap, cmd: &[&str], env: &[&str], cwd: &str) -> (Outcome, String) {
     let run = || {
         let (mut output, mut log) = (Vec::new(), Vec::new());
-        let exit = worldline_vmm::run(image, cmd, &[PATH], &mut output, &mut log, false).unwrap();
+        let exit = worldline_vmm::run(image, cmd, env, cwd, &mut output, &mut log, false).unwrap();
         let output = String::from_utf8_lossy(&output).into();
         (
             Outcome { output, exit },

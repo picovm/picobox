@@ -155,8 +155,14 @@ clock is the counter; every other clock counts from boot. `getrandom` and
 
 ## Images (`crates/image`, `crates/wl/src/{store,import}.rs`)
 
-`wl pull` fetches an image with skopeo into one shared OCI layout in
-`data/oci`, and flattens it into our read-only format in `data/images`:
+`wl run` starts an image as `docker run` would: its config (read from
+`data/oci` by `store::config`; the kernel never sees it) gives the
+entrypoint and command, which `--entrypoint` and the command line
+override, the environment (with Docker's default `PATH` and `HOME` when
+missing), and the working directory, which the boot block passes to the
+kernel (created if missing). `wl pull` fetches an image with skopeo into
+one shared OCI layout in `data/oci`, and flattens it into our read-only
+format in `data/images`:
 a file tree whose directories' children are sorted (lookup is a binary
 search) and whose larger files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.

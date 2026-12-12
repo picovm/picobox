@@ -90,13 +90,15 @@ impl Drop for Mmap {
     }
 }
 
-/// Run `cmd` (argv) with environment `env` in a fresh VM whose file system
+/// Run `cmd` (argv) with environment `env` in directory `cwd` (created if
+/// missing), in a fresh VM whose file system
 /// is `image` (worldline-image format), sending its output to `console`
 /// and kernel messages to `log`.
 pub fn run(
     image: &Mmap,
     cmd: &[&str],
     env: &[&str],
+    cwd: &str,
     console: &mut dyn Write,
     log: &mut dyn Write,
     profile: bool,
@@ -112,7 +114,7 @@ pub fn run(
     boot.extend((env.len() as u32).to_le_bytes());
     let flags = if profile { BOOT_PROFILE } else { 0 };
     boot.extend(flags.to_le_bytes());
-    for s in cmd.iter().chain(env) {
+    for s in cmd.iter().chain(env).chain([&cwd]) {
         boot.extend(s.as_bytes());
         boot.push(0);
     }

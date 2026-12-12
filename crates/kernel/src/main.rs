@@ -90,15 +90,15 @@ extern "C" fn kmain() -> ! {
     file::init();
     proc::init();
 
-    // The boot strings: argc arguments, then envc environment entries.
+    // The boot strings: argc arguments, envc environment entries, the cwd.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
     let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
     let flags = unsafe { BOOT.add(16).cast::<u32>().read() };
     prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
     assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
     let mut next = BOOT.wrapping_add(20);
-    let strings: [&[u8]; 256] = core::array::from_fn(|i| {
-        if i >= argc + envc {
+    let strings: [&[u8]; 257] = core::array::from_fn(|i| {
+        if i > argc + envc {
             return &[][..];
         }
         let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();
@@ -110,6 +110,7 @@ extern "C" fn kmain() -> ! {
         .iter()
         .map(|s| s.to_vec())
         .collect();
+    file::set_cwd(strings[argc + envc]);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),

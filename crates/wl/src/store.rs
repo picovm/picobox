@@ -49,6 +49,77 @@ fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error
         .map(String::from))
 }
 
+/// How an image says to start it (the OCI image config).
+pub struct Config {
+    pub entrypoint: Vec<String>,
+    pub cmd: Vec<String>,
+    pub env: Vec<String>,
+    pub cwd: String,
+}
+
+impl Config {
+    /// The command to run, as `docker run [--entrypoint E] IMAGE [ARGS]`
+    /// decides it: the entrypoint, then the arguments or else the image's
+    /// command (which an `--entrypoint` drops).
+    pub fn argv(&self, args: &[&str], entrypoint: Option<&str>) -> Vec<String> {
+        let mut argv = match entrypoint {
+            Some(e) => vec![e.to_owned()],
+            None => self.entrypoint.clone(),
+        };
+        match (args.is_empty(), entrypoint) {
+            (false, _) => argv.extend(args.iter().map(|a| a.to_string())),
+            (true, None) => argv.extend(self.cmd.iter().cloned()),
+            (true, Some(_)) => {}
+        }
+        argv
+    }
+}
+
+/// The config of `reference`, which must have been pulled. Docker's
+/// defaults fill in what it leaves out: PATH, HOME, and `/`.
+pub fn config(data: &Path, reference: &str) -> Result<Config, Box<dyn Error>> {
+    let hex = resolve(data, reference)?.ok_or_else(|| format!("{reference} not pulled"))?;
+    let blob = |hex: &str| -> Result<Value, Box<dyn Error>> {
+        Ok(serde_json::from_slice(&fs::read(
+            data.join("oci/blobs/sha256").join(hex),
+        )?)?)
+    };
+    let manifest = blob(&hex)?;
+    let digest = manifest["config"]["digest"]
+        .as_str()
+        .ok_or("manifest without a config")?;
+    let config = &blob(digest.trim_start_matches("sha256:"))?["config"];
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some(s.as_str()?.to_owned()))
+            .collect()
+    };
+    let mut env = strings(&config["Env"]);
+    for (name, default) in [
+        (
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        ),
+        ("HOME", "/root"),
+    ] {
+        if !env.iter().any(|e| e.starts_with(&format!("{name}="))) {
+            env.push(format!("{name}={default}"));
+        }
+    }
+    let cwd = config["WorkingDir"]
+        .as_str()
+        .filter(|d| !d.is_empty())
+        .unwrap_or("/");
+    Ok(Config {
+        entrypoint: strings(&config["Entrypoint"]),
+        cmd: strings(&config["Cmd"]),
+        env,
+        cwd: cwd.into(),
+    })
+}
+
 /// Our image of `reference`: pulled and flattened on first use.
 pub fn image(data: &Path, reference: &str) -> Result<PathBuf, Box<dyn Error>> {
     let hex = match resolve(data, reference)? {

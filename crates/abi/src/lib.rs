@@ -22,8 +22,8 @@
 //! the MMU off: virtual == physical.)
 //!
 //! Boot information, little-endian: the image's length (u64), argc (u32),
-//! envc (u32), flags (u32, `BOOT_*`), then argc + envc NUL-terminated
-//! strings: the command and its environment.
+//! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 1 NUL-terminated
+//! strings: the command, its environment, and its working directory.
 
 #![no_std]
 

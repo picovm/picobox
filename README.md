@@ -112,7 +112,7 @@ handled in the guest cost about 33 ns and a VM exit about 31 µs.
 ```sh
 ./setup.sh                 # gcc, skopeo, rustup, the pinned toolchain and targets
 ./check.sh                 # everything that must pass before a push
-./wl.sh run <image> <cmd>  # build wl if needed and run a command in a fresh VM
+./wl.sh run <image> [cmd]  # build wl if needed and run the image in a fresh VM
 ```
 
 For example:
