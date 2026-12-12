@@ -2,7 +2,7 @@
 //! pull token), and what a pull fetches into the store's oci/blobs/, each
 //! blob checked against its digest.
 
-use super::{blob, complete, here, hexes, sha256, sha256_hex};
+use super::{amd64, blob, complete, here, hexes, sha256, sha256_hex};
 use crate::store::write_aside;
 use serde_json::Value;
 use std::error::Error;
@@ -180,12 +180,7 @@ pub(crate) fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dy
         Ok((bytes, hex, manifest))
     };
     let (mut bytes, mut hex, mut manifest) = get(&reference.version.spelled())?;
-    // An index of platforms, one of which is ours.
-    if let Some(platforms) = manifest["manifests"].as_array() {
-        let amd64 = platforms
-            .iter()
-            .find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64");
-        let digest = amd64.and_then(|m| m["digest"].as_str()).ok_or("no linux/amd64 image")?;
+    if let Some(digest) = amd64(&manifest)? {
         (bytes, hex, manifest) = get(digest)?;
     }
     let missing = hexes(&manifest)?.into_iter().filter(|hex| !here(data, hex));

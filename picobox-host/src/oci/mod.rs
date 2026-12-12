@@ -90,13 +90,15 @@ pub(crate) fn write_names(data: &Path, names: &[(String, String)]) -> Result<(),
     write_aside(&data.join("oci/names"), |f| Ok(f.write_all(text.as_bytes())?))
 }
 
-/// `pbox load`: the image `docker save --platform linux/amd64` writes to
-/// `save` (an OCI layout as a tar, its one manifest the image's), its
+/// `pbox load`: the image `docker save` writes to `save` (an OCI layout
+/// as a tar, its one manifest the image's, or, without `--platform`, an
+/// index of it and buildx's attestation: `amd64`), its
 /// blobs that aren't here stored as they come (`store_blob`: a layer
 /// converted as it is read), each checked against its digest (a stream
 /// cut short ends in a short entry, not an error), and its manifest named
 /// `reference`, as a pull names it
-/// (a reference with a digest must be the manifest's), once all it names
+/// (a reference with a digest must be what index.json names: the index,
+/// if it names one), once all it names
 /// is here (a `gc` at once may have taken a blob before it was named: then
 /// it fails, to be loaded again).
 pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
@@ -128,10 +130,29 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
         return Err(format!("{reference}: what was loaded is {digest}").into());
     }
     let _lock = lock_names(data)?;
+    let gone = format!("{reference}: a blob it names is gone: load it again");
+    let Some(saved) = if_there(fs::read(blob(data, hex)))? else { return Err(gone.into()) };
+    let saved: Value = serde_json::from_slice(&saved)?;
+    let hex = match amd64(&saved)? {
+        Some(image) => sha256_hex(image)?,
+        None => hex,
+    };
     if !complete(data, hex)? {
-        return Err(format!("{reference}: a blob it names is gone: load it again").into());
+        return Err(gone.into());
     }
     edit_names(data, |manifests| name(manifests, &reference, hex))
+}
+
+/// The linux/amd64 manifest's digest if `manifest` is an index: a
+/// registry's of platforms, or what `docker save` writes without
+/// `--platform` of an image buildx built (beside it an attestation, of
+/// platform unknown/unknown, which docker's own load skips by platform).
+pub(crate) fn amd64(manifest: &Value) -> Result<Option<&str>, Box<dyn Error>> {
+    let Some(platforms) = manifest["manifests"].as_array() else { return Ok(None) };
+    let amd64 = platforms
+        .iter()
+        .find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64");
+    Ok(Some(amd64.and_then(|m| m["digest"].as_str()).ok_or("no linux/amd64 image")?))
 }
 
 /// Blob `hex` into the store from `body`, if it is what its digest says

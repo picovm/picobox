@@ -1004,8 +1004,15 @@ mod tests {
 
     /// What `docker save` writes of an image of one layer (`wrote` in
     /// place of its bytes, to cut it short) of `media_type`: an OCI layout
-    /// as a tar, its manifest's hex beside it.
-    fn docker_save(layer: &[u8], wrote: &[u8], media_type: &str) -> (String, Vec<u8>) {
+    /// as a tar, its manifest's hex beside it; `attested`, as docker 29
+    /// writes one buildx built, saved without `--platform`: its index names
+    /// an index of the manifest and a provenance attestation.
+    fn docker_save(
+        layer: &[u8],
+        wrote: &[u8],
+        media_type: &str,
+        attested: bool,
+    ) -> (String, Vec<u8>) {
         let mut save = tar::Builder::new(Vec::new());
         save.append_dir("blobs/sha256", ".").unwrap();
         let mut blob = |bytes: &[u8], wrote: &[u8]| {
@@ -1019,7 +1026,26 @@ mod tests {
         let config = descriptor(config, &blob(b"{}", b"{}"));
         let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
         let hex = blob(manifest.as_bytes(), manifest.as_bytes());
-        let manifest = descriptor("application/vnd.oci.image.manifest.v1+json", &hex);
+        let manifest_type = "application/vnd.oci.image.manifest.v1+json";
+        let mut manifest = descriptor(manifest_type, &hex);
+        if attested {
+            let image_platform = r#"{"architecture":"amd64","os":"linux"}"#;
+            let image = format!(
+                r#"{{"mediaType":"{manifest_type}","digest":"sha256:{hex}","platform":{image_platform}}}"#
+            );
+            let in_toto = br#"{"_type":"https://in-toto.io/Statement/v0.1"}"#;
+            let provenance = descriptor("application/vnd.in-toto+json", &blob(in_toto, in_toto));
+            let attestation =
+                format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{provenance}]}}"#);
+            let attestation = blob(attestation.as_bytes(), attestation.as_bytes());
+            let unknown = r#"{"architecture":"unknown","os":"unknown"}"#;
+            let attestation = format!(
+                r#"{{"mediaType":"{manifest_type}","digest":"sha256:{attestation}","platform":{unknown}}}"#
+            );
+            let index = format!(r#"{{"schemaVersion":2,"manifests":[{attestation},{image}]}}"#);
+            let index_type = "application/vnd.oci.image.index.v1+json";
+            manifest = descriptor(index_type, &blob(index.as_bytes(), index.as_bytes()));
+        }
         let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
         let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
         save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
@@ -1038,7 +1064,7 @@ mod tests {
         let dir = scratch("load");
         let _ = fs::remove_dir_all(&dir);
         let layer = plain_layer(|t| file(t, "a", b"x"));
-        let (_, cut) = docker_save(&layer, &layer[..layer.len() / 2], DIFF_TAR);
+        let (_, cut) = docker_save(&layer, &layer[..layer.len() / 2], DIFF_TAR, false);
         let error = crate::oci::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
         assert_eq!(crate::oci::resolve(&dir, "localhost/cut").unwrap(), None);
@@ -1049,7 +1075,7 @@ mod tests {
         assert!(left.is_empty(), "a cut stream left {left:?}");
         let gzip = tar_layer(|t| file(t, "a", b"x"));
         for (layer, media_type) in [(&layer, DIFF_TAR), (&gzip, GZIP)] {
-            let (hex, whole) = docker_save(layer, layer, media_type);
+            let (hex, whole) = docker_save(layer, layer, media_type, false);
             crate::oci::load(&dir, &whole[..], "localhost/built/one").unwrap();
             let named = crate::oci::resolve(&dir, "localhost/built/one").unwrap();
             assert_eq!(named, Some(hex.clone()));
@@ -1063,6 +1089,25 @@ mod tests {
             let tables = tables_of(&files);
             assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An image buildx built, saved without `--platform`, loads as its
+    /// linux/amd64 manifest: the attestation beside it (first, so the
+    /// choice is by platform) is skipped, as docker's own load skips it
+    /// (its platform is unknown/unknown).
+    #[test]
+    fn an_attested_docker_save_loads_its_image() {
+        let dir = scratch("load-attested");
+        let _ = fs::remove_dir_all(&dir);
+        let layer = plain_layer(|t| file(t, "a", b"x"));
+        let (hex, save) = docker_save(&layer, &layer, DIFF_TAR, true);
+        crate::oci::load(&dir, &save[..], "localhost/attested").unwrap();
+        assert_eq!(crate::oci::resolve(&dir, "localhost/attested").unwrap(), Some(hex.clone()));
+        let mut files = crate::store::layers(&dir, &hex).unwrap();
+        let meta = files.pop().unwrap();
+        let tables = tables_of(&files);
+        assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1096,7 +1141,7 @@ mod tests {
             t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
         });
         for (name, layer) in [("old", &old), ("sparse", &sparse)] {
-            let (hex, save) = docker_save(layer, layer, DIFF_TAR);
+            let (hex, save) = docker_save(layer, layer, DIFF_TAR, false);
             crate::oci::load(&dir, &save[..], &format!("localhost/{name}")).unwrap();
             let layer_hex = crate::oci::sha256(layer);
             assert!(crate::oci::blob(&dir, &layer_hex).exists(), "{name}: its blob is gone");

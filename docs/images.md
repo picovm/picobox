@@ -108,9 +108,13 @@ load fails and names nothing), once all it names is here (the
 kernel benchmarks' images, the benchmarks' `from_docker`, and the
 Harbor environment's builds); nothing is unpacked on the way. Its
 manifest is checked where it is read, as a pull's is (`oci::digest`):
-one without layers, a config, or a descriptor's digest (a `docker save`
-whose `manifests[0]` is an index, as containerd's image store writes)
-fails `pbox load` with a message. Other registries, and logins to
+one without layers, a config, or a descriptor's digest
+fails `pbox load` with a message. Without `--platform`, docker's
+containerd store saves an image buildx built as an index of its
+manifest and a provenance attestation (platform unknown/unknown, its
+one layer in-toto JSON): `manifests[0]` names that index, and the load
+takes its linux/amd64 manifest, as a pull does (`oci::amd64`), the
+attestation's blobs left for `pbox gc`. Other registries, and logins to
 them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
