@@ -208,7 +208,10 @@ lands in the child's memory. A futex is its address in its process,
 unless it is in a shared mapping and not `FUTEX_PRIVATE_FLAG`: then its
 physical address (`mm::shared_phys`), so a wake in one process reaches a
 waiter in another, as Linux keys it by its page (glibc's process-shared
-semaphores, which Python's multiprocessing locks are, in `/dev/shm`). A
+semaphores, which Python's multiprocessing locks are, in `/dev/shm`);
+its word is read first, faulting its page in, as Linux's key finds it,
+so a waker that never touched the page still has its frame
+(`futexshared.rs`). A
 `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET` bitset is taken as
 match-any, which glibc passes; any other is logged as missing.
 `FUTEX_WAKE_OP` (VLC's GUI) is Linux's: it wakes on the first word,

@@ -640,7 +640,12 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
 }
 
 pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
+    // Its page faulted in first, as Linux's get_futex_key does: a shared
+    // mapping's page not yet in the caller's tables (a waker that never
+    // touched it) has no frame to key it by. Unmapped, it is keyed as
+    // private, which no waiter can be on.
     if op & FUTEX_PRIVATE_FLAG == 0
+        && user::read_bytes(addr, size_of::<u32>()).is_ok()
         && let Some(physical) = mm::shared_phys(addr)
     {
         return FutexKey::Shared(physical);
