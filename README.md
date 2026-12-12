@@ -167,8 +167,9 @@ numbers, in the measurements.
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
 
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
-`-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
-of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`,
+`-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
+2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
+the run, 137: `docs/memory.md`), `--entrypoint <cmd>`, `--record <file>`,
 `--profile[=time] <file>` (where the kernel's instructions or time go:
 the measurements), `--rm`
 (accepted; an environment leaves nothing behind).
