@@ -136,7 +136,7 @@ pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
 pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>) -> Result<u64> {
     for (i, end) in ends.into_iter().enumerate() {
         let fd = install(end)?;
-        user::write_struct(at + 4 * i as u64, &(fd as u32))?;
+        user::write_struct(at + (i * size_of::<u32>()) as u64, &(fd as u32))?;
     }
     Ok(0)
 }

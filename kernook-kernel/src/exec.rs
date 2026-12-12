@@ -23,6 +23,10 @@ const MAX_INTERPRETERS: u32 = 4;
 /// stack would outgrow its VMA.
 const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
 
+/// Linux's limit on one of those strings: an agent's command can be a
+/// whole file.
+const MAX_ARG_STRLEN: usize = 32 * frame::PAGE as usize;
+
 pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = ARG_ROOM;
     let argv = user_strings(argv, &mut room)?;
@@ -106,11 +110,10 @@ fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
         if s == 0 {
             break;
         }
-        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        let s = user::cstr(s, 32 * frame::PAGE as usize, E2BIG)?;
+        let s = user::cstr(s, MAX_ARG_STRLEN, E2BIG)?;
         *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
         strings.push(s.to_vec());
-        ptr += 8;
+        ptr += size_of::<u64>() as u64;
     }
     Ok(strings)
 }

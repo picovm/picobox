@@ -1084,7 +1084,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
             return Err(EINVAL);
         }
         if (head.cmsg_level as u32, head.cmsg_type as u32) == (SOL_SOCKET, SCM_RIGHTS) {
-            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<4>().0 {
+            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<FD_SIZE>().0 {
                 files.push(fd::get(u32::from_le_bytes(*fd) as u64)?);
             }
         }

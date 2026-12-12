@@ -674,6 +674,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
+    // A device's number is major << 8 | minor (pty.rs's `TERMINAL_RDEV`).
     (x.stx_rdev_major, x.stx_rdev_minor) = (st.st_rdev as u32 >> 8, st.st_rdev as u32 & 0xff);
     user::write_struct(buf, &x)?;
     Ok(0)
@@ -752,7 +753,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if ty != S_IFLNK {
-        st.st_blocks = ((st.st_size as u64).div_ceil(BLOCK) * 8) as _;
+        st.st_blocks = ((st.st_size as u64).div_ceil(BLOCK) * (BLOCK / 512)) as _;
     }
     st
 }

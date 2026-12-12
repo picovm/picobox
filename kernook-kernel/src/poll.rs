@@ -75,7 +75,8 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         return Err(missing!(EINVAL, "select past fd {FD_SETSIZE}"));
     }
     let n = (n as usize).min(FD_SETSIZE);
-    let len = n.div_ceil(64) * 8;
+    // Read in whole longs, as Linux's.
+    let len = n.div_ceil(u64::BITS as usize) * size_of::<u64>();
     let mut want = [[0u8; FD_SETSIZE / 8]; 3];
     for (set, addr) in want.iter_mut().zip(sets) {
         if addr != 0 {
