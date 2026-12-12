@@ -120,9 +120,12 @@ pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
     Ok(&slot(fd)?.file)
 }
 
-/// Put `file` at the lowest free fd >= `min`.
+/// Put `file` at the lowest free fd >= `min`, if below the limit.
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     let Files { fds, nofile, .. } = files();
+    if min >= *nofile {
+        return Err(EINVAL); // F_DUPFD's from past the limit, as Linux's
+    }
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
     if fd >= *nofile {
         return Err(EMFILE);
@@ -235,8 +238,7 @@ const SOCK_IOC_TYPE: u32 = 0x89;
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
     let f = get(fd)?;
     match cmd as u32 {
-        // An int, as Linux takes it; from past the limit EINVAL, as Linux's.
-        F_DUPFD | F_DUPFD_CLOEXEC if arg as u32 as usize >= files().nofile => Err(EINVAL),
+        // An int, as Linux takes it.
         F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as u32 as usize, cmd as u32 == F_DUPFD_CLOEXEC),
         F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
         F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
