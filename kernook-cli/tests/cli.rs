@@ -51,6 +51,33 @@ fn nook(args: &[&str]) -> String {
     String::from_utf8(nook_command().args(args).output().unwrap().stdout).unwrap()
 }
 
+/// An environment or snapshot a test started (its id or name), stopped
+/// when dropped, by a panic too: a failed `snapshot_and_branch` once left
+/// two running, and a failed case before its own stop a busybox after a
+/// full `./test.sh`. One the test stopped itself is gone, its stop here
+/// failing unseen.
+struct Stopping(String);
+
+impl Stopping {
+    /// The one `nook <args>` starts (`run -d`, `branch`, `snapshot`).
+    fn start(args: &[&str]) -> Stopping {
+        Stopping(nook(args).trim().to_owned())
+    }
+}
+
+impl std::ops::Deref for Stopping {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let _ = nook_command().args(["stop", &self.0]).output();
+    }
+}
+
 /// An image, pinned as the tests pin it.
 fn pinned(name: &str) -> String {
     let spec: serde_json::Value =
@@ -452,7 +479,7 @@ for line in sys.stdin:
 #[test]
 fn stop_a_busy_environment() {
     let name = format!("busy-{}", std::process::id());
-    let id = nook(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", "--name", &name, &pinned("busybox")]);
     let endless = nook_command()
         .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
         .spawn()
@@ -472,7 +499,7 @@ fn stop_a_busy_environment() {
     // exits after, in KVM's teardown (15-20 ms; running.md), so within a
     // second. Under B a busy step is cancelled once its client goes, so
     // its stop is an idle one.
-    let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = kernook::store::data_dir().join(format!("run/{}.sock", id.0));
     assert!(!socket.exists(), "{} is left", socket.display());
     let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, ours.
@@ -489,7 +516,7 @@ fn stop_a_busy_environment() {
 #[test]
 fn a_stop_waits_for_no_entrypoint() {
     let script = "trap '' TERM; while :; do echo > /dev/null; done";
-    let id = nook(&["run", "-d", &pinned("busybox"), "sh", "-c", script]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", &pinned("busybox"), "sh", "-c", script]);
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
     let mut stop = nook_command().args(["stop", &id]).spawn().map(Owned::new).unwrap();
     let start = std::time::Instant::now();
@@ -504,7 +531,7 @@ fn a_stop_waits_for_no_entrypoint() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(stopped.success(), "nook stop: {stopped}");
-    let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = kernook::store::data_dir().join(format!("run/{}.sock", id.0));
     assert!(!socket.exists(), "{} is left", socket.display());
 }
 
@@ -513,7 +540,7 @@ fn a_stop_waits_for_no_entrypoint() {
 /// on: the next command runs, and nothing of the cancelled one is left.
 #[test]
 fn a_cancelled_command_ends_alone() {
-    let id = nook(&["run", "-d", &pinned("busybox")]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", &pinned("busybox")]);
     let endless = nook_command()
         .args(["exec", &id, "sh", "-c", "sleep 1000 & sleep 1000"])
         .spawn()
@@ -564,7 +591,7 @@ fn a_stopped_run_goes_on() {
 #[test]
 fn a_stopped_environment_goes_on() {
     let name = format!("stopped-{}", std::process::id());
-    let id = nook(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", "--name", &name, &pinned("busybox")]);
     let pattern = format!("--name {name} ");
     let found = Command::new("pgrep").args(["-f", "--", &pattern]).output().unwrap();
     let pid: u32 = String::from_utf8_lossy(&found.stdout).trim().parse().unwrap();
@@ -613,7 +640,7 @@ fn a_failed_stop_fails() {
     mkfifo(&fifo);
     let out = std::fs::File::create(&read).unwrap();
     let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
-    let id = nook(&["run", "-d", "--journal", &fifo, &pinned("busybox")]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", "--journal", &fifo, &pinned("busybox")]);
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
     // The reader stopped (before the filling, or its read would take some)
     // and the FIFO full, the stop is taken, and its next record waits
@@ -646,6 +673,7 @@ fn stop_answers_before_the_teardown() {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let name = format!("teardown-{}", std::process::id());
     let env = start(bin, &["--name", &name, &pinned("busybox")]).unwrap();
+    let _env = Stopping(name.clone());
     // The server, as `Env::stop` finds it; the connection, empty, it ignores.
     let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
     let mut server: libc::ucred = unsafe { std::mem::zeroed() };
@@ -672,12 +700,12 @@ fn stop_answers_before_the_teardown() {
 /// command, journaling to the FIFO `fifo`, and the journal so far. The
 /// FIFO's ends are ours, read and write (so nook's open finds a reader,
 /// and ours never an end), not blocking.
-fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
+fn recording_to_a_fifo(fifo: &str) -> (Stopping, std::fs::File, Vec<u8>) {
     use std::os::unix::fs::OpenOptionsExt;
     mkfifo(fifo);
     let mut ends = std::fs::File::options();
     let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
-    let id = nook(&["run", "-d", "--journal", fifo, &pinned("busybox")]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", "--journal", fifo, &pinned("busybox")]);
     let journal = until_waiting(|journal| drain(&pipe, journal));
     (id, pipe, journal)
 }
@@ -735,7 +763,7 @@ fn drain(mut pipe: &std::fs::File, into: &mut Vec<u8>) {
 #[test]
 fn commands_bring_the_time() {
     let id = format!("clock-{}", std::process::id());
-    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let _env = Stopping::start(&["run", "-d", "--name", &id, &pinned("busybox")]);
     let date: u64 = nook(&["exec", &id, "date", "+%s"]).trim().parse().unwrap();
     nook(&["stop", &id]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -751,7 +779,7 @@ fn commands_bring_the_time() {
 #[test]
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
-    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let _env = Stopping::start(&["run", "-d", "--name", &id, &pinned("busybox")]);
     let socket = kernook::store::data_dir().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
@@ -789,6 +817,7 @@ fn many_sockets_under_a_low_fd_limit() {
     let id = format!("fds-{}", std::process::id());
     let mut run = nook_command();
     run.args(["run", "-d", "--name", &id, &pinned("python")]);
+    let _env = Stopping(id.clone());
     let soft_limit = || {
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
@@ -842,6 +871,7 @@ fn an_environment_drops_inherited_fds() {
     std::fs::File::create(&file).unwrap();
     let mut run = nook_command();
     run.args(["run", "-d", "--name", &id, &pinned("busybox")]);
+    let _env = Stopping(id.clone());
     const INHERITED: i32 = 77; // not one a launcher's shell picks (10 up)
     // Opened in nook's process alone, so no fork of ours has it.
     let path = std::ffi::CString::new(file.as_str()).unwrap();
@@ -873,7 +903,7 @@ fn an_environment_drops_inherited_fds() {
 #[test]
 fn exec_options() {
     let id = format!("exec-{}", std::process::id());
-    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let _env = Stopping::start(&["run", "-d", "--name", &id, &pinned("busybox")]);
     let script = "pwd; echo \"$A,$B\"";
     let options = ["exec", "-w", "/tmp", "-e", "A=1", "-e", "B=two words", &id, "sh", "-c"];
     let set = nook(&[&options[..], &[script]].concat());
@@ -901,8 +931,8 @@ fn exec_options() {
 fn exec_on_a_terminal() {
     let journal = format!("{}/terminal-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     let script = "tty; stty size; read line; echo \"got $line\"; exit 3";
     let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [30, 100]);
     terminal.wait_for("30 100\r\n");
@@ -920,8 +950,8 @@ fn exec_on_a_terminal() {
 /// SIGINT, and the code is 128 + 2.
 #[test]
 fn a_typed_interrupt_ends_the_command() {
-    let id = nook(&["run", "-d", &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", &pinned("busybox")]);
+    let id: &str = &id;
     let script = "echo ready; exec sleep 100";
     let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [24, 80]);
     terminal.wait_for("ready");
@@ -936,8 +966,8 @@ fn a_typed_interrupt_ends_the_command() {
 #[test]
 fn a_signalled_exec_restores_the_tty() {
     use std::os::unix::process::ExitStatusExt;
-    let id = nook(&["run", "-d", &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", &pinned("busybox")]);
+    let id: &str = &id;
     for signal in [libc::SIGTERM, libc::SIGHUP] {
         let script = "echo ready; exec sleep 100";
         let terminal = Terminal::new(&["exec", "-it", id, "sh", "-c", script], [24, 80]);
@@ -954,8 +984,8 @@ fn a_signalled_exec_restores_the_tty() {
 /// on a terminal with nothing typed, 24x80 when stdout is no tty either.
 #[test]
 fn exec_t_without_a_tty() {
-    let id = nook(&["run", "-d", &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", &pinned("busybox")]);
+    let id: &str = &id;
     let it = nook_command().args(["exec", "-it", id, "true"]).output().unwrap();
     let t = nook_command().args(["exec", "-t", id, "sh", "-c", "tty; stty size"]).output();
     let t = t.unwrap();
@@ -996,8 +1026,8 @@ fn exec_t_passes_term() {
 /// its end follows its last bytes with no shell between.
 #[test]
 fn exec_t_shows_all_of_a_large_output() {
-    let id = nook(&["run", "-d", &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", &pinned("busybox")]);
+    let id: &str = &id;
     let dd = "exec dd if=/dev/zero bs=1048576 count=1 2>/dev/null";
     let shown = nook_command().args(["exec", "-t", id, "sh", "-c", dd]).output().unwrap();
     nook(&["stop", id]);
@@ -1089,7 +1119,8 @@ fn modes(terminal: &std::fs::File) -> [libc::tcflag_t; 3] {
 fn pid_1_is_our_init() {
     let id = format!("init-{}", std::process::id());
     let entrypoint = "echo out; echo err >&2; echo started > /tmp/e";
-    nook(&["run", "-d", "--name", &id, &pinned("busybox"), "sh", "-c", entrypoint]);
+    let _env =
+        Stopping::start(&["run", "-d", "--name", &id, &pinned("busybox"), "sh", "-c", entrypoint]);
     let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /kernook-init'; \
         (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
     let shown = nook_command().args(["exec", &id, "sh", "-c", script]).output().unwrap();
@@ -1097,7 +1128,7 @@ fn pid_1_is_our_init() {
     let out = String::from_utf8_lossy(&shown.stdout);
     assert_eq!(out, "/kernook-init\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
-    let none = nook(&["run", "-d", &pinned("busybox"), "nosuch"]).trim().to_owned();
+    let none = Stopping::start(&["run", "-d", &pinned("busybox"), "nosuch"]);
     let next = nook_command().args(["exec", &none, "echo", "next"]).output().unwrap();
     nook(&["stop", &none]);
     assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
@@ -1110,7 +1141,7 @@ fn pid_1_is_our_init() {
 /// running.
 #[test]
 fn a_stuck_command_is_cancelled() {
-    let id = nook(&["run", "-d", &pinned("python")]).trim().to_owned();
+    let id = Stopping::start(&["run", "-d", &pinned("python")]);
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
     let client = nook_command().args(["exec", &id, "python3", "-c", stuck]).spawn();
     let client = client.map(Owned::new).unwrap();
@@ -1243,7 +1274,7 @@ fn snapshot_and_branch() {
     let data = kernook::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
-    let mut stopping = Stopping(vec![env.id().to_owned()]);
+    let _env = Stopping(env.id().to_owned());
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
@@ -1255,7 +1286,7 @@ fn snapshot_and_branch() {
     };
     run(&env, "echo kept > /f");
     let snapshot = env.snapshot().unwrap();
-    stopping.0.push(snapshot.id().to_owned());
+    let _snapshot = Stopping(snapshot.id().to_owned());
     // Only an environment runs commands: a snapshot's id is none.
     let ran = nook_command().args(["exec", snapshot.id(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
@@ -1267,13 +1298,13 @@ fn snapshot_and_branch() {
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.id().to_owned();
     let copy = snapshot.branch().unwrap();
-    stopping.0.push(copy.id().to_owned());
+    let _copy = Stopping(copy.id().to_owned());
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
     // `nook branch` of an environment prints the copy's id.
     let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
-    stopping.0.push(cli.id().to_owned());
+    let _cli = Stopping(cli.id().to_owned());
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
 
@@ -1294,9 +1325,9 @@ fn a_snapshot_out_of_fds_waits_idle() {
     let data = kernook::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
-    let mut stopping = Stopping(vec![env.id().to_owned()]);
+    let _env = Stopping(env.id().to_owned());
     let snapshot = env.snapshot().unwrap();
-    stopping.0.push(snapshot.id().to_owned());
+    let _snapshot = Stopping(snapshot.id().to_owned());
     // Its server's pid from its record (read, not listed: a list sweeps).
     let record = data.join("run").join(format!("{}.json", snapshot.id()));
     let record: serde_json::Value =
@@ -1328,7 +1359,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
     let spent = cpu() - before;
     unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) };
     let copy = branching.join().unwrap().unwrap();
-    stopping.0.push(copy.id().to_owned());
+    let _copy = Stopping(copy.id().to_owned());
     assert!(spent < 10, "{spent} ticks of a second spent waiting");
 }
 
@@ -1342,12 +1373,12 @@ fn ps_shows_the_tree_by_parent() {
     let _alone = sweeps_alone();
     let image = pinned("busybox");
     let env = nook(&["run", "-d", &image]).trim().to_owned();
-    let mut stopping = Stopping(vec![env.clone()]);
+    let _env = Stopping(env.clone());
     nook(&["exec", &env, "true"]);
     let branch = nook(&["branch", &env]).trim().to_owned();
     let snapshot = nook(&["snapshot", &env]).trim().to_owned();
     let started = nook(&["branch", &snapshot]).trim().to_owned();
-    stopping.0.extend([branch.clone(), snapshot.clone(), started.clone()]);
+    let _copies = [branch.clone(), snapshot.clone(), started.clone()].map(Stopping);
     // Ours, by id: other tests' run beside.
     let records = || -> std::collections::HashMap<String, serde_json::Value> {
         let lines = nook(&["ps", "--json"]);
@@ -1415,17 +1446,17 @@ fn line_of(tree: &str, id: &str) -> (usize, usize) {
 fn snapshot_journals() {
     let journal = format!("{}/snapshot-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     nook(&["exec", id, "echo", "before"]);
-    let snapshot = nook(&["snapshot", id]);
-    let snapshot = snapshot.trim();
+    let snapshot = Stopping::start(&["snapshot", id]);
+    let snapshot: &str = &snapshot;
     let copied = format!("{journal}.{snapshot}");
     assert!(!std::path::Path::new(&copied).exists(), "a snapshot copied the journal");
     assert_eq!(nook(&["exec", id, "echo", "dropped"]), "dropped\n");
     nook(&["stop", id]);
-    let copy = nook(&["branch", snapshot]);
-    let copy = copy.trim();
+    let copy = Stopping::start(&["branch", snapshot]);
+    let copy: &str = &copy;
     assert_eq!(nook(&["exec", copy, "echo", "branched"]), "branched\n");
     for env in [copy, snapshot] {
         nook(&["stop", env]);
@@ -1445,14 +1476,14 @@ fn snapshot_journals() {
 fn branches_point_at_their_parents() {
     let journal = format!("{}/chain-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     nook(&["exec", id, "echo", "one"]);
-    let a = nook(&["branch", id]);
-    let a = a.trim();
+    let a = Stopping::start(&["branch", id]);
+    let a: &str = &a;
     nook(&["exec", a, "echo", "two"]);
-    let b = nook(&["branch", a]);
-    let b = b.trim();
+    let b = Stopping::start(&["branch", a]);
+    let b: &str = &b;
     nook(&["exec", b, "echo", "three"]);
     for env in [b, a, id] {
         nook(&["stop", env]);
@@ -1489,18 +1520,18 @@ fn branch_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let (journal, file) =
         (format!("{tmp}/checkpointed-{pid}.nook"), format!("{tmp}/checkpoint-{pid}"));
-    let id = nook(&["run", "-d", "--journal", fresh(&journal), &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", fresh(&journal), &pinned("busybox")]);
+    let id: &str = &id;
     nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
     nook(&["checkpoint", id, &file]);
     nook(&["exec", id, "sh", "-c", "echo changed > /f"]);
-    let from_file = nook(&["branch", &file]);
-    let from_file = from_file.trim();
+    let from_file = Stopping::start(&["branch", &file]);
+    let from_file: &str = &from_file;
     assert_eq!(nook(&["exec", from_file, "cat", "/f"]), "kept\n");
     assert_eq!(nook(&["exec", id, "cat", "/f"]), "changed\n");
     std::fs::remove_file(&file).unwrap();
-    let snapshot = nook(&["snapshot", id]);
-    let unrecorded = nook(&["run", "-d", &pinned("busybox")]);
+    let snapshot = Stopping::start(&["snapshot", id]);
+    let unrecorded = Stopping::start(&["run", "-d", &pinned("busybox")]);
     for env in [snapshot.trim(), unrecorded.trim()] {
         let none = nook_command().args(["checkpoint", env, &file]).output().unwrap();
         let why = String::from_utf8_lossy(&none.stderr);
@@ -1570,11 +1601,11 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
 fn branch_a_recording() {
     let journal = format!("{}/branch-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     let one = exec_at(id, "echo one > /f");
     // A live copy counts on from its original's, as its journal does.
-    let copy = nook(&["branch", id]);
+    let copy = Stopping::start(&["branch", id]);
     let copied = exec_at(copy.trim(), "true");
     assert!(copied.parse::<usize>().unwrap() > one.parse().unwrap(), "{copied} after {one}");
     nook(&["stop", copy.trim()]);
@@ -1585,8 +1616,8 @@ fn branch_a_recording() {
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
     assert_eq!(next[2..6], ["READ", "on", "0", "-11"], "{one}: {shown}");
-    let branch = nook(&["branch", &journal, "--at", &one]);
-    let branch = branch.trim();
+    let branch = Stopping::start(&["branch", &journal, "--at", &one]);
+    let branch: &str = &branch;
     let branched = format!("{journal}.{branch}");
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
     let three = exec_at(branch, "echo three >> /f");
@@ -1599,13 +1630,13 @@ fn branch_a_recording() {
     assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
     assert!(!replayed.contains("two"), "{replayed}");
     // The branch's journal counts its responses on from the recording's.
-    let again = nook(&["branch", &branched, "--at", &three]);
-    let again = again.trim();
+    let again = Stopping::start(&["branch", &branched, "--at", &three]);
+    let again: &str = &again;
     assert_eq!(nook(&["exec", again, "cat", "/f"]), "one\nthree\n");
     nook(&["stop", again]);
 
-    let start = nook(&["branch", &journal, "--at", "0"]);
-    let start = start.trim();
+    let start = Stopping::start(&["branch", &journal, "--at", "0"]);
+    let start: &str = &start;
     assert_eq!(nook(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
     nook(&["stop", start]);
     let past = (position(&journal) + 1).to_string();
@@ -1642,8 +1673,8 @@ fn a_journal_is_never_recorded_over() {
     }
     std::fs::create_dir_all(&elsewhere).unwrap();
     let checkpoint = format!("{elsewhere}/checkpoint");
-    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     nook(&["exec", id, "sh", "-c", "echo one > /f"]);
     nook(&["checkpoint", id, &checkpoint]);
     let onto = nook_command().args(["checkpoint", id, &journal]).output().unwrap();
@@ -1655,8 +1686,8 @@ fn a_journal_is_never_recorded_over() {
     let why = String::from_utf8_lossy(&over.stderr);
     assert!(!over.status.success() && why.contains("exists"), "{why}");
     nook(&["run", "--journal", &again, &pinned("busybox"), "echo", "two"]);
-    let branch = nook(&["branch", &checkpoint]);
-    let branch = branch.trim();
+    let branch = Stopping::start(&["branch", &checkpoint]);
+    let branch: &str = &branch;
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
     nook(&["stop", branch]);
     let branched = format!("{journal}.{branch}");
@@ -1677,16 +1708,16 @@ fn a_journal_is_never_recorded_over() {
 fn branch_a_recorded_checkpoint() {
     let journal = format!("{}/recorded-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     let one = nook(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
     let checkpoint = format!("{journal}.one.checkpoint");
     nook(&["checkpoint", id, &checkpoint]);
     nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
     let two = position(&journal).to_string();
     nook(&["stop", id]);
-    let branch = nook(&["branch", &checkpoint]);
-    let branch = branch.trim();
+    let branch = Stopping::start(&["branch", &checkpoint]);
+    let branch: &str = &branch;
     let three = nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]);
     nook(&["stop", branch]);
     assert_eq!((&one[..], &three[..]), ("one\n", "one\nthree\n"));
@@ -1697,8 +1728,8 @@ fn branch_a_recorded_checkpoint() {
     let outputs: String =
         replayed.lines().filter(|l| !l.ends_with(" 0")).map(|l| l.to_owned() + "\n").collect();
     assert_eq!(outputs, one + &three, "{replayed}");
-    let at = nook(&["branch", &journal, "--at", &two]);
-    let at = at.trim();
+    let at = Stopping::start(&["branch", &journal, "--at", &two]);
+    let at: &str = &at;
     assert_eq!(nook(&["exec", at, "cat", "/f"]), "one\ntwo\n");
     nook(&["stop", at]);
     let replayed = nook(&["replay", &format!("{journal}.{at}")]);
@@ -1716,10 +1747,10 @@ fn branch_a_recorded_checkpoint() {
     let mut other = bytes[..bytes.len() - 16].to_vec();
     other[header - 8 - 2] ^= 1;
     std::fs::write(&checkpoint, other).unwrap();
-    let booted = nook(&["branch", &journal, "--at", &two]);
+    let booted = Stopping::start(&["branch", &journal, "--at", &two]);
     assert_eq!(nook(&["exec", booted.trim(), "cat", "/f"]), "one\ntwo\n");
     nook(&["stop", booted.trim()]);
-    let start = nook(&["branch", &journal, "--at", "0"]);
+    let start = Stopping::start(&["branch", &journal, "--at", "0"]);
     nook(&["stop", start.trim()]);
     for file in [journal, checkpoint] {
         std::fs::remove_file(file).unwrap();
@@ -2023,7 +2054,7 @@ fn a_killed_servers_socket_is_removed() {
     let _alone = sweeps_alone();
     let name = format!("killed-{}", std::process::id());
     let ours = ["run", "-d", "--name", &name];
-    nook(&[&ours[..], &[&pinned("busybox")]].concat());
+    let _env = Stopping::start(&[&ours[..], &[&pinned("busybox")]].concat());
     // The server, the one process whose command line this is (the `nook
     // run -d` that forked it has exited).
     let mut servers = std::fs::read_dir("/proc").unwrap().flatten().filter(|proc| {
@@ -2060,19 +2091,6 @@ fn a_killed_servers_socket_is_removed() {
     assert!(left.is_empty(), "left in run/: {left:?}");
 }
 
-/// The environments and snapshots a test started, stopped when it ends, by
-/// a panic too (a failed `snapshot_and_branch` once left two running);
-/// one the test stopped itself is gone, its stop here failing unseen.
-struct Stopping(Vec<String>);
-
-impl Drop for Stopping {
-    fn drop(&mut self) {
-        for id in &self.0 {
-            let _ = nook_command().args(["stop", id]).output();
-        }
-    }
-}
-
 /// `nook run -d args`, with the `nook` at `nook`: a new environment.
 fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<kernook::env::Env> {
     let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;
@@ -2096,13 +2114,11 @@ fn journals_and_checkpoints_are_private() {
     std::fs::create_dir_all(&dir).unwrap();
     let (journal, checkpoint) = (format!("{dir}/journal"), format!("{dir}/checkpoint"));
     fresh(&journal);
-    let mut run = nook_command();
-    run.args(["run", "-d", "--journal", &journal, &pinned("busybox")]);
-    let id = String::from_utf8(run.output().unwrap().stdout).unwrap();
-    let id = id.trim();
+    let id = Stopping::start(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
+    let id: &str = &id;
     nook(&["exec", id, "true"]);
-    let branch = nook(&["branch", id]);
-    let branch = branch.trim();
+    let branch = Stopping::start(&["branch", id]);
+    let branch: &str = &branch;
     nook(&["checkpoint", id, &checkpoint]);
     nook(&["stop", id]);
     nook(&["stop", branch]);
@@ -2164,6 +2180,7 @@ while True:
     let (none, ..) = start("inbound-none", None);
     let (a, a_ok, _) = start("inbound-a", Some(&a_at));
     let (b, b_ok, _) = start("inbound-b", Some(&b_at));
+    let _envs = [&none, &a, &b].map(|id| Stopping(id.clone()));
     let refused = [&a_at, "127.0.0.9", "10.0.0.1", "nonsense"].map(|addr| {
         let (id, ok, why) = start("inbound-refused", Some(addr));
         nook(&["rm", "-f", &id]);

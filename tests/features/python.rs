@@ -100,10 +100,11 @@ try:
 except ValueError:
     pass
 
-detached = kernook.run(image, detach=True)
-same = kernook.Env.open(detached.id)
-assert same.exec(["true"]).exit_code == 0
-same.stop()
+# Not ending with this process: `with` stops it, a failed assert too.
+with kernook.run(image, detach=True) as detached:
+    same = kernook.Env.open(detached.id)
+    assert same.exec(["true"]).exit_code == 0
+    same.stop()
 
 # Started by a thread that ends (asyncio's pool's do): it runs on, as
 # its starter, this process, does.
