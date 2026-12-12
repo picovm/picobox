@@ -315,3 +315,7 @@ rename to .. fails: true
 rename . fails: true
 bind ..: -98
 dots: 3 names, f there: true
+move: 0
+its ..: true
+its child's ..: true
+up two: true
