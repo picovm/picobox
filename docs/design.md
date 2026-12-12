@@ -2,7 +2,7 @@
 
 What Picobox is, how it differs from what exists, and the ideas that
 make it work. Each part has its own document, below; the README has how
-to use it; `use-cases.md` has what it is for.
+to use it; [use-cases.md](use-cases.md) has what it is for.
 
 ## The problem
 
@@ -42,14 +42,14 @@ branched: the whole VM, copy-on-write, in milliseconds.
 Three interfaces cross the boundaries, each named for what it is:
 
 - **the hypercalls**: the guest kernel to the VMM, the machine's
-  boundary (`picobox-abi`'s `Hypercall`, `vmm.md`): DIAL to POLL on
+  boundary (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): DIAL to POLL on
   numbered channels, those from boot (CONTROL, STDOUT, STDERR, CONSOLE) as
   plain as the dialed ones, as Linux's system calls are a program's;
 - **the VM API**: a client to an environment's server, on its API
   socket, for branch, snapshot, checkpoint, stop, and exec
-  (`picobox_host::env`, `environments.md`);
+  (`picobox_host::env`, [environments.md](environments.md));
 - **the exec protocol**: the server to our init, on CONTROL, for what
-  runs (`picobox-init`, `environments.md`).
+  runs (`picobox-init`, [environments.md](environments.md)).
 
 The VM API and the exec protocol share one message format (a type
 byte, a u32 length, the payload), and an exec's messages go through the
@@ -132,7 +132,7 @@ The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which it implements is
 decided by real images (`tests/commands/commands.json`, `tests/apps/apps.json`, SWE-bench). It is not the
 security boundary: it trusts the program (its pointers are used
-unchecked, a bad one's fault absorbed for EFAULT: `kernel.md`), and runs
+unchecked, a bad one's fault absorbed for EFAULT: [kernel.md](kernel.md)), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes
 (output, its console, a dialed channel's), dial and hang up connections, receive
 what came in (stdin, the network), and exit, and
@@ -181,7 +181,7 @@ interception.
   readiness, and the host's time. Only one call waits (POLL), for time
   to pass or for a host channel; one that waited out its timeout with
   nothing ready brought nothing, so its response carries no host time
-  and its event holds only its channel count (`journals.md`): the journal holds what the
+  and its event holds only its channel count ([journals.md](journals.md)): the journal holds what the
   outside decided. A read of stdin with nothing read ahead
   asks the host for the next input (a RECV on CONTROL); with none yet
   (-EAGAIN), the thread waits as a host socket's reader does, other
@@ -195,7 +195,7 @@ What this costs: one core per environment, and cooperative scheduling:
 a thread switches only at a syscall (one that blocks or yields, or, while another
 can run, once 10 ms of virtual time has passed, of any threads, since the
 scheduler last looked at the host); one that spins without syscalls runs until it stops
-(`processes.md`).
+([processes.md](processes.md)).
 
 ### Nothing in flight: every response is a quiescent point
 
@@ -249,7 +249,7 @@ what they bring. Inside, time is virtual: it advances as programs read it and ju
 to the next deadline when every thread waits, so a `sleep` or a test's
 timeout costs nothing and durations repeat; the wall clock starts at the
 image's creation and only steps forward to the host's time a response
-carries (`time.md` has how).
+carries ([time.md](time.md) has how).
 
 What this costs: CPU work is not counted, but syscalls are: each, and
 each `rdtsc`, takes 10 µs of virtual time, so a program's calls move its clock, the same on
@@ -286,7 +286,7 @@ stored: replay produces it again. A replay checks that the run asks for
 exactly the responses recorded and then exits by itself, not what it asks
 or sends out (no hashes of the output), so a
 replay that diverged but asks as often passes; its exit code is its own
-result (`journals.md`).
+result ([journals.md](journals.md)).
 A run with no input journals in a few hundred bytes, however much it prints;
 a run that fetched from the internet replays offline, years later. The
 journal is written at the boundary, so it covers what the guest does in
@@ -299,7 +299,7 @@ An environment stops between commands (after its read of the next one), and
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
 in guest memory, nothing else needs copying, and each side pays only for
-the pages it writes (the costs: `environments.md`). Each branch's
+the pages it writes (the costs: [environments.md](environments.md)). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
 but branches new environments in its state; to take back a step that
@@ -311,14 +311,14 @@ our checkpoint.) And because a
 run is a function of its image and its journal, a recorded environment
 is had again at any event after the fact, even once it is gone: `pbox
 replay <journal> --at <index>` replays its events up to the index,
-mid-command or between commands (`journals.md`), to a snapshot there. So a state is held in four forms: **live**, an
+mid-command or between commands ([journals.md](journals.md)), to a snapshot there. So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
 **checkpoint**, a recorded environment's snapshot written out to a file
 beside its journal, its memory's own pages and the vCPU but not the
 image or the journal (it outlives the host and moves, with its journal's
 directory, to another machine, which maps the image from its own store,
-`environments.md`); and a **recording**, a
+[environments.md](environments.md)); and a **recording**, a
 journal and an index in it (any event, at the cost of replaying to it).
 The snapshot is the hub, read-only, of a point in time, and copied on
 write: every other form converts to or from it, and only a branch runs
@@ -415,19 +415,19 @@ loopback address (none with `--no-publish`).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the trace reads | `picobox-vmm`, `picobox-abi` |
-| `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
-| `memory.md` | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
-| `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
-| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
-| `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
-| `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
-| `journals.md` | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
-| `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
-| `running.md` | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
-| `environments.md` | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
-| `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
+| [vmm.md](vmm.md) | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the trace reads | `picobox-vmm`, `picobox-abi` |
+| [kernel.md](kernel.md) | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
+| [memory.md](memory.md) | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
+| [processes.md](processes.md) | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
+| [files.md](files.md) | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
+| [time.md](time.md) | virtual time; real time from the network | `time.rs` |
+| [network.md](network.md) | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
+| [images.md](images.md) | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-host/src/oci/import.rs` |
+| [journals.md](journals.md) | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
+| [debugging.md](debugging.md) | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
+| [running.md](running.md) | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
+| [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
+| [use-cases.md](use-cases.md) | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 
 ## Limits
 
@@ -473,7 +473,7 @@ file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
 and only /proc, /proc/net, /proc/sys, /proc/sys/kernel, and their constant files
 (cpuinfo, version, stat, filesystems, net's two, pid_max, and the mount table:
-`files.md`) are in our layer, each other name there the kernel's at its lookup, so boot
+[files.md](files.md)) are in our layer, each other name there the kernel's at its lookup, so boot
 makes nothing);
 no `/sys` but our layer's three lists of CPUs (another path under it is `ENOENT`, logged); pseudo-terminals as
 tmux and ssh need them, two pipes and a line discipline on write (no
@@ -496,7 +496,7 @@ with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
 of which the guest sees a fixed model (agents' images are amd64 first).
 The host runs Linux
 6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
-6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images need: `pbox
+6.8, so with RAM and the image: [vmm.md](vmm.md)). The syscalls are the ones real images need: `pbox
 run --console` shows each missing one once (and each missing `/proc` or
 `/sys` path).
 
@@ -521,12 +521,12 @@ Choices that bound what picobox protects:
   firewalls what it must (a network namespace, egress rules for pbox's
   user).
 - **The VMM is not confined** (no seccomp filter, no jail;
-  `use-cases.md`): it runs as pbox's user, with every right that user
+  [use-cases.md](use-cases.md)): it runs as pbox's user, with every right that user
   has. A host that runs untrusted code confines pbox's user itself.
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
   output. Its exit code can't be: our init sends it out of band, on
-  CONTROL, which no other process can open (`environments.md`), where the sh command server's marker in the
+  CONTROL, which no other process can open ([environments.md](environments.md)), where the sh command server's marker in the
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built for the output.
 

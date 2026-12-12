@@ -13,7 +13,7 @@ it. `pbox run --journal FILE` writes one (`record.rs`; replay is
 bytes): a header of where it starts, a length and the bytes, one of
 two kinds (`Origin`), a tag byte first. A run's from boot holds what
 ran: the image's manifest digest, then the boot block the guest is
-handed first, in abi's encoding (`vmm.md`: the command and environment
+handed first, in abi's encoding ([vmm.md](vmm.md): the command and environment
 as resolved from its config, the directory, the wall clock at boot, and
 RAM's size; the program's path and the console flag, which aren't the run's, as
 empty or 0: a replay finds the path in the image again), read back by
@@ -23,9 +23,9 @@ its image and run are its chain's first journal's, so a branch can't
 name others;
 then the events: each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Responder::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
+`Responder::respond`'s, [vmm.md](vmm.md): a RECV's (on CONTROL or a dialed channel), a
 DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and the host's time, 0
-where nothing came, `time.md`). A POLL's own timeout (it waited out
+where nothing came, [time.md](time.md)). A POLL's own timeout (it waited out
 its timeout, or a zero one looked, and nothing was ready) brings nothing
 from outside: the guest could predict it, so its response carries no
 host time and its event holds only the count of channels it awaited,
@@ -41,7 +41,7 @@ An input not there yet when the guest reads it is recorded as such
 depend on when its input came, as for any channel's, and its replay is
 exact either way.
 Output, the calls' requests, and the exit aren't recorded, nor the
-host's give-backs, which the guest never sees (`memory.md`). A journal
+host's give-backs, which the guest never sees ([memory.md](memory.md)). A journal
 replays under the build that recorded it: nothing marks a journal's
 build, and none is kept working across a change to the calls. It wraps the `Responder`, so it sees
 exactly what crosses the boundary. Each response is one writev (its
@@ -101,7 +101,7 @@ not necessarily where it went wrong; but a response must fit its call
 (replay's `fits`, above: an ACCEPT's the channel it named), or the
 replay fails at it (the journal holds no hash of the output to compare).
 
-A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
+A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's ([vmm.md](vmm.md)),
 so programs pick the same code there (untested on a second kind of
 CPU).
 The table is fixed per `pbox` build, so the journal doesn't name it.
@@ -115,13 +115,13 @@ asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
 A replay's kernel logs as `--console` asks, whatever the run's did: the console
-takes no heap (`kernel.md`), so a run is the same at any level, and the
+takes no heap ([kernel.md](kernel.md)), so a run is the same at any level, and the
 header doesn't record it. A journal recorded without the console replays
 exactly with `--console` (`the_console_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. A checkpoint of a recorded environment
-(`environments.md`) points at its journal so far and holds its index there,
+([environments.md](environments.md)) points at its journal so far and holds its index there,
 so an environment branched
 from it records on from there, a branch of that journal; an
 environment that wasn't recorded has no checkpoint.
@@ -172,7 +172,7 @@ A live environment's journal is named in full (from `pbox run -d
 ## Indexes, and replaying to one
 
 An index in a journal is a count of its events: a VM stops only
-after a response (`vmm.md`), so a replay can stop after any of them, at
+after a response ([vmm.md](vmm.md)), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `pbox replay <journal> --at
 <index>` (`picobox_host::env::replay`) makes a snapshot of the recorded
 environment as it was after that many events: its VM starts from the nearest
@@ -188,7 +188,7 @@ from the start and can be replayed `--at` in turn. At 0 it boots and
 replays nothing.
 `pbox exec --index <file>` reports the index after its command
 (the events the VM had been given when the kernel sent the command's
-exit code on CONTROL: `environments.md`),
+exit code on CONTROL: [environments.md](environments.md)),
 which a harness keeps for `--at` (the `cli` test does); a
 journal read after the command may hold more (the idle guest's waits),
 and a checkpoint or branch taken after it is always past it (the stop is
@@ -197,7 +197,7 @@ recorded (a model's thinking, the network), so reaching an index
 costs only the compute before it. Connections the run had open there
 are channels the guest numbered, which the VMM never dialed: in the
 new environment a call on one is `ECONNRESET`, as a branch's copy's are
-(`environments.md`), and new ones take numbers the guest isn't using. The
+([environments.md](environments.md)), and new ones take numbers the guest isn't using. The
 replay to the index is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
 event n" (either fails the start, its `<journal>.<name>` removed); one

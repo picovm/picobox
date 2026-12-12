@@ -5,7 +5,7 @@ harnesses as `docker run -d` and `docker exec` do, and copies a live
 environment, copy-on-write, between two commands. This page is how to
 use it; how a live environment and its copies work (its server and
 init, the API socket, branch, snapshot, checkpoint, restore, replay to
-an index) is `environments.md`'s.
+an index) is [environments.md](environments.md)'s.
 
 `pbox` is two binaries of one build (picobox-host's; `cargo install
 --path picobox-host` installs both, side by side). `pbox` itself
@@ -60,7 +60,7 @@ the teardown.
 
 The data directory's images go by `pbox gc` alone, the Nix way: `pbox
 gc <image>` forgets the name, then sweeps the files no name reaches,
-older format versions' among them (`images.md`).
+older format versions' among them ([images.md](images.md)).
 
 ## A run's counts (`--stat`, `picobox-host/src/stat.rs`)
 
@@ -142,7 +142,7 @@ environments with the client `pbox` is, no protocol of its own:
   `.download(path, local)` (below, "Files in and out"), `.stop()`, and
   `with ... as env:`, which stops it; `Snapshot.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
-  dict each: its record as `pbox ps --json` prints it (`environments.md`);
+  dict each: its record as `pbox ps --json` prints it ([environments.md](environments.md));
   `picobox.digest(image)`, the manifest digest (`sha256:<hex>`) a start
   of `image` runs, from the store's names, or None; `picobox.gc(image)
   -> int` (`pbox gc <image>`: the name forgotten and the files no name
@@ -172,7 +172,7 @@ A start spawns `pbox` (`pbox run -d`, `pbox branch`), never a fork: a
 fork inside a Python process of many threads could deadlock its child
 on a lock another thread held. The `pbox` is `PICOBOX_PBOX`'s, else
 one beside the module, else the PATH's. Unless `detach=True`, the start
-passes `--end-with` this process (`environments.md`), so a Python process's
+passes `--end-with` this process ([environments.md](environments.md)), so a Python process's
 environments, and their branches and snapshots, end when it does, a
 crash inside `with picobox.run(...)` too; `restore` and `replay` pass
 it as well, so their snapshots and their branches end with it; a detached one lives on, as
@@ -228,7 +228,7 @@ path); a directory's or an `o`'s none. A head of zeros (kind 0) ends it
 first, named by their paths without the leading `/` (`dump /d` gives
 `d`, `d/a`, ...; `/` itself is no entry): without `--changed`,
 everything; with it, only what lacks statx's NODUMP, what the run made or
-changed (`files.md`). Files, directories, symlinks, devices and fifos (their
+changed ([files.md](files.md)). Files, directories, symlinks, devices and fifos (their
 paths alone: no reader copies one, and a RUN's layer, as a pulled
 one's, has none), and an inode's later names as hard links to its first (by inode, in the
 walk's order); sockets, xattrs and holes are left out (a hole is zeros).
@@ -317,10 +317,10 @@ refused). In order:
   replays (`pbox replay`), running the command that failed again
   (`a_failing_run_keeps_its_journal`). Its changes are then the
   next layer (`Env::changes_then_stop`): `dump --changed /` writes only
-  what lacks NODUMP (`files.md`: what the run made or changed), and on
+  what lacks NODUMP ([files.md](files.md): what the run made or changed), and on
   stderr each changed directory's names, with their inode numbers and
   NODUMP; the host (`oci::changes`) makes the layer of them
-  (`images.md`): whiteouts for the image's names gone from a changed
+  ([images.md](images.md)): whiteouts for the image's names gone from a changed
   directory, and, from its own copy of the image, what a rename or a
   move put at a new path (a renamed inode keeps NODUMP, so the dump has
   none of it): a file's data, or a directory and all the image has in
@@ -433,7 +433,7 @@ A GUI program's display lives in the guest: an X server and a VNC server
 on it (the desktops' Xvnc, both in one, on 5900; the Wine image's Xvfb and
 x11vnc, with noVNC serving that to a browser on 6080). A guest's TCP
 listener is also one on the host at its environment's address
-(`network.md`), which `pbox ls` shows: with 127.0.81.1 there, from a
+([network.md](network.md)), which `pbox ls` shows: with 127.0.81.1 there, from a
 laptop `ssh -L 5900:127.0.81.1:5900 <dev machine>` and a VNC client at
 localhost:5900 show a desktop (for the Wine image, `ssh -L
 6080:127.0.81.1:6080` and http://localhost:6080/vnc.html). Each `pbox run -d` and each branch takes the first address
@@ -460,7 +460,7 @@ it: x11vnc's `-localhost` keeps it to the guest's loopback, but that
 listen is the host's too, so its 5900 is reached there beside noVNC's
 6080. So the VNC server takes a password, which the host writes into the guest's `/root/vnc-password`
 (`pbox exec -i`); x11vnc starts once it is there. A guest's randomness
-is one stream from a fixed state (`time.md`), so a secret made inside a guest
+is one stream from a fixed state ([time.md](time.md)), so a secret made inside a guest
 (a key, a token, a password) is predictable to whoever knows the image
 and the run's inputs: secrets a guest needs come in from the host. What comes in
 is input, kept in the journal, so `pbox` creates journals and

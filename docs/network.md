@@ -86,7 +86,7 @@ its calls as a sockaddr again, and a datagram's sender comes back as the
 host's recvfrom wrote it. `pbox` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
-uses no network). The calls are `vmm.md`'s: a connection is a channel
+uses no network). The calls are [vmm.md](vmm.md)'s: a connection is a channel
 the kernel numbers and DIALs, its bytes go out by SEND (with an address, a
 datagram's) and come in by RECV, a POLL says which are ready, and
 HANGUP ends it (a direction, or all of it). Each socket call
@@ -177,7 +177,7 @@ The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a POLL that doesn't wait, one for all the host channels a
 poll, select, or epoll_wait looks at (`poll_ready`; none, and no second walk
 of its fds, when it looks at none, a poll of files alone; a select
-asks once its walk of its sets meets a host socket, `files.md`), each
+asks once its walk of its sets meets a host socket, [files.md](files.md)), each
 socket's `ready` taking its response: a POLL each was a VM exit per
 socket per retried poll (an idle Chrome's). It asks each channel only what
 its fds ask (POLLIN, POLLOUT, or both; both for one that asks neither,
@@ -274,7 +274,7 @@ connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway,
 where Linux's stays `EINPROGRESS` until an accept makes room.
 
 Each environment has a loopback address of its own on the host
-(`running.md`: 127.0.81.1 and up, free ones, or `pbox run -d --publish
+([running.md](running.md): 127.0.81.1 and up, free ones, or `pbox run -d --publish
 127.x.y.z`'s), and a listen of an internet stream is also the host's
 there, so a server in the guest is reached from the host (a GUI through
 noVNC, a dev server, Jupyter):
@@ -364,7 +364,7 @@ as Linux's, and once connected they pass
 files as a socketpair does (Python's multiprocessing forkserver passes
 fds so). A
 `socketpair` is two Unix sockets, stream or seqpacket, connected at
-once (`files.md` has the rest); any other family or type is `EOPNOTSUPP`,
+once ([files.md](files.md) has the rest); any other family or type is `EOPNOTSUPP`,
 logged as missing. An unnamed sender (a socketpair's end,
 an unbound client) has an empty address in a receive. An abstract name
 (a leading NUL, as long as the address says) is bound in a namespace of
@@ -401,7 +401,7 @@ not kept: a receive reports it unnamed, logged as missing when the
 sender was bound.
 
 The VMM's sockets are the host's, and a guest's address goes to them as
-it is, unfiltered, as a container's (`design.md`, Limits): every way out,
+it is, unfiltered, as a container's ([design.md](design.md), Limits): every way out,
 a DIAL (again too) and a datagram's SEND with an address, names a decoded
 `SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
 AF_INET's by the kernel first, as Linux's), which the host's sockets
@@ -410,7 +410,7 @@ network reaches: the internet, private networks (requests' timeout
 tests connect to 10.255.255.1, which drops it, and expect the timeout),
 the host's services on its addresses other than loopback (a bridge's,
 the LAN's), cloud metadata (169.254.169.254), and other containers on
-the host's bridges; `design.md`'s Limits says why. The guest's
+the host's bridges; [design.md](design.md)'s Limits says why. The guest's
 172.17.0.2/16, and the gateway 172.17.0.1 its routes name, are its own
 answers alone: no host interface has them, and a guest's connect to
 172.17.0.1 goes where the host routes that address (its default

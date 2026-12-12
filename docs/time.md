@@ -4,7 +4,7 @@ Time inside the VM is virtual, so runs repeat; real time enters only
 with the network's responses and stdin, where it is needed (certificates,
 signed package lists), and is journaled with them, so replays repeat
 too. Randomness is one stream from a fixed state. Why it is done this way, and what it costs:
-`design.md`.
+[design.md](design.md).
 
 ## How time works
 
@@ -29,7 +29,7 @@ lets come). Work between syscalls (pure compute) still takes
 no time (below). A `sched_yield` with no other
 thread to run lets 1 ms pass (`sched::YIELD_WAIT`, or less, to the
 soonest deadline), waiting on the sockets other threads await, if any,
-that long (`processes.md`): the charge alone would let 10 µs pass a
+that long ([processes.md](processes.md)): the charge alone would let 10 µs pass a
 yield, and no real time for the network's answers to come in. `clock_getres` says
 every clock reads to the nanosecond: asyncio fires each timer due within
 the resolution, so a wrong one fires every timeout at once. `rdtsc` (and `rdtscp`)
@@ -53,7 +53,7 @@ too) but one that ended at its own timeout (picobox-vmm's live.rs, `timed_out`),
 end, or an ACCEPT's connection; the rest carry 0 (a DIAL's, SEND's, HANGUP's, a read's -errno). A POLL that waited out its timeout, or a zero one that
 looked, and found nothing ready brings nothing: it carries 0, the
 guest's clock moves by exactly the timeout, and the journal holds only
-its channel count (`journals.md`). So the wall clock catches up to real time whenever a
+its channel count ([journals.md](journals.md)). So the wall clock catches up to real time whenever a
 POLL finds something ready or something is read (journaled with the response, so a replay
 sees the same), and the boot time moves forward (never
 back) so that the wall clock reads it (`catch_up_boot_time`). A blocking
@@ -73,7 +73,7 @@ wall clock steps; the boot clocks don't, so timeouts and durations in
 progress are untouched (as when NTP sets a Linux clock at boot). But
 between a live environment's commands the boot clocks move too: the
 guest waits for the next in a POLL, which takes real time
-(`environments.md`).
+([environments.md](environments.md)).
 
 CPU time is not counted, only calls: a loop that makes no syscall and
 no `rdtsc` takes no time, and a timer never fires around it
@@ -100,7 +100,7 @@ the same inputs:
   (`time::tsc`), kept apart so that how often a program reads the clock
   doesn't change what `getrandom` gives. A write to `/dev/urandom`
   doesn't reach it: its noise is the same in every run.
-- `RDRAND` and `RDSEED` are absent from the pinned CPUID (`vmm.md`), and
+- `RDRAND` and `RDSEED` are absent from the pinned CPUID ([vmm.md](vmm.md)), and
   there is no address randomization.
 
 The noise on `rdtsc` is a case where a steady clock is not enough. With

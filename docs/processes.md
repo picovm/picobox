@@ -23,8 +23,8 @@ looks at (`wait::wait_on`, onto `Thread.waits.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
 key from the channel awaited, `wait::await_channel` onto
 `Thread.waits.channels`, one record of it) (a
-file's readiness names its keys whatever it finds: `kernel.md`,
-`files.md`). An anon file's key is its number (`fs::new_ino`), not
+file's readiness names its keys whatever it finds: [kernel.md](kernel.md),
+[files.md](files.md)). An anon file's key is its number (`fs::new_ino`), not
 its address: a waiter on an anon file another thread closed (its wait still
 live) would otherwise be woken by a new anon file the heap put in its place
 (`reused` in the syscalls tier), and which anon files share a place depends
@@ -64,13 +64,13 @@ an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (its key the socket's number: its first send, another
 thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
-`Key::Ino` by the file's inode number: `files.md`). Woken (its
+`Key::Ino` by the file's inode number: [files.md](files.md)). Woken (its
 `Run`'s `woke`: `Woken` by a change it waits on, or `Again` at a
 switch to it), or past its deadline, it retries; a futex wait and a
 vfork parent take `Woken` as their answer (0; the child's tid), not
 looking again (the futex word may not have changed yet). Every
 `wait::wake` (not a futex's or a vfork's `wake_some`) also moves the wake count, which only says whether anything happened, for a
-yield (below); epoll's edges are each file's own count (`files.md`). Waits with a timeout end when virtual time
+yield (below); epoll's edges are each file's own count ([files.md](files.md)). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, and the scheduler looks
 at deadlines only where it looks for a thread to run, never after a
@@ -121,7 +121,7 @@ the parent's: `CLONE_FILES` for a new process, which no program in use
 asks for, is `EINVAL` and logged as missing. A new thread
 (`CLONE_THREAD`) uses its process's space and files (one asking for its
 own, which no program has, is logged as missing). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
-and pending signals, alternate stack, name (`comm`: `files.md`), and where it
+and pending signals, alternate stack, name (`comm`: [files.md](files.md)), and where it
 is in its wait (`Run`, which only `wait.rs` reads or writes, the
 scheduler asking it): ready; waiting at a syscall to retry once woken
 (`woke`: by a change it waits on, or once switched to) or past its
@@ -260,7 +260,7 @@ dumb-init reaps only on the SIGCHLD it waits for. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
 reports it (`end_process`). pid 1 is our init first (`picobox-init`,
-`environments.md`), booted from `/pbox-init`: under `pbox run` it execs
+[environments.md](environments.md)), booted from `/pbox-init`: under `pbox run` it execs
 the program in its place; in a live environment it stays, ending only
 at CONTROL's end (the environment's stop, the VM exiting 0; no signal
 ends it, `signal::default_kills`), the image's command and each command its
@@ -374,7 +374,7 @@ A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
 not present (a `PROT_NONE` one too, where Linux's is `SEGV_ACCERR`) and `SEGV_ACCERR` for one
 whose protection forbids the access (SIGBUS, `BUS_ADRERR`, for a
-shared mapping's page the file can't be given: `memory.md`); a general protection fault
+shared mapping's page the file can't be given: [memory.md](memory.md)); a general protection fault
 SIGSEGV with `SI_KERNEL`; `int3` (a breakpoint, as Chrome crashes)
 SIGTRAP with `SI_KERNEL`, after the instruction; a stack fault (a stack pointer not
 canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE;
@@ -420,7 +420,7 @@ waiting is taken at once, in the same mask, as Linux's `get_signal`
 goes on (`sigscan.rs`); a wait's mask (`rt_sigsuspend`'s) goes back
 only once none is left. `rt_sigtimedwait` takes a waiting signal of its
 set, or waits for one (EAGAIN at its timeout). A write with no reader left
-sends SIGPIPE to the writer (`files.md`).
+sends SIGPIPE to the writer ([files.md](files.md)).
 
 A handler that comes while its thread waits in a syscall ends the
 syscall, EINTR, as Linux does, after the

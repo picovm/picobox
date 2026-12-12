@@ -2,7 +2,7 @@
 
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAMES`.
 - **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_PAGES`' `allocated` counts its frames allocated so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
-- **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
+- **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's ([files.md](files.md)'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
 
 Guest physical memory is the kernel's first GiB, then one pool of
@@ -140,7 +140,7 @@ scratch frame an absorbed fault maps is a page of the heap's.
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
 `statx` of a file something holds (one none holds is made for the call
-and freed after: `files.md`), a futex wait, `select`, a poll of a host socket, `mprotect`),
+and freed after: [files.md](files.md)), a futex wait, `select`, a poll of a host socket, `mprotect`),
 and a page fault (but a shared file mapping's, or a private one's read
 of a hole, which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
@@ -214,11 +214,11 @@ times, which would wrap a 16-bit count and free the page while mapped.
 ## The image's frames
 
 The image sits in physical memory at fixed bases, whatever RAM's size
-(`vmm.md`): its metadata at `META` (64 GiB, past RAM's most), its layers
+([vmm.md](vmm.md)): its metadata at `META` (64 GiB, past RAM's most), its layers
 at `LAYERS` (65 GiB, past the metadata's most), so a file's first page is `LAYERS` plus its page number;
 each layer from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
-host's page cache, and a write to one ends the run: `vmm.md`). The
+host's page cache, and a write to one ends the run: [vmm.md](vmm.md)). The
 boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
 pieces of every layer whole, and KVM then map them 2 MiB at a time, with
 far fewer EPT faults. They cost host
@@ -226,7 +226,7 @@ memory and address space: a 2 MiB piece of the page cache holds the
 parts of the layer nobody read too (shared by every VM that maps the
 layer, and evictable as any clean page cache); and the gaps between
 files (under 2 MiB a file) are guest address space the host never backs,
-reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`). The kernel never writes them (`files.md`'s I1):
+reserved `PROT_NONE`, so a guest's access there ends its VM ([vmm.md](vmm.md)). The kernel never writes them ([files.md](files.md)'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
@@ -248,11 +248,11 @@ program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a page
 table), so one may end the run. An image file's vnode (`fs::Fs.image_vnodes`, by inode number, above)
 lives while something holds it or it differs from the image's, a
-directory's until its name goes (`files.md`): a walk that stats every
+directory's until its name goes ([files.md](files.md)): a walk that stats every
 name (`find -ls`) leaves the directories' nodes alone. A
 vnode in the heap, its `Rc` counts with it, is 120 bytes, in the 128-byte
 class: it holds its `Stat` (24 bytes), not its whole image inode (32), and a
-body holds what of the rest it needs (`files.md`).
+body holds what of the rest it needs ([files.md](files.md)).
 
 A shell waiting for its first command holds about 470 KiB of guest RAM
 with busybox's image, 556 KiB with python's or a SWE-bench django
@@ -309,7 +309,7 @@ may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way, but one about to be
 overwritten whole (`zero` false): copy-on-write's copy, a private
 mapping's copy of an image page, and a file's copy of its image pages.
-A restore's pages mapped from its checkpoint (`environments.md`) go back at
+A restore's pages mapped from its checkpoint ([environments.md](environments.md)) go back at
 once whatever the advice (MADV_FREE takes anonymous memory alone, so
 `give_back` drops them with MADV_DONTNEED), and read as the file's
 bytes again, which the zeroing covers as well. So
@@ -335,7 +335,7 @@ a held snapshot) each copy's first write to it copies 4 KiB at a time,
 splitting the page in that copy (`thp_split_pmd`), several times
 slower than a write to a page no one shares. A page with no other holder stays whole through a write:
 `pbox branch <checkpoint>`'s branch, its snapshot gone, owns the pages
-the checkpoint was read into (`environments.md`).
+the checkpoint was read into ([environments.md](environments.md)).
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
 
@@ -387,9 +387,9 @@ file's first page in the image and its count there (a private `Map`'s
 file's vnode, and
 keep finding the image's pages if the file changes later (a known difference from Linux).
 
-A fault the handler refuses is the program's SIGSEGV (`processes.md`),
+A fault the handler refuses is the program's SIGSEGV ([processes.md](processes.md)),
 or, the kernel's in a syscall, absorbed: the syscall fails `EFAULT`
-(`kernel.md`).
+([kernel.md](kernel.md)).
 
 Truncating a file frees its frames past the end, but a mapped one stays,
 zeroed, so that its mappings see the file if it grows again; a file

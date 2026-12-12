@@ -3,7 +3,7 @@
 How a live environment works inside `pbox`: the process that serves it,
 the API socket clients reach it on, and the copies made of it (a branch,
 a snapshot, a checkpoint, a restore, a replay to an index). How to run
-images and environments is `running.md`'s.
+images and environments is [running.md](running.md)'s.
 
 ## Live environments (`picobox-host/src/env/`)
 
@@ -55,7 +55,7 @@ close-on-exec: a caller's flock'd lock would stay held as long as the
 environment lived) (with `--console`, the kernel's console goes to `run/<name>.console` beside it; `--trace`,
 a line per syscall from outside the guest, is for `pbox run` and `pbox
 replay`, and refused with `-d`, as `--stat` is: replay a daemon's journal with `--trace` instead;
-`debugging.md`). Each guest socket
+[debugging.md](debugging.md)). Each guest socket
 is two host fds (the socket and its epoll) in that process, so `pbox`
 raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker
 and Go do: under systemd's default soft limit of 1024 a guest ran out
@@ -66,10 +66,10 @@ environment.
 Our init serves the commands (`picobox-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
 process and the default variables, `sys.rs` its syscalls, `dump.rs` and
-`load.rs` its tool modes, `running.md`'s "Files in and out"): a small static
+`load.rs` its tool modes, [running.md](running.md)'s "Files in and out"): a small static
 program of ours (`picobox_host::INIT`, built for the bare-metal target as
 the kernel is), a file of our layer over every image, `/pbox-init`
-(`images.md`; an image's own is hidden), which the kernel boots as pid
+([images.md](images.md); an image's own is hidden), which the kernel boots as pid
 1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
 new parent, which it reaps). Every boot pays for init, about 30k guest
 instructions; its memory
@@ -80,7 +80,7 @@ are the VM's channels from boot, as sockets: 0
 CONTROL (channel 0), close-on-exec, and 1 and 2 stdout and stderr;
 /proc/<pid>/fd is the caller's alone, so no other process can reach
 CONTROL. CONTROL carries **the exec protocol** (the third of
-`design.md`'s three interfaces) both ways, the host's messages in and
+[design.md](design.md)'s three interfaces) both ways, the host's messages in and
 init's out (a type byte, a u32 length, the payload;
 `picobox-init/src/lib.rs`). The host's first, the boot block's, is the
 entrypoint's `EXEC`: its flags (`BACKGROUND` for `pbox run -d`,
@@ -183,7 +183,7 @@ the responses the VM had been given when init sent the exit
 (`Server::at`, counted by `HostIo::responded` at each; a copy's goes on
 from its original's, and a replayed start's from the replay's), so
 `pbox replay <journal> --at` that index is a snapshot of the
-environment as the command left it (`journals.md`). `pbox exec --index <file>` writes
+environment as the command left it ([journals.md](journals.md)). `pbox exec --index <file>` writes
 it to the file (a decimal and a newline; nothing if pbox fails), not to
 the command's output or errors, which stay docker's; `pbox exec -i` sends its own stdin as it reads it, `pbox exec -e` runs the command under
 `env`, and `pbox exec -u <user>` (`--user`, the binding's `user`) runs it as
@@ -221,7 +221,7 @@ taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
 in the background the VM sleeps in that one POLL, and 1 s into it
-with no command the host takes its free memory back (`memory.md`).
+with no command the host takes its free memory back ([memory.md](memory.md)).
 `pbox run -i` waits for its stdin in the same POLL, so an
 interactive run left idle gives its memory back too. A busy job is no bar:
 every 10 ms of virtual time (1,000 syscalls), a thread's or threads' that hand the CPU
@@ -254,7 +254,7 @@ may be cut short. A server killed
 remove its API socket or its record (below): the next request on
 it, refused, removes both and fails as one for a name that isn't there
 ("no such environment"); `pbox ps` removes them too, and a bare `pbox
-gc` sweeps those (`images.md`); its console stays, the
+gc` sweeps those ([images.md](images.md)); its console stays, the
 evidence of what killed it. The VM's teardown
 (KVM's, some milliseconds) comes after the answer, as `pbox run` exits before
 it: for those milliseconds the stopped VM's memory is still the host's
@@ -268,9 +268,9 @@ Every client reaches a live environment's server over its API
 socket (Firecracker's term), `run/<name>.sock` in the data directory, a Unix
 stream socket the serving process binds; a snapshot's is `<name>.snap`.
 What it speaks is **the VM API**, the second of the three interfaces
-(`design.md`): a client to the environment's server; the third, **the
+([design.md](design.md)): a client to the environment's server; the third, **the
 exec protocol**, is the server's to init on CONTROL (above), and the
-first, the hypercalls, `vmm.md`'s.
+first, the hypercalls, [vmm.md](vmm.md)'s.
 The clients are `picobox_host::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
 branch`, and the others; the Python binding's, below). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
@@ -333,9 +333,9 @@ process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
 `parent`, `{"name", "index"}`, its source and the index it was
 copied at, or null, and `addr`, where its servers are on the host
-(`running.md`'s "Seeing a GUI program"), or null (`--no-publish`, a snapshot), and
+([running.md](running.md)'s "Seeing a GUI program"), or null (`--no-publish`, a snapshot), and
 `unreachable`, a branch's listeners the host couldn't take at its
-address, a line each saying why (`network.md`; `pbox branch` prints
+address, a line each saying why ([network.md](network.md); `pbox branch` prints
 them on stderr), empty for any other, and `memory` 0 and `doing` null
 (each read as it is listed, below). A branch of a snapshot names the snapshot; an
 environment replayed `--at` or restored has no parent and names
@@ -421,14 +421,14 @@ What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
 `Net` responds with `ECONNRESET` for them, and a wait finds them ready at once.
 Its listeners are its own again, at an address of its own, before it
-resumes (`network.md`; with `--no-publish`, the original has none on the host).
+resumes ([network.md](network.md); with `--no-publish`, the original has none on the host).
 This is what every
 other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
 The journal (with `--journal`) isn't copied: the copy journals to
-`<file>.<name>`, a branch of the original's (`journals.md`), whose
+`<file>.<name>`, a branch of the original's ([journals.md](journals.md)), whose
 header points at `<file>` and at how far it had come at the stop (the
 `Recorder`'s length then, which the forked copy holds), then only the
 copy's own responses (and a branch of the copy points at the copy's), so
@@ -466,7 +466,7 @@ never run again, costs nothing.
 
 `snapshot` keeps an environment's state, between commands, to come back
 to: what assistants (taking back a step), RL, and tree search want. A
-snapshot is the hub of a state's forms (`design.md`): a
+snapshot is the hub of a state's forms ([design.md](design.md)): a
 checkpoint is written from one and restored to one, and a recording
 replayed to one. The environment stops as for a
 branch, `Vm::save_cpu` reads its vCPU there, and `serve` forks the process; the
@@ -505,7 +505,7 @@ the commands the environment ran after the snapshot, and the snapshot
 costs the same whatever the journal's size. The environment only appends
 to the file, stopped or killed (a step past its timeout)
 included, and nothing records over a journal
-(`journals.md`), so what the copies point at stays as long as the file
+([journals.md](journals.md)), so what the copies point at stays as long as the file
 does. The processes that serve
 environments and snapshots ignore `SIGCHLD`, so the copies they fork,
 ended, leave nothing behind. Each forked child first lets go of its parent's socket
@@ -568,7 +568,7 @@ child answers `t` and its path, writes the checkpoint into it, answers
 the bytes go once, from the snapshot's memory to the file; and an
 environment checkpointed goes on after the millisecond or so its snapshot takes,
 having dropped its free memory before the fork, as for any snapshot
-(`memory.md`).
+([memory.md](memory.md)).
 The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of the guest's writable memory (its first GiB, the
 kernel's, and RAM), before it writes anything: pages
@@ -577,7 +577,7 @@ kernel's slot's pages never written, still its file's, mapped again on a
 restore), but every page a restore mapped from its checkpoint, touched
 or not (`Memory.mapped`: one not touched is in no page table), and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
-the guest never writes (`files.md`'s I1). The extents' count and table
+the guest never writes ([files.md](files.md)'s I1). The extents' count and table
 go before them, and a restore checks the file holds them all, so a
 file cut short fails its read (`checkpoint::read`). A
 checkpoint without its `w` (refused, the writer failed, saying why, or
@@ -604,13 +604,13 @@ nothing: a page loads from the page cache when first touched, and every
 restore of one file shares its clean pages there, written ones copied
 4 KiB at a time. `pbox branch <checkpoint>` (and `pbox branch <journal>
 --at`), whose snapshot ends with the call, reads them into RAM's 2 MiB pages instead, which its writes keep whole,
-no other holder sharing them (`memory.md`). Only the host touches checkpoints, and never
+no other holder sharing them ([memory.md](memory.md)). Only the host touches checkpoints, and never
 one written (Checkpoint, above); one cut short under a live restore
 anyway ends that VM's process (SIGBUS) at the first touch past its end,
 the restore's alone. Its free memory given back is the mapped pages
 dropped at once (`Memory::give_back`: MADV_FREE takes anonymous memory
 alone), a frame then reading the file's bytes again, which the kernel
-allows of a freed frame (it zeroes one it reuses: `memory.md`). A
+allows of a freed frame (it zeroes one it reuses: [memory.md](memory.md)). A
 `picobox_vmm::VmState`, which a forked process holds as `pbox snapshot`'s
 does (`resume`), reading no journal, only checking it is there, beside
 the checkpoint by the file name it holds:
@@ -621,7 +621,7 @@ Each branch of it resumes as a
 branch's copy does: host connections reset, the kernel's console as it
 was (no `--console`: the kernel read its flag at boot); and records on
 from the checkpoint's journal, a branch of it in `<journal>.<name>`
-beside it, so it replays from boot (`journals.md`). With `--end-with
+beside it, so it replays from boot ([journals.md](journals.md)). With `--end-with
 <pid>` the snapshot and its branches end with that process (above);
 without, it lives until it is stopped.
 
@@ -633,8 +633,8 @@ up to the index, from the nearest checkpoint beside the journal at or
 before it, and keeps the VM there as a snapshot (`resume`, as Restore's:
 at a checkpoint's own index it is that restore, the journal not read),
 printing its name; each branch of it records on in `<journal>.<name>`
-(`journals.md`, "Indexes, and replaying to one"). The index counts events; a harness takes the one
+([journals.md](journals.md), "Indexes, and replaying to one"). The index counts events; a harness takes the one
 after a command from `pbox exec --index` (above), and `pbox journal
 <journal>` lists each command and download with its index, to pick one.
 Without `--at`, `pbox replay` runs the journal offline instead
-(`journals.md`). `--end-with`, as for Restore.
+([journals.md](journals.md)). `--end-with`, as for Restore.

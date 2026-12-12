@@ -68,7 +68,7 @@ per `CHANGESET` and `META`, `meta/<c>.<t>/`, so a bump's files are made
 on first use and the old ones are left until `pbox gc` (below) removes
 their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets, records, and
-logs go in `run/` beside it (`environments.md`).
+logs go in `run/` beside it ([environments.md](environments.md)).
 
 The code is in two halves. The OCI image format's is `oci`
 (picobox-host/src/oci/): the names and blobs under `oci/`, manifests, a pull
@@ -143,12 +143,12 @@ kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
 devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
 /proc (`cpuinfo`, `version`, `stat`, `filesystems`, `net`'s `dev` and `route`,
 `mounts`, and `mountinfo`; the kernel answers
-every other name there as it is looked up: `files.md`), both opaque, so
+every other name there as it is looked up: [files.md](files.md)), both opaque, so
 an image's names there are hidden, as docker's mounts hide them; sysfs's
 three lists of CPUs, `/sys/devices/system/cpu/possible`, `present`,
 and `online`, beside what an image has under /sys; and
-docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
-the image's; and our init, `/pbox-init` (`environments.md`), in place of
+docker's `/etc/hosts` and `/etc/resolv.conf` ([network.md](network.md)), in place of
+the image's; and our init, `/pbox-init` ([environments.md](environments.md)), in place of
 any of the image's, zeros after it to 32 KiB (`INIT_ROOM`), so that
 its bytes change neither our layer's changeset nor any image's metadata:
 our layer's blocks alone are kept per init, by its digest (`store.rs`)
@@ -220,7 +220,7 @@ after the inodes; an image has a few dozen), link count, mtime (in ns, as the ke
 seconds multiplied at import), and size; then where the data is (a device's
 number, `st_rdev`), and a directory's one parent (`parent`, which the host's `Meta::walk`
 follows for `..`; 0, no inode, for anything else; the kernel's vnodes
-keep theirs in their names: `files.md`); so a hard
+keep theirs in their names: [files.md](files.md)); so a hard
 link is two dirents of one inode, its link count the names that show of
 it (one a newer layer whites out is gone from it); an image past the
 metadata's `u32` counts and offsets fails its import (none has come near);
@@ -228,7 +228,7 @@ and the names (and symlinks' targets) each stored once. A directory's
 children are contiguous and in order of name (each dirent holds its
 name's first eight bytes, `key`), so the kernel finds one name by binary
 search, comparing those before the name, and lists a directory in the
-same order everywhere (`files.md`); a directory's link count is counted
+same order everywhere ([files.md](files.md)); a directory's link count is counted
 (2 and one per subdirectory), so `stat` of one needs no listing; a
 file's data is where it is in its layer's blocks, by its first page
 counted from the first layer's start (the blocks are one after another,
@@ -247,7 +247,7 @@ has: its layers add nothing to git's or
 startup's cost, and its inode numbers are small and
 stable.
 
-A RUN's layer (`pbox build`, `running.md`) is made on the host
+A RUN's layer (`pbox build`, [running.md](running.md)) is made on the host
 (`oci/layer.rs`'s `changes`) as a tar that conversion reads as it reads a pulled layer:
 the names the image has elsewhere now (a rename or a move, by inode
 number), copied from the image's metadata and blocks, a directory with all
@@ -264,7 +264,7 @@ renamed image file that had other names in the image is a file of its
 own in the new image (a layer's hard link can't reach a lower layer's
 file).
 
-An image built from a Dockerfile (`pbox build`, `running.md`) is made of
+An image built from a Dockerfile (`pbox build`, [running.md](running.md)) is made of
 the same parts: each RUN's layer as above, each COPY's a tar
 of the context's files the host writes (`oci::host_files`), or with
 `--from` of an image's (an earlier stage's or another's), read from its
@@ -278,7 +278,7 @@ layout).
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `oci::config` and passed in
 the boot block; the kernel never sees it. The host also finds the
-command on `PATH` in the image's metadata and passes its path (`vmm.md`).
+command on `PATH` in the image's metadata and passes its path ([vmm.md](vmm.md)).
 The kernel makes the working directory where missing, as Docker does; one through or at a file, or at
 a dangling symlink (a known difference from Linux), ends the run before the command, as
 Docker's refusal does: exit 125, `working directory <path>: not a
@@ -304,8 +304,8 @@ servers have gone, and the API sockets beside them or beside none, by the
 records and /proc alone (a connect would wake a live guest, responses in
 its journal)
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
-own; `running.md`), every step cache in `builds/cache/` but its own
-build's (`running.md`), and every kernel in `kernel/` but its own build's.
+own; [running.md](running.md)), every step cache in `builds/cache/` but its own
+build's ([running.md](running.md)), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
 (`picobox_host::kernel`). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the

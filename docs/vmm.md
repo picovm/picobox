@@ -4,9 +4,9 @@
 vCPU, guest RAM, the image mapped read-only after it, and seven hypercalls,
 each a write to one I/O port, through which the guest asks the host for anything, and a halt that ends the run. It is the security
 boundary: whatever the guest does, it reaches the host only through those
-hypercalls and that halt, the first of the three interfaces (`design.md`): **the
+hypercalls and that halt, the first of the three interfaces ([design.md](design.md)): **the
 hypercalls**, the kernel to the VMM; the VM API and the exec protocol
-above them are `running.md`'s and `environments.md`'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
+above them are [running.md](running.md)'s and [environments.md](environments.md)'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
 and the tests need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`; live.rs's `Live`, `Net`, `HostIo`, `Input`), so the
 boundary's interface is the one `picobox-host` sees. Responding to the guest's calls
 live, stdin and the network, is the VMM's too (`picobox-vmm/src/live.rs`), what a
@@ -22,7 +22,7 @@ live, stdin and the network, is the VMM's too (`picobox-vmm/src/live.rs`), what 
 
 The VMM (`picobox-vmm`) is the security boundary; the guest kernel
 (`picobox-kernel`) is not. The kernel trusts the program: syscall pointers
-are used unchecked, a bad one's fault absorbed for EFAULT (`kernel.md`), and the program could take over the kernel. That is safe
+are used unchecked, a bad one's fault absorbed for EFAULT ([kernel.md](kernel.md)), and the program could take over the kernel. That is safe
 for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter. The host and the
 journal are trusted: the VMM checks a response's shape only so that a
@@ -58,7 +58,7 @@ in the VM's own RAM (the image's files mapped private and read-only at fixed bas
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `pbox run -i`, and in a live environment, where stdin carries
-the commands; the host responds with the end at once for a run with none), and uses the network; the host takes freed memory back by the kernel's counts, with the guest stopped (`memory.md`).
+the commands; the host responds with the end at once for a run with none), and uses the network; the host takes freed memory back by the kernel's counts, with the guest stopped ([memory.md](memory.md)).
 
 That is the VMM's whole interface: seven hypercalls, each an `out` to the I/O
 port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `CallArea` at
@@ -126,7 +126,7 @@ reference into it lives across a run (the call area's
 layer's file is never written once a VM can map it (the store writes
 each aside and links it into place unless one is there, the tests' layers aside and renamed over the last), so its read-only slice doesn't change
 under us. No place known to break either;
-the guest's side has its own list (`kernel.md`, "unsafe").
+the guest's side has its own list ([kernel.md](kernel.md), "unsafe").
 
 ## The calls: byte channels
 
@@ -141,7 +141,7 @@ responds to, the request's op and channel, so a
 journal of responses reads without a replay; a result, a count or -errno;
 and the host's time, on responses that bring something from outside: a
 RECV's (stdin's or a dialed channel's) or an ACCEPT's, none an -errno, and a POLL's
-but one's own timeout, nothing ready (the guest's: `journals.md`);
+but one's own timeout, nothing ready (the guest's: [journals.md](journals.md));
 0 on the rest, which `Response::to`, the live responder's constructor, keeps so;
 a replay writes the journal's recorded ones back as they were).
 A request is a `Hypercall`, an enum with a variant per operation, a RECV and SEND taking a channel
@@ -153,7 +153,7 @@ the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot, our init's fds 0 to 2 and the console, as sockets: `CONTROL`
 (the exec protocol, init's messages both ways, the host's in and init's
 out: a run's stdin and a live environment's commands, and their exit
-codes, `environments.md`), `STDOUT`,
+codes, [environments.md](environments.md)), `STDOUT`,
 `STDERR` (`pbox run` keeps them apart, as `docker run` does), `CONSOLE`,
 the kernel's console, sent only if the boot block's `console` (a bool) asks (`pbox run
 --console` shows it on stderr, so a program's output is its own, as under
@@ -164,7 +164,7 @@ a program's own trap flag's too, and `run` returns each, `Ran::Debug`,
 for the host: `profile::debugged` injects a program's back into the guest,
 and the trace runs on past a probe's with its instruction run once (RF),
 so a probe's exit adds no guest instruction. `picobox-host/src/profile.rs`'s
-syscall trace is two or three of them (`debugging.md`). The guest numbers the channels it dials, the lowest number
+syscall trace is two or three of them ([debugging.md](debugging.md)). The guest numbers the channels it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, 8,190 of them (below
 `inet::PAST_DIALED`; with CONTROL, the 8,191 pairs one POLL lists,
 `MAX_CHANNELS`; abi's `Channel` takes up to `FIRST_DIALED` + `MAX_CHANNELS`), so a DIAL's response carries no
@@ -210,20 +210,20 @@ reads rax (`end`, in its Policy section) and ends the VM (after a panic
 area, so the end is the one thing outside the call's encoding.
 
 Why these calls: the
-network is at the socket level (`design.md`), so DIAL,
+network is at the socket level ([design.md](design.md)), so DIAL,
 LISTEN, ACCEPT, RECV, SEND, HANGUP, and POLL are a host
 socket's socket and connect, listen, accept, receive, send or sendto, shutdown or close, and poll, the kernel's sockets each one call from the host's;
 output is a call on a channel from boot, so a program's stdout and a
 connection's bytes cross the same way; and the halt ends the VM
 (a kernel panic's makes `pbox` exit 255, after the registers and the rip's
-function: `debugging.md`). A connection's RECV never waits,
+function: [debugging.md](debugging.md)). A connection's RECV never waits,
 so the VM waits only in POLL. POLL's `EDGE` is
-EPOLLET's edges, from an epoll per host socket (`network.md`). Memory
+EPOLLET's edges, from an epoll per host socket ([network.md](network.md)). Memory
 is no call: the kernel counts each 2 MiB page's frames allocated where the
 host reads them (abi's `HUGE_PAGES`, whose `allocated` alone it reads), and
 the host takes back the pages counted 0, with the vCPU stopped, in a POLL's wait idle 1 s
-(lazily, `MADV_FREE`; a restore's file-mapped pages at once, `MADV_DONTNEED`: `memory.md`) and before a branch's or a snapshot's fork, in `Vm::save_cpu` (`MADV_DONTNEED`:
-`memory.md`).
+(lazily, `MADV_FREE`; a restore's file-mapped pages at once, `MADV_DONTNEED`: [memory.md](memory.md)) and before a branch's or a snapshot's fork, in `Vm::save_cpu` (`MADV_DONTNEED`:
+[memory.md](memory.md)).
 
 The responses of all but output (a SEND on CONTROL, STDOUT, STDERR, or CONSOLE)
 come from outside the VM: those are the inputs a journal
@@ -238,7 +238,7 @@ A LISTEN crosses only its port: the host listens at the environment's address, o
 answers `EACCES` with `--no-publish` (at most 64 a VM, `MAX_LISTENERS`, a
 listen past them `EMFILE`), and an ACCEPT on it
 takes a connection, whose response is the new channel and the peer, an input as any
-RECV's (`network.md`); a connection from the guest to its own listener
+RECV's ([network.md](network.md)); a connection from the guest to its own listener
 stays in the guest.
 
 Any other exit (another port, MMIO such as a write to the image's
@@ -343,14 +343,14 @@ small bounds (`picobox-abi/src/proofs.rs`, `#[cfg(kani)]`; run by hand, not by t
 own guest: a DIAL of one kind on a channel of another is the host's connect again on whatever socket it is, or -EISCONN for one naming no peer. What its
 programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
-`network.md` says, and so does a sendto's on an IPv4 socket (`EINVAL` on
+[network.md](network.md) says, and so does a sendto's on an IPv4 socket (`EINVAL` on
 an IPv6 one), so no request carries one, and the host makes only internet sockets:
 TCP, UDP, or, for an ICMP DIAL, the family's ICMP datagram socket, never a
 raw one. Each address a socket goes to, a DIAL's (again too)
 and a SEND's, goes to the host's socket as it is, unchecked (a guest's network is the host's, unfiltered),
 the host network's to route, as for a container: a kernel taken over
 could reach the host's loopback services this way, which the kernel
-never asks for (`network.md`; `design.md`'s Limits says what a guest
+never asks for ([network.md](network.md); [design.md](design.md)'s Limits says what a guest
 reaches).
 
 The VMM's state is one struct, `Vm` (`picobox-vmm/src/lib.rs`): the vCPU,
@@ -397,7 +397,7 @@ public, and the vCPU's state is plain bytes (`Cpu` is `repr(C)`), so the host
 writes one out as a checkpoint and builds one again over fresh memory
 (`Memory::new`), the checkpoint's pages mapped over it from its file
 (`Memory::map_file`, which keeps the ranges for the next checkpoint's
-`Memory.mapped`), to resume (`environments.md`).
+`Memory.mapped`), to resume ([environments.md](environments.md)).
 
 
 CPUID is not the host's but a fixed table, `PINNED` in lib.rs's x86 and KVM section, the
@@ -477,22 +477,22 @@ reason names too),
 2 MiB; the host maps such a piece with one 2 MiB entry, and KVM then
 maps it 2 MiB at a time, only where the file's offset and the guest's
 and host's addresses agree modulo 2 MiB (`-m` rounds RAM up to whole
-2 MiB pages, so RAM's map whole too; `memory.md`'s "The image's frames" has what it saves and
+2 MiB pages, so RAM's map whole too; [memory.md](memory.md)'s "The image's frames" has what it saves and
 costs). A host with `kvm.nx_huge_pages=Y` (the iTLB
 multihit mitigation, on CPUs it affects, such as Cascade Lake) has KVM split a 2 MiB mapping the
 guest executes from back to 4 KiB pages, so programs' code in the image
 stays at 4 KiB; data read from it doesn't. The
 host allocates only what is touched: the image's pages load on first
 touch, and VMs share them in the host's page cache, as the guest never
-writes them (it copies a file into RAM first: `files.md`'s I1); a write
+writes them (it copies a file into RAM first: [files.md](files.md)'s I1); a write
 there, a kernel bug, ends the run (the image's KVM slot is read-only,
 `KVM_MEM_READONLY`, so the write is an `MmioWrite` exit at its address)
 where the host would have made a private copy unseen. RAM is 2 GiB (`-m`), and
 files' copies and new pages are RAM's, so `-m` bounds programs
 and files together, as Docker's memory cgroup counts tmpfs and the page
 cache. The kernel's tables, in its first GiB, have room for the limits
-(`memory.md`), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
-(`memory.md` says where, and why). The kernel's first GiB and RAM, one
+([memory.md](memory.md)), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
+([memory.md](memory.md) says where, and why). The kernel's first GiB and RAM, one
 read-write host mapping, are one KVM memory slot, and the image
 another, read-only, from `META` to the layers' end, registered at boot
 and again by
@@ -512,7 +512,7 @@ and the first 512 GiB of physical memory (the kernel's first GiB, RAM, and the i
 when the kernel switches between processes' page tables, and
 the VMM sets CR3 to them and starts the vCPU in 64-bit mode at the kernel's entry. The kernel
 adds nothing to them (its heap is in the first GiB, in the direct map:
-`memory.md`), and every process's page tables copy their upper half.
+[memory.md](memory.md)), and every process's page tables copy their upper half.
 The lower half of every address space belongs to the program.
 
 The kernel's `kmain` (`main.rs`) has its own `arch.rs` install its GDT, TSS,

@@ -15,7 +15,7 @@ live here too.
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's metadata's (its layers merged:
-`images.md`), read in place, under the program's changes; a lookup finds
+[images.md](images.md)), read in place, under the program's changes; a lookup finds
 its one name there by binary search (`fs::lookup_one`; below) and makes that
 vnode alone, so running `/bin/sh` doesn't make busybox's 400 others, and a listing makes none; and
 a file's data is its pages: a file from the image is its pages where
@@ -59,7 +59,7 @@ from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata, unr
 vnode's parent is its `Name` (below), the directory the walk found it
 in, which a walk always has in hand. The `meta::Inode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
-an image has few (a few dozen: `images.md`), which keeps the metadata
+an image has few (a few dozen: [images.md](images.md)), which keeps the metadata
 smaller. One table for the image's and the run's (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new vnode makes that isn't there, appended (`fs::intern_perm`, a scan;
@@ -136,7 +136,7 @@ looking up or adding a name); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). Pointers to the vnodes made of the
 image's inodes are one table for the whole tree, by the image inode's place in
 the metadata, its inode number (`fs::Fs.image_vnodes`, slot 0 unused; 8 bytes for each of the metadata's image inodes, off the
-heap: `memory.md`), each there while it lives, so a hard link's names,
+heap: [memory.md](memory.md)), each there while it lives, so a hard link's names,
 one image inode, find one vnode, and a vnode made twice can't free its
 pages twice. Only the image's vnodes are found by number: a file the run
 made, past the image's numbers, is found by its path or through its
@@ -186,25 +186,25 @@ its vnode (the metadata's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode number (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run; a write mixes
-into the generator, `time.md`), `/dev/ptmx`,
+into the generator, [time.md](time.md)), `/dev/ptmx`,
 `/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
 /proc's constant files, `cpuinfo`, `version`, `stat`, `filesystems`, and the
-mount table (below), sysfs's three lists of CPUs (below), and `net/dev` and `net/route` (`network.md`), `sys/kernel/pid_max`
-(the tids' ceiling, `processes.md`), and the
+mount table (below), sysfs's three lists of CPUs (below), and `net/dev` and `net/route` ([network.md](network.md)), `sys/kernel/pid_max`
+(the tids' ceiling, [processes.md](processes.md)), and the
 directories /proc, /proc/net, /proc/sys, and /proc/sys/kernel (in /proc
 the kernel answers each other name as it is looked up, below) are in the metadata, from our
-layer over every image's (`import::ours`, `images.md`), its /dev and
+layer over every image's (`import::ours`, [images.md](images.md)), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
 mounts hide them: boot names nothing. A device is a vnode of type
 `S_IFCHR`, its number in its image inode's `off` (stat's `st_rdev`), which
 `from_image` makes a device vnode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's inode
 number from the metadata (`pseudo::PROC_INO`). Our init is there too,
-`/pbox-init` (`environments.md`): `ls -l` shows it 32,768 bytes, its ELF
+`/pbox-init` ([environments.md](environments.md)): `ls -l` shows it 32,768 bytes, its ELF
 then zeros to `INIT_ROOM`, so that no image's metadata changes with init's
-bytes (`images.md`); the loader reads only the ELF's segments. The devices
+bytes ([images.md](images.md)); the loader reads only the ELF's segments. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
@@ -275,7 +275,7 @@ first message the boot block's, then what a RECV on CONTROL brings (up
 to `MAX_RECV`), kept ahead of the reader: a shell's `read` takes a byte
 a call, and a RECV each would cost a VM exit a byte; with none yet
 (-EAGAIN) the reader waits on CONTROL as on a host socket, other
-threads running (`environments.md`), or with O_NONBLOCK gets EAGAIN,
+threads running ([environments.md](environments.md)), or with O_NONBLOCK gets EAGAIN,
 and a poll asks the host whether it is readable (its channel is
 CONTROL), unless bytes are ahead: a RECV takes the last POLL's answer,
 so stdin read whole polls readable only once the host says so again
@@ -384,13 +384,13 @@ it). `ioctl(FIOASYNC)` and
 spawns no worker without them). A terminal ioctl is `ENOTTY` on
 anything but a pseudo-terminal (every `isatty` asks one: not logged).
 A socket's own ioctls are network devices', those the JDK asks
-(`network.md`); the rest (`SIOCGIFHWADDR`, which Wine's `ipconfig`
+([network.md](network.md)); the rest (`SIOCGIFHWADDR`, which Wine's `ipconfig`
 asks) are `ENOTTY` too, logged as missing.
 
 ### Socketpairs
 
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
-connected sockets, as `network.md` has them, over two pipes, one each
+connected sockets, as [network.md](network.md) has them, over two pipes, one each
 way: an end (its `PipeEnds`) reads one buffer and writes the other, where a
 pipe's read end has only the first and its write end only the second. A
 Unix socket's pipe also keeps each write as a message, its shape
@@ -476,7 +476,7 @@ nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form, and marks an image file's vnode not changed (`Vnode::is_as_image`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
-for a RUN's layer (`running.md`). `fchdir` is as Linux's, and `close_range` closes
+for a RUN's layer ([running.md](running.md)). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself,
 as `fchownat` and `utimensat` do, each then as `fchmod`, `fchown`, or
@@ -487,7 +487,7 @@ without `O_PATH` a final symlink with `O_NOFOLLOW` is `ELOOP`) change the vnode 
 for root, with no permission checks (none are made anywhere, but on
 changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). A new file is its creator's (effective uid and gid), its group the directory's if that is set-group-ID, and a directory made there set-group-ID too (`fs::create`).
-See `processes.md`.
+See [processes.md](processes.md).
 
 ### /proc
 
@@ -558,7 +558,7 @@ Tgid, Pid, PPid, Uid, Gid, Threads, and CapBnd, the capabilities
 `capget` gives (`pseudo::pid_file`). So a fork
 or an exit pays nothing for them, and no directory goes stale: a reaped
 process's is gone, and its number names another only once the tids
-have wrapped (`processes.md`); a file is the text of its lookup, and the
+have wrapped ([processes.md](processes.md)); a file is the text of its lookup, and the
 directory lists its names (`pseudo::PID_NAMES`), each looked up to be
 listed; `mounts` and `mountinfo` are links to /proc's; `maps`, `fd`, and
 `task` are only the running process's (through /proc/self or its own
@@ -569,7 +569,7 @@ SSE3's, `pni` (Debian's chromium launcher won't start
 without it), named `Picobox virtual CPU` (xfce4-about's System tab shows it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); `/proc/stat` is Linux's lines with
 fixed values: CPU 0's and the total's times all 0, intr and ctxt 0, btime
-1767225600 (2026-01-01, the earliest boot time: `time.md`), processes 1,
+1767225600 (2026-01-01, the earliest boot time: [time.md](time.md)), processes 1,
 procs_running 1, procs_blocked 0 (xfce4-about's libgtop aborts without
 it; a known difference from Linux); and sysfs's lists of CPUs,
 `/sys/devices/system/cpu/possible`, `present`, and `online`, are each
@@ -628,7 +628,7 @@ from it that a child closed its stdin; a socket's doesn't, as on Linux),
 a stream socket never connected hung up (`POLLHUP`) and writable, as
 Linux's, an eventfd (a counter) readable with a count, an inotify fd never
 (its watches refused: a known difference from Linux), a host socket as
-`network.md` says, everything else always. As on Linux, poll and epoll
+[network.md](network.md) says, everything else always. As on Linux, poll and epoll
 report `POLLERR` and `POLLHUP` whether asked for or not (a one-shot
 epoll entry only until it reports), and select counts either as
 readable.
@@ -642,7 +642,7 @@ on), and
 time) when nothing is ready: the dispatch turns each one's timeout (ms,
 timespec, or timeval) into ns and passes its mask's address, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
-(`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,
+([processes.md](processes.md)). poll's nfds past RLIMIT_NOFILE (its soft limit,
 1,024 at first) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
 glibc widens -1 with its sign) are `EINVAL`, as Linux's. select walks
 its sets a byte at a time (Linux's, a word), looking at each fd wanted
@@ -653,7 +653,7 @@ host socket the walk meets asks the host about all of the sets' at once
 became ready since their last look, or all that is ready if an event
 came since, by the file's own count of what ever arrived
 (`OpenFile::events`): a host socket's edges the VMM saw
-(`network.md`), a pipe's writes to what the file reads and the reads
+([network.md](network.md)), a pipe's writes to what the file reads and the reads
 of what it writes that made room (`Pipe`'s `writes` and `reads` counts: an
 in-guest socket's and a terminal's pipes too; two counts, so a reader's
 own reads are no edge of its), an eventfd's writes, a listener's
@@ -736,7 +736,7 @@ rest on:
   at the change, not the open: an `O_RDWR` open that never writes
   copies nothing), and the host maps the image
   read-only, so all a run changed is in RAM, none of it hidden in
-  the host's copies, and a stray write ends the run (`vmm.md`). A file's
+  the host's copies, and a stray write ends the run ([vmm.md](vmm.md)). A file's
   data is its extent in the image or its pages in RAM, never a mix: no
   truncation floor (a truncate to 0 is an empty file in RAM), and a
   mapping made before the copy keeps the old pages (a `MAP_SHARED`

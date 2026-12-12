@@ -50,6 +50,23 @@ fn quoted(text: &str) -> impl Iterator<Item = &str> {
         .flat_map(|t| t.split('`').skip(1).step_by(2))
 }
 
+/// A brace path, `src/{a,b}.rs`, as the paths it names; anything else as
+/// it is.
+fn expand(q: &str) -> Vec<String> {
+    let Some((head, rest)) = q.split_once('{') else { return vec![q.to_string()] };
+    let Some((choices, tail)) = rest.split_once('}') else { return vec![q.to_string()] };
+    choices.split(',').map(|c| format!("{head}{c}{tail}")).collect()
+}
+
+/// The targets of the docs' relative links, `[text](target#anchor)`,
+/// without the anchor.
+fn linked(text: &str) -> impl Iterator<Item = &str> {
+    (text.split("](").skip(1))
+        .map(|t| t.split(')').next().unwrap())
+        .filter(|t| !t.contains("://") && !t.starts_with('#'))
+        .map(|t| t.split('#').next().unwrap())
+}
+
 #[test]
 fn docs_name_what_exists() {
     let root = root();
@@ -74,9 +91,14 @@ fn docs_name_what_exists() {
         })
     };
     let mut wrong = Vec::new();
-    for (doc, text) in docs() {
-        let doc = doc.strip_prefix(&root).unwrap().display().to_string();
-        for q in quoted(&text) {
+    for (path, text) in docs() {
+        let doc = path.strip_prefix(&root).unwrap().display().to_string();
+        for target in linked(&text) {
+            if !path.parent().unwrap().join(target).exists() {
+                wrong.push(format!("{doc}: no file {target} to link to"));
+            }
+        }
+        for q in quoted(&text).flat_map(expand) {
             let q = q.trim_end_matches("()");
             let word = |c: char| c.is_alphanumeric() || "_/.-".contains(c);
             let is_path = q.chars().all(word)

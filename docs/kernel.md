@@ -3,40 +3,40 @@
 `picobox-kernel` is a small Linux-compatible kernel, `no_std` Rust, that
 runs unmodified Linux programs: it implements the syscalls real programs
 use, as they use them, and nothing else. It trusts the program (it is not
-the boundary: see `vmm.md`), which keeps it simple. Its files, in
+the boundary: see [vmm.md](vmm.md)), which keeps it simple. Its files, in
 `picobox-kernel/src`, each with its job and the document that explains it:
 
 | File | Job | Document |
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the CPU's exceptions as they come (`handle_exception`: a page fault, rdtsc's emulation, a program's fault as a signal); what every file shares (`OneCpu`, `Unchecked`, `Result` and its `Errno`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
 | **The machine** | depends on nothing above it but `main.rs`'s `OneCpu`, `Unchecked`, `Result` and `Errno`, but the clocks and where the CPU enters the kernel, `main.rs`'s entry points (below) | |
-| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), entering and leaving the kernel (syscalls, faults, the saved registers), the kernel's direct map (`phys`), and its `memcpy` and `memset`; a leaf, calling nothing of the kernel's but `main.rs`'s entry points | here, `processes.md` |
-| `paging.rs` | page tables | `memory.md` |
-| `frame.rs` | physical frames | `memory.md` |
-| `heap.rs` | the kernel heap, in the kernel's first GiB | `memory.md` |
-| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, `vmm.md` |
+| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), entering and leaving the kernel (syscalls, faults, the saved registers), the kernel's direct map (`phys`), and its `memcpy` and `memset`; a leaf, calling nothing of the kernel's but `main.rs`'s entry points | here, [processes.md](processes.md) |
+| `paging.rs` | page tables | [memory.md](memory.md) |
+| `frame.rs` | physical frames | [memory.md](memory.md) |
+| `heap.rs` | the kernel heap, in the kernel's first GiB | [memory.md](memory.md) |
+| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, [vmm.md](vmm.md) |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | [memory.md](memory.md) |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
-| `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
-| `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | `processes.md` |
-| `sched.rs` | the run queue (`enqueue`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
-| `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | `time.md`, `processes.md` |
+| `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | [processes.md](processes.md) |
+| `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | [processes.md](processes.md) |
+| `sched.rs` | the run queue (`enqueue`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | [processes.md](processes.md), [time.md](time.md) |
+| `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | [time.md](time.md), [processes.md](processes.md) |
 | `exec.rs` | starting a program: its ELF file and first stack, a set-user-ID program's ids; `execve` | here |
-| `signal.rs` | signals | `processes.md` |
+| `signal.rs` | signals | [processes.md](processes.md) |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
-| `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | `files.md` |
-| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c, on time.rs's `xorshift` and `GOLDEN`); `/proc`'s, every name made by the kernel at its lookup, /proc/self/maps' text from the address space (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | `files.md`, `network.md` |
-| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file's metadata read (`stat`, `access`, `statfs`) | `files.md` |
-| `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
-| `pipe.rs` | pipes, and the streams of sockets connected in the guest; `copy_front`, a read's copy out of a pipe's or stdin's bytes | `files.md` |
-| `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
-| `poll.rs` | `poll`, `select`, `epoll`, `eventfd`, `inotify` | `files.md` |
+| `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | [files.md](files.md) |
+| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by our layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c, on time.rs's `xorshift` and `GOLDEN`); `/proc`'s, every name made by the kernel at its lookup, /proc/self/maps' text from the address space (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | [files.md](files.md), [network.md](network.md) |
+| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file's metadata read (`stat`, `access`, `statfs`) | [files.md](files.md) |
+| `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | [files.md](files.md) |
+| `pipe.rs` | pipes, and the streams of sockets connected in the guest; `copy_front`, a read's copy out of a pipe's or stdin's bytes | [files.md](files.md) |
+| `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | [files.md](files.md) |
+| `poll.rs` | `poll`, `select`, `epoll`, `eventfd`, `inotify` | [files.md](files.md) |
 | **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
-| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
-| `inet.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | `network.md` |
-| `netdev.rs` | the guest's network devices as programs ask about them: the route-netlink socket's canned answers (`route`, the dumps in `data/`), and the device ioctls (`device_ioctl`) | `network.md` |
+| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | [network.md](network.md) |
+| `inet.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | [network.md](network.md) |
+| `netdev.rs` | the guest's network devices as programs ask about them: the route-netlink socket's canned answers (`route`, the dumps in `data/`), and the device ioctls (`device_ioctl`) | [network.md](network.md) |
 
 The files are flat; a call into another file names it (`wait::wake`).
 Imports, across the kernel, the VMM, the abi, the image, and the CLI:
@@ -99,7 +99,7 @@ zeros. The same barrier follows the store that starts absorbing
 
 A second rule, for waiting: a file's readiness (`ready`, a pipe's
 `room`, a host socket's `await_channel`) names its keys whatever it finds
-(`processes.md`'s wait lists; named before it tests, so a change
+([processes.md](processes.md)'s wait lists; named before it tests, so a change
 between the test and the wait isn't lost), and which changes wake a key is the anon file's choice: a key named
 only while the thing was not ready lost a wake-up each time (four such were found). A listener names its own key, which a connect wakes; an
 unconnected socket names none, and is always ready (`POLLHUP`).
@@ -241,7 +241,7 @@ Pipes, sockets, and open file descriptions are no static's: their
 holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
 being guest RAM; the one thing outside is the host's side of the
 channels, the VMM's sockets, which a branch's copy starts without
-(`vmm.md`).
+([vmm.md](vmm.md)).
 
 ## Syscalls (`main.rs`, `user.rs`, `hypercall.rs`)
 
@@ -302,10 +302,10 @@ size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `S
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); `mremap`'s flags but `MREMAP_MAYMOVE` (`EINVAL`); a socket's
 `SO_RCVTIMEO` and `SO_SNDTIMEO` (kept, no timeout taken), and its other options
-but those harmless to leave (kept, not taken: `network.md`); a socket of a
+but those harmless to leave (kept, not taken: [network.md](network.md)); a socket of a
 family, type, or
 protocol not there (`EAFNOSUPPORT`; netlink's other protocols and types
-`EPROTONOSUPPORT`: `network.md`). What is approximated on
+`EPROTONOSUPPORT`: [network.md](network.md)). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel writes its console only
 when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
 for `pbox run --console` and the tests; otherwise
@@ -316,8 +316,8 @@ it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `pbox run --trace` (and `pbox replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`picobox-host/src/profile.rs`, `vmm.md`), so the
-kernel runs and allocates the same traced or not (`debugging.md`).
+reads the line from guest memory (`picobox-host/src/profile.rs`, [vmm.md](vmm.md)), so the
+kernel runs and allocates the same traced or not ([debugging.md](debugging.md)).
 
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
@@ -327,7 +327,7 @@ which use it in place, with no copy and no look at the mappings: only
 NULL (Rust has no reference there) and a range past the program's half
 (the kernel's own memory, which wouldn't fault) are `EFAULT` at once. A
 bad address faults when the kernel touches it (a `PROT_NONE` page too:
-its entry isn't present, `memory.md`), and in a syscall the fault is
+its entry isn't present, [memory.md](memory.md)), and in a syscall the fault is
 absorbed (`user::absorb`): one the page fault handler refuses (it
 runs first, so copy-on-write and first touches are as before), in the
 program's half, maps a frame of the kernel's there for the kernel alone,
@@ -377,7 +377,7 @@ each written by abi's `encode`,
 one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the kernel's console,
 and waits (`hypercall::poll`); the run's end is a halt (`hypercall::exit`); CONTROL's reads,
-kept ahead of the reader (`inet::read_control`), and the network's calls are `inet.rs`'s (`network.md`).
+kept ahead of the reader (`inet::read_control`), and the network's calls are `inet.rs`'s ([network.md](network.md)).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves
 unspecified (a zeroed struct's as well), so a program could read bytes
