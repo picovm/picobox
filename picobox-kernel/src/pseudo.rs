@@ -162,10 +162,10 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<VnodeRef> {
         (_, b"meminfo") => meminfo(),
         (_, b"uptime") => uptime(),
         _ => {
+            // Any spelling of the number ("+1", "01"), where Linux takes only
+            // its own.
             let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
-            // A process's number as Linux writes it: "+1" and "01" aren't.
-            let named = |&pid: &u32| name == alloc::format!("{pid}").as_bytes();
-            let pid = pid.filter(named).filter(|&pid| task::find(pid).is_some());
+            let pid = pid.filter(|&pid| task::find(pid).is_some());
             Ok(pid_dir(pid.ok_or(ENOENT)?))
         }
     }
