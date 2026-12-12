@@ -112,7 +112,8 @@ before the command runs, and `nook exec -e` runs the command under
 `nook exec` process is 1.8, most of the difference nook's own exec to
 main (see the measurements): a harness that keeps one connection saves about
 1.3 ms a step over one that runs `nook exec` per step (Harbor's
-`nook.py` speaks the control socket itself: the benchmarks). So a command is the VM's stdin
+`nook.py` makes its requests through the Python binding, below:
+the benchmarks). So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `nook replay` replays it with no server at all.
 
@@ -174,8 +175,8 @@ Every client reaches a live environment's server over its control
 socket (crosvm's term), `run/<id>.sock` in the data directory, a Unix
 stream socket the serving process binds; a snapshot's is `<id>.snap`.
 The clients are `cli::env`'s (`Env`, `Snapshot`: `nook exec`, `nook
-branch`, and the others; the benchmarks'), and Harbor's `nook.py`, whose `_exec`
-mirrors `Env::exec`. A connection carries one request: the client
+branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
+`nook.py` among its users). A connection carries one request: the client
 writes it and shuts its write half (the server reads to the end), then
 reads the reply until the server closes. A request's first byte is its
 `Ask`, a command's reply tags are `ExecReply`'s, and a stop's answers
@@ -199,7 +200,7 @@ shorter than its length (its client killed while writing) is dropped,
 and a request the server doesn't know closes with no reply. The exit
 code is the command's, -1 if the server can't parse it (a command that
 printed the marker itself), and `nook exec` exits with its low byte
-(-1 is 255), as `nook.py` returns it. The position counts the
+(-1 is 255), as the Python binding returns it. The position counts the
 responses the VM had been given when the server printed the exit
 (`Server::at`), what `nook branch <journal> --at` takes (above): a count
 of that run's responses, not the same for one command sent by two
@@ -413,7 +414,9 @@ environments with the client `nook` is, no protocol of its own:
   (`nook`'s error), an environment not there or ended ("no such
   environment", "the command ended unfinished"), and `kernook.Timeout`
   (an `Error`); `OSError`, with its errno, for the rest of the socket's
-  and files' errors.
+  and files' errors. From `exec`, an `Error` (a `Timeout` too) carries
+  `stdout` and `stderr`, bytes, as far as the command's had come: what
+  an agent reads next.
 
 A start spawns `nook` (`nook run -d`, `nook branch`), never a fork: a
 fork inside a Python process of many threads could deadlock its child
@@ -435,7 +438,10 @@ the measurements'.
 
 Built for Python with `uv tool run maturin build --release -m
 kernook-py/Cargo.toml` (a wheel in target/wheels; `uv pip install` it
-into the harness's environment); `tests/features/python.rs` (the
+into the harness's environment: Harbor's is the benchmarks'); the benchmark harness
+builds it as an artifact of its own build instead and puts it on
+Harbor's PYTHONPATH (`harbor.rs`'s `python_path`), as nook.py's NOOK is
+the tree's `nook`; `tests/features/python.rs` (the
 features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.

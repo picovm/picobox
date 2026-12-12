@@ -23,13 +23,15 @@ create_exception!(
     kernook,
     Error,
     PyRuntimeError,
-    "An environment that ended, a start that failed, or a journal that diverged."
+    "An environment that ended, a start that failed, or a journal that diverged; \
+     from `exec`, with the command's `stdout` and `stderr` as far as they came."
 );
 create_exception!(
     kernook,
     Timeout,
     Error,
-    "A command past its timeout, which ended its environment."
+    "A command past its timeout, which ended its environment; its `stdout` and \
+     `stderr` as far as they came."
 );
 
 /// Linux's MAX_ARG_STRLEN: an argument with its NUL, at most, in an execve.
@@ -79,7 +81,8 @@ impl Env {
     /// Run `argv` (in `cwd`, or the image's directory; with `env`'s
     /// variables added), `stdin` its input, as `nook exec` does. Past
     /// `timeout` seconds the environment is stopped (nothing ends a
-    /// command alone), and `Timeout` raised.
+    /// command alone), and `Timeout` raised. A command that didn't finish
+    /// raises with its `stdout` and `stderr` as far as they came.
     #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None))]
     fn exec(
         &self,
@@ -99,26 +102,32 @@ impl Env {
         let within = timeout.map(Duration::try_from_secs_f64).transpose();
         let within = within.map_err(|e| PyValueError::new_err(format!("timeout: {e}")))?;
         let env = self.env.clone();
-        let ran = py.detach(|| match within {
+        let (ran, out, err) = py.detach(|| match within {
             None => exec(&env, &cwd, &argv, &stdin),
             Some(limit) => exec_within(env, cwd, argv, stdin, limit),
         });
-        let (code, position, out, err) = match ran {
-            Ok(ran) => ran,
+        let failed = match ran {
+            Ok((code, position)) => {
+                return Ok(Ran {
+                    stdout: PyBytes::new(py, &out).unbind(),
+                    stderr: PyBytes::new(py, &err).unbind(),
+                    // Its low byte, as `nook exec`'s exit leaves it.
+                    exit_code: code & 0xFF,
+                    position,
+                });
+            }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 py.detach(|| self.reap());
                 let why = format!("Command timed out after {} seconds", timeout.unwrap());
-                return Err(Timeout::new_err(why));
+                Timeout::new_err(why)
             }
-            Err(e) => return Err(ended(e)),
+            Err(e) => ended(e),
         };
-        Ok(Ran {
-            stdout: PyBytes::new(py, &out).unbind(),
-            stderr: PyBytes::new(py, &err).unbind(),
-            // Its low byte, as `nook exec`'s exit leaves it.
-            exit_code: code & 0xFF,
-            position,
-        })
+        // What the command printed before it ended, which an agent reads next.
+        let raised = failed.value(py);
+        raised.setattr("stdout", PyBytes::new(py, &out))?;
+        raised.setattr("stderr", PyBytes::new(py, &err))?;
+        Err(failed)
     }
 
     /// A new environment in this one's state, live and independent: it
@@ -343,37 +352,40 @@ fn with_env(argv: Vec<String>, vars: BTreeMap<String, String>) -> Vec<String> {
     ["env".to_owned()].into_iter().chain(vars).chain(argv).collect()
 }
 
-/// A command's exit code, journal position, output, and errors.
-type Exec = (i32, u64, Vec<u8>, Vec<u8>);
+/// A command's exit code and journal position, and its output and errors,
+/// as far as they came if it failed.
+type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
 
 /// Run a command in `env` (`Env::exec`).
-fn exec(env: &env::Env, cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Exec> {
+fn exec(env: &env::Env, cwd: &str, argv: &[String], stdin: &[u8]) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (code, position) = env.exec(cwd, argv, stdin, &mut out, &mut err)?;
-    Ok((code, position, out, err))
+    let ran = env.exec(cwd, argv, stdin, &mut out, &mut err);
+    (ran, out, err)
 }
 
 /// `exec`, on a thread of its own, for at most `limit`: past it the
 /// environment is stopped (`nook stop` kills one too busy to answer),
-/// which ends the command, and the error is `TimedOut`.
+/// which ends the command, and the error is `TimedOut`, with what the
+/// command printed until then.
 fn exec_within(
     env: env::Env,
     cwd: String,
     argv: Vec<String>,
     stdin: Vec<u8>,
     limit: Duration,
-) -> io::Result<Exec> {
+) -> Exec {
     let (done, ran) = mpsc::channel();
     let command = {
         let env = env.clone();
         thread::spawn(move || done.send(exec(&env, &cwd, &argv, &stdin)))
     };
-    let Ok(ran) = ran.recv_timeout(limit) else {
-        let _ = env.stop();
-        let _ = command.join(); // the command ends with its environment
-        return Err(io::ErrorKind::TimedOut.into());
-    };
-    ran
+    if let Ok(ran) = ran.recv_timeout(limit) {
+        return ran;
+    }
+    let _ = env.stop();
+    let _ = command.join(); // the command ends with its environment
+    let (_, out, err) = ran.recv().unwrap();
+    (Err(io::ErrorKind::TimedOut.into()), out, err)
 }
 
 /// An error of the control socket or its server: `Error` for an

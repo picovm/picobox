@@ -259,6 +259,7 @@ dependencies = [
  "kernook-abi",
  "kernook-cli",
  "kernook-image",
+ "kernook-py",
  "kernook-tests",
  "libc",
  "serde",

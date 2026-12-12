@@ -1,5 +1,5 @@
 //! The Python binding against live environments: each call, with
-//! the cases the cross-client test had (stdin, escaped arguments, a
+//! the cases nook.py's old cross-client test had (stdin, escaped arguments, a
 //! directory, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
 //! positions rising, a replay at a position), and an environment's end
 //! with the Python process that started it.
@@ -72,10 +72,10 @@ for position, made in [(at[0], 1), (at[1], 0)]:
 
 with kernook.run(image) as env:
     try:
-        env.exec(["sh", "-c", "while :; do :; done"], timeout=1)
+        env.exec(["sh", "-c", "echo out; echo err >&2; while :; do :; done"], timeout=1)
         raise AssertionError("no timeout")
-    except kernook.Timeout:
-        pass
+    except kernook.Timeout as e:
+        assert (e.stdout, e.stderr) == (b"out\n", b"err\n"), (e.stdout, e.stderr)
     try:
         env.exec(["true"])
         raise AssertionError("ran after its timeout")
