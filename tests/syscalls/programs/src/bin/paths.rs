@@ -137,6 +137,10 @@ fn main() -> u64 {
     path[4095] = 0;
     let short = syscall3(__NR_faccessat, AT_FDCWD as u64, path.as_ptr() as u64, F_OK as u64);
     println!("a path of PATH_MAX bytes: {long}; of PATH_MAX less one: {short}");
+    // faccessat has no flags: its fourth register, set here, is ignored.
+    let data = c"data".as_ptr() as u64;
+    let fourth = guest::syscall4(__NR_faccessat, AT_FDCWD as u64, data, F_OK as u64, u64::MAX);
+    println!("faccessat with its fourth register set: {fourth}");
 
     // 20,000 directories deep: getcwd's path, past PATH_MAX and the
     // buffer, fails (Linux's ENAMETOOLONG, ERANGE here; the kernel's walk

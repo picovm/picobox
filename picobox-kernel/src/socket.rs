@@ -1110,7 +1110,8 @@ pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 /// sent. There are at most UIO_MAXIOV of them, as Linux cuts the count (an
 /// int, so its register's upper half is ignored). glibc's resolver sends
 /// its two queries this way.
-pub fn sendmmsg(fd: u64, msgs: u64, count: u32, flags: u64) -> Result<u64> {
+pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
+    let count = count as u32;
     let (socket, nonblock) = socket_of(fd, flags)?;
     let mut sent = 0;
     for i in 0..count.min(UIO_MAXIOV) as u64 {

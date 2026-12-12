@@ -22,7 +22,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | `processes.md` |
 | `sched.rs` | the run queue (`queue`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
-| `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | `time.md`, `processes.md` |
+| `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm, by pid) | `time.md`, `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack, a set-user-ID program's ids; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
@@ -324,7 +324,7 @@ fcntl 9999`): the error the program gets is said once, in the code beside
 it (`missing!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
 (`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`), and `rseq` and `set_robust_list`, which glibc does without (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
-`arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`, at any address); `faccessat2`'s flags but `AT_EACCESS` (ignored); a `prctl` option, `fcntl`
+`arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`, at any address); `faccessat2`'s flags but `AT_EACCESS` (ignored); `preadv2` and `pwritev2` with flags or at the file's position, offset -1 (`ENOSYS`); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); an
 `ioctl` request of none of fd.rs's on an fd not a terminal or socket
 (`ENOTTY`: isatty's `TCGETS` of a pipe too, which Linux refuses

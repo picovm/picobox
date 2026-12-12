@@ -65,13 +65,23 @@ pub fn init() -> Files {
 }
 
 pub fn close(fd: u64) -> Result<u64> {
-    fds().get_mut(fd as u32 as usize).and_then(Option::take).ok_or(EBADF)?;
+    fds().get_mut(number(fd)).and_then(Option::take).ok_or(EBADF)?;
     Ok(0)
 }
 
-/// Close fds `first` through `last` (close_range). Python's subprocess
-/// closes all but the child's fds this way, and a process's end closes all.
-pub fn close_range(first: u32, last: u32) {
+/// close_range: Python's subprocess closes all but the child's fds this
+/// way. Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't supported. Its
+/// arguments are ints, so their registers' upper halves are ignored.
+pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
+    if flags as u32 != 0 {
+        return Err(missing!(EINVAL, "close_range's flags"));
+    }
+    close_from(first as u32, last as u32);
+    Ok(0)
+}
+
+/// Close fds `first` through `last` (a process's end closes all).
+pub fn close_from(first: u32, last: u32) {
     let end = (last as usize + 1).min(fds().len());
     // Each file drops only once it is out of its slot, as in `install_at`,
     // and the table is taken afresh for each, because the drop may walk
@@ -81,27 +91,28 @@ pub fn close_range(first: u32, last: u32) {
     }
 }
 
-pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
-    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    let file = hold(fd)?;
-    if new >= files().nofile as u64 {
-        return Err(EBADF);
-    }
-    if fd == new {
-        return Err(EINVAL);
-    }
-    install_at(new as usize, file, flags as u32 & O_CLOEXEC != 0);
-    Ok(new)
+pub fn dup(fd: u64) -> Result<u64> {
+    install(hold(fd)?, 0, false)
 }
 
-/// dup2 onto the same fd changes nothing (its close-on-exec stays). dup2
-/// and dup3 take fds as ints, as every call does (`slot`), so their
-/// registers' upper halves are ignored, whether the fds are compared or not.
+pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
+    let file = hold(fd)?;
+    let new = number(new);
+    if new >= files().nofile {
+        return Err(EBADF);
+    }
+    if number(fd) == new {
+        return Err(EINVAL);
+    }
+    install_at(new, file, flags as u32 & O_CLOEXEC != 0);
+    Ok(new as u64)
+}
+
+/// dup2 onto the same fd changes nothing (its close-on-exec stays).
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    if fd == new {
+    if number(fd) == number(new) {
         hold(fd)?;
-        return Ok(new);
+        return Ok(number(new) as u64);
     }
     dup3(fd, new, 0)
 }
@@ -151,7 +162,7 @@ pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> + Clone
     fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
 }
 
-/// Close the close-on-exec fds, each taken afresh, as in `close_range`.
+/// Close the close-on-exec fds, each taken afresh, as in `close_from`.
 pub fn close_on_exec() {
     for fd in 0..fds().len() {
         drop(fds()[fd].take_if(|f| f.cloexec));
@@ -162,10 +173,15 @@ fn fds() -> &'static mut Vec<Option<Fd>> {
     &mut files().fds
 }
 
-/// fd's entry, if it is open. An fd is an int, so a register's upper
-/// half is ignored (Chromium's shared memory leaves garbage there).
+/// fd's entry, if it is open.
 fn slot(fd: u64) -> Result<&'static mut Fd> {
-    fds().get_mut(fd as u32 as usize).and_then(Option::as_mut).ok_or(EBADF)
+    fds().get_mut(number(fd)).and_then(Option::as_mut).ok_or(EBADF)
+}
+
+/// An fd as an index of the table. An fd is an int, so a register's
+/// upper half is ignored (Chromium's shared memory leaves garbage there).
+fn number(fd: u64) -> usize {
+    fd as u32 as usize
 }
 
 /// Put `file` at `fd`, growing the table.

@@ -270,8 +270,7 @@ files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half
-is ignored (`fd::slot`, `fd::close`, and `close_range`'s bounds and
-flags; Chromium's shared memory `mmap` leaves garbage there). A closed
+is ignored (`fd::number`, and `close_range`'s bounds and flags; Chromium's shared memory `mmap` leaves garbage there). A closed
 fd is out of its slot before its file drops (`close`, `close_range`, at
 exec and at the process's end, and `dup2` or `dup3` over it, which puts
 the new file in first): the drop
@@ -642,7 +641,7 @@ sets on the stack, FD_SETSIZE's 1,024 bits each, with `n` cut to
 past 1,024 with an fd past it open, `EINVAL`, logged, where Linux reads
 on), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
-time) when nothing is ready: the dispatch turns each one's timeout (ms,
+time) when nothing is ready: each one's handler turns its timeout (ms,
 timespec, or timeval) into ns and passes its mask's address, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,

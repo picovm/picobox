@@ -29,9 +29,17 @@ use picobox_abi::*;
 /// How many fds a select's set holds, as glibc's fd_set does.
 const FD_SETSIZE: usize = __FD_SETSIZE as usize;
 
+pub fn poll(fds: u64, count: u64, ms: u64) -> Result<u64> {
+    poll_fds(fds, count, time::timeout_ms(ms), 0)
+}
+
+pub fn ppoll(fds: u64, count: u64, timeout: u64, sigmask: u64) -> Result<u64> {
+    unmasked(time::timeout(timeout).and_then(|t| poll_fds(fds, count, t, sigmask)))
+}
+
 /// poll and ppoll: wait for any of `count` struct pollfds, where `count`
 /// is at most RLIMIT_NOFILE's soft limit, as on Linux.
-pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
+fn poll_fds(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     if count > crate::task::files().nofile as u64 {
         return Err(EINVAL);
     }
@@ -69,11 +77,23 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     found_or_wait(found, timeout, sigmask)
 }
 
+pub fn select(n: u64, sets: [u64; 3], timeout: u64) -> Result<u64> {
+    select_sets(n, sets, time::timeval(timeout)?, 0)
+}
+
+/// pselect6: its sigmask argument is a struct, the sigset's address, then
+/// its size.
+pub fn pselect6(n: u64, sets: [u64; 3], timeout: u64, sigmask: u64) -> Result<u64> {
+    let set = if sigmask == 0 { Ok(0) } else { user::read_struct::<u64>(sigmask) };
+    let select = |set| select_sets(n, sets, time::timeout(timeout)?, set);
+    unmasked(set.and_then(select))
+}
+
 /// select and pselect6: three fd sets, bitmaps of `n` bits (to read, to
 /// write, and exceptional conditions, which never come), say what to wait
 /// for, and come back holding what is ready. Bits past the fd table's end
 /// are neither read nor written, as on Linux.
-pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Result<u64> {
+fn select_sets(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     // Linux reads the sets up to its table's end, past FD_SETSIZE too.
     let past = |(fd, _): (usize, _)| fd >= FD_SETSIZE;
     if n as usize > FD_SETSIZE && fd::open_fds().any(past) {
@@ -141,7 +161,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
 /// its wait (its fd was closed or its timeout unmapped meanwhile), puts
 /// the thread's own mask back, as a call that ends does (`found_or_wait`).
 /// EINTR keeps the mask for the handler's return (`rt_sigsuspend`).
-pub fn unmasked(ret: Result<u64>) -> Result<u64> {
+fn unmasked(ret: Result<u64>) -> Result<u64> {
     if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
         signal::unmask();
     }
@@ -162,7 +182,7 @@ fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> 
         }
         let waited = wait::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
         if sigmask != 0 && waited == Err(BLOCK) {
-            return signal::rt_sigsuspend(Some(user::read_struct(sigmask)?));
+            return signal::rt_sigsuspend(sigmask);
         }
         waited?;
     }
@@ -254,6 +274,15 @@ impl Epoll {
     }
 }
 
+/// glibc's nginx calls it (musl's wrapper calls epoll_create1); its size
+/// is only a hint, but must be positive.
+pub fn epoll_create(size: u64) -> Result<u64> {
+    if (size as i32) <= 0 {
+        return Err(EINVAL);
+    }
+    epoll_create1(0)
+}
+
 pub fn epoll_create1(flags: u64) -> Result<u64> {
     let epoll = Backing::Epoll(Epoll { interests: Default::default(), ino: crate::fs::new_ino() });
     fd::install_backing(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
@@ -294,7 +323,15 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn epoll_pwait(
+pub fn epoll_wait(epfd: u64, events: u64, max: u64, ms: u64) -> Result<u64> {
+    wait_events(epfd, events, max, time::timeout_ms(ms), 0)
+}
+
+pub fn epoll_pwait(epfd: u64, events: u64, max: u64, ms: u64, sigmask: u64) -> Result<u64> {
+    unmasked(wait_events(epfd, events, max, time::timeout_ms(ms), sigmask))
+}
+
+fn wait_events(
     epfd: u64,
     events: u64,
     max: u64,

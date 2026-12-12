@@ -24,7 +24,6 @@ extern crate alloc;
 
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ptrace::PTRACE_TRACEME;
 
 // Declared first, because its macros, `log!` and `missing!`, are in scope
 // only below the declaration.
@@ -201,12 +200,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsid => task::getpgid(a0),
         __NR_setpgid => task::setpgid(a0, a1),
         __NR_setsid => task::setsid(),
-        __NR_arch_prctl => task::arch_prctl(&mut task::current().context, a0, a1),
-        // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
-        // checks take its failure to mean a debugger. Tracing another
-        // process isn't supported.
-        __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
-        __NR_ptrace => Err(missing!(EPERM, "ptrace {a0}")),
+        __NR_arch_prctl => task::arch_prctl(a0, a1),
+        __NR_ptrace => task::ptrace(a0),
         __NR_rseq => Err(missing!(ENOSYS, "rseq")), // glibc copes
         __NR_set_robust_list => Err(missing!(ENOSYS, "set_robust_list")), // glibc copes
         // A process's limits and usage, and its settings (root has every
@@ -227,21 +222,14 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_setgid => task::setid(task::IdKind::Group, a0),
         __NR_setresuid => task::setresid(task::IdKind::User, [a0, a1, a2]),
         __NR_setresgid => task::setresid(task::IdKind::Group, [a0, a1, a2]),
-        // No supplementary groups: getgroups gives none, and root's
-        // setgroups keeps none (apt checks only that it is in no group but
-        // its own).
-        __NR_getgroups => Ok(0),
-        __NR_setgroups if task::process().cred.euid == 0 => {
-            missing!("supplementary groups (not kept)");
-            Ok(0)
-        }
-        __NR_setgroups => Err(EPERM),
+        __NR_getgroups => Ok(0), // no supplementary groups
+        __NR_setgroups => task::setgroups(),
         __NR_futex => wait::futex(a0, a1, a2, a3, a4, a5),
         __NR_sched_yield => sched::sched_yield(),
         __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
         __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
-        __NR_setitimer => time::setitimer(task::process().pid, a0, a1, a2),
-        __NR_alarm => time::alarm(task::process().pid, a0),
+        __NR_setitimer => time::setitimer(a0, a1, a2),
+        __NR_alarm => time::alarm(a0),
         // The one CPU. Every process has nice 0, which getpriority gives as
         // 20 - nice, and setting it changes nothing (CPU time isn't
         // counted).
@@ -255,8 +243,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
         __NR_rt_sigreturn => signal::rt_sigreturn(regs),
-        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_struct::<u64>(a0)?)),
-        __NR_pause => signal::rt_sigsuspend(None),
+        __NR_rt_sigsuspend => signal::rt_sigsuspend(a0),
+        __NR_pause => signal::pause(),
         __NR_rt_sigtimedwait => signal::rt_sigtimedwait(a0, a1, a2),
         __NR_sigaltstack => signal::sigaltstack(a0, a1),
         __NR_kill => signal::kill(a0, a1),
@@ -271,17 +259,12 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_write => file::write(a0, a1, a2, None),
         __NR_readv => file::vectored(a0, a1, a2, None, file::read),
         __NR_writev => file::vectored(a0, a1, a2, None, file::write),
-        __NR_pread64 => file::read(a0, a1, a2, Some(file::offset(a3)?)),
-        __NR_pwrite64 => file::write(a0, a1, a2, Some(file::offset(a3)?)),
-        __NR_preadv => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::read),
-        __NR_pwritev => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::write),
-        // With no flags and an explicit offset, these work as preadv and
-        // pwritev. An offset of -1 (use the file's position) hasn't been
-        // needed yet, so it is logged below.
-        __NR_preadv2 | __NR_pwritev2 if a5 == 0 && a3 as i64 >= 0 => {
-            let io = if nr == __NR_preadv2 { file::read } else { file::write };
-            file::vectored(a0, a1, a2, Some(a3), io)
-        }
+        __NR_pread64 => file::read(a0, a1, a2, Some(a3)),
+        __NR_pwrite64 => file::write(a0, a1, a2, Some(a3)),
+        __NR_preadv => file::vectored(a0, a1, a2, Some(a3), file::read),
+        __NR_pwritev => file::vectored(a0, a1, a2, Some(a3), file::write),
+        __NR_preadv2 => file::vectored2(a0, a1, a2, a3, a5, file::read),
+        __NR_pwritev2 => file::vectored2(a0, a1, a2, a3, a5, file::write),
         __NR_lseek => file::lseek(a0, a1, a2),
         __NR_ftruncate => file::ftruncate(a0, a1),
         __NR_truncate => file::truncate(a0, a1),
@@ -295,24 +278,17 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // flock is always granted (one environment, few contenders), there
         // is nothing to persist, and advice is only advice.
         __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
-        __NR_syncfs => fd::hold(a0).map(|_| 0),
+        __NR_syncfs => file::syncfs(a0),
         __NR_fstat => file::fstat(a0, a1),
         __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
-        // There is one answer for every file system; the path or fd only
-        // has to exist.
-        __NR_statfs => fs::lookup_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
-        __NR_fstatfs => fd::hold(a0).and_then(|_| file::statfs(a1)),
-        // Its flags are ignored. AT_EACCESS changes nothing, because no ids
-        // are checked (glibc's eaccess asks for it); the others are logged.
-        __NR_faccessat2 if a3 & !(AT_EACCESS as u64) != 0 => {
-            missing!("faccessat2's flags {a3:#x}");
-            file::faccessat(a0, a1, a2)
-        }
-        __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
-        __NR_access => file::faccessat(CWD, a0, a1),
+        __NR_statfs => file::statfs(a0, a1),
+        __NR_fstatfs => file::fstatfs(a0, a1),
+        __NR_faccessat2 => file::faccessat(a0, a1, a2, a3),
+        __NR_faccessat => file::faccessat(a0, a1, a2, 0),
+        __NR_access => file::faccessat(CWD, a0, a1, 0),
         __NR_readlinkat => fs::readlinkat(a0, a1, a2, a3),
         __NR_readlink => fs::readlinkat(CWD, a0, a1, a2),
         __NR_mkdirat => fs::mkdirat(a0, a1, a2),
@@ -344,14 +320,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
         | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr => Err(EOPNOTSUPP),
         __NR_close => fd::close(a0),
-        // Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't supported. Its
-        // arguments are ints, so their registers' upper halves are ignored.
-        __NR_close_range if a2 as u32 != 0 => Err(missing!(EINVAL, "close_range's flags")),
-        __NR_close_range => {
-            fd::close_range(a0 as u32, a1 as u32);
-            Ok(0)
-        }
-        __NR_dup => fd::install(fd::hold(a0)?, 0, false),
+        __NR_close_range => fd::close_range(a0, a1, a2),
+        __NR_dup => fd::dup(a0),
         __NR_dup3 => fd::dup3(a0, a1, a2),
         __NR_dup2 => fd::dup2(a0, a1),
         __NR_fcntl => fd::fcntl(a0, a1, a2),
@@ -363,23 +333,15 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getcwd => fd::getcwd(a0, a1),
         __NR_pipe2 => pipe::pipe2(a0, a1),
         __NR_pipe => pipe::pipe2(a0, 0),
-        __NR_ppoll => poll::unmasked(time::timeout(a2).and_then(|t| poll::poll(a0, a1, t, a3))),
-        __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2), 0),
-        __NR_pselect6 => {
-            // Its sigmask argument is a struct: the sigset's address, then size.
-            let set = if a5 == 0 { Ok(0) } else { user::read_struct::<u64>(a5) };
-            let select = |set| poll::select(a0, [a1, a2, a3], time::timeout(a4)?, set);
-            poll::unmasked(set.and_then(select))
-        }
-        __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?, 0),
+        __NR_ppoll => poll::ppoll(a0, a1, a2, a3),
+        __NR_poll => poll::poll(a0, a1, a2),
+        __NR_pselect6 => poll::pselect6(a0, [a1, a2, a3], a4, a5),
+        __NR_select => poll::select(a0, [a1, a2, a3], a4),
         __NR_epoll_create1 => poll::epoll_create1(a0),
-        // glibc's nginx calls it (musl's wrapper calls epoll_create1); its
-        // size is only a hint, but must be positive.
-        __NR_epoll_create if (a0 as i32) <= 0 => Err(EINVAL),
-        __NR_epoll_create => poll::epoll_create1(0),
+        __NR_epoll_create => poll::epoll_create(a0),
         __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
-        __NR_epoll_pwait => poll::unmasked(poll::epoll_pwait(a0, a1, a2, time::timeout_ms(a3), a4)),
-        __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, time::timeout_ms(a3), 0),
+        __NR_epoll_pwait => poll::epoll_pwait(a0, a1, a2, a3, a4),
+        __NR_epoll_wait => poll::epoll_wait(a0, a1, a2, a3),
         __NR_eventfd2 => poll::eventfd2(a0, a1),
         __NR_inotify_init1 => poll::inotify_init1(a0),
         __NR_inotify_init => poll::inotify_init1(0),
@@ -398,7 +360,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_sendto => socket::sendto(a0, a1, a2, a3, a4, a5),
         __NR_recvfrom => socket::recvfrom(a0, a1, a2, a3, a4, a5),
         __NR_sendmsg => socket::sendmsg(a0, a1, a2),
-        __NR_sendmmsg => socket::sendmmsg(a0, a1, a2 as u32, a3),
+        __NR_sendmmsg => socket::sendmmsg(a0, a1, a2, a3),
         __NR_recvmsg => socket::recvmsg(a0, a1, a2),
         __NR_shutdown => socket::shutdown(a0, a1),
         __NR_getsockname => socket::getsockname(a0, a1, a2),

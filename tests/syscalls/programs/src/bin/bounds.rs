@@ -126,6 +126,16 @@ fn offsets() {
         errno(preadv),
         errno(sendfile)
     );
+    // Before the fd is looked up, as Linux checks it; preadv2's too.
+    let closed = syscall6(__NR_pread64, 999, b, 1, past, 0, 0);
+    let closedv = syscall6(__NR_preadv, 999, iov.as_ptr() as u64, 1, past, 0, 0);
+    let preadv2 = syscall6(__NR_preadv2, zero, iov.as_ptr() as u64, 1, past - 1, 0, 0);
+    println!(
+        "a closed fd at {past:#x}: pread64 {}, preadv {}; preadv2 at -2 {}",
+        errno(closed),
+        errno(closedv),
+        errno(preadv2)
+    );
 
     let (prot, end) = (PROT_READ as u64, 0xffff_ffff_ffff_f000);
     let private = syscall6(__NR_mmap, 0, 4096, prot, MAP_PRIVATE as u64, file, end);

@@ -126,14 +126,23 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Wait with `mask` (or, with none, the thread's own, as pause does) until
-/// a signal comes; its handler runs, and then the old mask is back (busybox
-/// sh's `wait` waits for SIGCHLD this way). The mask is the thread's while
-/// it waits, so a signal it blocks doesn't end the wait; a poll's wait
-/// that ends some other way puts the old mask back (`unmask`).
-pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
+pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
+    suspend(user::read_struct(mask)?)
+}
+
+/// pause: rt_sigsuspend with the thread's own mask.
+pub fn pause() -> Result<u64> {
+    suspend(current().signals.mask)
+}
+
+/// Wait with `mask` until a signal comes; its handler runs, and then the
+/// old mask is back (busybox sh's `wait` waits for SIGCHLD this way). The
+/// mask is the thread's while it waits, so a signal it blocks doesn't end
+/// the wait; a poll's wait that ends some other way puts the old mask back
+/// (`unmask`).
+fn suspend(mask: u64) -> Result<u64> {
     let t = current();
-    let mask = mask.unwrap_or(t.signals.mask) & !UNBLOCKABLE;
+    let mask = mask & !UNBLOCKABLE;
     t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
     t.signals.mask = mask;
     if t.pending() & !mask == 0 {

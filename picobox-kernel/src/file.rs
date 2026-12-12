@@ -459,11 +459,13 @@ pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
 
 /// read, or pread64 from `at` (the file's own position not moved).
 pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
+    let at = at.map(offset).transpose()?;
     fd::hold(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, at)
 }
 
 /// write, or pwrite64 at `at` (as `read`).
 pub fn write(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
+    let at = at.map(offset).transpose()?;
     Ok(fd::hold(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, at)?.0)
 }
 
@@ -633,7 +635,9 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 /// it can). An error once some bytes moved is left for the next call, so
 /// that they don't move twice when a blocked call restarts; so a read that
 /// would block ends a readv that read some, as musl's stdio reads.
-pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> Result<u64> {
+pub fn vectored(fd: u64, iov: u64, count: u64, at: Option<u64>, io: Io) -> Result<u64> {
+    // Checked before the iovecs are read, as Linux checks it.
+    let mut at = at.map(offset).transpose()?;
     let mut total = 0;
     for v in user::iovecs(iov, count as usize, EINVAL)? {
         let n = match io(fd, v.iov_base as u64, v.iov_len, at) {
@@ -651,6 +655,16 @@ pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> R
     Ok(total)
 }
 type Io = fn(u64, u64, u64, Option<u64>) -> Result<u64>;
+
+/// preadv2 and pwritev2 (`io` is read or write): preadv and pwritev, with
+/// no flags. An offset of -1 (use the file's position) hasn't been needed
+/// yet.
+pub fn vectored2(fd: u64, iov: u64, count: u64, at: u64, flags: u64, io: Io) -> Result<u64> {
+    if flags != 0 || at as i64 == -1 {
+        return Err(missing!(ENOSYS, "preadv2 or pwritev2 flags {flags:#x} or position -1"));
+    }
+    vectored(fd, iov, count, Some(at), io)
+}
 
 // ## Directory entries
 
@@ -779,13 +793,35 @@ const MINOR_BITS: u32 = 8;
 /// half of them free. Made by data/make.sh.
 const STATFS: &[u8; 120] = include_bytes!("../data/statfs.bin");
 
-pub fn statfs(buf: u64) -> Result<u64> {
+/// statfs: one answer for every file system; the path only has to exist.
+pub fn statfs(path: u64, buf: u64) -> Result<u64> {
+    lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    write_statfs(buf)
+}
+
+pub fn fstatfs(fd: u64, buf: u64) -> Result<u64> {
+    fd::hold(fd)?;
+    write_statfs(buf)
+}
+
+fn write_statfs(buf: u64) -> Result<u64> {
     user::write_struct(buf, STATFS)?;
     Ok(0)
 }
 
-/// We run as root: only execute permission can be missing.
-pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
+/// syncfs: nothing to persist, once the fd is there.
+pub fn syncfs(fd: u64) -> Result<u64> {
+    fd::hold(fd)?;
+    Ok(0)
+}
+
+/// faccessat, and faccessat2 with `flags`. We run as root: only execute
+/// permission can be missing. AT_EACCESS changes nothing, because no ids
+/// are checked (glibc's eaccess asks for it); the other flags are logged.
+pub fn faccessat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
+    if flags & !(AT_EACCESS as u64) != 0 {
+        missing!("faccessat2's flags {flags:#x}");
+    }
     let m = lookup_at(dirfd, user::path(path)?, true)?.borrow().mode();
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
