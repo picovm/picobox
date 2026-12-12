@@ -85,16 +85,14 @@ fn main() {
 // PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`), with
 // "-dirty" if pbox's sources have uncommitted changes, so a build from an
 // edited tree never passes for its commit. Run again when HEAD moves or a
-// source changes. Without git, the package's version.
+// source changes. A build needs git and the repository.
 fn commit() {
-    let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    let top = Command::new("git").args(["rev-parse", "--show-toplevel"]).output();
-    let Some(top) = top.ok().filter(|out| out.status.success()) else {
-        println!("cargo:rustc-env=PICOBOX_COMMIT={}", env::var("CARGO_PKG_VERSION").unwrap());
-        return;
+    let git = |args: &[&str]| {
+        Command::new("git").args(args).output().expect("pbox is built with git").stdout
     };
-    let top = text(top.stdout);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let top = text(git(&["rev-parse", "--show-toplevel"]));
+    assert!(!top.is_empty(), "pbox is built from its git repository (git rev-parse failed)");
     let top = Path::new(top.trim());
     let sources = ["picobox-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
     let of_sources = |args: &[&str]| {
