@@ -54,14 +54,11 @@ little memory, fast startup.
   and is referenced by hash, so rollouts fetching the same packages store
   them once. The journal is append-only and streamed, so a crashed
   environment still leaves a complete journal.
-- **State = F(image, kernel and VMM, journal).** All three are pinned by
-  hash. Outputs are not needed for replay but are hashed into the journal
-  as a chain, `h_i = H(h_{i-1} || event_i)`, over inputs and outputs. That
-  catches a diverging replay at its first differing output, and gives every
-  state an ID: `H(image, kernel, h_i)`. Identical rollouts share an ID, a
-  fork tree is a Merkle tree, and checkpoints become a disposable cache
-  keyed by state ID: restore from the nearest cached ancestor and replay
-  the rest. The journal stays the source of truth.
+- **State = F(image, kernel and VMM, journal).** All three are pinned.
+  The journal also records the outputs, which replay doesn't need but
+  checks, so a diverging replay stops at its first differing output.
+  Checkpoints are a disposable cache: restore from the nearest one and
+  replay the rest. The journal stays the source of truth.
 - **The file system is disposable memory.** Its state derives from the
   inputs, so it is never persisted: no block device, no crash consistency,
   `fsync` is a no-op. An OCI image is imported once, offline, into a
