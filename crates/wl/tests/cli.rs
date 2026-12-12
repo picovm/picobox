@@ -59,8 +59,8 @@ fn stop_a_busy_environment() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let socket = format!("{root}/data/run/{id}.sock");
-    assert!(!std::path::Path::new(&socket).exists(), "{socket} is left");
+    let socket = wl::store::data_dir().join(format!("run/{id}.sock"));
+    assert!(!socket.exists(), "{} is left", socket.display());
     let pattern = format!("--name {name} ");
     let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();
     assert!(!left.unwrap().success(), "its VM is left running");
