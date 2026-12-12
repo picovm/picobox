@@ -37,17 +37,14 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     let len = count as usize * size_of::<pollfd>();
     let fds = uaccess::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
-        // SAFETY: a pollfd is integers alone (an i32 and two i16s).
-        let pollfd { fd, events, .. } = unsafe { read_head(p) };
+        let (fd, events) = fd_and_events(p);
         let channel = fd::file(fd as u64).ok()?.borrow().channel()?;
-        Some(Await { channel, events: events as u16 as u32 })
+        Some(Await { channel, events })
     };
     inet::poll_ready(fds.iter().filter_map(channel));
     let mut found = 0;
     for p in fds {
-        // SAFETY: as above.
-        let pollfd { fd, events, .. } = unsafe { read_head(p) };
-        let events = events as u16 as u32;
+        let (fd, events) = fd_and_events(p);
         let revents = match fd {
             ..0 => 0,
             // An error or hangup is reported whether asked for or not, as
@@ -63,6 +60,15 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
         }
     }
     found_or_wait(found, timeout, sigmask)
+}
+
+/// A pollfd's fd and the events it awaits, from its bytes.
+fn fd_and_events(p: &[u8]) -> (i32, u32) {
+    let fd = &p[offset_of!(pollfd, fd)..][..size_of::<i32>()];
+    let events = &p[offset_of!(pollfd, events)..][..size_of::<i16>()];
+    let fd = i32::from_le_bytes(fd.try_into().unwrap());
+    let events = i16::from_le_bytes(events.try_into().unwrap());
+    (fd, events as u16 as u32)
 }
 
 /// ppoll: poll with a struct timespec's timeout and a signal mask.
