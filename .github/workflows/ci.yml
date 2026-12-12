@@ -14,17 +14,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      # What setup.sh sets up beside the toolchain: /dev/kvm (the runner's
-      # is root's alone) for the tests that run a VM, and ping sockets
-      # for any group (the guest's are the host's).
+      # The host's settings setup.sh makes: /dev/kvm for group kvm, and
+      # ping sockets for any group (the guest's are the host's). The
+      # runner's user joins kvm only at its next login, so this job opens
+      # /dev/kvm to all.
       - name: KVM and ping sockets
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-            sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          ./setup.sh host
+          sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
-          sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
       # rust-toolchain.toml's pinned nightly, with its target.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
