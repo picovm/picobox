@@ -87,10 +87,7 @@ fn images() -> Result<(), Box<dyn Error>> {
             }
             let dry_run = flags.contains(&"--dry-run");
             let blobs = flags.contains(&"--blobs");
-            // Environments' and snapshots' files whose servers have gone.
-            let servers =
-                if images.is_empty() { picobox_host::env::gone(data)? } else { Vec::new() };
-            let gone = store::gc(data, &images, dry_run, blobs, servers)?;
+            let gone = store::gc(data, &images, dry_run, blobs)?;
             for (path, size) in &gone {
                 println!("{:>10.1} MiB  {}", *size as f64 / MIB, path.display());
             }

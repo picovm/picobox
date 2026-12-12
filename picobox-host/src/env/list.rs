@@ -157,7 +157,7 @@ pub fn list(data: &Path) -> io::Result<Vec<Status>> {
 /// The API sockets in the data directory `data` no server listens on, and
 /// the records whose servers have gone (`listed`): what `pbox gc` removes,
 /// as a server killed (`--end-with`'s) can't remove its own.
-pub fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
