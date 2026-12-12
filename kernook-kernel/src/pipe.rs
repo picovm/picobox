@@ -7,10 +7,10 @@
 //! - Opening and closing: `pipe2`, named pipes, an end's drop.
 //! - Reading and writing: an end's receive and send, and its readiness.
 
-use crate::fd::install_target;
+use crate::fd::{self, install_target};
 use crate::file::{OpenFileRef, Target};
 use crate::sched::{self, Key};
-use crate::{Result, copy_front, process, user, would_block};
+use crate::{Result, copy_front, process, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -149,12 +149,8 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     // the end, not a wait for a writer never opened.
     let reader = (open_end(&pipe, O_RDONLY), O_RDONLY);
     let writer = (open_end(&pipe, O_WRONLY), O_WRONLY);
-    let ends = [reader, writer];
-    for (i, (end, access)) in ends.into_iter().enumerate() {
-        let fd = install_target(Target::Pipe(end), access, flags)?;
-        user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
-    }
-    Ok(0)
+    let install = |(end, access)| install_target(Target::Pipe(end), access, flags);
+    fd::install_pair(fds, [reader, writer], install)
 }
 
 /// Opening a named pipe: an end of its pipe, as an open's `flags` ask. A

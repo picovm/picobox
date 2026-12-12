@@ -131,6 +131,16 @@ pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
+/// Install both of `ends` by `install`, in turn, each fd written as an
+/// int at `at` (pipe2's and socketpair's pair).
+pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>) -> Result<u64> {
+    for (i, end) in ends.into_iter().enumerate() {
+        let fd = install(end)?;
+        user::write_struct(at + 4 * i as u64, &(fd as u32))?;
+    }
+    Ok(0)
+}
+
 /// An fd for a new open file of `target`, opened for `access`; `flags` may
 /// have O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
 /// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, and

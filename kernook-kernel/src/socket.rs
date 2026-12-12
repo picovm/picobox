@@ -167,11 +167,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     if domain as u32 != AF_UNIX || !matches!(ty, SOCK_STREAM | SOCK_SEQPACKET) {
         return Err(missing!(EOPNOTSUPP, "socketpair({domain}, {ty})"));
     }
-    for (i, end) in pair(ty).into_iter().enumerate() {
-        let fd = install(Rc::new(RefCell::new(end)), flags)?;
-        user::write_struct(sv + 4 * i as u64, &(fd as u32))?;
-    }
-    Ok(0)
+    fd::install_pair(sv, pair(ty), |end| install(Rc::new(RefCell::new(end)), flags))
 }
 
 /// To one of the guest's own addresses, kept here: a host socket's bind
