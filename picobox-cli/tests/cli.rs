@@ -2640,3 +2640,60 @@ fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+
+/// `pbox ps --json`'s `doing`: an environment's journal, the command it
+/// runs while it runs (read from the server's file, not asked of it, so
+/// while the command runs too), and the commands that ended, each with
+/// its arguments, journal indexes, and exit code; a branch's begin with
+/// its original's, its journal its own. The file goes with the server.
+#[test]
+fn ps_shows_what_an_environment_runs() {
+    use serde_json::{Value, json};
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/doing.pbox"));
+    let env = Stopping::run(&["--journal", journal, &image]);
+    let doing = |name: &str| -> Value {
+        let lines = pbox(&["ps", "--json"]);
+        let mut records = lines.lines().map(|line| serde_json::from_str(line).unwrap());
+        let ours = records.find(|r: &Value| r["name"] == *name).unwrap();
+        ours["doing"].clone()
+    };
+    pbox(&["exec", &env, "true"]);
+    pbox(&["exec", &env, "sh", "-c", "exit 3"]);
+    let mut sleeping = pbox_command().args(["exec", &env, "sleep", "2"]).spawn().map(Owned::new);
+    let running = loop {
+        let running = doing(&env)["running"].clone();
+        let ended = sleeping.as_mut().unwrap().try_wait().unwrap().is_some();
+        if !running.is_null() || ended {
+            break running;
+        }
+    };
+    assert_eq!(running["argv"], json!(["sleep", "2"]), "{running}");
+    sleeping.as_mut().unwrap().wait().unwrap();
+    let ours = doing(&env);
+    assert!(ours["running"].is_null(), "{ours}");
+    assert!(
+        std::path::Path::new(ours["journal"].as_str().unwrap()).ends_with("doing.pbox"),
+        "{ours}"
+    );
+    let done = ours["done"].as_array().unwrap();
+    let argv: Vec<&Value> = done.iter().map(|ran| &ran["argv"]).collect();
+    assert_eq!(argv, [&json!(["true"]), &json!(["sh", "-c", "exit 3"]), &json!(["sleep", "2"])]);
+    let codes: Vec<&Value> = done.iter().map(|ran| &ran["code"]).collect();
+    assert_eq!(codes, [&json!(0), &json!(3), &json!(0)]);
+    assert!(done.iter().all(|ran| ran["ended"].as_f64() >= ran["started"].as_f64()), "{ours}");
+    let indexes = done.iter().flat_map(|ran| [&ran["at"], &ran["after"]]);
+    let indexes: Vec<u64> = indexes.map(|at| at.as_u64().unwrap()).collect();
+    assert!(indexes.is_sorted(), "{indexes:?}");
+    let starts: Vec<u64> = indexes.iter().step_by(2).copied().collect();
+    assert!(starts.windows(2).all(|pair| pair[0] < pair[1]), "{indexes:?}");
+    let branch = Stopping::start(&["branch", &env]);
+    let theirs = doing(&branch);
+    assert_eq!(theirs["done"], ours["done"]);
+    let named = format!("doing.pbox.{}", &*branch);
+    assert!(theirs["journal"].as_str().unwrap().ends_with(&named), "{theirs}");
+    let file = picobox_host::store::data_dir().join(format!("run/{}.doing", &*env));
+    assert!(file.exists());
+    pbox(&["stop", &env]);
+    assert!(!file.exists(), "left after its stop");
+}

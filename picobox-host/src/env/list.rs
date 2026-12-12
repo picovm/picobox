@@ -51,6 +51,9 @@ pub struct Status {
     /// the record's file): the guest RAM it has touched, what it shares with
     /// its copies counted in each.
     pub memory: u64,
+    /// What it has run, its `<name>.doing` (`server.rs`'s `Doing`), as it
+    /// is listed (null in the record's file, and a snapshot's).
+    pub doing: Value,
 }
 
 impl Status {
@@ -62,7 +65,7 @@ impl Status {
         json!({
             "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
             "started": self.started, "parent": parent, "addr": self.addr.map(|a| a.to_string()),
-            "unreachable": self.unreachable, "memory": self.memory,
+            "unreachable": self.unreachable, "memory": self.memory, "doing": self.doing,
         })
     }
 }
@@ -90,6 +93,7 @@ fn publish(
         addr,
         unreachable: unreachable.to_vec(),
         memory: 0, // read from /proc as it is listed
+        doing: Value::Null,
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
     fs::write(&aside, status.json().to_string())?;
@@ -111,9 +115,12 @@ pub(super) fn published(
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
-/// Remove the API socket `socket` and, first, its record (`publish`).
+/// Remove the API socket `socket` and, first, its record (`publish`)
+/// and what it has run (`server.rs`'s `Doing`).
 pub(super) fn unpublish(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
+    let _ = fs::remove_file(socket.with_extension("doing"));
+    let _ = fs::remove_file(socket.with_extension("doing.new"));
     fs::remove_file(socket)
 }
 
@@ -169,6 +176,10 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
         addr: json["addr"].as_str().and_then(|addr| addr.parse().ok()),
         unreachable: serde_json::from_value(json["unreachable"].clone()).ok()?,
         memory,
+        doing: fs::read(path.with_extension("doing"))
+            .ok()
+            .and_then(|doing| serde_json::from_slice(&doing).ok())
+            .unwrap_or_default(),
     })
 }
 

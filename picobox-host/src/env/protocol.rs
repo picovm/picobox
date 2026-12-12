@@ -3,7 +3,7 @@
 //! little-endian), an ask's type an `Ask`, a reply's a `Reply`.
 
 use crate::stat::Count;
-use picobox_init::{EXEC, HEAD, head};
+use picobox_init::{COUNTS, EXEC, FLAGS, HEAD, head};
 use std::io::{self, Read};
 
 /// A command's ask: init's EXEC message (the directory and its user, each
@@ -25,6 +25,16 @@ pub(super) fn exec(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(crate::exec_message(flags, cwd, user, argv, env))
+}
+
+/// The arguments of the EXEC whose payload is `payload` (`exec`'s),
+/// for people to read (`Doing`).
+pub(super) fn argv(payload: &[u8]) -> Vec<String> {
+    let Some(argc) = payload.get(FLAGS..FLAGS + 4) else { return Vec::new() };
+    let argc = u32::from_le_bytes(argc.try_into().unwrap()) as usize;
+    let strings = payload.get(FLAGS + COUNTS..).unwrap_or_default().split(|&b| b == 0);
+    // After the directory and the user.
+    strings.skip(2).take(argc).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
 }
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
@@ -181,6 +191,15 @@ mod tests {
         assert_eq!(read_exited(&counted[..11]), None);
         let unknown = [&exited(&code, 7, None)[..], &[3]].concat();
         assert_eq!(read_exited(&unknown), None);
+    }
+
+    /// An EXEC's arguments read back, not its directory, user, or
+    /// variables.
+    #[test]
+    fn an_execs_arguments_read_back() {
+        let argv = ["echo".to_string(), "two words".to_string()];
+        let message = exec("/tmp", "nobody", &argv, &["A=1".to_string()], 0).unwrap();
+        assert_eq!(super::argv(&message[HEAD..]), argv);
     }
 
     /// A counted EXEC, its flag taken off, is an uncounted one's bytes.

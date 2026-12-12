@@ -13,14 +13,17 @@ use crate::stat::Count;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
 use picobox_vmm::{Ran, Vm};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::error::Error;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A forked child's answer to a client's ask of a paused VM (`copy`,
 /// `keep`) or of a snapshot (`copy`, `write_checkpoint`).
@@ -64,6 +67,8 @@ pub struct Server {
     /// Its image, as its record names it (`publish`), which its copies'
     /// name too.
     image: String,
+    /// What it has run, `<name>.doing` beside its socket (`Doing`).
+    doing: Doing,
 }
 
 impl Server {
@@ -88,6 +93,7 @@ impl Server {
             paused_by: None,
             console,
             at: 0,
+            doing: Doing::default(),
         })
     }
 
@@ -135,11 +141,39 @@ impl Server {
         self.given = 0;
         self.from_client.clear();
         let command = std::mem::replace(&mut self.command, Command::Idle);
+        let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
         if let Command::For { mut client, counter, .. } = command {
-            let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
             let count = counter.map(|counter| Count::read(&counter));
             let reply = protocol::exited(code, self.at, count);
             let _ = client.write_all(&message(Reply::Exited as u8, &reply));
+        }
+        if let Some(mut ran) = self.doing.running.take() {
+            let code = <[u8; 4]>::try_from(code).ok().map(i32::from_le_bytes);
+            ran["code"] = code.into();
+            ran["ended"] = now().into();
+            ran["after"] = self.at.into();
+            if self.doing.done.len() == KEPT_DONE {
+                self.doing.done.pop_front();
+            }
+            self.doing.done.push_back(ran);
+            self.write_doing();
+        }
+    }
+
+    /// `doing` to `<name>.doing`, the owner's alone (its arguments may
+    /// hold what its journal does), written aside and renamed into place,
+    /// so a reader never sees part of it; one that fails is left as it
+    /// was: what it says is for people (`pbox ps --json`, `pbox ui`).
+    fn write_doing(&self) {
+        let Some(path) = &self.path else { return };
+        let doing = json!({
+            "journal": self.doing.journal, "running": self.doing.running, "done": self.doing.done,
+        });
+        let aside = path.with_extension("doing.new");
+        let written =
+            private_file(&aside).and_then(|mut file| file.write_all(doing.to_string().as_bytes()));
+        if written.is_ok() {
+            let _ = fs::rename(&aside, path.with_extension("doing"));
         }
     }
 
@@ -172,6 +206,10 @@ impl Server {
                     let open = || profile::timed_counter(profile::INSTRUCTIONS).ok();
                     let counter = counted.then(open);
                     self.give(&message(kind, &payload));
+                    self.doing.running = Some(json!({
+                        "argv": protocol::argv(&payload), "started": now(), "at": self.at,
+                    }));
+                    self.write_doing();
                     self.command =
                         Command::For { client, wait, writing: true, feeding: false, counter };
                     return Ok(None);
@@ -255,6 +293,28 @@ impl Server {
         }
         self.command.watch()
     }
+}
+
+/// What an environment has run, for people to see, never its guest's
+/// (`pbox ps --json`'s `doing`, docs/running.md): its journal, the command
+/// running, and the last `KEPT_DONE` that ended (a copy's begin with its
+/// original's), each `{"argv", "started", "at"}` and, once ended, `"ended",
+/// "after", "code"` (seconds since 1970, journal indexes, its exit code). A
+/// file, not a request: a request would wake the guest, into its journal.
+#[derive(Default)]
+struct Doing {
+    journal: Option<String>,
+    running: Option<Value>,
+    done: VecDeque<Value>,
+}
+
+/// How many ended commands `Doing` keeps.
+const KEPT_DONE: usize = 8;
+
+/// Seconds since 1970, to the millisecond.
+fn now() -> f64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    (since.as_millis() as f64) / 1000.0
 }
 
 /// The command a live environment runs, if any, as its server sees it.
@@ -369,6 +429,9 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    let server = &mut host.host().source;
+    server.doing.journal = journal.clone();
+    server.write_doing();
     loop {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
