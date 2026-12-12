@@ -223,7 +223,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 epoll avx select signals unix badptr);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 epoll avx select signals unix badptr ignored);
 
 /// dirs.rs runs in the VM as natively, but for the order of its listings
 /// (each run of "listed" lines): the host's is its file system's, the

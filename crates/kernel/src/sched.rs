@@ -317,6 +317,12 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
     let cmd = op & FUTEX_CMD_MASK as u32;
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
+            // Run again for a signal it ignores, the wait keeps its first
+            // deadline, as Linux keeps its timeout; and over if it ends here
+            // (the word changed: a wake must not take it for a waiter).
+            let t = cur();
+            let first = t.deadline();
+            t.run = Run::Ready;
             let word = user::read_struct::<u32>(addr)?;
             if word != val as u32 {
                 return Err(EAGAIN);
@@ -326,8 +332,9 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             // the wall clock.
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
-            let deadline =
-                time::timeout(timeout)?.and_then(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
+            let timeout = time::timeout(timeout)?;
+            let deadline = first
+                .or_else(|| timeout.and_then(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock)));
             wait_as(Run::Futex { futex: futex_at(addr, op), deadline });
             Err(BLOCK)
         }

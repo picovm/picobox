@@ -214,12 +214,8 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
-        // and a futex wait is over, its syscall run again (which may end,
-        // the word changed: a wake must not then take it for a waiter).
+        // and a futex wait runs again (`futex`).
         t.sigmask = t.saved_mask();
-        if let Run::Futex { .. } = t.run {
-            t.run = Run::Ready;
-        }
         return;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
