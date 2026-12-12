@@ -4,6 +4,7 @@ use super::*;
 
 /// `pbox gc <image>` removes an image's name and, once no name is left,
 /// its layers and blobs, leaving only the layer every image gets on top.
+/// (And a load that fails says why.)
 #[test]
 fn remove_an_image() {
     let store = own_store("gc");
@@ -12,6 +13,12 @@ fn remove_an_image() {
     let ran = b"a read of 0 bytes of stdin: 0\n";
     assert!(load(&store, "localhost/built", &save).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
+    // A load of what isn't a docker save fails with its message, exit 1,
+    // not a panic (oci/mod.rs's tests check what a load refuses).
+    let refused = load(&store, "localhost/none", b"");
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{why}");
+    assert!(why.contains("no index.json"), "{why}");
     // The same image by another name stays while that name does, as
     // `docker rmi` leaves an image another tag names.
     assert!(load(&store, "localhost/other", &save).status.success());
@@ -148,50 +155,4 @@ fn load(store: &std::path::Path, reference: &str, save: &[u8]) -> std::process::
     let mut child = load.spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(save).unwrap();
     child.wait_with_output().unwrap()
-}
-
-/// A loaded image's manifest is checked as a pull checks one: one without
-/// layers or a config (here `{}`) fails `pbox load` with a message, not a
-/// panic, and names nothing.
-#[test]
-fn a_bad_manifest_fails_the_load() {
-    let store = own_store("bad-manifest");
-    let manifest = b"{}";
-    let hex = picobox_host::oci::sha256(manifest);
-    let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
-    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
-    let loaded = load(&store, "localhost/bad", &docker_save(&media_type, &hex, 2, &files));
-    let why = String::from_utf8_lossy(&loaded.stderr);
-    assert_eq!(loaded.status.code(), Some(1), "{why}");
-    assert!(why.contains("manifest without"), "{why}");
-    assert_eq!(picobox_host::oci::resolve(&store, "localhost/bad").unwrap(), None, "named");
-    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
-}
-
-/// A load named with a digest (`name@sha256:...`) is of that manifest:
-/// one of another fails and names nothing; the manifest's own is named.
-#[test]
-fn a_pinned_load_is_of_its_digest() {
-    let store = own_store("pinned-load");
-    let sha256 = picobox_host::oci::sha256;
-    let config = br#"{"config":{}}"#;
-    let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
-    let hex = sha256(manifest.as_bytes());
-    let files = vec![
-        (format!("blobs/sha256/{}", sha256(config)), config.to_vec()),
-        (format!("blobs/sha256/{hex}"), manifest.clone().into_bytes()),
-    ];
-    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
-    let save = docker_save(&media_type, &hex, manifest.len(), &files);
-    let other = format!("localhost/pinned@sha256:{}", sha256(b"other"));
-    let loaded = load(&store, &other, &save);
-    let why = String::from_utf8_lossy(&loaded.stderr);
-    assert_eq!(loaded.status.code(), Some(1), "{why}");
-    assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
-    assert_eq!(picobox_host::oci::resolve(&store, &other).unwrap(), None, "named");
-    let own = format!("localhost/pinned@sha256:{hex}");
-    let loaded = load(&store, &own, &save);
-    assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
-    assert_eq!(picobox_host::oci::resolve(&store, &own).unwrap(), Some(hex));
-    std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }

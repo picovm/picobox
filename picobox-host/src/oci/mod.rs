@@ -326,6 +326,61 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// What `docker save` writes: an OCI layout as a tar, `files` its
+    /// blobs (each its bytes, at `blobs/sha256/<its digest>`) and its index
+    /// naming the last of them, the manifest.
+    fn docker_save(files: &[&[u8]]) -> Vec<u8> {
+        let manifest = files.last().unwrap();
+        let descriptor = serde_json::json!({
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": format!("sha256:{}", sha256(manifest)),
+            "size": manifest.len(),
+        });
+        let index = serde_json::json!({"manifests": [descriptor]}).to_string();
+        let blobs = files.iter().map(|bytes| (format!("blobs/sha256/{}", sha256(bytes)), *bytes));
+        let mut save = tar::Builder::new(Vec::new());
+        for (path, bytes) in blobs.chain([("index.json".into(), index.as_bytes())]) {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            save.append_data(&mut header, path, bytes).unwrap();
+        }
+        save.into_inner().unwrap()
+    }
+
+    /// A loaded image's manifest is checked as a pull checks one: one
+    /// without layers or a config (here `{}`) fails the load with a
+    /// message, and names nothing.
+    #[test]
+    fn a_bad_manifest_fails_the_load() {
+        let data = std::env::temp_dir().join(format!("pbox-bad-manifest-{}", process::id()));
+        let loaded = load(&data, &docker_save(&[b"{}"])[..], "localhost/bad");
+        let why = loaded.unwrap_err().to_string();
+        assert!(why.contains("manifest without"), "{why}");
+        assert_eq!(resolve(&data, "localhost/bad").unwrap(), None, "named");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A load named with a digest (`name@sha256:...`) is of that manifest:
+    /// one of another fails and names nothing; the manifest's own is named.
+    #[test]
+    fn a_pinned_load_is_of_its_digest() {
+        let data = std::env::temp_dir().join(format!("pbox-pinned-load-{}", process::id()));
+        let config = br#"{"config":{}}"#;
+        let manifest =
+            format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
+        let hex = sha256(manifest.as_bytes());
+        let save = docker_save(&[config, manifest.as_bytes()]);
+        let other = format!("localhost/pinned@sha256:{}", sha256(b"other"));
+        let why = load(&data, &save[..], &other).unwrap_err().to_string();
+        assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
+        assert_eq!(resolve(&data, &other).unwrap(), None, "named");
+        let own = format!("localhost/pinned@sha256:{hex}");
+        load(&data, &save[..], &own).unwrap();
+        assert_eq!(resolve(&data, &own).unwrap(), Some(hex));
+        fs::remove_dir_all(&data).unwrap();
+    }
+
     /// Pulls at once each name their image, and none is lost
     /// (it is changed under a lock).
     #[test]
