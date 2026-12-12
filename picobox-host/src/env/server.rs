@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A forked child's answer to a client's ask of a paused VM (`branch_child`,
-/// `snapshot_child`) or of a snapshot (`branch_child`).
+/// A forked child's answer to a client's ask of a paused VM: a copy's
+/// (`branch_child`) or a snapshot's (`snapshot_child`).
 type Answer = fn(picobox_vmm::Frozen, Served, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
@@ -47,12 +47,7 @@ pub struct Server {
     chunk: Vec<u8>,
     /// The command running, if one is, and its client.
     command: Command,
-    /// The client that asked to stop, told `Stopped` once the journal is
-    /// whole.
-    stopper: Option<UnixStream>,
-    /// What paused the VM, a branch or a snapshot, as the copy's answer
-    /// to the client that asked, and how many copies it asked for.
-    paused_by: Option<(Answer, UnixStream, u32)>,
+    asked: Option<Asked>,
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
     console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
@@ -119,8 +114,7 @@ impl Server {
             from_client: Vec::new(),
             chunk: vec![0; 1 << 16],
             command: Command::Idle,
-            stopper: None,
-            paused_by: None,
+            asked: None,
             console,
             index: 0,
             doing: None,
@@ -229,16 +223,14 @@ impl Server {
             if self.orphaned() {
                 return Ok(Some(Input::Read(0))); // end of input, as a stop's
             }
-            let Ok((mut client, _)) = self.listener.accept() else {
+            let Ok(next) = next_ask(&self.listener) else {
                 // Out of fds (EMFILE, the guest's sockets at the hard
                 // limit): the client waits, and the guest runs on.
                 return Ok(Some(Input::NoneYet));
             };
-            let Ok((kind, mut payload)) = read_message(&mut client) else {
-                continue; // a client gone, or its ask cut short: the next one's
-            };
-            let (answer, copies): (Answer, u32) = match Request::from_byte(kind) {
-                Some(Request::Exec) => {
+            let Some((client, ask)) = next else { continue };
+            let (answer, copies): (Answer, u32) = match ask {
+                Ask::Exec(mut payload) => {
                     // Init ignores the flag; it goes so that a counted EXEC's
                     // journal is byte for byte an uncounted one's.
                     let counted = protocol::uncounted(&mut payload);
@@ -253,26 +245,22 @@ impl Server {
                         self.command = Command::Idle;
                         continue;
                     }
-                    self.give(&message(kind, &payload));
+                    self.give(&message(Request::Exec as u8, &payload));
                     let argv = crate::argv(&payload);
                     self.note(json!({"argv": argv, "started": now(), "at": self.index}));
                     return Ok(None);
                 }
-                Some(Request::Stop) => {
-                    let _ = client.write_all(&message(Reply::Taken as u8, &[]));
-                    self.stopper = Some(client);
+                Ask::Stop => {
+                    self.asked = Some(Asked::Stop(client));
                     return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
                 }
-                Some(Request::Branch) => {
-                    let Some(copies) = protocol::copies(&payload) else { continue };
-                    (branch_child, copies)
-                }
-                Some(Request::Snapshot) => (snapshot_child, 1),
+                Ask::Branch(copies) => (branch_child, copies),
+                Ask::Snapshot => (snapshot_child, 1),
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
-                Some(Request::Checkpoint) | None => continue,
+                Ask::Checkpoint(_) => continue,
             };
             // The VM stops for `answer`; it goes on waiting after.
-            self.paused_by = Some((answer, client, copies));
+            self.asked = Some(Asked::Pause(answer, client, copies));
             return Ok(Some(Input::Pause));
         }
     }
@@ -360,6 +348,51 @@ impl Server {
 fn now() -> f64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     (since.as_millis() as f64) / 1000.0
+}
+
+/// What a client asked that its server answers once the VM has stopped.
+enum Asked {
+    /// A stop: the client told `Stopped` once the journal is whole.
+    Stop(UnixStream),
+    /// A pause for a branch or a snapshot: the copy's answer to the
+    /// client, and how many copies it asked for.
+    Pause(Answer, UnixStream, u32),
+}
+
+/// A client's ask, read whole (`next_ask`).
+enum Ask {
+    /// A command, its EXEC's payload.
+    Exec(Vec<u8>),
+    /// So many copies.
+    Branch(u32),
+    Snapshot,
+    /// A checkpoint, written to the file its payload names.
+    Checkpoint(Vec<u8>),
+    /// A stop, the client told `Taken`.
+    Stop,
+}
+
+/// The next client on `listener`, and its ask, read whole: an error for
+/// none taken (out of fds: EMFILE), none for one gone, its ask cut short,
+/// or no ask a server takes (a branch's of no copies among them).
+fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
+    let (mut client, _) = listener.accept()?;
+    let Ok((kind, payload)) = read_message(&mut client) else { return Ok(None) };
+    let ask = match Request::from_byte(kind) {
+        Some(Request::Exec) => Ask::Exec(payload),
+        Some(Request::Branch) => match protocol::copies(&payload) {
+            Some(copies) => Ask::Branch(copies),
+            None => return Ok(None),
+        },
+        Some(Request::Snapshot) => Ask::Snapshot,
+        Some(Request::Checkpoint) => Ask::Checkpoint(payload),
+        Some(Request::Stop) => {
+            let _ = client.write_all(&message(Reply::Taken as u8, &[]));
+            Ask::Stop
+        }
+        None => return Ok(None),
+    };
+    Ok(Some((client, ask)))
 }
 
 /// The command a live environment runs, if any, as its server sees it.
@@ -470,8 +503,10 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
         }
-        let paused_by = host.host().source.paused_by.take();
-        let (answer, client, copies) = paused_by.expect("paused by a client");
+        let asked = host.host().source.asked.take();
+        let Some(Asked::Pause(answer, client, copies)) = asked else {
+            unreachable!("a VM stops only for a pause")
+        };
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
         let Ok(state) = vm.save_cpu() else { continue };
@@ -482,9 +517,9 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
         } // the parent's client dropped: the children's respond, or none did
     }
     let mut env = host.finish()?;
-    let stopper = env.source.stopper.take();
+    let asked = env.source.asked.take();
     drop(env); // its socket removed: the name is free once the stop returns
-    if let Some(mut stopper) = stopper {
+    if let Some(Asked::Stop(mut stopper)) = asked {
         let _ = stopper.write_all(&message(Reply::Stopped as u8, &[]));
     } // the stop's connection ended: it returns
     // KVM's teardown (closing the vCPU's fd waits for RCU, 15-20 ms) after
@@ -709,28 +744,23 @@ pub(super) fn serve_snapshot(
         if server.orphaned() {
             return Ok(()); // its socket removed with `host`, as a stop's
         }
-        let Ok((mut client, _)) = server.listener.accept() else {
+        let Ok(next) = next_ask(&server.listener) else {
             // Out of fds (EMFILE): the client waits, and the listener is
             // still readable, so a pause before the next try, not a spin.
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
         };
-        let Ok((kind, payload)) = read_message(&mut client) else {
-            continue; // a client gone: the snapshot stays for the next
-        };
-        let (answer, copies): (Answer, u32) = match Request::from_byte(kind) {
-            Some(Request::Branch) => {
-                let Some(copies) = protocol::copies(&payload) else { continue };
-                (branch_child, copies)
-            }
-            Some(Request::Checkpoint) => {
+        // A client gone: the snapshot stays for the next.
+        let Some((mut client, ask)) = next else { continue };
+        let copies = match ask {
+            Ask::Branch(copies) => copies,
+            Ask::Checkpoint(name) => {
                 if forked(1) {
-                    exit(write_checkpoint(snapshot, host, client, &payload))
+                    exit(write_checkpoint(snapshot, host, client, &name))
                 }
                 continue;
             }
-            Some(Request::Stop) => {
-                let _ = client.write_all(&message(Reply::Taken as u8, &[]));
+            Ask::Stop => {
                 // Our memory freed and socket removed before `client` is
                 // told.
                 drop(snapshot);
@@ -738,10 +768,10 @@ pub(super) fn serve_snapshot(
                 let _ = client.write_all(&message(Reply::Stopped as u8, &[]));
                 return Ok(());
             }
-            _ => continue,
+            Ask::Exec(_) | Ask::Snapshot => continue,
         };
         if forked(copies) {
-            exit(answer(snapshot, host, client))
+            exit(branch_child(snapshot, host, client))
         }
     }
 }
