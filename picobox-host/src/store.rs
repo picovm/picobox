@@ -125,7 +125,7 @@ const CHANGESET: u32 = 15;
 /// What `write_meta` writes: bump it when that changes (the kernel's
 /// format), since the metadata is kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
-const META: u32 = 37;
+const META: u32 = 38;
 
 /// The blocks of the layer blob `hex`.
 pub fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -677,7 +677,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "b362ec461e46ea7c"));
-        assert_eq!((META, digest(&meta).as_str()), (37, "77a39cf3ea2ab432"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "1e4edd30135e2dfc"));
+        assert_eq!((META, digest(&meta).as_str()), (38, "6c6f3c4fd143c6dc"));
     }
 }

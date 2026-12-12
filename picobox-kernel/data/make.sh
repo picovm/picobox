@@ -53,4 +53,4 @@ perl -e 'print pack "q<10 x40", 0x01021994, 4096, 1 << 20, 1 << 19, 1 << 19,
 # /proc/version repeats: import.rs's test checks they agree), machine,
 # domainname.
 perl -e 'print pack "a65 a65 a65 a65 a65 a65",
-	"Linux", "picobox", "6.8.0", "#1 SMP", "x86_64", "(none)"' > uname.bin
+	"Linux", "picobox", "6.8.0", "#1 SMP Picobox", "x86_64", "(none)"' > uname.bin

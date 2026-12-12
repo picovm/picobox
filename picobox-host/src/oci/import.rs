@@ -27,7 +27,7 @@ const ETC: [(&str, &[u8], u32); 13] = [
     // uname's release and version (the kernel's data/uname.bin: a test
     // checks they agree); LibreOffice's launcher takes /proc for not
     // mounted without it.
-    ("proc/version", b"Linux version 6.8.0 #1 SMP\n", 0o444),
+    ("proc/version", b"Linux version 6.8.0 #1 SMP Picobox\n", 0o444),
     // The system's counters as Linux writes them (fs/proc/stat.c), fixed:
     // CPU 0 and no time used, booted at the earliest boot time (2026-01-01,
     // docs/time.md), one process so far. xfce4-about's libgtop aborts
