@@ -85,7 +85,8 @@ process that took its pid; the serving process binds it, not the `nook run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment, which ends the command with the process
 serving it, and start another, or branch a snapshot taken before the
-step (below) to go on in its place. One that takes the request answers
+step (below) to go on in its place, as Harbor's adapter
+does at every command (a step past its timeout). One that takes the request answers
 at once (`TAKEN`), and `nook stop` then waits, however long (a journal's
 end slow to write), for `STOPPED`, sent once its journal is whole and
 its socket gone, so a harness can replay the journal, or start another
