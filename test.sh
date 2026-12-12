@@ -31,7 +31,8 @@
 # one past its build timeout) run on the host's docker and its load: `cargo
 # test --release -p <benchmark crate> --lib -- --ignored an_image_whose
 # an_evicted_image a_build_past`, before a push that touches the benchmark harness or
-# how pbox.py tags its images.
+# how pbox.py tags its images; Kata on Firecracker's (`a_trial_under_kata`,
+# through sudo) before one that touches NerdctlKata or the benchmarks' kata setup.
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
