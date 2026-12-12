@@ -261,7 +261,10 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     if addr != 0 {
         mm::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
-    install(conn, flags as u32)
+    // With no fd for it, the connection is dropped, where Linux's stays
+    // queued, readable again at once: a server's poll loop would spin.
+    let dropped = || crate::missing!("an accepted connection with no fd for it, dropped");
+    install(conn, flags as u32).inspect_err(|_| dropped())
 }
 
 /// Connecting inside the guest is done at once, to a listener's queue;

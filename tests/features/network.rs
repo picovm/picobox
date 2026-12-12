@@ -923,3 +923,50 @@ print(a.recv(10).decode())"
     host.join().unwrap();
     assert_eq!(got, Outcome { output: "bound\n".into(), exit: Exit::Code(0) });
 }
+
+/// An accept with no fd left for the connection (EMFILE) drops that one
+/// connection, logged as missing (Linux's leaves it queued), so a poll of
+/// the listener after it isn't readable again at once (a server's loop
+/// would spin), and the next connection, with an fd free, is accepted
+/// (made once the guest says so, on a connection to the host's `go`).
+#[test]
+fn an_accept_with_no_fd_left_drops_that_connection() {
+    let port = free_port();
+    let go = TcpListener::bind("127.0.0.1:0").unwrap();
+    let go_port = go.local_addr().unwrap().port();
+    let server = format!(
+        "import os, select, socket
+l = socket.create_server(('', {port}))
+fds = []
+try:
+    while True: fds.append(os.dup(0))
+except OSError: pass
+select.select([l], [], [], 30)
+try: l.accept()
+except OSError as e: print(e.strerror)
+print(select.select([l], [], [], 0)[0] == [])
+os.close(fds.pop())
+socket.create_connection(('127.0.0.1', {go_port}))
+select.select([l], [], [], 30)
+a, _ = l.accept()
+a.sendall(b'accepted')"
+    );
+    let clients = thread::spawn(move || {
+        let mut first = connect_to_guest(port);
+        let mut dropped = Vec::new();
+        first.read_to_end(&mut dropped).unwrap(); // closed by the guest
+        drop(go.accept().unwrap());
+        let mut second = connect_to_guest(port);
+        let mut accepted = String::new();
+        second.read_to_string(&mut accepted).unwrap();
+        accepted
+    });
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let python = image(&reference("python"));
+    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
+    assert_eq!(clients.join().unwrap(), "accepted");
+    let want = "Too many open files\nTrue\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
+    let missing = kernook_tests::missing(&log);
+    assert!(missing.iter().any(|m| m.contains("no fd")), "{missing:?}");
+}

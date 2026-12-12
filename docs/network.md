@@ -200,7 +200,8 @@ channel and responds with it and the peer's sockaddr (`-EAGAIN`: none
 yet, and the listener awaits POLLIN). The accepted socket is a host
 stream connected (`Outbound::Connected`), so it reads, writes, and polls
 as an outbound one; an IPv6 listener's IPv4 peer is IPv4-mapped, as
-Linux gives it. The listener's readiness is its queue's or its
+Linux gives it. An accepted connection with no fd left for it (`EMFILE`)
+is dropped, logged as missing (a known difference from Linux). The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's HANGUP_CLOSE, which closes the host's socket. An accept's
