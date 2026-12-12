@@ -8,9 +8,9 @@
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use crate::{Outcome, image, root, target, vm_header};
 use picobox_host::Exit;
 use picobox_host::env::{Options, plan};
+use picobox_tests::{Outcome, image, root, target, vm_header};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -106,14 +106,14 @@ fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
 fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
     image(&case.reference); // pulls it, once for all its cases
-    let data = crate::data();
+    let data = picobox_tests::data();
     let stored = picobox_host::store::local(data, &case.reference).unwrap().unwrap();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
     let opts = Options { entrypoint: case.entrypoint.as_deref(), ..Options::default() };
     let (mapped, header) = plan(data, stored, &args, &opts).unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
     let (got, log) = vm_header(&mapped, &header, stdin);
-    let missing = crate::missing(&log);
+    let missing = picobox_tests::missing(&log);
     let passed = got == case.want;
     let file = |ext: &str| -> PathBuf { dir.join(format!("{}-{}.{ext}", case.image, case.name)) };
     let show = |o: &Outcome| format!("{}\n[exit: {:?}]\n", o.output, o.exit);

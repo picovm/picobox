@@ -1,8 +1,6 @@
 //! What the tests share: the images (pulled and mapped as `pbox run`
 //! does), running a VM in-process with a host that feeds it input and
-//! keeps its output (`Captured`), and running images.json's cases (`cases`).
-
-pub mod cases;
+//! keeps its output (`Captured`).
 
 use picobox_abi::*;
 use picobox_host::journal::{self, Header};
