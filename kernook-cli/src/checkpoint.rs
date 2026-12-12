@@ -86,11 +86,15 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with
 /// no padding (kernook-vmm's lib.rs).
 fn bytes(cpu: &Cpu) -> &[u8] {
+    // SAFETY: `cpu`'s bytes, borrowed as long as it is; no padding, so all
+    // are set.
     unsafe { std::slice::from_raw_parts((cpu as *const Cpu).cast(), size_of::<Cpu>()) }
 }
 
 /// The state `bytes` (`bytes`'s) hold.
 fn from_bytes(bytes: &[u8; size_of::<Cpu>()]) -> Cpu {
+    // SAFETY: a Cpu's size, read unaligned; integers alone, so any bytes
+    // are one.
     unsafe { bytes.as_ptr().cast::<Cpu>().read_unaligned() }
 }
 
@@ -131,6 +135,8 @@ fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
             category_anyof_mask: PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
             ..PmScanArg::default()
         };
+        // SAFETY: the kernel reads `arg` and writes at most `vec_len` of
+        // `regions`, both live; it only reads the scanned range's page table.
         let n = unsafe { libc::ioctl(pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut arg) };
         if n < 0 {
             return Err(io::Error::last_os_error());

@@ -257,8 +257,10 @@ impl<'a> Profile<'a> {
         let every = std::env::var("NOOK_PROFILE_EVERY").map(|n| n.parse::<u64>().ok());
         let every = every.unwrap_or(Some(100_000));
         let every = every.filter(|&n| n > 0).ok_or("NOOK_PROFILE_EVERY: not a count")?;
+        // SAFETY: the kernel reads the set; no old one asked for.
         unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
         vm.signal_mask()?;
+        // SAFETY: no memory involved.
         let tid = unsafe { libc::gettid() };
         let counters = [signal(counter(every)?, tid)?, counter(0)?];
         Ok(Profile { counters: (counters, every), samples: Vec::new(), file })
@@ -270,6 +272,7 @@ impl<'a> Profile<'a> {
     /// again under the thread's mask: where the guest is, its rip.
     pub fn sample(&mut self, vm: &Vm) -> io::Result<()> {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the kernel reads the set and `now`; no siginfo asked for.
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
         self.samples.push(vm.regs()?.rip);
         Ok(())
@@ -372,6 +375,7 @@ pub fn counter(period: u64) -> io::Result<File> {
         0,
     ];
     let (this_thread, any_cpu, no_group) = (0, -1, -1);
+    // SAFETY: the kernel reads `attr`'s 64 bytes, the size it names.
     let fd = unsafe {
         let flags = PERF_FLAG_FD_CLOEXEC;
         libc::syscall(libc::SYS_perf_event_open, &attr, this_thread, any_cpu, no_group, flags)
@@ -379,6 +383,7 @@ pub fn counter(period: u64) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: a new fd, owned by nothing else.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -402,7 +407,9 @@ pub fn report(vm: &Vm) -> io::Result<String> {
 
 /// A set of SIGPROF alone.
 fn sigprof() -> libc::sigset_t {
+    // SAFETY: a sigset_t is integers alone; zeros, the empty set.
     let mut set = unsafe { std::mem::zeroed() };
+    // SAFETY: `set` is a sigset_t.
     unsafe { libc::sigaddset(&mut set, libc::SIGPROF) };
     set
 }
@@ -413,10 +420,14 @@ fn signal(counter: File, tid: i32) -> io::Result<File> {
     const F_SETOWN_EX: i32 = 15;
     const F_OWNER_TID: i32 = 0;
     let (fd, owner) = (counter.as_raw_fd(), [F_OWNER_TID, tid]);
-    if unsafe { libc::fcntl(fd, F_SETOWN_EX, &owner) } < 0
-        || unsafe { libc::fcntl(fd, F_SETSIG, libc::SIGPROF) } < 0
-        || unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_ASYNC) } < 0
-    {
+    // SAFETY: on the counter's own fd; the kernel reads `owner`, the
+    // f_owner_ex it names.
+    let failed = unsafe {
+        libc::fcntl(fd, F_SETOWN_EX, &owner) < 0
+            || libc::fcntl(fd, F_SETSIG, libc::SIGPROF) < 0
+            || libc::fcntl(fd, libc::F_SETFL, libc::O_ASYNC) < 0
+    };
+    if failed {
         return Err(io::Error::last_os_error());
     }
     Ok(counter)

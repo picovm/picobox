@@ -3,6 +3,10 @@
 //! into OUT_DIR, and its .symtab and .strtab beside it, so that the
 //! three match by construction and nook needs no file but itself.
 
+// Each unsafe block with a `// SAFETY:` comment saying why it holds
+// (docs/vmm.md, "unsafe").
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+
 use linux_raw_sys::elf_uapi::{ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr};
 use std::env;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -24,6 +28,8 @@ fn main() {
     // .bss had run into the boot block, a panic at boot with no log).
     let image = std::fs::read(&elf).unwrap();
     let read = |at: u64| image[at as usize..].as_ptr();
+    // SAFETY: the ELF is our own kernel's, as the linker wrote it: its
+    // header whole at 0, its section headers at e_shoff; both integers alone.
     let header = unsafe { read(0).cast::<elf64_hdr>().read_unaligned() };
     // Nothing relocates the kernel where it runs. RUSTFLAGS (or
     // CARGO_ENCODED_RUSTFLAGS) in the environment replaces
@@ -32,6 +38,7 @@ fn main() {
     assert_eq!(header.e_type as u32, ET_EXEC, "{pie}");
     let headers: Vec<elf64_shdr> = (0..header.e_shnum as u64)
         .map(|i| header.e_shoff + i * size_of::<elf64_shdr>() as u64)
+        // SAFETY: as the header's.
         .map(|at| unsafe { read(at).cast::<elf64_shdr>().read_unaligned() })
         .collect();
     let sections: Vec<&elf64_shdr> =

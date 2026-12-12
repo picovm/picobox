@@ -235,8 +235,11 @@ impl Net {
         let fd = socket.as_raw_fd();
         let on: i32 = 1;
         let (level, name, len) = (libc::SOL_SOCKET, libc::SO_REUSEADDR, size_of::<i32>() as _);
+        // SAFETY: the kernel reads `len` bytes, `on`'s.
         os(unsafe { libc::setsockopt(fd, level, name, (&raw const on).cast(), len) })?;
+        // SAFETY: the kernel reads the sockaddr `at` is, its length.
         os(unsafe { libc::bind(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) })?;
+        // SAFETY: no memory involved.
         os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
         self.watch(channel, socket, Kind::Listener)
     }
@@ -247,8 +250,11 @@ impl Net {
     fn accept(&mut self, fd: i32, channel: u32, out: &mut [u8]) -> (i64, usize) {
         let mut len = SOCKADDR_IN6_SIZE as libc::socklen_t;
         let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        let accepted = unsafe { libc::accept4(fd, out.as_mut_ptr().cast(), &mut len, flags) };
+        let peer = out[..SOCKADDR_IN6_SIZE].as_mut_ptr().cast();
+        // SAFETY: the kernel writes at most `len` bytes, `peer`'s.
+        let accepted = unsafe { libc::accept4(fd, peer, &mut len, flags) };
         let watched = os(accepted).and_then(|conn| {
+            // SAFETY: a new fd, owned by nothing else.
             let socket = unsafe { OwnedFd::from_raw_fd(conn) };
             self.watch(channel, socket, Kind::Stream)
         });
@@ -260,11 +266,14 @@ impl Net {
 
     /// `socket` on `channel`, with its edges' epoll.
     fn watch(&mut self, channel: u32, socket: OwnedFd, kind: Kind) -> Result<(), i64> {
+        // SAFETY: no memory involved.
         let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+        // SAFETY: a new fd, owned by nothing else.
         let edges = unsafe { OwnedFd::from_raw_fd(epoll) };
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
         let mut event = libc::epoll_event { events: both, u64: 0 };
         let fd = socket.as_raw_fd();
+        // SAFETY: the kernel reads `event`.
         os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) })?;
         self.channels.insert(channel, Dialed { socket, edges, kind });
         Ok(())
@@ -310,6 +319,7 @@ impl Net {
             },
             Hypercall::Shutdown { channel, how } => {
                 self.dialed(channel).map_or(reset, |(fd, _)| {
+                    // SAFETY: no memory involved.
                     (check(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
                 })
             }
@@ -361,6 +371,7 @@ impl Net {
         let n = loop {
             let passed = start.elapsed().as_millis().min(i32::MAX as u128) as i32;
             let left = if ms < 0 { ms } else { (ms - passed).max(0) };
+            // SAFETY: the kernel reads and writes `all`'s pollfds, its length.
             let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, left) };
             if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 break n;
@@ -386,6 +397,7 @@ impl Net {
             if edge {
                 // Taken: the epoll is readable again at the next edge.
                 let mut event = libc::epoll_event { events: 0, u64: 0 };
+                // SAFETY: the kernel writes at most one event, `event`.
                 unsafe { libc::epoll_wait(edges.fd, &mut event, 1, 0) };
             }
             let edge = edge || gone && edges.events != 0;
@@ -399,7 +411,9 @@ impl Net {
 fn socket(v6: bool, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
     let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
     let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    // SAFETY: no memory involved.
     let fd = os(unsafe { libc::socket(family, flags, protocol) })?;
+    // SAFETY: a new fd, owned by nothing else.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -419,6 +433,7 @@ fn check(ret: isize) -> i64 {
 fn connect(fd: i32, at: SocketAddr) -> i64 {
     let Some(at) = outside(at) else { return -libc::EPERM as i64 };
     let at = sockaddr(at);
+    // SAFETY: the kernel reads the sockaddr `at` is, its length.
     check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
 }
 
@@ -432,9 +447,11 @@ const TCP_CLOSE: u8 = 7;
 /// when it was done would have found it; a connect() again disconnects a
 /// reset socket, dropping what came.
 fn connect_again(fd: i32, at: SocketAddr) -> i64 {
+    // SAFETY: a tcp_info is integers alone, so zeros are one.
     let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
     let (level, name, out) = (libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast());
+    // SAFETY: the kernel writes at most `len` bytes, `info`'s.
     let got = unsafe { libc::getsockopt(fd, level, name, out, &mut len) };
     let reset = got == 0 && info.tcpi_state == TCP_CLOSE && info.tcpi_bytes_acked > 0;
     if reset { 0 } else { connect(fd, at) }
@@ -450,6 +467,8 @@ fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
     };
     let to_len = to.len();
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
+    // SAFETY: the kernel reads `bytes` and the sockaddr `to` (or none), by
+    // their lengths.
     check(unsafe {
         libc::sendto(fd, bytes, len, flags, to.as_ptr().cast(), to_len as libc::socklen_t)
     })
@@ -463,6 +482,8 @@ fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64
     let (from, buf) = out.split_at_mut(sender);
     let mut len = sender as libc::socklen_t;
     let (buf, from) = (buf[..max].as_mut_ptr().cast(), from.as_mut_ptr().cast());
+    // SAFETY: the kernel writes at most `max` bytes of `buf` (`buf[..max]`
+    // checked it) and `len` of `from`.
     let n = check(unsafe { libc::recvfrom(fd, buf, max, flags, from, &mut len) });
     (n, if n < 0 { 0 } else { sender + n as usize })
 }

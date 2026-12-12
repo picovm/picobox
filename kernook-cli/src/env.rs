@@ -233,6 +233,7 @@ impl Source for Server {
         while self.request.is_empty() {
             let mut waiting =
                 libc::pollfd { fd: self.stdin_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, `waiting`.
             if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
@@ -299,6 +300,7 @@ type Served = Record<Live<Server>, Box<dyn Write>>;
 /// after answering the stop.
 pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
+    // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     loop {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
@@ -318,6 +320,8 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         if ask != b'c' {
             host.host().after_branch = AfterBranch::Cut;
         }
+        // SAFETY: the server is one thread, so the child has every lock and
+        // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
             respond(ask, vm.snapshot(state), host, record.clone(), path, client)
         } // the parent's client dropped: the child's responds, or none did
@@ -448,6 +452,7 @@ fn keep(
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().source.path.with_file_name(format!("{id}.sock"));
                 // The child answers (or fails to fork: nothing).
+                // SAFETY: as `serve`'s fork.
                 if unsafe { libc::fork() } == 0 {
                     respond(b'b', snapshot, host, from, path, client)
                 }
@@ -644,6 +649,7 @@ impl Client {
                 // A pidfd reads as ready once its process has exited.
                 let mut exited =
                     libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                // SAFETY: one pollfd, `exited`.
                 unsafe { libc::poll(&mut exited, 1, -1) };
                 fs::remove_file(&self.socket)
             }
@@ -681,7 +687,9 @@ fn peer(s: &UnixStream) -> io::Result<OwnedFd> {
     let mut len = size_of::<i32>() as libc::socklen_t;
     let fd = s.as_raw_fd();
     let opt = (&raw mut pidfd).cast();
+    // SAFETY: the kernel writes at most `len` bytes, `pidfd`'s.
     match unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, opt, &mut len) } {
+        // SAFETY: a new fd, owned by nothing else.
         0 => Ok(unsafe { OwnedFd::from_raw_fd(pidfd) }),
         _ => Err(io::Error::last_os_error()),
     }
@@ -691,5 +699,6 @@ fn peer(s: &UnixStream) -> io::Result<OwnedFd> {
 fn kill(pidfd: &OwnedFd) {
     let no_info = std::ptr::null::<libc::siginfo_t>();
     let fd = pidfd.as_raw_fd();
+    // SAFETY: no memory involved (no siginfo).
     unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, no_info, 0) };
 }

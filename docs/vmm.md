@@ -62,6 +62,20 @@ fifth less (the measurements). Not
 `vmcall` either: KVM handles that in the host kernel, and a port write
 reaches the userspace VMM with no decoding at all.
 
+**unsafe.** Each unsafe block in `kernook-vmm`, `kernook-abi` and
+`kernook-cli` has a `// SAFETY:` comment saying why it holds; each crate
+root (and cli's build.rs) denies `unsafe_op_in_unsafe_fn` and clippy's
+`undocumented_unsafe_blocks`, so a new one without its comment fails the
+lints. 69 blocks and 2 impls: `kernook-vmm` 14 and `Mmap`'s Send and Sync
+(guest memory through `Mmap`'s pointer: the call area, RELEASE's
+madvise, the mapping itself; kvm-ioctls' `set_xsave` and
+`set_user_memory_region`; KVM_SET_SIGNAL_MASK), `kernook-abi` 2
+(`read_head` and `write_head`), and `kernook-cli` 53: libc calls with
+no std wrapper (sockets and epoll in respond.rs, fork and stdio in
+main.rs and env.rs, perf and signals in profile.rs), a new fd taken as
+owned, the checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, and
+build.rs's ELF headers.
+
 ## The calls: byte channels
 
 The guest and the host exchange bytes on numbered channels, by sixteen

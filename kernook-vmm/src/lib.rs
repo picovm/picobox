@@ -11,6 +11,10 @@
 //! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
 //! - Debug hooks, the host's alone.
 
+// Each unsafe block with a `// SAFETY:` comment saying why it holds
+// (docs/vmm.md, "unsafe").
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+
 use kernook_abi::*;
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlags};
@@ -263,7 +267,9 @@ pub fn hypercall(
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
     let refused = |why| Ok(Some(Ran::Exited(Exit::Refused(why))));
-    // Guest RAM, which no reference of ours holds while it is used here.
+    // SAFETY: the call area is in RAM (a VM's, or the fuzzer's past it),
+    // and Shared is bytes alone; the guest is stopped, and no reference of
+    // ours to RAM lives across this call.
     let shared = unsafe { &mut *memory.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
@@ -303,7 +309,10 @@ pub fn hypercall(
 fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, now: bool) {
     let advice = if now { libc::MADV_DONTNEED } else { libc::MADV_FREE };
     for run in runs(pages, ram) {
-        let addr = unsafe { memory.ptr.add(run.start as usize) };
+        let addr = memory.ptr.wrapping_add(run.start as usize);
+        // SAFETY: the run is RAM's (`runs`), the guest's to give up; no
+        // reference of ours reads it after (the call area's bytes, if the
+        // guest gave those, are read already).
         unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, advice) };
     }
 }
@@ -392,8 +401,8 @@ fn restore(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {
     let vcpu = new_vcpu(vm)?;
     vcpu.set_sregs(&state.sregs)?;
     vcpu.set_xcrs(&state.xcrs)?;
-    // Safe: no state component is enabled dynamically (XCR0 is x87, SSE,
-    // and AVX; AMX would be), so the classic 4 KiB area holds it all.
+    // SAFETY: no state component is enabled dynamically (XCR0 is x87,
+    // SSE, and AVX; AMX would be), so the classic 4 KiB area holds it all.
     unsafe { vcpu.set_xsave(&state.xsave)? };
     vcpu.set_msrs(&Msrs::from_entries(&state.msrs)?)?;
     vcpu.set_regs(&state.regs)?;
@@ -417,8 +426,11 @@ pub struct Image {
     pub dinodes: u64,
 }
 
-// A layer is mapped read-only, so VMs on several threads can share it.
+// SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
+// layer is mapped read-only, so VMs on several threads can share it, and
+// guest RAM changes only in KVM_RUN, under the `&mut Vm` that owns it.
 unsafe impl Send for Mmap {}
+// SAFETY: as Send's.
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
@@ -447,24 +459,30 @@ impl Mmap {
         // it merged with writable memory mapped just past it (another VM's
         // RAM, in tests), which smaps then counted as this VM's.
         let mut m = Self::new(len.next_multiple_of(HUGE_PAGE_SIZE as usize), prot, flags, -1)?;
-        unsafe { libc::munmap(m.ptr.add(len).cast(), m.len - len) };
+        // SAFETY: the tail past `len` is the mapping's own, and no one's.
+        unsafe { libc::munmap(m.ptr.wrapping_add(len).cast(), m.len - len) };
         m.len = len;
         let low = kernook_abi::small_pages_end(len as u64, image.dinodes) as usize;
         let high = ram - SMALL_TOP;
-        unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
+        // SAFETY: a hint on the mapping's own range; nothing in it changes.
+        unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         // Flags of its own, too: the next VM's memory, placed just below
         // and one writable mapping until its image goes in, merged with it.
+        // SAFETY: as the hint above.
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
         let mut at = 0usize; // from RAM's end
         for &(fd, len) in &image.files {
             at = at.next_multiple_of(huge);
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-            let to = unsafe { m.ptr.add(ram + at) }.cast();
+            let to = m.ptr.wrapping_add(ram + at).cast();
             let read = libc::PROT_READ;
+            // SAFETY: MAP_FIXED over the mapping's own range past RAM, which
+            // nothing has touched: the file's bytes go where zeros were.
             if unsafe { libc::mmap(to, len, read, flags, fd, 0) } == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
             // So the page cache's 2 MiB pieces map whole, here and in KVM.
+            // SAFETY: a hint on the range just mapped.
             unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
             at += len;
         }
@@ -473,6 +491,8 @@ impl Mmap {
 
     pub fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
         let len = len.next_multiple_of(PAGE_SIZE as usize);
+        // SAFETY: a new mapping, where the kernel chooses (no MAP_FIXED from
+        // our callers): it replaces nothing.
         let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
@@ -481,6 +501,9 @@ impl Mmap {
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping, `len` bytes, lives as long as self; `&mut`
+        // borrows it alone. (A write past RAM, to the image's read-only
+        // pages, faults: our callers write RAM.)
         unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
@@ -488,12 +511,15 @@ impl Mmap {
 impl std::ops::Deref for Mmap {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
+        // SAFETY: the mapping, `len` bytes, lives as long as self, and is
+        // readable: our callers map with PROT_READ.
         unsafe { slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
 impl Drop for Mmap {
     fn drop(&mut self) {
+        // SAFETY: the mapping is self's, and no borrow of it outlives self.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
     }
 }
@@ -514,6 +540,8 @@ fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
             memory_size: range.end - range.start,
             userspace_addr: memory.ptr as u64 + range.start,
         };
+        // SAFETY: `memory` outlives the VM: a VM's are both `Vm`'s, its
+        // fds dropped first, and a teardown child's forgotten together.
         unsafe { vm.set_user_memory_region(region) }?;
     }
     msr_filter(&vm)?;
@@ -732,6 +760,7 @@ impl Vm {
     pub fn signal_mask(&mut self) -> io::Result<()> {
         const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
         let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
+        // SAFETY: KVM reads the 12 bytes `none` is, on our own vCPU's fd.
         if unsafe { libc::ioctl(self.vcpu.as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
             return Err(io::Error::last_os_error());
         }

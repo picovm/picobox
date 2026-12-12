@@ -4,6 +4,10 @@
 //! (main.rs) runs them. The VMM (`kernook_vmm`) is ours alone: what its
 //! users need of it, we re-export.
 
+// Each unsafe block with a `// SAFETY:` comment saying why it holds
+// (docs/vmm.md, "unsafe").
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+
 pub mod checkpoint;
 pub mod env;
 mod import;
@@ -126,6 +130,8 @@ impl std::ops::Deref for Layer {
 /// An image's files `layers` (its layers, then its metadata) as a VM maps
 /// them: each one's fd and length, and the metadata's inode count.
 pub fn image(layers: &[Layer]) -> Image {
+    // SAFETY: the last layer is the metadata, mapped from its start (a page
+    // boundary), and `layers` holds it while `meta` is read.
     let meta = unsafe { kernook_image::tree::Tree::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
     Image { files, dinodes: meta.dinodes.len() as u64 }

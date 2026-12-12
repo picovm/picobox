@@ -41,6 +41,9 @@
 //! may use.
 
 #![no_std]
+// Each unsafe block with a `// SAFETY:` comment saying why it holds
+// (docs/vmm.md, "unsafe").
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 extern crate alloc;
 
@@ -395,11 +398,16 @@ pub const RESPONSE_HEAD: usize = size_of::<Response>();
 /// The head at the start of `buf`. Every head is integers alone, so any
 /// bytes are one; a `bool` or a reference in a head would make this UB.
 pub fn read_head<T>(buf: &[u8]) -> T {
+    // SAFETY: the slice is `T`'s size (or the index panics), read
+    // unaligned; each caller's `T` is integers alone (Request, Response,
+    // Boot, [u32; 2], the kernel's pollfd).
     unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
 }
 
 /// Put `head` at the start of `buf`; its data follows.
 pub fn write_head<T>(buf: &mut [u8], head: T) {
+    // SAFETY: the slice is `T`'s size (or the index panics), written
+    // unaligned; each caller's `T` has no padding, so the bytes are all set.
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
 
