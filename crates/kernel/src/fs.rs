@@ -348,14 +348,31 @@ pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> 
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
     if !unread.is_empty() {
+        // Names looked up already keep their nodes.
         kernook_image::merge(layers(), &core::mem::take(unread), |name, merged| {
-            entries.insert(name.to_vec(), from_image(merged, Rc::downgrade(dir)));
+            entries.entry(name.to_vec()).or_insert_with(|| from_image(merged, Rc::downgrade(dir)));
         });
     }
     Ok(RefMut::map(node, |n| match &mut n.kind {
         Kind::Dir { entries, .. } => entries,
         _ => unreachable!(),
     }))
+}
+
+/// `dir`'s entry `name`. Unread, the directory gives that one alone, from
+/// the layers (`kernook_image::find`): a lookup makes no nodes for the
+/// names beside it. What changes a directory reads it all first
+/// (`entries`), so its unread names are the layers' as they were.
+pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
+    let mut node = dir.borrow_mut();
+    let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
+    if let Some(child) = entries.get(name) {
+        return Ok(child.clone());
+    }
+    let merged = kernook_image::find(layers(), unread, name).ok_or(ENOENT)?;
+    let child = from_image(merged, Rc::downgrade(dir));
+    entries.insert(name.to_vec(), child.clone());
+    Ok(child)
 }
 
 pub fn parent(node: &NodeRef) -> NodeRef {
@@ -401,7 +418,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b".." => parent(&cur),
             _ if matches!(cur.borrow().kind, Kind::Proc(_)) => proc_lookup(&cur, name)?,
             _ => {
-                let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;
+                let next = child(&cur, name)?;
                 // A last component that is a symlink is itself the answer,
                 // unless asked to follow or a trailing slash wants a directory.
                 let follow_link = !last || follow || path.ends_with(b"/");

@@ -24,7 +24,7 @@
 use crate::{Global, paging, phys};
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
-use core::ptr::NonNull;
+use core::ptr::{self, NonNull};
 use kernook_abi::{DISK, DISK_SIZE, FRAME_LIST_BYTES, HEAP_START};
 use linked_list_allocator::Heap;
 
@@ -103,15 +103,35 @@ fn refs(frame: u64) -> Option<&'static mut u16> {
 }
 
 /// It carves allocations from the bottom, which touches few host pages (a
-/// buddy allocator writes into each half it splits).
-struct KernelHeap(Global<Heap>);
+/// buddy allocator writes into each half it splits). Small ones come from
+/// a free list for their size (`CLASSES`), each refilled a page at a time:
+/// first fit scans the heap's free list, so its cost grew with how
+/// fragmented the allocations before had left it.
+struct KernelHeap {
+    heap: Global<Heap>,
+    /// Each class's free blocks, each holding the next's address.
+    free: Global<[*mut u8; CLASSES]>,
+}
+
+/// Size classes: powers of two from SMALLEST to SMALLEST << (CLASSES - 1).
+/// A block cut from a page is aligned to its size.
+const CLASSES: usize = 7;
+const SMALLEST: usize = 16;
+
+/// `layout`'s size class, unless it is larger than the largest.
+fn class(layout: Layout) -> Option<usize> {
+    let size = layout.size().max(layout.align()).max(SMALLEST).next_power_of_two();
+    let class = (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize;
+    (class < CLASSES).then_some(class)
+}
 
 #[global_allocator]
-static HEAP: KernelHeap = KernelHeap(Global::new(Heap::empty()));
+static HEAP: KernelHeap =
+    KernelHeap { heap: Global::new(Heap::empty()), free: Global::new([ptr::null_mut(); CLASSES]) };
 
-unsafe impl GlobalAlloc for KernelHeap {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let heap = self.0.get();
+impl KernelHeap {
+    fn first_fit(&self, layout: Layout) -> *mut u8 {
+        let heap = self.heap.get();
         loop {
             if let Ok(p) = heap.allocate_first_fit(layout) {
                 return p.as_ptr();
@@ -121,9 +141,35 @@ unsafe impl GlobalAlloc for KernelHeap {
             unsafe { heap.extend(by) };
         }
     }
+}
+
+unsafe impl GlobalAlloc for KernelHeap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let Some(class) = class(layout) else { return self.first_fit(layout) };
+        let free = &mut self.free.get()[class];
+        if free.is_null() {
+            let page =
+                self.first_fit(Layout::from_size_align(PAGE as usize, PAGE as usize).unwrap());
+            let size = SMALLEST << class;
+            for block in (0..PAGE as usize).step_by(size).rev() {
+                unsafe { page.add(block).cast::<*mut u8>().write(*free) };
+                *free = unsafe { page.add(block) };
+            }
+        }
+        let block = *free;
+        *free = unsafe { block.cast::<*mut u8>().read() };
+        block
+    }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { self.0.get().deallocate(NonNull::new_unchecked(ptr), layout) };
+        match class(layout) {
+            Some(class) => {
+                let free = &mut self.free.get()[class];
+                unsafe { ptr.cast::<*mut u8>().write(*free) };
+                *free = ptr;
+            }
+            None => unsafe { self.heap.get().deallocate(NonNull::new_unchecked(ptr), layout) },
+        }
     }
 }
 
@@ -157,7 +203,7 @@ pub fn init(ram: u64, image_len: u64) {
     *BOTTOM.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
     *DISK_START.get() = DISK + image_len.next_multiple_of(PAGE);
     map_heap(HEAP_VIRT, PAGE);
-    unsafe { HEAP.0.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
+    unsafe { HEAP.heap.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
 }
 
 pub fn ram() -> u64 {

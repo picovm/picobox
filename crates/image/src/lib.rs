@@ -41,6 +41,7 @@ extern crate std;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 #[cfg(feature = "std")]
 mod builder;
@@ -162,9 +163,20 @@ impl<'a> Image<'a> {
         (dir.off as u32..(dir.off + dir.size) as u32).map(move |i| img.entry(i))
     }
 
-    /// For tests: the kernel reads a directory's children all at once.
+    /// `dir`'s child `name`, by binary search: children are sorted by name.
     pub fn child(&self, dir: &Entry, name: &[u8]) -> Option<Entry> {
-        self.children(dir).find(|e| self.name(e) == name)
+        let mut low = dir.off as u32;
+        let mut high = (dir.off + dir.size) as u32;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let e = self.entry(mid);
+            match self.name(&e).cmp(name) {
+                Ordering::Less => low = mid + 1,
+                Ordering::Greater => high = mid,
+                Ordering::Equal => return Some(e),
+            }
+        }
+        None
     }
 }
 
@@ -269,6 +281,28 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
     for (name, m) in merged.into_iter().filter(|(_, m)| !m.entry.is_whiteout()) {
         each(name, m);
     }
+}
+
+/// The entry `merge` would give for `name`, found in each layer by binary
+/// search, the other names left unread.
+pub fn find(layers: &[Image], sources: &[At], name: &[u8]) -> Option<Merged> {
+    let mut found: Option<Merged> = None;
+    for &(layer, index) in sources {
+        let img = layers[layer];
+        let Some(e) = img.child(&img.entry(index), name) else { continue };
+        if e.is_whiteout() {
+            break;
+        }
+        match &mut found {
+            None => found = Some(Merged::new(layer, e)),
+            Some(m) => m.lower(layers, layer, e),
+        }
+        // What isn't a directory here hides the name in the layers below.
+        if !e.is_dir() {
+            break;
+        }
+    }
+    found
 }
 
 /// How many directories `merge` would give, without making its entries

@@ -9,8 +9,13 @@ and polling live here too.
 ## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
-directory's entries are read the first time it is used, merged across the
-image's layers that have it (`kernook_image::merge`: `images.md`), and
+directory's entries are read the first time it is listed or changed,
+merged across the image's layers that have it (`kernook_image::merge`:
+`images.md`); a lookup before then finds its one name in each layer by
+binary search (`fs::child`, `kernook_image::find`; a layer's children
+are sorted) and makes that node alone, so running `/bin/sh` doesn't make
+busybox's 400 others (startup 0.9M to 0.1M guest instructions), and a
+read later keeps the nodes made; and
 a file's data is its pages on the disk: a file from the image is written
 in its pages there, and its pages past them, or a new file's, are frames
 of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so the guest writes no

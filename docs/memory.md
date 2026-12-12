@@ -27,8 +27,13 @@ room for all of RAM, then the kernel heap's frames, growing up; page frames for 
 handed out from the top of RAM down (RAM's size comes in the boot block:
 2 GiB, or `nook run -m`). The kernel heap (`linked_list_allocator`, which
 carves allocations from the bottom; a buddy allocator writes into every
-half it splits) holds the file tree (but not files' data, which is on the
-disk). It is mapped at its own place in the kernel's half, a page at a
+half it splits) holds the file tree (but not files' data, which is on
+the disk). Allocations of up to 1 KiB come
+from a free list for their size class (powers of two from 16 bytes),
+each refilled a page at a time from the heap and never given back to it:
+first fit scans the heap's free list, so its cost grew with how
+fragmented earlier allocations had left it, and every workload's
+instruction count moved with the order of a few of them. It is mapped at its own place in the kernel's half, a page at a
 time, so a page of it can be any frame: freed ones first, as programs'
 are, else the next from the bottom. Mapped straight from physical memory,
 it could grow only into frames never handed out, and after a program of
