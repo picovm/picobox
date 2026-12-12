@@ -559,12 +559,12 @@ remove the parent's on its way out. With `--console`, each copy (of an
 environment or a snapshot) writes its kernel's console to its own
 `run/<name>.console`; a snapshot runs nothing, so it logs nothing.
 
-Costs: a branch of a snapshot was measured on the old host only, to
+Costs: a branch of a snapshot was measured on the first host (until 2026-11-09) only, to
 measure again here. A snapshot (`pbox snapshot`, from the command line)
 of a Terminal-Bench image's environment, 4 GiB, takes 5 to 9 ms
 (2026-11-12), 120 kB of its own when taken, then what the environment
 rewrites after it. Of a recorded busybox environment with a 200 MB
-journal on this host's ext4 disk, 5.6 to 6.7 ms (2026-11-13), as with a
+journal on the old host's ext4 disk, 5.6 to 6.7 ms (2026-11-13), as with a
 1 MB one (4.8 to 6.2), where copying the 200 MB journal, as a snapshot
 did before, took 83 to 166 ms. The first request to a new environment,
 whatever it is, takes longer when the image's files are cold in the host's page
@@ -939,7 +939,7 @@ Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
 without: Xvfb's and Xfce's Xft/DPI, so text and widgets grow on a small
 screen), and `-e VNC_PASSWORD=none`, which starts x11vnc with no
 password (`-nopw`) instead of waiting for one; but every guest listener
-is on the host's loopback, and this host has several local
+is on the host's loopback, and a shared host has several local
 users, so a desktop without a password is open to every one of them.
 The desktops' Firefox reaches the internet as it starts, unless told
 not to: its background services (telemetry, updates, safe browsing)
@@ -948,8 +948,8 @@ resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
 for it). A measured session first points the guest's DNS at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
 /etc/resolv.conf` before start.sh), and sets Firefox's proxy to
-127.0.0.1 with DNS prefetch off, as
-/mnt/pmem/kernook-build/e2-desktop-2026-11-17/guest.sh does.
+127.0.0.1 with DNS prefetch off, as E2's guest.sh did (on the old
+host, in /mnt/pmem/kernook-build/e2-desktop-2026-11-17/, gone).
 A screenshot is taken in the guest and copied out:
 `pbox exec <name> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (desktop-ubuntu's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`;

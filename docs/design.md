@@ -511,7 +511,7 @@ Decided (moved from the known gaps, 2026-11-14):
 - **The VMM is not confined** (2026-11-06, 13 and 14: no
   seccomp filter, no jail; `use-cases.md`): it runs as pbox's user, with
   every right that user has. The numbers (the design critique of
-  2026-11-17, `/mnt/pmem/kernook-build/design-critique-2026-11-17.md`):
+  2026-11-17, on the old host, gone: `/mnt/pmem/kernook-build/design-critique-2026-11-17.md`):
   after the first KVM_RUN, four strace'd runs (a run, a live
   environment's exec, snapshot and branch, a recorded run and its
   replay) made 33 distinct host syscalls, about 45 to 50 with the paths

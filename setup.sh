@@ -4,7 +4,13 @@
 # with KVM; Linux 6.8 works, 7.0's memory slots are cheaper: docs/vmm.md); then
 # `cargo install --locked --path picobox-cli` installs it. What only the
 # benchmarks need (docker and the other runtimes, Harbor) is in the benchmarks' own setup.
+#
+#     ./setup.sh [DATA]
+#
+# DATA, if given, is where the data directory lives (a large disk's
+# /mnt/nvme/picobox): ~/.local/share/picobox becomes a link to it.
 set -e
+place=${1:+$(realpath -m "$1")}
 cd "$(dirname "$0")"
 
 . bench/setup/common.sh # apt_install
@@ -45,6 +51,16 @@ fi
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
 # Images live in ~/.local/share/picobox; data/, where the benchmark keeps
 # its results, links to it.
+if [ "$place" ]; then
+	data=~/.local/share/picobox
+	if [ -d "$data" ] && [ ! -L "$data" ] && [ "$(ls -A "$data")" ]; then
+		echo "setup: $data is a directory with files in it: move them to $place first" >&2
+		exit 1
+	fi
+	[ -L "$data" ] || [ ! -d "$data" ] || rmdir "$data" # empty, checked above
+	mkdir -p "$place" ~/.local/share
+	ln -sfn "$place" "$data"
+fi
 mkdir -p ~/.local/share/picobox
 ln -sfn ~/.local/share/picobox data
 

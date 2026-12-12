@@ -10,7 +10,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Branchable.** A live environment copies itself in milliseconds.
-- **Fast and small.** Starts in milliseconds. The kernel is ~7,300 lines, the VMM
+- **Fast and small.** Starts in milliseconds. The kernel is ~7,600 lines, the VMM
   ~700, and their whole interface is one hypercall.
 
 ## Quick start
@@ -22,7 +22,9 @@ pbox run busybox:musl echo hello           # pulls the image, runs it: hello
 ```
 
 Images go in `~/.local/share/picobox`, pulled on first use; `data` in
-the checkout links there. the benchmark setup adds what the benchmarks
+the checkout links there. `./setup.sh /mnt/nvme/picobox` makes that
+directory a link to a larger disk's (it refuses if one with files is
+in the way). The benchmark setup adds what the benchmarks
 compare against: docker (the reference), gVisor,
 and Kata on QEMU, Cloud Hypervisor, and Firecracker (on a containerd of
 its own, as its users run it), and Harbor.
@@ -289,7 +291,7 @@ the related work.
 
 | Part | What | Lines of code |
 |---|---|---|
-| `picobox-kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~7,300 |
+| `picobox-kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~7,600 |
 | `picobox-vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
 | `picobox-abi` | the memory map, the hypercall's nine calls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
 | `picobox-image` | a layer's blocks (its files' data) and changeset, and an image's metadata, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |

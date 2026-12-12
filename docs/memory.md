@@ -197,7 +197,7 @@ memory and address space: one cold SWE-bench trial left
 424 MB of its image's layers in the page cache where 4 KiB pieces left
 105 MB (about 4 times as much; shared by every VM that maps the layer,
 and evictable as any clean page cache); and the gaps between files
-(under 2 MiB a file: 1.39 GiB over the 129 images in this host's store,
+(under 2 MiB a file: 1.39 GiB over the 129 images in the old host's store,
 56 MiB at most for one) are guest address space the host never backs,
 but for their frames' 12 bytes each in the kernel's frame lists (168 KiB
 at most), untouched. The kernel never writes them (`files.md`'s I1):
