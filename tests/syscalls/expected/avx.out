@@ -8,4 +8,6 @@ no fpregs: ymm0 [0, 0, 0, 0], MXCSR 0x1f80
 MXCSR's bit 31 spoiled: wait status 0xb
 XSTATE_BV's bit 63 spoiled: wait status 0xb
 XCOMP_BV spoiled: wait status 0xb
+the header's byte 16 spoiled: wait status 0xb
+the header's byte 28 spoiled: wait status 0x100
 fpregs's alignment spoiled: wait status 0x100

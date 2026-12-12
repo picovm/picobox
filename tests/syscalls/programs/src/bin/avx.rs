@@ -6,7 +6,10 @@
 //! numbers), and what it writes there is in them after it returns; with
 //! none (fpregs null) they are in their initial state; one xrstor would
 //! fault on (a reserved bit of MXCSR or of XSTATE_BV, a compacted
-//! header) ends the process, SIGSEGV, but a misaligned one is taken.
+//! header, a byte of the header's next word) ends the process, SIGSEGV,
+//! but a misaligned one is taken, and so is one with a header byte set
+//! past that word (byte 28: xrstor's standard form checks bytes 8..24
+//! only).
 
 #![no_std]
 #![no_main]
@@ -56,8 +59,14 @@ extern "C" fn changer(_: i32, _: *const u64, uc: *mut u64) {
 
 /// Which of the frame's FPU state `spoiler` spoils (`SPOILS`' index).
 static mut SPOIL: usize = 0;
-const SPOILS: [&str; 4] =
-    ["MXCSR's bit 31", "XSTATE_BV's bit 63", "XCOMP_BV", "fpregs's alignment"];
+const SPOILS: [&str; 6] = [
+    "MXCSR's bit 31",
+    "XSTATE_BV's bit 63",
+    "XCOMP_BV",
+    "the header's byte 16",
+    "the header's byte 28",
+    "fpregs's alignment",
+];
 
 extern "C" fn spoiler(_: i32, _: *const u64, uc: *mut u64) {
     unsafe {
@@ -66,6 +75,8 @@ extern "C" fn spoiler(_: i32, _: *const u64, uc: *mut u64) {
             0 => *fp.add(MXCSR + 3) |= 0x80,
             1 => *fp.add(XSTATE_BV + 7) |= 0x80,
             2 => *fp.add(XCOMP_BV) = 1,
+            3 => *fp.add(XCOMP_BV + 8) = 1,
+            4 => *fp.add(XSTATE_BV + 28) = 1, // XSTATE_BV is the header's first word
             _ => *uc.add(UC_FPREGS) += 16,
         }
     }
