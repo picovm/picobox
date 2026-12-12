@@ -23,7 +23,7 @@ use crate::fs::{self, Body};
 use crate::net::{self, Dialed, HostChannel};
 use crate::pipe::{self, Pipe, PipeEnd, PipeRef};
 use crate::sched::would_block;
-use crate::{Global, OneCpu, Result, fd, sched, user};
+use crate::{OneCpu, Result, Unchecked, fd, sched, user};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -689,12 +689,13 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
 
 /// The guest's sockets bound to a port, each until it drops; a Unix
 /// socket's name holds it instead (`bind_path`).
-static BOUND: Global<BTreeMap<Port, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+static BOUND: Unchecked<BTreeMap<Port, Weak<RefCell<Socket>>>> = Unchecked::new(BTreeMap::new());
 
 /// The guest's Unix sockets bound to an abstract name (its leading NUL
 /// kept): Linux's abstract namespace, of all types. A name is free once its
 /// socket drops, and its entry goes at the next bind.
-static ABSTRACT: Global<BTreeMap<Vec<u8>, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+static ABSTRACT: Unchecked<BTreeMap<Vec<u8>, Weak<RefCell<Socket>>>> =
+    Unchecked::new(BTreeMap::new());
 
 /// A bound socket's key in `BOUND`: its family, type, and port, as each
 /// protocol has its own ports (an alias, as clippy finds the map's type

@@ -2,7 +2,7 @@
 //! and HYPERCALL_PORT (see picobox-abi), output, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, OneCpu, Result, paging, time};
+use crate::{OneCpu, Result, Unchecked, paging, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::{cell::Cell, panic::PanicInfo};
@@ -39,7 +39,7 @@ macro_rules! missing {
 pub struct Calls {
     /// A POLL's pairs, built here and copied into the request: kept, so a
     /// POLL takes nothing from the heap once it has room for its pairs.
-    pairs: Global<Vec<[u8; 8]>> = Global::new(Vec::new()),
+    pairs: Unchecked<Vec<[u8; 8]>> = Unchecked::new(Vec::new()),
     /// Whether the kernel logs (the boot block's `console`).
     pub logging: Cell<bool> = Cell::new(false),
     /// The hashes of what `missing` has logged: a table, not a set of

@@ -9,7 +9,7 @@
 
 use crate::arch::TASK_SIZE_MAX;
 use crate::mm::mm;
-use crate::{Global, OneCpu, Result, frame, paging};
+use crate::{OneCpu, Result, Unchecked, frame, paging};
 use alloc::vec::Vec;
 use core::{cell::Cell, slice};
 use linux_raw_sys::errno::*;
@@ -185,7 +185,7 @@ struct Absorbed {
     in_syscall: Cell<bool> = Cell::new(false),
     /// The pages absorbed, each with the entry it had: 16 bytes a page, so
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
-    kept: Global<Vec<(u64, u64)>> = Global::new(Vec::new()),
+    kept: Unchecked<Vec<(u64, u64)>> = Unchecked::new(Vec::new()),
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed whenever its pages are put back (`put_back`).
     scratch: Cell<Option<u64>> = Cell::new(None),

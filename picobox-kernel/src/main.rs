@@ -6,7 +6,7 @@
 //! the VMM's boot information (see picobox-abi) gives what init runs.
 //!
 //! Sections, in order:
-//! - What every file shares: `Global`, `Result`.
+//! - What every file shares: `Unchecked`, `Result`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
 
 #![no_std]
@@ -57,15 +57,15 @@ use picobox_abi::*;
 
 /// One of the kernel's two kinds of static, each meaning one thing: state
 /// read and written through `&` alone, `Cell`s or a struct of them, safe
-/// with no rule to keep (a `Global` field in such a struct keeps
-/// `Global`'s). The other kind is `Global`.
+/// with no rule to keep (an `Unchecked` field in such a struct keeps
+/// `Unchecked`'s). The other kind is `Unchecked`.
 /// Transparent, so a static's address is its `T`'s: the host's trace reads
 /// `CLOCK` and the debug counters there (picobox-host/src/profile.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 
 // SAFETY: one CPU, no preemption, no interrupts: no two threads ever
-// reach a static at once. (`Global` is `Sync` through its `OneCpu`.)
+// reach a static at once. (`Unchecked` is `Sync` through its `OneCpu`.)
 unsafe impl<T> Sync for OneCpu<T> {}
 
 impl<T> core::ops::Deref for OneCpu<T> {
@@ -82,23 +82,23 @@ impl<T> core::ops::Deref for OneCpu<T> {
 /// `&mut`: one CPU and no preemption, so nothing else runs while a syscall
 /// uses it, and callers don't hold it across calls that change what they
 /// use: no `&mut` from `get` is held across a call that may `get` it
-/// again. Every `Global::get` relies on this. Not a `RefCell`:
+/// again. Every `Unchecked::get` relies on this. Not a `RefCell`:
 /// a page fault while a syscall writes to the program takes the space the
 /// syscall may hold (`mincore`), which a `RefCell` would refuse.
 /// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
 /// Transparent, so a static's address is its `T`'s: the host's trace
 /// reads `TASKS` there (picobox-host/src/profile.rs).
 #[repr(transparent)]
-pub struct Global<T>(OneCpu<core::cell::UnsafeCell<T>>);
+pub struct Unchecked<T>(OneCpu<core::cell::UnsafeCell<T>>);
 
-impl<T> Global<T> {
+impl<T> Unchecked<T> {
     pub const fn new(value: T) -> Self {
-        Global(OneCpu(core::cell::UnsafeCell::new(value)))
+        Unchecked(OneCpu(core::cell::UnsafeCell::new(value)))
     }
 
     #[allow(clippy::mut_from_ref)]
     pub fn get(&self) -> &mut T {
-        // SAFETY: `Global`'s invariant (above).
+        // SAFETY: `Unchecked`'s invariant (above).
         unsafe { &mut *self.0.get() }
     }
 }

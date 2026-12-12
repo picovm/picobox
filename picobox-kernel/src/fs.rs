@@ -24,7 +24,7 @@ use crate::file::as_inode;
 use crate::frame::{self, PAGE};
 use crate::pseudo::{self, ProcNode};
 use crate::time::SEC;
-use crate::{Global, Result, fd, user};
+use crate::{Result, Unchecked, fd, user};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -306,7 +306,7 @@ struct Fs {
 }
 
 // No files until boot's.
-static FS: Global<Fs> = Global::new(Fs { inodes: &mut [], .. });
+static FS: Unchecked<Fs> = Unchecked::new(Fs { inodes: &mut [], .. });
 
 /// A place in `Fs.inodes`: the inode made of its dinode, while one lives.
 pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
@@ -823,7 +823,7 @@ struct Lookup {
     hints: [(u32, u32); HINTS_LEN] = [(0, 0); HINTS_LEN],
 }
 
-static LOOKUP: Global<Lookup> = Global::new(Lookup { .. });
+static LOOKUP: Unchecked<Lookup> = Unchecked::new(Lookup { .. });
 const HINTS_LEN: usize = 256;
 
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,

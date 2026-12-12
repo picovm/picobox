@@ -18,7 +18,7 @@ use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
 use crate::time::GOLDEN;
 use crate::time::{self, SEC};
-use crate::{Global, OneCpu, Result, hypercall, mm, net, paging, signal, user};
+use crate::{OneCpu, Result, Unchecked, hypercall, mm, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -28,7 +28,7 @@ use linux_raw_sys::general::*;
 // ## Where threads are
 
 /// The scheduler's own state; the threads themselves are `process::TASKS`'s.
-/// Its scalars are `Cell`s and its lists `Global`s of their own, so no
+/// Its scalars are `Cell`s and its lists `Unchecked`s of their own, so no
 /// `&mut Sched` exists to be held across a call that takes it again.
 struct Sched {
     /// No waiting thread, other than the running one, has a deadline before
@@ -39,12 +39,12 @@ struct Sched {
     /// on (`bucket`), each in the order they began to wait: Linux's wait
     /// queues, and its futex hash table. A list keeps its room, so waiting
     /// allocates nothing once warm.
-    waiters: Global<[VecDeque<Waiter>; BUCKETS]> =
-        Global::new([const { VecDeque::new() }; BUCKETS]),
+    waiters: Unchecked<[VecDeque<Waiter>; BUCKETS]> =
+        Unchecked::new([const { VecDeque::new() }; BUCKETS]),
     /// The threads that may run, other than the running one, by slot, in
     /// the order they were queued (`enqueue`): a walk of `waiters` (`walk`)
     /// queues the threads it wakes.
-    queue: Global<VecDeque<usize>> = Global::new(VecDeque::new()),
+    queue: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The last wait's number (`Thread.wait_id`).
     last_wait: Cell<u32> = Cell::new(0),
     /// Bumped by anything that may unblock a thread (`wake`).

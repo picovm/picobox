@@ -8,8 +8,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what every file shares (`OneCpu`, `Global`, `Result`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
-| **The machine** | depends on nothing above it but `main.rs`'s `OneCpu`, `Global` and `Result`, but where the CPU enters the kernel and where it reads the program's memory (below) | |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what every file shares (`OneCpu`, `Unchecked`, `Result`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
+| **The machine** | depends on nothing above it but `main.rs`'s `OneCpu`, `Unchecked` and `Result`, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables, and the kernel's direct map (`phys`) | `memory.md` |
 | `frame.rs` | physical frames | `memory.md` |
@@ -49,7 +49,7 @@ in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet.
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`)
-call nothing above them but `main.rs`'s `OneCpu`, `Global` and `Result`, except the clocks
+call nothing above them but `main.rs`'s `OneCpu`, `Unchecked` and `Result`, except the clocks
 (`time.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), where the
 CPU enters the kernel (`arch.rs` hands a page fault to `mm::page_fault`
@@ -79,7 +79,7 @@ frame and ucontext (the layout is the interface, Go reads it); and a
 program's memory borrowed in place by a syscall rather than copied in and
 out (why hot paths don't allocate; its rule follows).
 
-`Global::get` hands out `&'static mut`, and `user::bytes` `&'static`
+`Unchecked::get` hands out `&'static mut`, and `user::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
 or across a copy to or from the program's memory (a fault there enters
@@ -112,8 +112,8 @@ goes. The statics are of two kinds, each meaning one thing. `OneCpu`
 holds `Cell`s, state read and written through `&` alone, safe with no
 rule to keep: the scalars (the random generator, the counters, the
 debug ones too, and /proc's numbers) and the structs of `Cell`s
-(`CLOCK`, `HEAP`), or of `Cell`s and `Global`s (`SCHED`, `ABSORBED`, `CALLS`),
-whose `Global` fields keep `Global`'s rule. `Global` holds the
+(`CLOCK`, `HEAP`), or of `Cell`s and `Unchecked`s (`SCHED`, `ABSORBED`, `CALLS`),
+whose `Unchecked` fields keep `Unchecked`'s rule. `Unchecked` holds the
 containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
 `FS`, `LOOKUP`, `FRAMES`, `LOCKS`, `PASSED`, the network's and the
 sockets' tables. `Cell` fields in a container (`Tasks.current`,
@@ -122,7 +122,7 @@ sockets' tables. `Cell` fields in a container (`Tasks.current`,
 
 A state struct's fields carry their starting values (the unstable
 `default_field_values`: rust-toolchain.toml), so its static is
-`Global::new(Tasks { .. })`; so do the fields of any struct whose start is
+`Unchecked::new(Tasks { .. })`; so do the fields of any struct whose start is
 constants (`AltStack`, its `Default` derived). What boot makes
 from the boot block and the image starts empty, a state the code
 handles as any other: `FRAMES` no RAM (an allocation is out of memory),
@@ -135,7 +135,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`sched::ThreadSched`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), alarm (`Process.alarm`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`) and the waiters' lists, each a `Global` of its own (a walk of the waiters queues those it wakes), and as `Cell`s the soonest deadline, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`) and the waiters' lists, each an `Unchecked` of its own (a walk of the waiters queues those it wakes), and as `Cell`s the soonest deadline, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -169,7 +169,7 @@ blocks, by what they touch:
   absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
 - The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the
   port's `out`; the response's head is read by abi's safe `Response::read`).
-- The statics, 1: `Global::get`.
+- The statics, 1: `Unchecked::get`.
 - Raw pointers and plain data, 19: `time.rs`'s clock at KERNEL_VIRT, 1;
   guest memory through the direct map, 8
   (`frame.rs`'s free counts and frame tables and `fs.rs`'s inode table,
@@ -180,7 +180,7 @@ blocks, by what they touch:
   heap's free lists, 2 (`heap.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
-Besides: `unsafe impl Sync for OneCpu` (`Global` is `Sync` through the
+Besides: `unsafe impl Sync for OneCpu` (`Unchecked` is `Sync` through the
 `OneCpu` it holds) and `GlobalAlloc for OneCpu<KernelHeap>`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
 faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
@@ -189,11 +189,11 @@ faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 
 What nothing checks, stated plainly:
 
-- `Global`'s rule: one CPU, no preemption, no interrupts, and no `&mut`
+- `Unchecked`'s rule: one CPU, no preemption, no interrupts, and no `&mut`
   from `get` held across a call that may `get` the same state again (a
   page fault counts as such a call, as it takes the space, `mm()`, so no
   syscall holds the space across an access to the program's memory:
-  `mincore` lets it go for each byte it writes). Every `Global::get` and
+  `mincore` lets it go for each byte it writes). Every `Unchecked::get` and
   every accessor built on one (`process()`, `files()`, `mm()`,
   `current()`) relies on it, and rustc marks a `&mut` argument `noalias`
   for LLVM, so a break is undefined behaviour the optimizer may act on.
@@ -233,11 +233,11 @@ compiler update or an inlining change could end, not a guarantee.
   list of `Sched.waiters` while `rouse` and `unpark` queued threads
   through `enqueue`, which took `SCHED` again for the run queue; and
   `send` and `next_runnable` held the task table across `enqueue`,
-  which takes it. Fixed: the run queue is a `Global` of its own
+  which takes it. Fixed: the run queue is an `Unchecked` of its own
   (`Sched.queue`), and those loops take the table afresh for each thread.
 - `syscall_done` held `SCHED` and its thread across `enlist`, which
   took `SCHED` again and, sweeping a full list, read the table. Fixed:
-  `SCHED` is a `OneCpu`, its scalars `Cell`s and its lists `Global`s
+  `SCHED` is a `OneCpu`, its scalars `Cell`s and its lists `Unchecked`s
   of their own, so a `&mut` reaches one list at a time, never the whole
   of it; `enlist` works on
   the table its caller holds (`live` reads the table it is given), and

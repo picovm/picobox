@@ -16,7 +16,7 @@
 use crate::arch::TASK_SIZE_MAX;
 use crate::frame::{self, PAGE};
 use crate::fs::{Body, InodeRef, new_inode};
-use crate::{Global, Result, paging, user};
+use crate::{Result, Unchecked, paging, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -90,7 +90,7 @@ pub struct Mm {
     brk: u64,
 }
 
-pub type MmRef = Rc<Global<Mm>>;
+pub type MmRef = Rc<Unchecked<Mm>>;
 
 /// The running process's space.
 pub(crate) fn mm() -> &'static mut Mm {
@@ -121,7 +121,7 @@ pub fn fork() -> MmRef {
         paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.map.is_shared());
     }
     paging::activate(cur.pml4); // flush the TLB of the pages made read-only
-    Rc::new(Global::new(new))
+    Rc::new(Unchecked::new(new))
 }
 
 /// A fresh space for exec, of the program file `exe`. The old one is
@@ -131,11 +131,11 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     paging::activate(new.pml4);
-    *crate::process::mm_slot() = Some(Rc::new(Global::new(new)));
+    *crate::process::mm_slot() = Some(Rc::new(Unchecked::new(new)));
 }
 
 // The VMA list's changes, on the space the syscall holds, so none takes
-// `mm()` again while its caller holds it (`Global`'s rule).
+// `mm()` again while its caller holds it (`Unchecked`'s rule).
 impl Mm {
     /// Map [start, end), joined to the VMAs beside it where `joins` says.
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {

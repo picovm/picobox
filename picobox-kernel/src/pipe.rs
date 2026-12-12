@@ -11,7 +11,7 @@
 use crate::fd::{self, install_target};
 use crate::file::{OpenFileRef, Target};
 use crate::sched::{self, Key, would_block};
-use crate::{Global, Result, process};
+use crate::{Result, Unchecked, process};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -82,7 +82,7 @@ pub type PipeRef = Rc<RefCell<Pipe>>;
 /// to drop in a loop (None while no pipe's drop is emptying it): a file
 /// passed may hold a socket whose pipe holds files passed in turn, as
 /// deep as a program chains them (scmchain.rs).
-static PASSED: Global<Option<Vec<OpenFileRef>>> = Global::new(None);
+static PASSED: Unchecked<Option<Vec<OpenFileRef>>> = Unchecked::new(None);
 
 impl Drop for Pipe {
     fn drop(&mut self) {

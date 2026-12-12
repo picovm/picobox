@@ -23,7 +23,7 @@
 //! docs/memory.md says why each is so.
 
 use crate::paging::phys;
-use crate::{Global, OneCpu};
+use crate::{OneCpu, Unchecked};
 use core::ops::Range;
 use core::{cell::Cell, slice};
 use picobox_abi::*;
@@ -75,7 +75,7 @@ struct Frames {
 }
 
 // No RAM until boot's: every allocation fails as out of memory.
-static FRAMES: Global<Frames> = Global::new(Frames {
+static FRAMES: Unchecked<Frames> = Unchecked::new(Frames {
     free: FreeLists { slots: &mut [], counts: &mut [], .. },
     refs: &mut [],
     ..

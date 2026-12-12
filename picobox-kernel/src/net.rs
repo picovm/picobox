@@ -17,7 +17,7 @@
 use crate::pipe::copy_front;
 use crate::sched::{self, BLOCK, Key, would_block};
 use crate::socket::Received;
-use crate::{Global, OneCpu, Result, hypercall, process};
+use crate::{OneCpu, Result, Unchecked, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -38,7 +38,7 @@ use picobox_abi::{Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 /// channels (or all the blocked threads'), each socket's `ready` taking
 /// its response: a POLL is a VM exit, and one per socket was most of what
 /// idle Chromes' VM did (their epoll_waits retried over ten sockets each).
-static CHANNELS: Global<Vec<Option<Readiness>>> = Global::new(Vec::new());
+static CHANNELS: Unchecked<Vec<Option<Readiness>>> = Unchecked::new(Vec::new());
 
 /// The host channels' edges so far, all of them: each edge's number. A
 /// socket's next channel (a connect after a refusal, a datagram's lost
@@ -78,7 +78,7 @@ pub struct HostChannel {
 /// What came on CONTROL and isn't read yet: first its first message, the
 /// boot block's; then each RECV's, up to `MAX_RECV`, so init's reads of a
 /// message's head and then its payload are no RECV each (17 µs a RECV).
-static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
+static AHEAD: Unchecked<VecDeque<u8>> = Unchecked::new(VecDeque::new());
 
 /// CONTROL's channel, which its reader awaits as a socket's, its first
 /// message `first`.

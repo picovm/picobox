@@ -12,7 +12,7 @@ use crate::file::{OpenFile, OpenFileRef, Target, open_file};
 use crate::fs::{self, InodeRef};
 use crate::process::{self, files};
 use crate::sched::{self, BLOCK, Key};
-use crate::{Global, Result, user};
+use crate::{Result, Unchecked, user};
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use core::ops::Range;
@@ -313,7 +313,7 @@ struct Lock {
 
 /// Sorted by inode number, so that a call looks at its file's run alone
 /// (`run_of`).
-static LOCKS: Global<Vec<Lock>> = Global::new(Vec::new());
+static LOCKS: Unchecked<Vec<Lock>> = Unchecked::new(Vec::new());
 
 /// Where file `ino`'s locks are in LOCKS.
 fn run_of(locks: &[Lock], ino: u64) -> Range<usize> {

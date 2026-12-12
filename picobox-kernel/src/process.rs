@@ -18,7 +18,7 @@ use crate::fs::Inode;
 use crate::pty::Pty;
 use crate::sched::{self, BLOCK, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
-use crate::{Global, Result, fd, hypercall, mm, paging, user};
+use crate::{Result, Unchecked, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -56,7 +56,7 @@ pub(crate) enum State {
     Zombie(u32),
 }
 
-type ProcessRef = Rc<Global<Process>>;
+type ProcessRef = Rc<Unchecked<Process>>;
 
 pub(crate) struct Thread {
     pub(crate) tid: u32,
@@ -120,7 +120,7 @@ pub(crate) struct Tasks {
     next_tid: Cell<u32> = Cell::new(2),
 }
 
-pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks { .. });
+pub(crate) static TASKS: Unchecked<Tasks> = Unchecked::new(Tasks { .. });
 
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
@@ -129,7 +129,7 @@ pub fn init(files: fd::Files) {
     let (signals, cred) = (ProcessSignals::default(), Cred::default());
     let first =
         Process { pid: 1, ppid: 0, pgid: 1, signals, alarm: None, state, cred, tty: Weak::new() };
-    let first = Rc::new(Global::new(first));
+    let first = Rc::new(Unchecked::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
     tasks.threads.push(Thread::new(1, first, [0; COMM_LEN]));
@@ -280,7 +280,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             cred: p.cred,
             tty: p.tty.clone(),
         };
-        let child = Rc::new(Global::new(child));
+        let child = Rc::new(Unchecked::new(child));
         tasks.processes.push(child.clone());
         child
     };
