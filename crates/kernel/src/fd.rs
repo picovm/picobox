@@ -255,7 +255,10 @@ pub fn dup(fd: u64) -> Result<u64> {
 }
 
 /// dup2 onto the same fd changes nothing (its close-on-exec stays).
+/// dup2 and dup3 take fds as ints, as every call does (`slot`): their
+/// registers' upper halves are ignored, compared or not.
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
+    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     if fd == new {
         get(fd)?;
         return Ok(new);
@@ -264,6 +267,7 @@ pub fn dup2(fd: u64, new: u64) -> Result<u64> {
 }
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
+    let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     let file = get(fd)?;
     if new >= MAX_FDS as u64 {
         return Err(EBADF);

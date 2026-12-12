@@ -276,6 +276,17 @@ fn main() -> u64 {
         same == fd as i64,
         -dup3 == EINVAL as i64
     );
+    // An fd is an int: a number's upper half is ignored, by dup2 and dup3
+    // as by the rest (fd 50, and fd itself).
+    let high = 1 << 32;
+    let onto = guest::syscall3(__NR_dup2, fd, high | 50, 0);
+    let itself = guest::syscall3(__NR_dup2, fd, high | fd, 0);
+    let dup3 = guest::syscall3(__NR_dup3, fd, high | fd, 0);
+    println!(
+        "dup2 onto an upper half set: {onto}, onto itself {}; dup3 onto itself EINVAL {}",
+        itself == fd as i64,
+        -dup3 == EINVAL as i64
+    );
     // splice: a pipe's bytes into a file, back from it at an offset, and
     // into /dev/null (GNU grep drains its input so when its output is it).
     let (r, w) = guest::pipe(0);
