@@ -118,9 +118,12 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let family = domain as u32;
     let flags = type_and_flags as u32;
     let ty = flags & TYPE_MASK;
-    // An internet socket's protocol is its type's own, or 0: an ICMP
-    // datagram socket (Wine's ping) would otherwise be a UDP one.
+    // An internet socket's protocol is its type's own, or 0, or, for an
+    // ICMP datagram socket (Linux's ping socket: Wine's and iputils' ping),
+    // its family's ICMP.
     let own = if ty == SOCK_STREAM { IPPROTO_TCP } else { IPPROTO_UDP } as u64;
+    let icmp = if family == AF_INET6 { IPPROTO_ICMPV6 as u64 } else { IPPROTO_ICMP as u64 };
+    let ping = ty == SOCK_DGRAM && protocol == icmp;
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
@@ -128,8 +131,10 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             let pipe = Pipe::datagram();
             State::Datagram { ends: Ends { rx: Some(pipe.clone()), tx: Some(pipe) }, peer: None }
         }
-        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) if protocol == 0 || protocol == own => {
-            State::Host(Outbound::new(ty))
+        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
+            if protocol == 0 || protocol == own || ping =>
+        {
+            State::Host(Outbound::new(ty, ping))
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
@@ -279,7 +284,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if is_family(addr, AF_UNSPEC) && matches!(s.state, State::Host(_)) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket), its channel hung up; the next connect makes a new one.
-        s.state = State::Host(Outbound::new(s.ty));
+        let ping = matches!(s.state, State::Host(Outbound::Datagram { ping: true, .. }));
+        s.state = State::Host(Outbound::new(s.ty, ping));
         return Ok(0);
     }
     if let State::Datagram { peer, .. } = &mut s.state {

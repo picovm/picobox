@@ -220,6 +220,35 @@ print(got, time.monotonic() - start < 1)",
     echoing.join().unwrap();
 }
 
+/// An ICMP datagram socket (Linux's ping socket, unprivileged within the
+/// host's `ping_group_range`: Wine's ping, busybox's and iputils') is the
+/// host's, as a UDP socket is: an echo to 127.0.0.1 gets the reply, the
+/// host's kernel setting the identifier and checksum, and the replay
+/// repeats it; connected, then disconnected (AF_UNSPEC: still a ping
+/// socket, not UDP), and ICMPv6's to ::1. The host's ping_group_range
+/// must take the test's user (it fails at the first send otherwise).
+#[test]
+fn a_ping_socket_gets_the_hosts_reply() {
+    let script = "import ctypes, socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 1]) + b'kernook', ('127.0.0.1', 0))
+reply, (host, _) = s.recvfrom(100)
+print(reply[0], reply[6:], host)
+s.connect(('127.0.0.1', 0))
+s.send(bytes([8, 0, 0, 0, 0, 0, 0, 2]))
+print(s.recv(100)[7])
+ctypes.CDLL(None).connect(s.fileno(), bytes(16), 16)
+s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 3]), ('127.0.0.1', 0))
+print(s.recvfrom(100)[0][7])
+s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_ICMPV6)
+s6.sendto(bytes([128, 0, 0, 0, 0, 0, 0, 4]), ('::1', 0))
+reply, (host, *_) = s6.recvfrom(100)
+print(reply[0], reply[7], host)";
+    let got = vm(image(&reference("python")), &["python3", "-c", script]);
+    let want = "0 b'\\x00\\x01kernook' 127.0.0.1\n2\n3\n129 4 ::1\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
+}
+
 /// A sendmsg copies no more of its buffers than one send takes (what a
 /// call to the VMM carries, what a pipe has room for), whatever their
 /// size: a 64 MiB buffer sent whole, a sendmsg at a time, to a server on

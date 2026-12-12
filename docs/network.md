@@ -57,9 +57,18 @@ Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
 connection, so the host's TCP/IP does the protocol, and there is no
 network stack in the guest and no network card. So an internet socket
-is TCP or UDP: another protocol (an ICMP datagram socket, which Wine's
-`ping` asks for) is `EPROTONOSUPPORT`, logged as missing, and a raw
-socket `EINVAL`. The VMM passes the
+is TCP, UDP, or an ICMP datagram socket (Linux's ping socket, of
+ICMPv6 for IPv6: Wine's and iputils' `ping`), which is a UDP socket's
+twin: dialed `DIAL_PING` at its first send or connect, the host's own
+ping socket, its echoes and replies its datagrams, the host's kernel
+setting each echo's identifier and checksum. The host's
+`net.ipv4.ping_group_range` must take nook's user, as for a `ping` run
+on the host; if not, that first send or connect is `EACCES`, where
+Linux's `socket` would be. Another protocol is
+`EPROTONOSUPPORT`, logged as missing, and a raw socket `EINVAL` (so
+busybox's `ping`, which asks only for a raw one, fails).
+A reply's TTL, a control message (`IP_RECVTTL`) on the host, is not
+passed on: Wine and iputils print TTL 0. The VMM passes the
 sockaddrs it is given to the host's calls as they are (it reads only a
 dial's family: an internet socket), and a datagram's sender back as the
 host's recvfrom wrote it. `nook` gives every run

@@ -213,6 +213,28 @@ fn only_internet_addresses() {
     assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
 }
 
+/// A ping socket (DIAL_PING) is the host's ICMP datagram socket of the
+/// family, never a raw one: its echo to 127.0.0.1 brings a reply, after
+/// the sender's sockaddr. A DIAL_PING of no internet family (a Unix one,
+/// or a family cut short) ends the VM, with an error.
+#[test]
+fn a_ping_socket_is_icmp_only() {
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call = |op, flags, data: &[u8]| call(&mut host, op, 4, 16, flags, data);
+    assert_eq!(call(DIAL, DIAL_PING, &(libc::AF_INET as u16).to_le_bytes()).0, 0);
+    let echo = [8, 0, 0, 0, 0, 0, 0, 1];
+    assert_eq!(call(SEND, 0, &[&sockaddr_of("127.0.0.1:0")[..], &echo].concat()).0, 8);
+    call(WAIT, 0, &wait(4, libc::POLLIN));
+    let (n, _, reply) = call(RECV, 0, &[]);
+    assert_eq!((n, reply.get(SOCKADDR_IN6_SIZE)), (8, Some(&0)), "an echo reply");
+    let unix = (libc::AF_UNIX as u16).to_le_bytes();
+    for family in [&unix[..], &unix[..1]] {
+        let mut request = [&[0; REQUEST_HEAD][..], family].concat();
+        write_head(&mut request, Request { op: DIAL, channel: 5, arg: 0, flags: DIAL_PING });
+        assert!(parse(&request).is_err_and(|e| e.contains("never makes")));
+    }
+}
+
 /// A listener: DIAL_LISTEN binds the port on the host's 127.0.0.1,
 /// a RECV on it accepts onto the channel its arg names, responding with
 /// that channel and the peer (-EAGAIN with none waiting, and the host's

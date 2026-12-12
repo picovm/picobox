@@ -338,8 +338,9 @@ fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
 /// A guest's request, parsed, its fields in range: each a thing the VMM
 /// does. The calls a `Host` responds to (`Host::respond`) are those but output,
 /// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
-/// `Dial` a connect, or a datagram socket, to the sockaddr `at` of
-/// `family`; a `DialAgain` a dialed stream's connect asked again (`at`
+/// `Dial` a connect, or a datagram socket (of `protocol`: UDP's 0, or a
+/// ping socket's ICMP), to the sockaddr `at` of `family`; a `DialAgain`
+/// a dialed stream's connect asked again (`at`
 /// only to connect(2), on a socket `Dial` made, an internet one, which the
 /// host checks); a `Listen` a TCP listener at the sockaddr_in `at`, on
 /// the host's 127.0.0.1, whose RECVs accept; a `Send` `bytes`, a datagram's to the
@@ -352,7 +353,7 @@ pub enum Call<'a> {
     Release(&'a [u8]),
     Exit(Exit),
     Stdin(usize),
-    Dial { channel: u32, datagram: bool, family: i32, at: &'a [u8] },
+    Dial { channel: u32, datagram: bool, protocol: i32, family: i32, at: &'a [u8] },
     DialAgain { channel: u32, at: &'a [u8] },
     Listen { channel: u32, at: &'a [u8] },
     Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
@@ -374,7 +375,8 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
     let most = arg as usize;
     let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
     let internet = family.filter(|&f| f == libc::AF_INET || f == libc::AF_INET6);
-    let datagram = flags == DIAL_DATAGRAM;
+    let ping = flags == DIAL_PING;
+    let datagram = flags == DIAL_DATAGRAM || ping;
     // A listen is on the host's loopback only: nothing beyond it reaches in.
     let loopback = family == Some(libc::AF_INET) && data.get(4..8) == Some(&[127, 0, 0, 1]);
     let call = match (op, channel) {
@@ -385,7 +387,14 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
         (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
         (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
         (DIAL, _) if flags == DIAL_LISTEN => loopback.then_some(Call::Listen { channel, at: data }),
-        (DIAL, _) => internet.map(|family| Call::Dial { channel, datagram, family, at: data }),
+        (DIAL, _) => internet.map(|family| {
+            // A ping socket is its family's ICMP; another the type's own
+            // (TCP, UDP), the host's 0: nothing raw.
+            let icmp =
+                if family == libc::AF_INET { libc::IPPROTO_ICMP } else { libc::IPPROTO_ICMPV6 };
+            let protocol = if ping { icmp } else { 0 };
+            Call::Dial { channel, datagram, protocol, family, at: data }
+        }),
         (SEND, _) => {
             data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })
         }

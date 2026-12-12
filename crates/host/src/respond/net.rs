@@ -78,12 +78,20 @@ fn connect_again(fd: i32, at: &[u8]) -> i64 {
 
 impl Net {
     /// On `channel`, a TCP connection to the sockaddr `at`, going on in
-    /// the background, or a UDP socket of `at`'s family, whose sends name
-    /// where to (the host binds it at its first); and its edges' epoll.
-    fn dial(&mut self, channel: u32, datagram: bool, family: i32, at: &[u8]) -> Result<(), i64> {
+    /// the background, or a datagram socket of `at`'s family and of
+    /// `protocol` (UDP's 0, or ICMP's), whose sends name where to (the host
+    /// binds it at its first); and its edges' epoll.
+    fn dial(
+        &mut self,
+        channel: u32,
+        datagram: bool,
+        protocol: i32,
+        family: i32,
+        at: &[u8],
+    ) -> Result<(), i64> {
         let ty = if datagram { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
-        let fd =
-            os(unsafe { libc::socket(family, ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) })?;
+        let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let fd = os(unsafe { libc::socket(family, flags, protocol) })?;
         let socket = unsafe { OwnedFd::from_raw_fd(fd) };
         let e = if datagram { 0 } else { connect(fd, at) };
         if e != 0 && e != -libc::EINPROGRESS as i64 {
@@ -147,8 +155,8 @@ impl Net {
         let (wait, recv_) = (matches!(call, Call::Wait { .. }), matches!(call, Call::Recv { .. }));
         let reset = (-libc::ECONNRESET as i64, 0);
         let (result, extra) = match call {
-            Call::Dial { channel, datagram, family, at } => {
-                (self.dial(channel, datagram, family, at).err().unwrap_or(0), 0)
+            Call::Dial { channel, datagram, protocol, family, at } => {
+                (self.dial(channel, datagram, protocol, family, at).err().unwrap_or(0), 0)
             }
             Call::Listen { channel, at } => (self.listen(channel, at).err().unwrap_or(0), 0),
             Call::Wait { timeout, listed } => self.wait(timeout, listed, out, stdin),

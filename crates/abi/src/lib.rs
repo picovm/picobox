@@ -39,9 +39,10 @@
 //!
 //! ```text
 //! DIAL     request  channel: a free one, >= FIRST_DIALED, the guest's
-//!                   choice; flags: DIAL_STREAM (TCP) or DIAL_DATAGRAM
-//!                   (UDP); data: a sockaddr, the peer (a datagram
-//!                   channel's: its family alone, a u16)
+//!                   choice; flags: DIAL_STREAM (TCP), DIAL_DATAGRAM
+//!                   (UDP), or DIAL_PING (ICMP or ICMPv6 datagrams,
+//!                   Linux's ping socket); data: a sockaddr, the peer (a
+//!                   datagram channel's: its family alone, a u16)
 //!          response result: 0 (a stream's connect goes on in the
 //!                   background), or -errno (no channel then); data: -
 //!          again    flags DIAL_AGAIN, on a stream dialed; data: the
@@ -245,6 +246,7 @@ pub const DIAL_STREAM: u32 = 1;
 pub const DIAL_DATAGRAM: u32 = 2;
 pub const DIAL_AGAIN: u32 = 3;
 pub const DIAL_LISTEN: u32 = 4;
+pub const DIAL_PING: u32 = 5;
 /// HANGUP's flags past Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR (0 to 2):
 /// the channel is gone.
 pub const HANGUP_CLOSE: u32 = 3;

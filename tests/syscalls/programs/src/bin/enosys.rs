@@ -36,10 +36,10 @@ fn main() -> u64 {
     let mut ifreq = [0u8; 40];
     ifreq[..2].copy_from_slice(b"lo");
     let _ = guest::syscall3(__NR_ioctl, udp, SIOCGIFHWADDR, ifreq.as_mut_ptr() as u64);
-    // An ICMP datagram socket (Wine's ping), which would be a UDP one
-    // here; the host may make it, and it is left open.
+    // An ICMP stream, which would be a TCP one here (an ICMP datagram
+    // socket is a ping socket, the host's).
     const IPPROTO_ICMP: u64 = 1;
-    let _ = guest::syscall3(__NR_socket, inet, SOCK_DGRAM as u64, IPPROTO_ICMP);
+    let _ = guest::syscall3(__NR_socket, inet, stream, IPPROTO_ICMP);
     // On no fd, so the host allocates nothing.
     let _ = guest::syscall6(__NR_fallocate, u64::MAX, 0, 0, 4096, 0, 0);
     let _ = guest::syscall3(__NR_arch_prctl, 0x9999, 0, 0);

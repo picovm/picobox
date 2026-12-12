@@ -179,7 +179,9 @@ connects a datagram socket in the guest and never sends it). What its
 programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
 `network.md` says, so a DIAL of one is a taken-over kernel's, and ends
-the VM (the VMM reads a DIAL's family, and makes only internet sockets).
+the VM (the VMM reads a DIAL's family, and makes only internet sockets:
+TCP, UDP, or, for DIAL_PING, the family's ICMP datagram socket, never a
+raw one).
 The rest of each sockaddr, and a datagram SEND's, which comes with each
 send, the VMM passes to the host's calls as they are; a sendto's is the
 program's own, which the host's Linux checks as it would the program's
