@@ -40,15 +40,15 @@ pub struct Inode {
     /// file) and its length; a symlink's target's length; a directory's
     /// children in the metadata (none for a new one), which stay as they are.
     pub dinode: Dinode,
-    /// A directory's one parent (exact); a file's, one directory that
-    /// names it, for printing its path. Held, so that a
-    /// directory freed when nothing holds it is never a parent gone. None
-    /// for the root, whose parent is itself, and for one never named.
+    /// A directory's one parent. Held, so that a directory freed when
+    /// nothing holds it is never a parent gone. None for the root, whose
+    /// parent is itself, for one never named, and for a file: its names may
+    /// be many, and an open file keeps the one it was opened by (`At`).
     parent: Option<InodeRef>,
-    /// The metadata's dentry it was first found by, 0 for none (0 is the
-    /// root's, which no directory holds). While that dentry is one of its
-    /// parent's names and not gone, it is the inode's name, so its path
-    /// (`path_of`) needs no walk of the parent's names.
+    /// A directory's metadata dentry it was first found by, 0 for none (0
+    /// is the root's, which no directory holds). While that dentry is one
+    /// of its parent's names and not gone, it is the directory's name, so
+    /// its path (`path_of`) needs no walk of the parent's names.
     dentry: u32,
     /// Whether its slot in `INODES` holds a count of it too, so that it
     /// lives on: an image inode once changed (`keep`), a directory's names
@@ -510,7 +510,8 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
     }
 }
 
-/// An inode made of the metadata's dinode `ino`, found by `dentry`, in `INODES`.
+/// An inode made of the metadata's dinode `ino`, found by `dentry`, in
+/// `INODES`; a directory's parent `parent`.
 fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
     let meta = *META.get();
     let dinode = meta.inodes[ino as usize];
@@ -711,14 +712,15 @@ pub enum Found {
 }
 
 impl Found {
-    /// Its inode, made now with the parent `parent` makes, unless one lives
-    /// since the walk (a call's first walk made it: rename's two).
-    fn made(self, parent: impl FnOnce() -> InodeRef) -> InodeRef {
+    /// Its inode, made now (a directory's with the parent `parent` makes),
+    /// unless one lives since the walk (a call's first walk made it:
+    /// rename's two).
+    fn made(self, parent: impl FnOnce() -> Option<InodeRef>) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
             Found::Image { dinode, dentry, .. } => match INODES.get()[dinode as usize] {
                 Some(p) => alive(p),
-                None => from_image(dinode, dentry, Some(parent())),
+                None => from_image(dinode, dentry, parent()),
             },
         }
     }
@@ -729,18 +731,17 @@ impl Found {
         match self {
             Found::Inode(inode) => inode,
             Found::Image { dinode, .. } => {
-                self.made(|| image(record(dinode).parent, 0, S_IFDIR).into_dir())
+                self.made(|| Some(image(record(dinode).parent, 0, S_IFDIR).into_dir()))
             }
         }
     }
 
-    /// A name's inode: an image file's parent is `dir`, where it was found
-    /// (a hard link's record names only one), a directory's its record's.
-    fn into_inode(self, dir: &Found) -> InodeRef {
+    /// A name's inode: a directory's parent its record's, a file none.
+    fn into_inode(self) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
             Found::Image { .. } if self.is_dir() => self.into_dir(),
-            Found::Image { .. } => self.made(|| dir.clone().into_dir()),
+            Found::Image { .. } => self.made(|| None),
         }
     }
 
@@ -792,12 +793,11 @@ pub fn record(dinode: u32) -> &'static Dinode {
     &META.get().inodes[dinode as usize]
 }
 
-/// Give `inode` the name `name` in `dir`, free at `place`: `dir` its
-/// parent now (a file's: the directory that last named it), its count of
-/// names one more for a directory's "..", its time now.
+/// Give `inode` the name `name` in `dir`, free at `place`: a directory's
+/// parent now, and its count of names one more for its "..", its time now.
 fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
-    inode.borrow_mut().parent = Some(dir.clone());
     if is_dir(&inode) {
+        inode.borrow_mut().parent = Some(dir.clone());
         dir.borrow_mut().dinode.nlink += 1;
     }
     touch(dir);
@@ -830,11 +830,13 @@ fn unname(dir: &InodeRef, name: &[u8], place: Place, is_dir: bool) {
     }
 }
 
-/// Whether `inode` has a name in the tree: a parent, or it is the root.
+/// Whether directory `inode` has a name in the tree: a parent, or it is
+/// the root.
 pub fn has_name(inode: &InodeRef) -> bool {
     inode.borrow().parent.is_some() || Rc::ptr_eq(inode, &tree_root())
 }
 
+/// A directory's parent; the root's, itself.
 pub fn parent(inode: &InodeRef) -> InodeRef {
     inode.borrow().parent.clone().unwrap_or_else(|| inode.clone())
 }
@@ -858,7 +860,19 @@ pub struct Walk<'a> {
 impl Walk<'_> {
     /// The inode of what it names, if anything, made if none lives.
     pub fn inode(&self) -> Option<InodeRef> {
-        Some(self.found.clone()?.into_inode(&self.dir))
+        Some(self.found.clone()?.into_inode())
+    }
+
+    /// Where the file it names is, for its path, as an open or an exec
+    /// keeps it: none for a name the kernel makes (/proc's), but
+    /// /proc/self/fd/N's, its file's own.
+    pub fn at(&self) -> Option<At> {
+        let name = match self.place {
+            Ok(Place::Image(at)) => Name::Lower(at),
+            Ok(Place::Added) => Name::Upper(self.name.into()),
+            Err(_) => return pseudo::fd_at(&self.dir, self.name),
+        };
+        Some(At { dir: self.dir().into_owned(), name })
     }
 
     /// The directory's inode, made if none lives (borrowed if one does: no
@@ -1001,6 +1015,12 @@ pub fn walk_at<T>(
 /// followed if `follow` or a trailing slash wants a directory.
 pub fn path_at(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), inode_of)
+}
+
+/// The file at `path`, from the cwd, its symlinks followed, and where it
+/// is (`Walk::at`): a program exec runs, or its interpreter.
+pub fn program_at(path: &[u8]) -> Result<(InodeRef, Option<At>)> {
+    walk_at(AT_FDCWD as u64, path, true, |w| Ok((w.inode().ok_or(ENOENT)?, w.at())))
 }
 
 /// What a path argument names, as `path_at` finds it, its inode not made:
@@ -1180,7 +1200,7 @@ pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
     Ok(())
 }
 
-/// The absolute path of an inode, from its parents.
+/// The absolute path of a directory, from its parents.
 pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     let parent = parent(inode);
     if Rc::ptr_eq(&parent, inode) || Rc::ptr_eq(inode, &crate::fd::root_dir()) {
@@ -1190,8 +1210,7 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     if path.len() > 1 {
         path.push(b'/');
     }
-    // Its parent is where it was made or last moved to; its name there may
-    // be gone (removed, though open or still linked elsewhere).
+    // Its name in its parent may be gone (removed, though open).
     let (p, n) = (parent.borrow(), inode.borrow());
     let Kind::Dir(d) = &p.kind else { unreachable!() };
     let (meta, at) = (META.get(), n.dentry.wrapping_sub(p.dinode.off) as usize);
@@ -1200,4 +1219,52 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
     path.extend_from_slice(found.map(|e| meta.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
     path
+}
+
+/// A name in a directory: the image's, by its place among the directory's
+/// children in the metadata (its bytes read there, when printed), or one
+/// the run made, copied.
+#[derive(Clone)]
+pub enum Name {
+    Lower(u32),
+    Upper(Box<[u8]>),
+}
+
+/// Where a file was opened or run: its directory and its name there, for
+/// its path (/proc/self/fd/N, /proc/self/exe, /proc/self/maps), as Linux's
+/// dentry. Not the file's own: a file's names may be many (hard links:
+/// conda's packages).
+#[derive(Clone)]
+pub struct At {
+    dir: InodeRef,
+    name: Name,
+}
+
+impl At {
+    /// The name's bytes.
+    pub fn name(&self) -> Cow<'_, [u8]> {
+        match &self.name {
+            Name::Lower(at) => {
+                let meta = META.get();
+                meta.name(&meta.children(&self.dir.borrow().dinode)[*at as usize]).into()
+            }
+            Name::Upper(name) => Cow::Borrowed(name),
+        }
+    }
+
+    /// The absolute path of the file `ino` found here, " (deleted)" after it
+    /// once the name no longer names it.
+    pub fn path(&self, ino: u64) -> Vec<u8> {
+        let mut path = path_of(&self.dir);
+        if path.len() > 1 {
+            path.push(b'/');
+        }
+        let name = self.name();
+        path.extend_from_slice(&name);
+        let named = lookup_one(&Found::Inode(self.dir.clone()), &name);
+        if !matches!(named, Some((_, Some(f))) if f.ino() == ino) {
+            path.extend_from_slice(b" (deleted)");
+        }
+        path
+    }
 }

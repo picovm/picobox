@@ -2,7 +2,8 @@
 //! stack.
 
 use crate::arch::Regs;
-use crate::fs::{self, InodeRef, Kind};
+use crate::file::{FileRef, Target, open_file};
+use crate::fs::{self, At, InodeRef, Kind};
 use crate::{Result, frame, mm, proc};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -24,13 +25,13 @@ pub fn exec(
     envp: Vec<Vec<u8>>,
     search: bool,
 ) -> Result<(u64, u64)> {
-    let (mut inode, mut found) = find_program(path, &envp, search)?;
+    let (mut program, mut found) = find_program(path, &envp, search)?;
     let execfn = found.clone(); // AT_EXECFN's: a script's path, not its interpreter's
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     let mut depth = 0;
     loop {
-        let head = head(&inode);
+        let head = head(&program.0);
         let Some(line) = head.strip_prefix(b"#!") else { break };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
@@ -46,16 +47,14 @@ pub fn exec(
         new.push(found.clone());
         new.extend(argv.into_iter().skip(1)); // argv may be empty
         argv = new;
-        (inode, found) = find_program(interp, &envp, false)?;
+        (program, found) = find_program(interp, &envp, false)?;
     }
-    let elf = parse(inode).ok_or(ENOEXEC)?;
-    let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
+    let elf = parse(program).ok_or(ENOEXEC)?;
+    let interp = |path| parse(fs::program_at(path)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
 
-    // Before the old program is gone: /proc/self/exe may be the path
-    // (Chrome starts its helpers so).
     let argv = Rc::new(argv);
-    mm::new_space(exe_path(found)?, argv.clone());
+    mm::new_space(elf.file.clone(), argv.clone());
     proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
@@ -65,24 +64,6 @@ pub fn exec(
     let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
     let sp = build_stack(&argv, &envp, &execfn, &program, interp_base);
     Ok((entry, sp))
-}
-
-/// /proc/self/exe: the path absolute, as Linux gives it (glibc's ld.so
-/// asserts it starts with '/'), and the file's, not a symlink's ($ORIGIN
-/// in a venv's python's RPATH is the real python's directory): through a
-/// symlink, the path of the directory the walk ended in, as Linux gives
-/// any; else the path run (a symlink in a directory on the way stays:
-/// a known difference from Linux), so that an exec lists no directory for it.
-fn exe_path(found: Vec<u8>) -> Result<Vec<u8>> {
-    let link = fs::link_target(&fs::path_at(AT_FDCWD as u64, &found, false)?);
-    let (dir, name) = match link {
-        Some(_) => fs::walk_at(AT_FDCWD as u64, &found, true, |w| {
-            Ok((fs::path_of(&w.dir()), w.name.to_vec()))
-        })?,
-        None if found.starts_with(b"/") => return Ok(found),
-        None => (fs::path_of(&crate::fd::cwd()), found),
-    };
-    Ok([&dir[..], if dir.len() > 1 { b"/" } else { b"" }, &name].concat())
 }
 
 /// The file's first page, where a #! line is, read where it is.
@@ -95,12 +76,12 @@ fn head(inode: &InodeRef) -> &'static [u8] {
 
 /// The program file and its path, searching PATH if asked and the command
 /// has no slash.
-fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(InodeRef, Vec<u8>)> {
+fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(Program, Vec<u8>)> {
     let is_program = |path: &[u8]| {
-        let inode = fs::path_at(AT_FDCWD as u64, path, true)?;
-        let mode = inode.borrow().mode();
-        let program = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
-        program.then(|| (inode, path.to_vec())).ok_or(EACCES)
+        let program = fs::program_at(path)?;
+        let mode = program.0.borrow().mode();
+        let ok = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
+        ok.then(|| (program, path.to_vec())).ok_or(EACCES)
     };
     if !search || cmd.contains(&b'/') {
         return is_program(cmd);
@@ -224,7 +205,7 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
             let offset = ph.p_offset - (addr - start);
-            let file = mm::FileMap::new(elf.inode.clone(), offset, false);
+            let file = mm::FileMap::new(elf.inode.clone(), Some(elf.file.clone()), offset, false);
             mm::map_fixed(start, file_end, prot, Some(file));
         }
         let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
@@ -254,9 +235,13 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
 }
 
-/// An ELF file, its headers, and the path in its PT_INTERP, if any.
+/// A program's file, and where exec found it (/proc/self/exe's path).
+type Program = (InodeRef, Option<At>);
+
+/// An ELF file, opened, its headers, and the path in its PT_INTERP, if any.
 struct Elf {
     inode: InodeRef,
+    file: FileRef,
     header: elf64_hdr,
     phdrs: Vec<elf64_phdr>,
     interp: Option<Vec<u8>>,
@@ -265,7 +250,7 @@ struct Elf {
 /// The headers of `inode`, if it is a 64-bit executable that loading can't
 /// trip on: its headers in the file, a segment to load, and its program
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
-fn parse(inode: InodeRef) -> Option<Elf> {
+fn parse((inode, at): Program) -> Option<Elf> {
     let file = inode.borrow();
     let Kind::File(_) = file.kind else { return None };
     let h: elf64_hdr = read(&file, 0);
@@ -296,7 +281,8 @@ fn parse(inode: InodeRef) -> Option<Elf> {
         path.pop_if(|b| *b == 0);
         path
     });
-    Some(Elf { inode: inode.clone(), header: h, phdrs, interp })
+    let opened = open_file(Target::File { inode: inode.clone(), pos: 0, at }, O_RDONLY);
+    Some(Elf { inode: inode.clone(), file: opened, header: h, phdrs, interp })
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.
