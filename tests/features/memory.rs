@@ -229,18 +229,21 @@ fn image_files_are_copied_not_written() {
 }
 
 /// An image file with two names, written, gives its copy's frames back
-/// when both go, 32 MiB more free RAM (sysinfo's): once, though the second
+/// when both go, its 4 MiB more free RAM (sysinfo's): once, though the second
 /// name is first looked up after the first is gone (a node made again for
 /// it would be the image's file, not the copy); and while mapped, only
 /// when unmapped, reading as the copy until then. Its node, which the
 /// names share, is kept for the run. The image's pages are never freed:
-/// removed unwritten, a file gives nothing back.
+/// removed unwritten, a file gives nothing back. The files are small: the
+/// layer is written for each run, and 96 MiB of them took 12 s of a loaded
+/// host's disk.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
-    use kernook_tests::{Content::*, layer_of, with_index};
+    use kernook_tests::{Content::*, layer_of, vm_log, with_index};
+    const MIB: i64 = 4;
     let (_, mut layers) =
         host::store::image(&host::store::data_dir(), &reference("python")).unwrap();
-    let big = vec![b'x'; 32 << 20];
+    let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),
         ("a2", Link("a")),
@@ -275,7 +278,12 @@ same = m[:1] == b'y' and m[1:].count(b'x') == len(m) - 1
 m.close()
 f.close()
 print(mapped, same, free() - before)";
-    let out = vm(&with_index("linked", layers), &["python3", "-c", script]);
+    // Python's copies of the file (its slices) are mapped, and unmapped
+    // when freed: under 32 MiB, glibc's moving threshold puts them in its
+    // heap, kept, once one was unmapped.
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
+    let image = with_index("linked", layers);
+    let out = vm_log(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
     assert_eq!(words.len(), 7, "{}", out.output);
     let (unwritten, links, copy, freed) = (words[0], words[1], words[2], words[3]);
@@ -283,9 +291,10 @@ print(mapped, same, free() - before)";
     assert_eq!((links, copy, same), ("1", "True", "True"), "{}", out.output);
     let mib = |n: &str| n.parse::<i64>().unwrap();
     assert!(mib(unwritten).abs() <= 1, "freed {unwritten} MiB of an unwritten image file");
-    assert!((31..=33).contains(&mib(freed)), "freed {freed} MiB of 32");
+    let all = MIB - 1..=MIB + 1;
+    assert!(all.contains(&mib(freed)), "freed {freed} MiB of {MIB}");
     assert!(mib(mapped).abs() <= 1, "freed {mapped} MiB while mapped");
-    assert!((31..=33).contains(&mib(unmapped)), "freed {unmapped} MiB of 32 once unmapped");
+    assert!(all.contains(&mib(unmapped)), "freed {unmapped} MiB of {MIB} once unmapped");
 }
 
 /// A guest write to the image ends the run, a VM exit, where the host
