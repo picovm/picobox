@@ -15,7 +15,8 @@ publish.workspace = true
 # images/, base images' commands and applications (images.json, scripts/),
 # each case with its expected output; features/, pbox's own; cli/, the
 # `pbox` command; docs/, the documents' links; stress/, stress-ng in an
-# environment. src/ is what they share; build.rs finds the test programs.
+# environment; fuzz/, Trinity on the kernel (fuzz_kernel). src/ is what
+# they share; build.rs finds the test programs.
 [lib]
 path = "src/lib.rs"
 test = false
@@ -72,6 +73,10 @@ path = "docs/links.rs"
 [[test]]
 name = "stress"
 path = "stress/main.rs"
+
+[[test]]
+name = "fuzz_kernel"
+path = "fuzz/kernel.rs"
 
 [dependencies]
 serde_json = "1.0.154"

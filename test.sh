@@ -10,7 +10,7 @@
 #   kani             picobox-abi's proofs (./setup.sh --dev)       long
 #   fuzz-vmm [s]     the VMM's fuzzer (./setup.sh --dev)           2 min
 #   fuzz-kernel [s]  Trinity, a syscall fuzzer, on the debug
-#                    kernel (docker)                               2 min
+#     [seed]         kernel (the first run builds its image)       2 min
 #   stress [s]       stress-ng in rounds in an environment         1 min
 # Slow, internet and native-output cases are #[ignore]d: run them with
 # `cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites
@@ -37,14 +37,20 @@ fuzz-vmm)
 	done
 	exit
 	;;
-fuzz-kernel) exec tests/trinity.sh "${2:-60}" ;;
+fuzz-kernel)
+	# As long as it's asked to run, and 15 minutes more for its image's
+	# first build.
+	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout $((${2:-60} + 900))"
+	export PBOX_TRINITY_SECONDS="${2:-60}" PBOX_TRINITY_SEED="${3:-1}"
+	exec cargo test --test fuzz_kernel -- --ignored --nocapture
+	;;
 stress)
 	# As long as it's asked to run, and 5 minutes more.
 	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout $((${2:-60} + 300))" PBOX_STRESS_SECONDS="${2:-60}"
 	exec cargo test --release --test stress -- --ignored --nocapture
 	;;
 *)
-	echo "usage: ./test.sh [lint | unit | syscalls | images | features | cli | kani | fuzz-vmm [seconds] | fuzz-kernel [seconds] | stress [seconds]]" >&2
+	echo "usage: ./test.sh [lint | unit | syscalls | images | features | cli | kani | fuzz-vmm [seconds] | fuzz-kernel [seconds [seed]] | stress [seconds]]" >&2
 	exit 2
 	;;
 esac
