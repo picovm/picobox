@@ -596,6 +596,22 @@ fn a_lone_yield_lets_a_millisecond_pass() {
     assert!((1_900..=2_100).contains(&yields), "{yields} yields before the alarm");
 }
 
+/// A zero-timeout poll that finds nothing lets a queued thread run:
+/// handoff.rs's child polls with select until its parent writes, and a
+/// handoff takes a poll or so, not the rest of the child's slice (up to
+/// 995 when only a block or the slice's end switched; LMbench's benchmp
+/// child reran its setup so). Alone, a poller doesn't yield, which would
+/// wait 1 ms a poll: 100 polls take about 1 ms of virtual time, not 100.
+#[test]
+fn a_zero_timeout_poll_lets_others_run() {
+    let out = run_in_vm(&program("handoff"));
+    let (lone_us, most) = out.output.trim().split_once('\n').unwrap();
+    let lone_us: u64 = lone_us.parse().unwrap();
+    let most: u64 = most.parse().unwrap();
+    assert!(lone_us < 10_000, "100 lone polls took {lone_us} us");
+    assert!(most < 20, "a handoff took {most} empty polls");
+}
+
 /// A change wakes the threads waiting on what changed, not every blocked
 /// one (the wake mask): wakes.rs's one pipe write, and one pipe's write
 /// end closed, each make one of its four blocked readers read again, and

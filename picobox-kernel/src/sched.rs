@@ -434,6 +434,13 @@ pub fn sched_yield() -> Result<u64> {
     Ok(0)
 }
 
+/// Yield if another thread may run; a lone yielder would wait in `idle`.
+pub fn yield_to_others() {
+    if !SCHED.queue.get().is_empty() {
+        SCHED.yielded.set(true);
+    }
+}
+
 /// The next thread that can run, round robin: the run queue's first that
 /// still can (a thread queued may have exited since, or had its signal
 /// taken by another), once those past their deadlines have joined it.

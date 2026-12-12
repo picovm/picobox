@@ -159,7 +159,18 @@ thread that
 wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's
-thread never getting to run. And a thread that doesn't block lets the
+thread never getting to run. A `poll`, `select` or `epoll_wait` (and
+their `p` forms) with a zero timeout that finds nothing ready yields
+too, if another thread is queued (`sched::yield_to_others`). A pipe
+write doesn't yield to the reader it wakes, so a poller spinning for
+another's write ran out its slice each handoff: LMbench's `benchmp`
+child, polling its pipe for its parent's bytes, reran its setup 263
+times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`:
+up to 995 polls a handoff before, one after). A lone poller goes on
+without yielding, as a yield with nothing else to run would wait
+`YIELD_WAIT` (`handoff.rs` times 100 such polls). A thread queued may
+no longer be able to run (it exited); then the poller waits it once.
+And a thread that doesn't block lets the
 others run after 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp,
 which moves time as one does, counts as one: `rdtsc_done`), as Linux would preempt it,
 and there the scheduler looks, without waiting, at the host channels

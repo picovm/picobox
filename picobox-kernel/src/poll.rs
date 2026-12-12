@@ -156,6 +156,10 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
 /// with EINTR and the old mask is back after the handler.
 fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     if found == 0 {
+        // A poller spinning for another's write lets it run (LMbench's benchmp child).
+        if timeout == Some(0) {
+            sched::yield_to_others();
+        }
         let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
         if sigmask != 0 && waited == Err(BLOCK) {
             return signal::rt_sigsuspend(Some(user::read_struct(sigmask)?));
