@@ -207,9 +207,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_wait4 => process::wait4(a0, a1, a2),
         __NR_waitid => process::waitid(a0, a1, a2, a3),
         __NR_set_tid_address => process::set_tid_address(a0),
-        __NR_getpid => process::getpid(),
-        __NR_gettid => process::gettid(),
-        __NR_getppid => process::getppid(),
+        __NR_getpid => Ok(process::process().pid as u64),
+        __NR_gettid => Ok(process::current().tid as u64),
+        __NR_getppid => Ok(process::process().ppid as u64),
         __NR_getpgid => process::getpgid(a0),
         __NR_getpgrp => process::getpgid(0),
         // One session is kept (see setsid): its group stands in.

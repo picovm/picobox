@@ -554,19 +554,7 @@ pub(crate) fn child_info(ChildExit { pid, status }: ChildExit) -> [u64; 3] {
 
 pub fn set_tid_address(addr: u64) -> Result<u64> {
     current().clear_child_tid = addr;
-    gettid()
-}
-
-pub fn getpid() -> Result<u64> {
-    Ok(process().pid as u64)
-}
-
-pub fn gettid() -> Result<u64> {
     Ok(current().tid as u64)
-}
-
-pub fn getppid() -> Result<u64> {
-    Ok(process().ppid as u64)
 }
 
 /// getpgid: `pid`'s group (0 for this process's). A thread's tid, which
@@ -598,7 +586,7 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
     process().tty = Weak::new();
-    getpid()
+    Ok(process().pid as u64)
 }
 
 // ## Limits, usage, and settings

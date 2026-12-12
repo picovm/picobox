@@ -107,7 +107,7 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     #[cfg(debug_assertions)]
     let _cache = crate::alloc_trace::cache();
     if which == 1 {
-        return pid_file(process::getpid()? as u32, name);
+        return pid_file(process::process().pid, name);
     }
     let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
     // A process's number as Linux writes it: "+1" and "01" aren't.
@@ -168,7 +168,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
         process::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
         _ => None, // a zombie's
     };
-    let mine = pid == process::getpid()? as u32;
+    let mine = pid == process::process().pid;
     let (mode, body) = match name {
         b"exe" => {
             let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
