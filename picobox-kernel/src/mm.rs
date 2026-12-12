@@ -11,10 +11,11 @@
 //!   list.
 //! - The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`,
 //!   `madvise`, `mincore`.
+//! - System V shared memory: `shmget`, `shmat`, `shmdt`, `shmctl`.
 //! - Page faults.
 
 use crate::frame;
-use crate::fs::{Body, VnodeRef, new_vnode};
+use crate::fs::{Body, VnodeRef, new_owned, new_vnode};
 use crate::{Result, Unchecked, paging, uaccess};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -22,6 +23,7 @@ use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
+use picobox_image::meta::Perm;
 
 // ## Address spaces and VMAs
 
@@ -445,6 +447,134 @@ fn page_prot(vma: &Vma, frame: u64) -> u32 {
     let read_only =
         frame::is_in_image(frame) || (!vma.map.is_shared() && frame::has_other_holders(frame));
     if read_only { vma.prot & !PROT_WRITE } else { vma.prot }
+}
+
+// ## System V shared memory
+
+const IPC_PRIVATE: u64 = 0;
+const IPC_CREAT: u32 = 0o1000;
+const IPC_EXCL: u32 = 0o2000;
+const IPC_RMID: u32 = 0;
+const IPC_STAT: u32 = 2;
+const SHM_RDONLY: u32 = 0o10000;
+
+/// A segment (shmget): a file no directory holds, as shared anonymous
+/// memory is, which each shmat maps (X's MIT-SHM: Xvfb, x11vnc). Its id is
+/// its vnode's number, and its size, owner, and mode the file's. Each VMA
+/// mapping it holds the vnode once, so its `Rc` counts the attachments, as
+/// Linux counts a segment's VMAs.
+struct Segment {
+    vnode: VnodeRef,
+    /// By IPC_RMID: it goes once nothing has it attached.
+    removed: bool,
+}
+
+/// x86-64's `struct shmid64_ds`, for IPC_STAT: Xvfb attaches a client's
+/// segment only if its owner and mode allow the client. Its key
+/// (IPC_PRIVATE's, the only one), times, and pids are 0.
+#[derive(Default)]
+#[repr(C)]
+struct ShmidDs {
+    perm: [u32; 8], // key, uid, gid, cuid, cgid, mode, seq, padding
+    unused1: [u64; 2],
+    segsz: u64,
+    times_and_pids: [u64; 4],
+    nattch: u64,
+    unused2: [u64; 2],
+}
+
+static SEGMENTS: Unchecked<Vec<Segment>> = Unchecked::new(Vec::new());
+
+/// The segments, less those removed and no longer attached. A removed
+/// segment's pages so stay until the next shm call.
+fn live_segments() -> &'static mut Vec<Segment> {
+    let list = SEGMENTS.get();
+    list.retain(|s| !s.removed || Rc::strong_count(&s.vnode) > 1); // past the table's
+    list
+}
+
+fn segment(id: u64) -> Result<&'static mut Segment> {
+    live_segments().iter_mut().find(|s| s.vnode.borrow().ino == id).ok_or(EINVAL)
+}
+
+/// A new segment: IPC_PRIVATE's alone, as X's MIT-SHM makes them.
+/// Permissions aren't checked: one guest's processes aren't kept apart.
+pub fn shmget(key: u64, size: u64, flags: u64) -> Result<u64> {
+    let flags = flags as u32;
+    if key != IPC_PRIVATE {
+        return Err(missing!(ENOSYS, "shmget's key {key:#x}"));
+    }
+    if flags & !(IPC_CREAT | IPC_EXCL | 0o777) != 0 {
+        missing!("shmget flags {flags:#o} (ignored)");
+    }
+    if size == 0 || page_end(0, size).is_err() {
+        return Err(EINVAL);
+    }
+    let cred = &crate::task::process().cred;
+    let perm = Perm { mode: S_IFREG | flags & 0o777, uid: cred.euid, gid: cred.egid };
+    let vnode = new_owned(perm, Body::EMPTY_FILE);
+    vnode.borrow_mut().truncate(size)?;
+    let id = vnode.borrow().ino;
+    live_segments().push(Segment { vnode, removed: false });
+    Ok(id)
+}
+
+/// Maps the whole segment where mmap would.
+pub fn shmat(id: u64, addr: u64, flags: u64) -> Result<u64> {
+    let flags = flags as u32;
+    if addr != 0 || flags & !SHM_RDONLY != 0 {
+        return Err(missing!(EINVAL, "shmat at {addr:#x} or with flags {flags:#o}"));
+    }
+    let vnode = segment(id)?.vnode.clone();
+    let len = page_end(0, vnode.borrow().stat.size)?;
+    let may_write = flags & SHM_RDONLY == 0;
+    let prot = if may_write { RW } else { PROT_READ };
+    let mm = mm();
+    let start = mm.find_gap(len)?;
+    mm.insert(start, start + len, prot, Map::Shared { vnode, offset: 0, may_write });
+    Ok(start)
+}
+
+/// munmap of the segment's length from `addr`, where shmat attached one,
+/// whatever was mapped over it since (Linux unmaps only the segment's
+/// VMAs there).
+pub fn shmdt(addr: u64) -> Result<u64> {
+    let Some(Vma { start, map: Map::Shared { vnode, offset: 0, .. }, .. }) =
+        vma_at(&mm().vmas, addr)
+    else {
+        return Err(EINVAL);
+    };
+    let is_segment = live_segments().iter().any(|s| Rc::ptr_eq(&s.vnode, vnode));
+    if *start != addr || !is_segment {
+        return Err(EINVAL);
+    }
+    let size = vnode.borrow().stat.size;
+    munmap(addr, size)
+}
+
+/// IPC_RMID and IPC_STAT.
+pub fn shmctl(id: u64, cmd: u64, buf: u64) -> Result<u64> {
+    let s = segment(id)?;
+    match cmd as u32 {
+        IPC_RMID => {
+            s.removed = true;
+            live_segments(); // gone now if nothing has it attached
+            Ok(0)
+        }
+        IPC_STAT => {
+            // Copied out first: `buf` may be in the segment, whose fault
+            // borrows the vnode.
+            let (Perm { mode, uid, gid }, segsz) = {
+                let vnode = s.vnode.borrow();
+                (vnode.perm(), vnode.stat.size)
+            };
+            let perm = [0, uid, gid, uid, gid, mode & 0o777, 0, 0];
+            let nattch = Rc::strong_count(&s.vnode) as u64 - 1; // less the table's
+            let ds = ShmidDs { perm, segsz, nattch, ..Default::default() };
+            uaccess::write_struct(buf, &ds).map(|_| 0)
+        }
+        cmd => Err(missing!(EINVAL, "shmctl command {cmd}")),
+    }
 }
 
 // ## Page faults

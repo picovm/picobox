@@ -275,7 +275,21 @@ file too, one no directory holds (as Linux's shmem; `/dev/zero
 (Python's `mmap.mmap(-1, n)` before `os.fork`), its offset ignored, as
 Linux's; its pages are RAM's, as every file's new pages are. A file's
 mapping past the largest file's end (Linux's `MAX_LFS_FILESIZE`) is
-`EOVERFLOW`. Pages are allocated on first touch, in
+`EOVERFLOW`.
+
+A System V segment (`shmget`, X's MIT-SHM: Xvfb, x11vnc) is such a file
+too, made with `IPC_PRIVATE` alone (a key is `ENOSYS`). Its id is the
+file's inode number, and its size, owner, and mode the file's, which
+`IPC_STAT` gives (Xvfb checks them before attaching a client's segment);
+`IPC_STAT` and `IPC_RMID` are the only commands. `shmat` maps it whole
+where `mmap` would (an address or a flag but `SHM_RDONLY` is `EINVAL`,
+logged), as a shared mapping of the file. Each VMA holds the file, so
+its count is the segment's `shm_nattch`, through `fork` and splits as
+Linux counts VMAs; `shmdt` is `munmap` of the segment's length at its
+address. A segment removed while attached stays until its last detach,
+its pages then freed by the next shm call.
+
+Pages are allocated on first touch, in
 the page fault handler, which walks the page tables once, to its page's
 leaf table, and reads and sets the entries there (its page's, and
 fault-around's beside it):

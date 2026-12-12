@@ -17,8 +17,8 @@ it.
 | `frame.rs` | physical frames | [memory.md](memory.md) |
 | `heap.rs` | the kernel heap, in the kernel's first GiB | [memory.md](memory.md) |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, [vmm.md](vmm.md) |
-| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`task::mm_slot`) and an fd's file to map (`file::mappable`) | |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | [memory.md](memory.md) |
+| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`task::mm_slot`), an fd's file to map (`file::mappable`), and a System V segment's owner (`task::process`) | |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; System V shared memory | [memory.md](memory.md) |
 | `uaccess.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
 | `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | [processes.md](processes.md) |
@@ -144,6 +144,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | The scheduler (`SCHED`) | `sched.rs` | the run queue, the soonest deadline, the slice's start | boot; the slice's start at each look at the host channels and after each idle |
 | The waits (`WAIT`) | `wait.rs` | the waiters' lists, the wakes' count | boot |
 | Address spaces (`Mm`, a process's `Rc` of one) | `mm.rs` | VMAs and page tables | replaced at exec; freed by its last holder |
+| System V segments (`SEGMENTS`) | `mm.rs` | each segment's file and whether it was removed | boot; a removed one at the next shm call once unattached |
 | Fd tables (`Files`) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record and flock locks (`LOCKS`, `WHOLE_LOCKS`) | `fd.rs` | each lock's file, owner, range, and kind | boot; a lock at its unlock or its owner's close |
 | Absorbed faults (`ABSORBED`) | `uaccess.rs` | the pages a syscall absorbed, the scratch frame | as each syscall returns, and as a process ends |

@@ -167,6 +167,10 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_madvise => mm::madvise(a0, a1, a2),
         __NR_mincore => mm::mincore(a0, a1, a2),
         __NR_msync => Ok(0), // nothing to persist
+        __NR_shmget => mm::shmget(a0, a1, a2),
+        __NR_shmat => mm::shmat(a0, a1, a2),
+        __NR_shmdt => mm::shmdt(a0),
+        __NR_shmctl => mm::shmctl(a0, a1, a2),
 
         // Processes: task.rs, exec.rs, sched.rs, signal.rs
         __NR_clone => task::clone(regs, a0 & task::CLONE_FLAGS, a1, a2, a3, a4),

@@ -469,7 +469,7 @@ pub fn new_ino() -> u64 {
     ino
 }
 
-fn new_owned(perm: Perm, body: Body) -> VnodeRef {
+pub fn new_owned(perm: Perm, body: Body) -> VnodeRef {
     let ino = new_ino();
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };

@@ -1,0 +1,17 @@
+exit 0
+created: true
+new: (0, true, 384, 12388, 0)
+attached: (0, true, 384, 12388, 1)
+child sees 0x5a, attached 2
+parent sees 0xc0, attached 1
+read-only reads 0xc0
+read-only write: signal 11
+removed: 0
+after removal: (0, true, 384, 12388, 1)
+not a segment: -22
+detached: 0
+after detach: -22
+detached again: -22
+size 0: -22
+shared memory not a segment's: -22
+IPC_STAT into itself: 0, size 4096
