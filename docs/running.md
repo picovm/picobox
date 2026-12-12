@@ -113,7 +113,9 @@ PWD or OLDPWD of ours; busybox sh's SHLVL is its own), found down PATH
 as execvp finds it. One that can't start ends with Docker's codes,
 unsaid: 2 for a directory missing, 127 for a program not found (or no
 command), 126 for one that can't run (a file with no `#!` that is no
-program too: no /bin/sh retry, as runc's). When it ends (128 + the
+program too: no /bin/sh retry, as runc's; and E2BIG's, a command of
+more strings, or longer ones, than an exec takes, which fails alone).
+When it ends (128 + the
 signal for one killed, as a shell reports it), init sends an `EXITED`
 frame with its code on EVENTS (`Stream::Events`), out of band: no output
 can forge it, as a marker in the output could be (the sh command

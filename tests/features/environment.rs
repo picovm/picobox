@@ -138,6 +138,19 @@ fn an_exit_code_cannot_be_forged() {
     served.stop();
 }
 
+/// A command of more strings than an exec takes (each at least its NUL
+/// and its pointer: ARG_MAX's room) fails alone, E2BIG's 126, as one
+/// whose strings are too long does; the environment goes on.
+#[test]
+fn too_many_arguments_fail_alone() {
+    let served = Served::start("manyargs");
+    let env = &served.env;
+    let many: Vec<&str> = ["true"].into_iter().chain(std::iter::repeat_n("", 240_000)).collect();
+    assert_eq!(run(env, "", &many), out("", 126));
+    assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
+    served.stop();
+}
+
 /// What a command leaves behind and ends is reaped (pid 1 its parent):
 /// no zombie is left for the next command to see.
 #[test]

@@ -217,12 +217,17 @@ fn serve(memory: &mut Memory) -> ! {
 
 /// An EXEC's command started, its frame `len` long: its strings read
 /// whole, its stdin left on CONTROL for `feed`. None if it can't be (its
-/// strings past an exec's room: E2BIG's 126; no process).
+/// strings past an exec's room, or more of them than its pointer arrays
+/// hold: E2BIG's 126; no process).
 fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Running> {
     let mut counts = [0u8; COUNTS];
     read_exact(&mut counts);
-    let strings = u32::from_le_bytes(counts[8..].try_into().unwrap()) as usize;
-    if strings > memory.frame.len() - COUNTS {
+    let count = |i: usize| u32::from_le_bytes(counts[4 * i..][..4].try_into().unwrap()) as usize;
+    let (argc, envc, strings) = (count(0), count(1), count(2));
+    let too_long = strings > memory.frame.len() - COUNTS;
+    // More pointers than its arrays hold, the environment's variables too.
+    let too_many = argc >= memory.argv.len() || envc + base_envc >= memory.envp.len();
+    if too_long || too_many {
         drop_bytes(len - COUNTS, &mut memory.chunk);
         exited(126);
         return None;
