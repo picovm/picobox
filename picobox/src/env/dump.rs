@@ -25,7 +25,8 @@ impl Env {
     }
 
     /// `pbox image`: name `reference` an image of the environment's files,
-    /// its image with a layer of what its run changed (`oci::manifest`), read
+    /// its image with a layer of what its run changed (`oci::changes`, then
+    /// `oci::layered`), read
     /// by `dump --changed /` in a branch, which ends after: the environment
     /// itself goes on untouched. Returns the new manifest's digest (hex).
     pub fn image(&self, reference: &str) -> Result<String, Box<dyn Error>> {
@@ -37,22 +38,35 @@ impl Env {
             Some(hex) => hex.to_owned(),
             None => oci::resolve(data, &image)?.ok_or_else(|| format!("{image}: not pulled"))?,
         };
-        let aside = store::aside(&blob(data, "dump"));
+        let reference = oci::qualified(reference)?;
         let copy = self.branch()?;
+        let layer = copy.changed(|dump, listing| oci::changes(data, &base, dump, listing, None));
+        let stopped = copy.stop();
+        let layer = layer?;
+        stopped?;
+        oci::layered(data, &base, &reference, layer)
+    }
+
+    /// What this environment's run changed, `dump --changed /` run here, given
+    /// to `then` (its tar, and its listing on stderr) once the dump has ended
+    /// well.
+    pub(crate) fn changed<T>(
+        &self,
+        then: impl FnOnce(File, &[u8]) -> Result<T, Box<dyn Error>>,
+    ) -> Result<T, Box<dyn Error>> {
+        let aside = store::aside(&blob(self.data(), "dump"));
         let mut listing = Vec::new();
         let argv = dump(&["--changed", "/"]);
         let ran = File::create(&aside).and_then(|mut out| {
-            copy.exec("/", &argv, &[], false, Box::new(io::empty()), &mut out, &mut listing)
+            self.exec("/", &argv, &[], false, Box::new(io::empty()), &mut out, &mut listing)
         });
-        let stopped = copy.stop();
-        let manifest = |dump| oci::manifest(data, &base, reference, dump, &listing);
-        let digest = match (ran, stopped) {
-            (Ok((code, _)), _) if code != 0 => Err(failed(code, &listing).into()),
-            (Ok(_), Ok(())) => File::open(&aside).map_err(Box::from).and_then(manifest),
-            (Err(e), _) | (_, Err(e)) => Err(e.into()),
+        let made = match ran {
+            Ok((0, _)) => File::open(&aside).map_err(Box::from).and_then(|f| then(f, &listing)),
+            Ok((code, _)) => Err(failed(code, &listing).into()),
+            Err(e) => Err(e.into()),
         };
         let _ = fs::remove_file(&aside);
-        digest
+        made
     }
 
     /// `pbox cp <name>:<path> <dest>`: the environment's `path` (`dump

@@ -226,11 +226,15 @@ fn join(path: &str, name: &str) -> String {
 /// `store::layers` maps them), as a tar `import::layer` reads: from the
 /// image, what a rename or move put elsewhere (`Writer::directory`); then
 /// `dump`'s entries, so a file changed in a moved directory is the dump's;
-/// then a whiteout for each of the image's names gone.
+/// then a whiteout for each of the image's names gone. With `newest`
+/// (seconds since 1970), no entry of the dump's is newer (BuildKit's
+/// SOURCE_DATE_EPOCH): `pbox build`'s, whose guest clock reads the host's
+/// once a command comes, so that the same build makes the same layer.
 pub(crate) fn layer(
     image: &[Layer],
     dump: impl Read,
     listing: &[u8],
+    newest: Option<u64>,
     out: impl Write,
 ) -> Result<(), Box<dyn Error>> {
     let (meta, blocks) = image.split_last().ok_or("an image without metadata")?;
@@ -252,6 +256,9 @@ pub(crate) fn layer(
         }
         let path = entry.path()?.into_owned();
         let mut header = entry.header().clone();
+        if let Some(newest) = newest {
+            header.set_mtime(header.mtime()?.min(newest));
+        }
         let kind = header.entry_type();
         if kind.is_hard_link() || kind.is_symlink() {
             let target = entry.link_name()?.ok_or("a link to nothing")?.into_owned();
@@ -273,10 +280,7 @@ pub(crate) fn layer(
 
 /// `pbox image`: name `reference` the image of manifest `base` with one
 /// layer more, of a run's changes (`dump` and `listing`, what `dump
-/// --changed /` wrote: `layer`), stored by its digest, so the same changes
-/// stored twice are one layer; its config the base's, the layer's
-/// digest added to its `diff_ids`. The layer is converted, and the image's
-/// metadata made, as a pull's are. Returns the new manifest's digest (hex).
+/// --changed /` wrote: `changes`). Returns the new manifest's digest (hex).
 pub fn manifest(
     data: &Path,
     base: &str,
@@ -285,44 +289,123 @@ pub fn manifest(
     listing: &[u8],
 ) -> Result<String, Box<dyn Error>> {
     let reference = qualified(reference)?;
+    let layer = changes(data, base, dump, listing, None)?;
+    layered(data, base, &reference, layer)
+}
+
+/// Name `reference` (in full) the image of manifest `base` with `layer`
+/// (`store_tar`'s) over it, its config the base's: the new manifest's hex.
+pub(crate) fn layered(
+    data: &Path,
+    base: &str,
+    reference: &str,
+    layer: (String, u64),
+) -> Result<String, Box<dyn Error>> {
+    let mut image = Manifest::read(data, base)?;
+    image.push(layer)?;
+    let hex = image.store(data)?;
+    name_stored(data, reference, &hex)?;
+    Ok(hex)
+}
+
+/// The layer of a run's changes over manifest `base` (`layer`, no entry
+/// newer than `newest`), stored (`store_tar`): its hex and size.
+pub(crate) fn changes(
+    data: &Path,
+    base: &str,
+    dump: impl Read,
+    listing: &[u8],
+    newest: Option<u64>,
+) -> Result<(String, u64), Box<dyn Error>> {
     let image = store::layers(data, base)?;
+    store_tar(data, |out| layer(&image, dump, listing, newest, out))
+}
+
+/// A layer's blob, the plain tar `write` writes, stored by its digest, so
+/// the same layer stored twice is one: its hex and size.
+pub(crate) fn store_tar(
+    data: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Box<dyn Error>>,
+) -> Result<(String, u64), Box<dyn Error>> {
     let aside = store::aside(&blob(data, "layer"));
     let written = File::create(&aside).map_err(Box::from).and_then(|f| {
-        layer(&image, dump, listing, BufWriter::new(f))?;
+        let mut out = BufWriter::new(f);
+        write(&mut out)?;
+        out.flush()?;
         Ok((hash(File::open(&aside)?)?, fs::metadata(&aside)?.len()))
     });
-    let (layer, layer_size) = match written {
+    let (hex, size) = match written {
         Ok(written) => written,
         Err(e) => {
             let _ = fs::remove_file(&aside);
             return Err(e);
         }
     };
-    fs::rename(&aside, blob(data, &layer))?;
+    fs::rename(&aside, blob(data, &hex))?;
+    Ok((hex, size))
+}
 
-    let read = |hex: &str| -> Result<Value, Box<dyn Error>> {
-        Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
-    };
-    let mut manifest = read(base)?;
-    let mut config = read(sha256_hex(super::digest(&manifest["config"])?)?)?;
-    let digest = format!("sha256:{layer}");
-    let diff_ids =
-        config["rootfs"]["diff_ids"].as_array_mut().ok_or("a config without diff_ids")?;
-    diff_ids.push(digest.clone().into());
-    let (config_hex, config_size) = stored(data, &config)?;
-    manifest["config"]["digest"] = format!("sha256:{config_hex}").into();
-    manifest["config"]["size"] = config_size.into();
-    let layers = manifest["layers"].as_array_mut().ok_or("manifest without layers")?;
-    layers.push(json!({ "mediaType": TAR, "digest": digest, "size": layer_size }));
-    let (hex, _) = stored(data, &manifest)?;
-    // Converted and its metadata made before it is named, as a pull's.
-    store::layers(data, &hex)?;
+/// An image as its manifest and config, read from the store and changed
+/// (`pbox image`'s layer, `pbox build`'s layers and config) before it is
+/// stored as a new one.
+pub(crate) struct Manifest {
+    pub manifest: Value,
+    pub config: Value,
+}
+
+impl Manifest {
+    /// The image of manifest `hex`.
+    pub fn read(data: &Path, hex: &str) -> Result<Manifest, Box<dyn Error>> {
+        let read = |hex: &str| -> Result<Value, Box<dyn Error>> {
+            Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
+        };
+        let manifest = read(hex)?;
+        let config = read(sha256_hex(super::digest(&manifest["config"])?)?)?;
+        Ok(Manifest { manifest, config })
+    }
+
+    /// One layer more, a plain tar's blob as `store_tar` gives it (its hex
+    /// and size), its digest added to the config's `diff_ids` too.
+    pub fn push(&mut self, (hex, size): (String, u64)) -> Result<(), Box<dyn Error>> {
+        let digest = format!("sha256:{hex}");
+        let diff_ids = self.config["rootfs"]["diff_ids"].as_array_mut();
+        diff_ids.ok_or("a config without diff_ids")?.push(digest.clone().into());
+        let layers = self.manifest["layers"].as_array_mut().ok_or("manifest without layers")?;
+        layers.push(json!({ "mediaType": TAR, "digest": digest, "size": size }));
+        Ok(())
+    }
+
+    /// Stored, its config and then its manifest, each by its digest, and
+    /// converted, its metadata made, as a pull's are: its manifest's hex.
+    pub fn store(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
+        let (config_hex, config_size) = stored(data, &self.config)?;
+        self.manifest["config"]["digest"] = format!("sha256:{config_hex}").into();
+        self.manifest["config"]["size"] = config_size.into();
+        let (hex, _) = stored(data, &self.manifest)?;
+        store::layers(data, &hex)?;
+        Ok(hex)
+    }
+}
+
+/// Name `reference` (in full) the stored manifest `hex`, once all it names
+/// is here (a `gc` at once may have taken a blob before it was named).
+pub(crate) fn name_stored(data: &Path, reference: &str, hex: &str) -> Result<(), Box<dyn Error>> {
     let _lock = lock_names(data)?;
-    if !complete(data, &hex)? {
+    if !complete(data, hex)? {
         return Err(format!("{reference}: a blob of its image is gone: run it again").into());
     }
-    edit_names(data, |names| name(names, &reference, &hex))?;
-    Ok(hex)
+    edit_names(data, |names| name(names, reference, hex))
+}
+
+/// The file at `path` (from the root, symlinks followed) in `image` (as
+/// `store::layers` maps it), if it is one: `pbox build`'s /etc/passwd.
+pub(crate) fn file(image: &[Layer], path: &str) -> Option<Vec<u8>> {
+    let (meta, blocks) = image.split_last()?;
+    let base = Base { meta: Meta::new(meta), blocks };
+    let ino = base.meta.walk(ROOT, path.as_bytes())?;
+    let inode = &base.meta.dinodes[ino as usize];
+    let is_file = base.meta.mode(ino) & S_IFMT == S_IFREG;
+    is_file.then(|| base.data(inode).to_vec())
 }
 
 /// `value` stored as a blob, by its digest: its hex and size.

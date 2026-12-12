@@ -219,7 +219,7 @@ stable.
 
 An image made of an environment (`pbox image`, `running.md`) is the
 base image with one layer more, made on the host (`oci/layer.rs`'s
-`manifest`) as a tar that conversion reads as it reads a pulled layer:
+`changes`, named by `layered`) as a tar that conversion reads as it reads a pulled layer:
 the names the image has elsewhere now (a rename or a move, by inode
 number), copied from the image's metadata and blocks, a directory with all
 the image has under it; then what `dump --changed /` wrote; then OCI's
@@ -233,6 +233,12 @@ the image's metadata made, before the name is written, as a pull's. A
 renamed image file that had other names in the image is a file of its
 own in the new image (a layer's hard link can't reach a lower layer's
 file: a known gap).
+
+An image built from a Dockerfile (`pbox build`, `running.md`) is made of
+the same parts: each RUN's layer as `pbox image`'s (its files' times
+no later than the image's `created`), each COPY's a tar of the
+context's files the host writes, both stored by `oci::store_tar` and
+added by `oci::Manifest`, the config's changes with them.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `oci::config` and passed in

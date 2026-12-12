@@ -1,7 +1,8 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
 //! layers merged as the kernel sees them, two runs the same, the streams
 //! apart, Ubuntu 26.04's uutils coreutils, and an environment's changes
-//! made an image (`pbox image`).
+//! made an image (`pbox image`), and an image built from a Dockerfile
+//! (`pbox build`).
 
 use picobox::{Exit, Layer};
 use picobox_image::meta::{Meta, ROOT, Tables};
@@ -614,6 +615,47 @@ fn an_environment_round_trips_through_an_image() {
     drop(owned);
     let data = picobox::store::data_dir();
     assert_eq!(picobox::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");
+}
+
+/// `pbox build` of a Dockerfile that fetches nothing, FROM busybox:
+/// an ARG, ENV, WORKDIR, a COPY of a file (one into WORKDIR as `.`, before
+/// any RUN made it) and of a directory, RUNs (one a
+/// heredoc alone, one a heredoc after its command), and CMD. The image runs
+/// as the Dockerfile says, and a second build of it is the same image, its
+/// RUNs' files' times though made later (`oci::changes`' `newest`).
+#[test]
+fn a_dockerfile_builds_the_same_image_twice() {
+    let image = format!("localhost/pbox-test-build:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("pbox-build-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    fs::create_dir_all(dir.join("tree/sub")).unwrap();
+    fs::write(dir.join("hello"), "hi\n").unwrap();
+    fs::write(dir.join("tree/sub/f"), "deep\n").unwrap();
+    let dockerfile = format!(
+        "FROM {}\nARG GREETING=hello\nENV A=1 B=\"two words\"\nWORKDIR /w\nCOPY hello .\nWORKDIR /app\nCOPY hello ./\n\
+        COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group\n\
+        RUN <<EOF\ncat hello >> out\npwd >> out\nEOF\nRUN cat >> out <<'EOS'\n$HOME\nEOS\n\
+        CMD [\"sh\", \"-c\", \"cat out /opt/tree/sub/f /w/hello; ls /etc/group\"]\n",
+        reference("busybox")
+    );
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    let context = dir.to_str().unwrap();
+    let first = pbox(&["build", "-t", &image, context]);
+    // A second later, so its RUNs' files are newer (a dump's times are seconds).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = pbox(&["build", context]);
+    assert_eq!(first, second, "two builds");
+    let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(["run", &image]).output();
+    let ran = ran.unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert_eq!(out, "hello 1 two words\nhi\n/app\n$HOME\ndeep\nhi\n");
+    assert!(String::from_utf8_lossy(&ran.stderr).contains("/etc/group: No such file"));
+    drop(owned);
+    let data = picobox::store::data_dir();
+    let kept = data.join("builds").join(first.trim().strip_prefix("sha256:").unwrap());
+    assert!(kept.join("from").is_file() && kept.join("9.journal").is_file(), "the build's record");
+    fs::remove_dir_all(kept).unwrap();
 }
 
 /// `pbox`'s output, once it has succeeded.
