@@ -1595,6 +1595,7 @@ fn snapshot_and_branch() {
 /// `pbox stop` of a snapshot's name stops it: `pbox ps` lists it no more.
 #[test]
 fn a_snapshot_stops_by_name() {
+    let _alone = sweeps_alone(); // `pbox ps` sweeps run/
     let env = Stopping::run(&[&pinned("busybox")]);
     let snapshot = Stopping::start(&["snapshot", &env]);
     assert!(pbox(&["ps"]).contains(&*snapshot), "the snapshot isn't listed");
