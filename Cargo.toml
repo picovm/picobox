@@ -40,16 +40,13 @@ panic = "abort"
 # and debug assertions stay on.
 [profile.dev.package.picobox-kernel]
 opt-level = 1
-# One unit, as release: its 16 left the debug kernel 295 bytes of its room;
-# one, 442,528 bytes with it (-81 KB).
+# One unit, as release: with more, the debug kernel barely fits its room.
 codegen-units = 1
 rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
 # Our init, a file of our layer (32 KiB at most, `picobox_host::INIT_ROOM`):
-# optimized for size and stripped in a debug build too: unoptimized, with
-# its debug information, it outgrew the 512 KiB boot block that once
-# carried it. Its release is built for speed (22,872 bytes with its
-# dump tool; at size 14,840, but startup +0.70%).
+# optimized for size and stripped in a debug build too, so it fits; its
+# release is built for speed, and fits as it is.
 [profile.dev.package.picobox-init]
 opt-level = "s"
 debug = false
@@ -60,26 +57,22 @@ strip = true
 [profile.release]
 panic = "abort"
 
-# One unit, as it is measured: with 16, unrelated edits moved the guest's
-# instruction counts by changing the layout. The integer instructions of a
-# Haswell in the kernel's crate (debug's too), which the guest's pinned
-# CPUID has and pbox checks the host for (picobox-host's
-# `host_has_kernel_features`); no SSE or AVX, whose registers a syscall's
-# entry doesn't save. Guest instructions: fork -0.70%,
-# rm conda -0.31%, rm pycache -0.27%, walk -0.17%, the rest within 0.16%.
-# ERMS and ADX left out: no row moved, and LLVM emitted no adcx or adox.
+# One unit, so unrelated edits don't move the guest's instruction counts
+# by changing the layout. The kernel may use a Haswell's integer
+# instructions (debug's too), which the guest's pinned CPUID has and pbox
+# checks the host for (picobox-host's `host_has_kernel_features`); no SSE
+# or AVX, whose registers a syscall's entry doesn't save.
 [profile.release.package.picobox-kernel]
 codegen-units = 1
 rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
-# pbox linked statically (static-pie): a start loads no libc or libgcc_s,
-# 0.27 ms of a 7 ms cold start (what it means for
-# name lookup: running.md). Its package's units alone (the host's: its
-# library, `pbox`, `pbox-images` and their tests). The Python binding
-# (picobox-py), a shared library loaded by Python, is a package of its
-# own, linked dynamically, which a +crt-static unit can't be; the host's
-# library in it was built so too, which changes no code of it (none
-# reads the feature).
+# pbox linked statically (static-pie), so a start loads no libc or
+# libgcc_s (what it means for name lookup: running.md). Its package's
+# units alone (the host's: its library, `pbox`, `pbox-images` and their
+# tests). The Python binding (picobox-py), a shared library loaded by
+# Python, is a package of its own, linked dynamically, which a
+# +crt-static unit can't be; the host's library in it was built so too,
+# which changes no code of it (none reads the feature).
 [profile.release.package.picobox-host]
 rustflags = ["-Ctarget-feature=+crt-static"]
 [profile.dev.package.picobox-host]

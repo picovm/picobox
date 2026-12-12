@@ -1,8 +1,3 @@
 # "Max": short calls, struct literals, and chains read best on one line;
-# a line that does several things is split by hand into named steps
-# (one line does one thing). Measured and not
-# adopted: chain_width = 60 (kernel +208, VMM +9 lines; it split the two
-# overloaded chains meant and about 150 that read fine), and with it
-# single_line_if_else_max_width = 50 (kernel +402, VMM +25; one-line
-# if/else made five lines each).
+# a line that does several things is split by hand into named steps.
 use_small_heuristics = "Max"
