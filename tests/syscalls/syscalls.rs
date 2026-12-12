@@ -282,9 +282,10 @@ fn a_fault_absorbed_mid_copy_out() {
     assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 2, "{log}");
 }
 
+/// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.
 #[test]
-fn undefined_instruction_panics_kernel() {
-    assert_eq!(run_in_vm(&program("udf")).exit, Exit::KernelPanic);
+fn undefined_instruction_ends_the_program() {
+    assert_eq!(run_in_vm(&program("udf")).exit, Exit::Code(132));
 }
 
 /// Every thread blocked for good ends the stuck processes, not the VM's
@@ -316,13 +317,16 @@ fn timer() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// Only Intel's KVM can trap RDRAND (AMD has no intercept for it).
+/// Only Intel's KVM can trap RDRAND (AMD has no intercept for it): the
+/// program ends, SIGILL, and the log says so.
 #[test]
-fn rdrand_panics_kernel() {
+fn rdrand_is_sigill() {
     if !fs::read_to_string("/proc/cpuinfo").unwrap().contains("GenuineIntel") {
         return;
     }
-    assert_eq!(run_in_vm(&program("rdrand")).exit, Exit::KernelPanic);
+    let (out, log) = vm_log(&image(&program("rdrand")), &["/prog"], &[], "/", None);
+    assert_eq!(out.exit, Exit::Code(132), "{log}");
+    assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
 }
 
 /// The guest's CPU is the VMM's pinned one (its arch.rs), whatever the

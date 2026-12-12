@@ -256,12 +256,13 @@ whose protection forbids the access; a general protection fault (`int3` too, as 
 SIGSEGV with `SI_KERNEL`; a stack fault (a stack pointer not
 canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE; a step with the
 trap flag set (by `popf`, or a frame `rt_sigreturn` restores) SIGTRAP,
-`TRAP_TRACE`. Its handler runs if
+`TRAP_TRACE`; an undefined instruction (`ud2`, a compiler's
+`__builtin_trap`) SIGILL, `ILL_ILLOPN`, logged with `vmm::missing`, as
+RDRAND on Intel, where KVM traps it, must not pass unnoticed. Its handler runs if
 the program has one and doesn't block the signal (the JVM reads address
 0 for its null checks and moves the handler's saved rip on); otherwise
 the process ends, killed by it, as Linux forces the default. Any other
-exception, an undefined instruction among them, still panics the
-kernel: RDRAND, which Intel's KVM traps, must not pass unnoticed. The
+exception in a program panics the kernel. The
 exception entry clears the direction flag a program may have set
 (`iretq` gives it back), as the syscall entry's SFMASK does: the
 kernel's copies would run backwards. A

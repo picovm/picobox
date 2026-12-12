@@ -10,7 +10,8 @@
 //! default it ends, killed. A process's threads share its handlers and
 //! its group, and a signal for it goes to the thread that doesn't block
 //! it, also once its first thread has gone; a fault in one thread ends
-//! them all.
+//! them all. An undefined instruction (ud2, a compiler's trap) is a
+//! SIGILL at it, its handler able to skip it.
 
 #![no_std]
 #![no_main]
@@ -94,6 +95,14 @@ extern "C" fn segv(_: i32, info: *const u64, uc: *mut u64) {
         FAULT = [*info.add(1) & 0xffff_ffff, *info.add(2)];
         *uc.add(5 + 13) = 42;
         *uc.add(5 + 16) += 8;
+    }
+}
+
+extern "C" fn ill(_: i32, info: *const u64, uc: *mut u64) {
+    // siginfo: si_code at 8, si_addr at 16; mcontext's rip.
+    unsafe {
+        FAULT = [*info.add(1) & 0xffff_ffff, (*info.add(2) == *uc.add(5 + 16)) as u64];
+        *uc.add(5 + 16) += 2; // past ud2
     }
 }
 
@@ -587,5 +596,18 @@ fn main() -> u64 {
         guest::exit(0);
     }
     println!("a stack pointer not canonical: killed by {}", guest::wait(pid) & 0x7f);
+    // ud2: SIGILL, ILL_ILLOPN, at the instruction; its handler skips it,
+    // and with none the process ends, SIGILL.
+    guest::sigaction(SIGILL, ill as *const () as u64, SA_SIGINFO);
+    unsafe { core::arch::asm!("ud2") };
+    let [code, at_rip] = unsafe { FAULT };
+    println!("ud2: SIGILL, code {code}, at the instruction {}", at_rip == 1);
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::sigaction(SIGILL, 0, 0);
+        unsafe { core::arch::asm!("ud2") };
+        guest::exit(0);
+    }
+    println!("ud2 with no handler: killed by {}", guest::wait(pid) & 0x7f);
     0
 }

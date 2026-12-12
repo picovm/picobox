@@ -341,7 +341,7 @@ exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
 one processor in /proc/cpuinfo).
 
 Signals as far as programs have needed
-(handlers, `kill`, faults as SIGSEGV, SIGBUS, SIGFPE, and SIGTRAP, `alarm` and `setitimer`
+(handlers, `kill`, faults as SIGSEGV, SIGBUS, SIGFPE, SIGILL, and SIGTRAP, `alarm` and `setitimer`
 in virtual time, process groups); no preemption between syscalls, so a
 thread spinning without them is stopped only from outside; CPU time not
 counted; x86-64

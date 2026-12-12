@@ -572,6 +572,7 @@ fn canonical(rip: u64) -> u64 {
 
 const DIVIDE_ERROR: u64 = 0;
 const DEBUG: u64 = 1;
+const INVALID_OPCODE: u64 = 6;
 const STACK_SEGMENT: u64 = 12;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
@@ -612,14 +613,17 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         }
     }
     // Other faults in the program are signals: its handler runs (the JVM
-    // reads address 0 for its null checks), or the process ends. An
-    // undefined instruction still panics: RDRAND, which Intel's KVM traps,
-    // must not pass unnoticed.
+    // reads address 0 for its null checks), or the process ends.
     if regs.in_user_mode() {
         let fault = match regs.vector {
             DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
             DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
-            STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)),  // a stack pointer not canonical
+            INVALID_OPCODE => {
+                // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.
+                crate::missing!("an undefined instruction (SIGILL)");
+                Some((SIGILL, ILL_ILLOPN, regs.rip))
+            }
+            STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),

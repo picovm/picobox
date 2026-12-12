@@ -1,6 +1,6 @@
 //! Hardware randomness would make the program nondeterministic, so the
-//! VMM hides RDRAND from CPUID and KVM makes it an invalid instruction
-//! (natively it just works).
+//! VMM hides RDRAND from CPUID and KVM makes it an invalid instruction,
+//! SIGILL (natively it just works).
 
 #![no_std]
 #![no_main]

@@ -1,4 +1,4 @@
-//! An undefined instruction: the kernel must panic (natively: SIGILL).
+//! An undefined instruction: SIGILL, as natively; as pid 1 too.
 
 #![no_std]
 #![no_main]
