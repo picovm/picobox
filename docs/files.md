@@ -275,7 +275,8 @@ a pipe, as without `-t`.
 between fds as a read and a write (GNU grep drains its input into
 `/dev/null` with `splice`): a file's position moves by what was written,
 and a read takes no more than a pipe or socket out has room for (with
-none, it waits as a write would, for its reader). `readv`
+none, it waits as a write would, for its reader; a socket shut for
+writing has no limit, so the write fails, `EPIPE`). `readv`
 and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
 More buffers than UIO_MAXIOV (1,024) are `EINVAL` before any is read (a

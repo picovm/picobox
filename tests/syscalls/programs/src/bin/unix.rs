@@ -295,6 +295,15 @@ fn main() -> u64 {
     for path in [c"data/dgrm", c"data/strm"] {
         guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
     }
+
+    // A stream shut for writing takes no sendfile: EPIPE, not a wait
+    // (SIGPIPE ignored, as the writer's would end).
+    guest::sigaction(SIGPIPE, 1, 0); // SIG_IGN
+    let (s, _peer) = pair(SOCK_STREAM);
+    syscall6(__NR_shutdown, s, SHUT_WR as u64, 0, 0, 0, 0);
+    let file = guest::open(c"data/hello.txt", O_RDONLY) as u64;
+    let sent = syscall6(__NR_sendfile, s, file, 0, 4, 0, 0);
+    println!("sendfile to one shut for writing: EPIPE {}", -sent == EPIPE as i64);
     names();
     0
 }
