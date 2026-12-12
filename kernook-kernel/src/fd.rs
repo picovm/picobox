@@ -12,7 +12,7 @@ use crate::file::{OpenFile, OpenFileRef, Target, open_file};
 use crate::fs::{self, InodeRef};
 use crate::process::{self, files};
 use crate::sched::{self, Key};
-use crate::{BLOCK, Global, Result, mm};
+use crate::{BLOCK, Global, Result, user};
 use alloc::vec::Vec;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -175,7 +175,7 @@ pub fn umask(mask: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = dir(fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?)?;
+    files().cwd = dir(fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -188,7 +188,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = dir(fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?)?;
+    files().root = dir(fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -202,7 +202,7 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     if path.len() > size as usize {
         return Err(ERANGE);
     }
-    mm::bytes_mut(buf, path.len())?.copy_from_slice(&path);
+    user::bytes_mut(buf, path.len())?.copy_from_slice(&path);
     Ok(path.len() as u64)
 }
 
@@ -247,7 +247,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         F_SETLK | F_SETLKW | F_GETLK => record_lock(&f.borrow(), cmd as u32, arg),
         // Open file descriptions' locks (systemd's) are always granted.
         F_OFD_SETLK | F_OFD_SETLKW => {
-            let l_type = mm::read_struct::<i16>(arg)? as u32; // flock's first field
+            let l_type = user::read_struct::<i16>(arg)? as u32; // flock's first field
             access_for(&f.borrow(), l_type).map(|_| 0)
         }
         _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
@@ -259,7 +259,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
-            let on = mm::read_struct::<u32>(arg)? != 0;
+            let on = user::read_struct::<u32>(arg)? != 0;
             let mut f = f.borrow_mut();
             f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
             Ok(0)
@@ -267,7 +267,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
             let n = f.borrow().unread()?;
-            mm::write_struct(arg, &(n as u32))?;
+            user::write_struct(arg, &(n as u32))?;
             Ok(0)
         }
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
@@ -349,7 +349,7 @@ impl Drop for Fd {
 /// them. A file not of the tree is never locked. A type not one of the
 /// three is EINVAL, as an unlock is to F_GETLK.
 fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
-    let mut asked: flock = mm::read_struct(arg)?;
+    let mut asked: flock = user::read_struct(arg)?;
     let l_type = asked.l_type as u32;
     let unlock = l_type == F_UNLCK && cmd != F_GETLK; // F_GETLK asks of a lock, not an unlock
     if !matches!(l_type, F_RDLCK | F_WRLCK) && !unlock {
@@ -391,7 +391,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
                     l_pid: lock.pid as i32,
                 };
             }
-            mm::write_struct(arg, &asked).map(|_| 0)
+            user::write_struct(arg, &asked).map(|_| 0)
         }
         (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {
             sched::wait_on(Key::Locks(lock.ino));

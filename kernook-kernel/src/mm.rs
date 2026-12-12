@@ -4,7 +4,7 @@
 //! half: one linked at a fixed address (ET_EXEC) lives there, a
 //! position-independent one at PIE_BASE, with the brk heap after it; mmap
 //! grows down from below the stack. Syscalls reach the program's memory
-//! here too, in place, a fault at a bad address absorbed.
+//! through user.rs.
 //!
 //! Sections, in order:
 //! - Address spaces and VMAs: `Mm`, `Map`, fork, exec's new space, the VMA
@@ -12,18 +12,15 @@
 //! - The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`,
 //!   `madvise`, `mincore`, and /proc/self/maps.
 //! - Page faults.
-//! - The program's memory, as syscalls read and write it.
-//! - Absorbed faults: a syscall's fault at a bad address, then EFAULT.
 
 use crate::arch::TASK_SIZE_MAX;
 use crate::frame::{self, PAGE};
 use crate::fs::{Body, InodeRef, Pages, new_inode};
-use crate::{Global, Result, paging};
+use crate::{Global, Result, paging, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
-use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -82,7 +79,7 @@ const _: () = assert!(size_of::<Vma>() == 56);
 /// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
 /// and the last to let go frees it.
 pub struct Mm {
-    pml4: u64,
+    pub(crate) pml4: u64,
     /// Its program's file and where exec found it (/proc/self/exe), and
     /// its arguments (/proc/<pid>/cmdline), shared by a fork's copy.
     pub(crate) exe: Rc<crate::fs::Program>,
@@ -96,7 +93,7 @@ pub struct Mm {
 pub type MmRef = Rc<Global<Mm>>;
 
 /// The running process's space.
-fn mm() -> &'static mut Mm {
+pub(crate) fn mm() -> &'static mut Mm {
     crate::process::mm_slot().as_ref().unwrap().get()
 }
 
@@ -202,13 +199,13 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
 
 /// The protection that permits an access: any of these bits (a read of an
 /// execute-only page goes ahead, as on x86).
-fn prot_needed(write: bool) -> u32 {
+pub(crate) fn prot_needed(write: bool) -> u32 {
     if write { PROT_WRITE } else { PROT_READ | PROT_EXEC }
 }
 
 /// Whether the `len` bytes from `addr` are mapped with no gap, for any of
 /// `prot`'s bits (0: any mapping): where a page fault would map the pages.
-fn mapped(addr: u64, len: u64, prot: u32) -> bool {
+pub(crate) fn mapped(addr: u64, len: u64, prot: u32) -> bool {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
@@ -362,7 +359,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     if !mapped(vec, n, PROT_WRITE) {
         return Err(EFAULT);
     }
-    let out = bytes_mut(vec, n as usize)?;
+    let out = user::bytes_mut(vec, n as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
         // The space not held across the write: a fault there takes it.
         let present = paging::translate(mm().pml4, page).is_some();
@@ -571,209 +568,4 @@ pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
     vma_at(&mm.vmas, addr).filter(|v| v.map.is_shared())?;
     paging::translate(mm.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
-}
-
-// ## The program's memory
-//
-// The program's memory, as syscalls read and write it: bytes and strings
-// at the addresses it passes, and values written back, used in place with
-// no look at the mappings. An address no mapping allows for the access
-// faults (but a touched page made PROT_NONE: a known gap), and the fault is
-// absorbed (`absorb`): the syscall goes on, and fails with EFAULT as it
-// returns (`absorbing`). Only NULL and what is past the program's half
-// are EFAULT at once: Rust has no reference at NULL, and the kernel's own
-// memory wouldn't fault.
-
-/// EFAULT unless [addr, addr + len) is in the program's half, past NULL
-/// (an empty range may come with a NULL pointer).
-fn check(addr: u64, len: usize) -> Result<()> {
-    let end = addr.checked_add(len as u64).filter(|&end| end <= TASK_SIZE_MAX);
-    if len == 0 || (addr != 0 && end.is_some()) { Ok(()) } else { Err(EFAULT) }
-}
-
-/// [addr, addr + len), already checked.
-fn memory(addr: u64, len: usize) -> &'static mut [u8] {
-    if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
-}
-
-/// The program's memory, at an address it passed us.
-pub fn bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
-    Ok(bytes_mut(addr, len)?)
-}
-
-pub fn bytes_mut(addr: u64, len: usize) -> Result<&'static mut [u8]> {
-    check(addr, len)?;
-    Ok(memory(addr, len))
-}
-
-/// Write `value` (as `write_struct`) at `addr`, unless it is NULL.
-pub fn write_unless_null<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
-    if addr != 0 {
-        write_struct(addr, value)?;
-    }
-    Ok(())
-}
-
-/// Copy `value` (a number, an array, a C struct) to the program's memory
-/// at `addr`.
-pub fn write_struct<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
-    let bytes =
-        unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of_val(value)) };
-    bytes_mut(addr, bytes.len())?.copy_from_slice(bytes);
-    Ok(())
-}
-
-/// A `T` (a number, an array, a C struct) from the program's memory at
-/// `addr`, as `write_struct` writes one: EFAULT if a fault was absorbed,
-/// before the syscall acts on the zeros (a signal mask, an action, an
-/// address, clone3's arguments).
-pub fn read_struct<T>(addr: u64) -> Result<T> {
-    check(addr, size_of::<T>())?;
-    let value = unsafe { (addr as *const T).read_unaligned() };
-    if absorbed() { Err(EFAULT) } else { Ok(value) }
-}
-
-/// `len` bytes from the program's memory at `addr`, read through now as
-/// `read_struct` reads a struct (a sockaddr): EFAULT if a fault was
-/// absorbed, before the syscall acts on the zeros.
-pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
-    let bytes = bytes(addr, len)?;
-    for b in bytes {
-        unsafe { core::ptr::read_volatile(b) };
-    }
-    if absorbed() { Err(EFAULT) } else { Ok(bytes) }
-}
-
-/// Write `value` at `addr` if it is mapped for it: outside a syscall,
-/// where nothing is absorbed (a signal's frame, a new thread's tid), and
-/// where a syscall skips a bad address rather than failing
-/// (`CLONE_PARENT_SETTID`).
-pub fn write_if_mapped<T: ?Sized>(addr: u64, value: &T) -> bool {
-    mapped(addr, size_of_val(value) as u64, PROT_WRITE) && write_struct(addr, value).is_ok()
-}
-
-/// A `T` from `addr` if it is mapped, as `write_if_mapped` writes one.
-pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
-    let len = size_of::<T>() as u64;
-    if mapped(addr, len, prot_needed(false)) { read_struct(addr).ok() } else { None }
-}
-
-/// Each of `count` struct iovecs (a buffer's address and length) at `addr`;
-/// `too_many` past UIO_MAXIOV, before any is read, as Linux's (EINVAL for
-/// readv and writev, EMSGSIZE for a msghdr's).
-pub fn iovecs(addr: u64, count: usize, too_many: u32) -> Result<impl Iterator<Item = iovec>> {
-    if count > UIO_MAXIOV as usize {
-        return Err(too_many);
-    }
-    check(addr, count * size_of::<iovec>())?;
-    let at = move |i| unsafe { (addr as *const iovec).add(i).read_unaligned() };
-    Ok((0..count).map(at))
-}
-
-/// A NUL-terminated path from the program.
-pub fn path(addr: u64) -> Result<&'static [u8]> {
-    cstr(addr, PATH_MAX as usize, ENAMETOOLONG)
-}
-
-/// A NUL-terminated string from the program, `too_long` past `max` bytes.
-/// Read a byte at a time up to the NUL: the bytes after it may not be
-/// mapped, and a fault there would fail the syscall. A byte no mapping
-/// allows reads as zero (`absorb`), ending the string short: EFAULT then,
-/// before the syscall acts on it.
-pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
-    check(addr, 1)?;
-    let room = (TASK_SIZE_MAX - addr).min(max as u64) as usize;
-    let at = addr as *const u8;
-    match (0..room).position(|i| unsafe { at.add(i).read() } == 0) {
-        Some(_) if absorbed() => Err(EFAULT),
-        Some(len) => Ok(memory(addr, len)),
-        None if room < max => Err(EFAULT),
-        None => Err(too_long),
-    }
-}
-
-/// Write `bytes` (a sockaddr, or an option's value) to the program's `buf`,
-/// which has room for `*len` bytes, as Linux does: truncated if need be,
-/// and `*len` set to the full length.
-pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
-    let room = read_struct::<u32>(len)? as usize;
-    let n = room.min(bytes.len());
-    bytes_mut(buf, n)?.copy_from_slice(&bytes[..n]);
-    write_struct(len, &(bytes.len() as u32))
-}
-
-// ## Absorbed faults
-
-/// What a syscall's faults at addresses no mapping allows replaced
-/// (`absorb`), put back as it returns (`absorbing`).
-struct Absorbed {
-    /// Whether a syscall runs: only its faults are absorbed.
-    in_syscall: bool = false,
-    /// The pages absorbed, each with the entry it had: 16 bytes a page, so
-    /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
-    kept: Vec<(u64, u64)> = Vec::new(),
-    /// The frame mapped there for the kernel alone (made at the first
-    /// absorb), zeroed as each syscall that used it returns (`absorbing`).
-    scratch: Option<u64> = None,
-}
-
-static ABSORBED: Global<Absorbed> = Global::new(Absorbed { .. });
-
-/// The kernel's fault at `addr`, in the program's half, that `page_fault`
-/// refused (no mapping allows the access): during a syscall, the scratch
-/// frame is mapped there, for the kernel alone, so that the access goes
-/// ahead and the syscall goes on (reading zeros, or what it wrote there),
-/// and it fails as it returns. Returns false outside a syscall or past
-/// the program's half.
-pub fn absorb(addr: u64) -> bool {
-    let a = ABSORBED.get();
-    if !a.in_syscall || addr >= TASK_SIZE_MAX {
-        return false;
-    }
-    let scratch = *a.scratch.get_or_insert_with(|| frame::alloc(frame::Pool::Programs));
-    let page = addr & !(PAGE - 1);
-    a.kept.push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
-    true
-}
-
-/// Put back every page the running syscall absorbed: as it returns, and
-/// as its process ends (`process::end_process`), before its space is let go
-/// or handed back (a vfork parent's).
-pub fn put_all_back() {
-    for (page, e) in core::mem::take(&mut seen().kept) {
-        paging::put_entry(mm().pml4, page, e);
-    }
-}
-
-/// Run syscall `nr` with its faults absorbed. If any was absorbed, then
-/// as it returns (or stops to wait) its pages are put back as they were,
-/// and it fails with EFAULT.
-pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
-    ABSORBED.get().in_syscall = true;
-    let ret = syscall();
-    seen().in_syscall = false;
-    if !absorbed() {
-        return ret; // nearly every syscall: put_all_back not called
-    }
-    // Its first page, so that a kernel bug's wild access shows; logged
-    // here, as the fault may have come in the middle of a hypercall's copy.
-    crate::log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept[0].0);
-    put_all_back();
-    frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
-    Err(EFAULT)
-}
-
-/// Whether the syscall so far had a fault absorbed: one about to act for
-/// good on what it read (a path, a struct, a file's write) fails first.
-pub fn absorbed() -> bool {
-    !seen().kept.is_empty()
-}
-
-/// The record, read after every access before this to the program's
-/// memory: an absorbed fault changes it with no call the compiler sees,
-/// so without the barrier it may read the record before the access that
-/// faults.
-fn seen() -> &'static mut Absorbed {
-    unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
-    ABSORBED.get()
 }

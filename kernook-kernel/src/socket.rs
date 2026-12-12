@@ -23,7 +23,7 @@ use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Body};
 use crate::net::{self, Channel, Outbound};
 use crate::pipe::{self, Pipe, PipeEnd};
-use crate::{Global, Result, fd, mm, process, sched, would_block};
+use crate::{Global, Result, fd, process, sched, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -185,7 +185,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     }
     for (i, end) in pair(ty).into_iter().enumerate() {
         let fd = install(Rc::new(RefCell::new(end)), flags)?;
-        mm::write_struct(sv + 4 * i as u64, &(fd as u32))?;
+        user::write_struct(sv + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }
@@ -284,7 +284,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
         }
     };
     if addr != 0 {
-        mm::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
+        user::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
     // With no fd for it, the connection is dropped, where Linux's stays
     // queued, readable again at once: a server's poll loop would spin.
@@ -344,16 +344,16 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    let bytes = mm::bytes(buf, len as usize)?;
+    let bytes = user::bytes(buf, len as usize)?;
     let to = user_sockaddr(addr, addr_len)?;
     send(&socket, nonblock, bytes, to, Vec::new(), flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    let received = recv(&socket, mm::bytes_mut(buf, len as usize)?, nonblock, flags as u32)?;
+    let received = recv(&socket, user::bytes_mut(buf, len as usize)?, nonblock, flags as u32)?;
     if addr != 0 {
-        mm::write_with_len(&received.from, addr, addr_len)?;
+        user::write_with_len(&received.from, addr, addr_len)?;
     }
     Ok(received.len)
 }
@@ -383,7 +383,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
     let name = s.local.addr().unwrap_or_else(|| unbound_name(s.family, s.peer()));
-    mm::write_with_len(&name.bytes(), addr, addr_len)?;
+    user::write_with_len(&name.bytes(), addr, addr_len)?;
     Ok(0)
 }
 
@@ -395,7 +395,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         State::Host(Outbound::Connecting(..)) => None,
         _ => s.peer(),
     };
-    mm::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len)?;
+    user::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len)?;
     Ok(0)
 }
 
@@ -408,7 +408,7 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     let mut s = socket.borrow_mut();
     if len >= 4 {
         let key = (level as u32, name as u32);
-        s.options.insert(key, mm::read_struct::<u32>(val)?);
+        s.options.insert(key, user::read_struct::<u32>(val)?);
     }
     Ok(0)
 }
@@ -431,7 +431,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // (dbus-daemon reads the client's pid and uid by it).
         (SOL_SOCKET, SO_PEERCRED) => {
             let c = crate::process::ucred();
-            mm::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len)?;
+            user::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len)?;
             return Ok(0);
         }
         (SOL_SOCKET, SO_TYPE) => s.ty,
@@ -439,12 +439,12 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // None: sshd reads the connection's IP options and refuses any it
         // finds (a source route), 8 zero bytes too.
         (IPPROTO_IP_LEVEL, IP_OPTIONS) => {
-            mm::write_with_len(&[], val, len)?;
+            user::write_with_len(&[], val, len)?;
             return Ok(0);
         }
         _ => s.options.get(&key).copied().unwrap_or(0),
     };
-    mm::write_with_len(&value.to_le_bytes(), val, len)?;
+    user::write_with_len(&value.to_le_bytes(), val, len)?;
     Ok(0)
 }
 
@@ -805,7 +805,7 @@ const CMSG_ALIGN: usize = 8;
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    send_msghdr(&socket, nonblock, &mm::read_struct(msg)?, flags)
+    send_msghdr(&socket, nonblock, &user::read_struct(msg)?, flags)
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
@@ -816,8 +816,8 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
     let mut sent = 0;
     for i in 0..count.min(UIO_MAXIOV as u64) {
         let at = msgs + i * size_of::<mmsghdr>() as u64;
-        match send_msghdr(&socket, nonblock, &mm::read_struct::<mmsghdr>(at)?.msg_hdr, flags) {
-            Ok(n) => mm::write_struct(at + offset_of!(mmsghdr, msg_len) as u64, &(n as u32))?,
+        match send_msghdr(&socket, nonblock, &user::read_struct::<mmsghdr>(at)?.msg_hdr, flags) {
+            Ok(n) => user::write_struct(at + offset_of!(mmsghdr, msg_len) as u64, &(n as u32))?,
             Err(e) if sent == 0 => return Err(e),
             Err(_) => break,
         }
@@ -834,10 +834,10 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
 /// Rust's spawning, and Chrome's processes from each other.
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    let m: msghdr = mm::read_struct(msg)?;
-    let iovs = mm::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)?;
+    let m: msghdr = user::read_struct(msg)?;
+    let iovs = user::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)?;
     let bufs: Vec<_> = iovs
-        .map(|v| mm::bytes_mut(v.iov_base as u64, v.iov_len as usize))
+        .map(|v| user::bytes_mut(v.iov_base as u64, v.iov_len as usize))
         .collect::<Result<_>>()?;
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(MAX_RECV)];
@@ -867,9 +867,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     }
     if !m.msg_name.is_null() {
         let name_len = msg + offset_of!(msghdr, msg_namelen) as u64;
-        mm::write_with_len(&from, m.msg_name as u64, name_len)?;
+        user::write_with_len(&from, m.msg_name as u64, name_len)?;
     }
-    let control = mm::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
+    let control = user::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
     let mut used = 0;
     let mut truncated = false;
     if let Some(cred) = passed.cred {
@@ -889,8 +889,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
     }
     let msg_flags = if truncated || fds.len() / 4 < sent { MSG_CTRUNC } else { 0 };
-    mm::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
-    mm::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
+    user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
+    user::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
     Ok(n)
 }
 
@@ -898,12 +898,12 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 /// the files its control messages name (SCM_RIGHTS: on a Unix socket; a
 /// sender's own credentials go without being sent).
 fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Result<u64> {
-    let control = mm::bytes(m.msg_control as u64, m.msg_controllen)?;
+    let control = user::bytes(m.msg_control as u64, m.msg_controllen)?;
     let mut files = Vec::new();
     let mut at = 0;
     // Each a struct cmsghdr, then its data.
     while at + CMSG_HEAD <= control.len() {
-        let head: cmsghdr = mm::read_struct(m.msg_control as u64 + at as u64)?;
+        let head: cmsghdr = user::read_struct(m.msg_control as u64 + at as u64)?;
         let len = head.cmsg_len;
         if len < CMSG_HEAD || len > control.len() - at {
             return Err(EINVAL);
@@ -917,14 +917,14 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
     }
     // Cut, not refused, as Linux's sendmsg does.
     let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
-    let to = mm::read_bytes(m.msg_name as u64, len)?;
+    let to = user::read_bytes(m.msg_name as u64, len)?;
     let mut bytes = Vec::new();
-    for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
+    for v in user::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
         let room = MOST_SENT - bytes.len();
         if room == 0 {
             break;
         }
-        let iov = mm::bytes(v.iov_base as u64, v.iov_len as usize)?;
+        let iov = user::bytes(v.iov_base as u64, v.iov_len as usize)?;
         bytes.extend_from_slice(&iov[..iov.len().min(room)]);
     }
     send(socket, nonblock, &bytes, to, files, flags)
@@ -985,7 +985,7 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
     if len > SOCKADDR_STORAGE {
         return Err(EINVAL);
     }
-    mm::read_bytes(addr, len)
+    user::read_bytes(addr, len)
 }
 
 /// Every sockaddr starts with its family, in this many bytes.

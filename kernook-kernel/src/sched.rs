@@ -23,7 +23,7 @@
 
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
-use crate::{BLOCK, Global, Result, hypercall, mm, net, signal};
+use crate::{BLOCK, Global, Result, hypercall, mm, net, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
@@ -340,7 +340,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
         }
         _ => {
             // A retry that ended, or one about to wait whose fault was
-            // absorbed (`mm::absorbing`).
+            // absorbed (`user::absorbing`).
             if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
                 t.run = Run::Ready;
             }
@@ -518,7 +518,7 @@ fn switch(regs: &mut Regs, next: usize) {
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
     if set_child_tid != 0 {
-        mm::write_if_mapped(set_child_tid, &tid);
+        user::write_if_mapped(set_child_tid, &tid);
     }
 }
 
@@ -545,7 +545,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u6
             if first.is_some_and(|when| when <= monotonic()) {
                 return Err(ETIMEDOUT); // its retry, past its deadline
             }
-            let word = mm::read_struct::<u32>(addr)?;
+            let word = user::read_struct::<u32>(addr)?;
             if word != val as u32 {
                 return Err(EAGAIN);
             }
@@ -624,7 +624,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     }
     // struct itimerval: the interval, then the value, as timevals.
     let left = alarm_left();
-    mm::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
+    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
         if timeval(new)? != Some(0) {
             crate::missing!("setitimer's interval (fires once)");
@@ -675,7 +675,7 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let len = len.min(8);
-    let out = mm::bytes_mut(mask, len as usize)?;
+    let out = user::bytes_mut(mask, len as usize)?;
     out.fill(0);
     out[0] = 1;
     Ok(out.len() as u64)
@@ -685,14 +685,14 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
 /// setting them changes nothing (ZeroMQ's threads read them and set them
 /// back, through pthread_{get,set}schedparam).
 pub fn sched_getparam(param: u64) -> Result<u64> {
-    mm::write_struct(param, &0i32)?;
+    user::write_struct(param, &0i32)?;
     Ok(0)
 }
 
 /// One CPU, on node 0.
 pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
     for p in [cpu, node].into_iter().filter(|&p| p != 0) {
-        mm::bytes_mut(p, 4)?.fill(0);
+        user::bytes_mut(p, 4)?.fill(0);
     }
     Ok(0)
 }
@@ -730,28 +730,28 @@ pub fn init_clock(boot_time: u64) {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = read_clock() + offset(clock as u32);
-    mm::write_struct(ts, &[ns / SEC, ns % SEC])?;
+    user::write_struct(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = realtime_ns() as u64 / 1000;
-    mm::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
+    user::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
     let secs = realtime_ns() as u64 / SEC;
-    mm::write_unless_null(t, &secs)?;
+    user::write_unless_null(t, &secs)?;
     Ok(secs)
 }
 
 /// Every clock reads to the nanosecond. (asyncio fires every timer due
 /// within the resolution: a wrong one fires every timeout at once.)
 pub fn clock_getres(res: u64) -> Result<u64> {
-    mm::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
+    user::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
     Ok(0)
 }
 
@@ -803,7 +803,7 @@ fn offset(clock: u32) -> u64 {
 
 /// A timespec at `addr`, in nanoseconds (`nanos`).
 pub fn timespec(addr: u64) -> Result<u64> {
-    let t: timespec = mm::read_struct(addr)?;
+    let t: timespec = user::read_struct(addr)?;
     if t.tv_nsec >= SEC as i64 {
         return Err(EINVAL);
     }
@@ -835,7 +835,7 @@ pub fn timeout(addr: u64) -> Result<Option<u64>> {
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
     // Microseconds past a second are seconds, as on Linux.
     let ns = |t: timeval| nanos(t.tv_sec, t.tv_usec.saturating_mul(1000));
-    (addr != 0).then(|| mm::read_struct(addr).and_then(ns)).transpose()
+    (addr != 0).then(|| user::read_struct(addr).and_then(ns)).transpose()
 }
 
 /// A deadline from here on never comes (292 years of virtual time): a

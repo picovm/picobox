@@ -608,7 +608,7 @@ fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<
     let n = size.saturating_sub(off).min(out.len() as u64) as usize;
     // Stopped at a page that absorbed a fault: a huge buffer over a gap,
     // reading a huge hole, would absorb every page until RAM ran out.
-    for (index, in_page, part) in pieces(off, n).take_while(|_| !crate::mm::absorbed()) {
+    for (index, in_page, part) in pieces(off, n).take_while(|_| !crate::user::absorbed()) {
         let out = &mut out[part];
         match page(index) {
             Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
@@ -630,7 +630,7 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     for (index, in_page, part) in pieces(off, bytes.len()) {
         let Some(frame) = inode.borrow_mut().page_for_write(index) else { break };
         frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
-        if crate::mm::absorbed() {
+        if crate::user::absorbed() {
             break; // this page has zeros from a bad buffer: a huge one would fill RAM
         }
         done = part.end;

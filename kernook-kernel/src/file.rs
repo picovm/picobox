@@ -30,7 +30,7 @@ use crate::process::{self, files};
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::sched::SEC;
-use crate::{Global, Result, hypercall, mm, socket, would_block};
+use crate::{Global, Result, hypercall, socket, user, would_block};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -232,7 +232,7 @@ impl OpenFile {
                 let stream = if *channel == STDOUT { Stream::Stdout } else { Stream::Stderr };
                 // A SEND at a time, none after one that absorbed a fault:
                 // a huge buffer over a gap would go out as zeros without end.
-                for chunk in bytes.chunks(MAX_SEND).take_while(|_| !mm::absorbed()) {
+                for chunk in bytes.chunks(MAX_SEND).take_while(|_| !user::absorbed()) {
                     hypercall::output(stream, chunk);
                 }
                 return Ok((bytes.len() as u64, 0));
@@ -361,7 +361,7 @@ pub fn as_inode(file: &OpenFileRef) -> InodeRef {
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
+    let inode = find_or_create(dirfd, user::path(path)?, flags, mode as u32)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
@@ -446,11 +446,11 @@ pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
 // ## Reading and writing
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().read_at(mm::bytes_mut(buf, len as usize)?, None)
+    fd::get(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, None)
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, None)?.0)
+    Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, None)?.0)
 }
 
 pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
@@ -462,12 +462,12 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let out = mm::bytes_mut(buf, len as usize)?;
+    let out = user::bytes_mut(buf, len as usize)?;
     fd::get(fd)?.borrow_mut().read_at(out, Some(off))
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, Some(off))?.0)
+    Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, Some(off))?.0)
 }
 
 /// preadv and pwritev (`io` pread64 or pwrite64): readv or writev at
@@ -522,7 +522,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 
 /// truncate(2): `ftruncate` of the file a path names, a symlink followed.
 pub fn truncate(path: u64, len: u64) -> Result<u64> {
-    let inode = fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?;
+    let inode = fs::path_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mut inode = inode.borrow_mut();
     match inode.body {
         Body::File(_) => inode.truncate(len).map(|_| 0),
@@ -554,19 +554,19 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
-    let pos = if in_off == 0 { at(&input) } else { mm::read_struct(in_off)? };
+    let pos = if in_off == 0 { at(&input) } else { user::read_struct(in_off)? };
     let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
     let bytes = &buf[..n as usize];
-    let to = if out_off == 0 { at(&out) } else { mm::read_struct(out_off)? };
+    let to = if out_off == 0 { at(&out) } else { user::read_struct(out_off)? };
     let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
     let moved = |file: &OpenFileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
     match out_off {
         0 => drop(moved(&out, to + written)),
-        _ => mm::write_struct(out_off, &(to + written))?,
+        _ => user::write_struct(out_off, &(to + written))?,
     }
     match in_off {
         0 => drop(moved(&input, pos + written)),
-        _ => mm::write_struct(in_off, &(pos + written))?,
+        _ => user::write_struct(in_off, &(pos + written))?,
     }
     Ok(written)
 }
@@ -578,7 +578,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 /// reads.
 fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
-    for v in mm::iovecs(iov, count as usize, EINVAL)? {
+    for v in user::iovecs(iov, count as usize, EINVAL)? {
         let n = match io(v.iov_base as u64, v.iov_len) {
             Err(_) if total > 0 => break,
             r => r?,
@@ -626,7 +626,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
     let mut rest = names.list(n.image(), last.as_deref()).skip(skip);
-    let out = mm::bytes_mut(buf, len as usize)?;
+    let out = user::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     let mut given = None;
     let full = loop {
@@ -672,12 +672,12 @@ fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 // ## Metadata
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    mm::write_struct(buf, &fd::get(fd)?.borrow().stat())?;
+    user::write_struct(buf, &fd::get(fd)?.borrow().stat())?;
     Ok(0)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_found(&found_at_flags(dirfd, path, flags)?))?;
+    user::write_struct(buf, &stat_found(&found_at_flags(dirfd, path, flags)?))?;
     Ok(0)
 }
 
@@ -701,7 +701,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
     (x.stx_rdev_major, x.stx_rdev_minor) = (st.st_rdev as u32 >> 8, st.st_rdev as u32 & 0xff);
-    mm::write_struct(buf, &x)?;
+    user::write_struct(buf, &x)?;
     Ok(0)
 }
 
@@ -716,13 +716,13 @@ pub fn statfs(buf: u64) -> Result<u64> {
     st.f_blocks = 1 << 20;
     st.f_bfree = 1 << 19;
     st.f_bavail = 1 << 19;
-    mm::write_struct(buf, &st)?;
+    user::write_struct(buf, &st)?;
     Ok(0)
 }
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let m = fs::found_at(dirfd, mm::path(path)?, true)?.mode();
+    let m = fs::found_at(dirfd, user::path(path)?, true)?.mode();
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
     }
@@ -734,7 +734,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 /// image file none holds.
 fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
     let flags = flags as u32;
-    let path = mm::path(path)?;
+    let path = user::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         return Ok(Found::Inode(as_inode(fd::file(dirfd)?)));
     }
@@ -805,12 +805,12 @@ fn stat_of(inode: &InodeRef) -> stat {
 // ## Names
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let name = mm::path(path)?;
+    let name = user::path(path)?;
     // A trailing slash follows the link, as for any lookup (`fs::found_at`),
     // an fd's too: to its file, no link.
     let target = fs::found_at(dirfd, name, false)?.target().ok_or(EINVAL)?;
     let n = target.len().min(len as usize);
-    mm::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
+    user::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
     Ok(n as u64)
 }
 
@@ -837,7 +837,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     // An empty target is none, as on Linux.
-    let target = mm::path(target)?;
+    let target = user::path(target)?;
     if target.is_empty() {
         return Err(ENOENT);
     }
@@ -848,7 +848,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let inode = path_at(olddirfd, mm::path(old)?, follow)?;
+    let inode = path_at(olddirfd, user::path(old)?, follow)?;
     // /proc's files and objects (a pipe's end, through /proc/self/fd/N)
     // are no file of the tree: as on Linux, another file system. Named
     // in a directory, a pipe's write end would stay open for good.
@@ -860,7 +860,7 @@ pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> R
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    let path = mm::path(path)?;
+    let path = user::path(path)?;
     let slashed = path.ends_with(b"/");
     // Its own copy of the walk (`fs::walk_to`): rm conda's 21,806 unlinks.
     let remove = |w: Walk| {
@@ -880,7 +880,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     }
     let noreplace = flags as u32 != 0;
     // A trailing slash on either name asks a directory of what moves.
-    let slashed = mm::path(old)?.ends_with(b"/") || mm::path(new)?.ends_with(b"/");
+    let slashed = user::path(old)?.ends_with(b"/") || user::path(new)?.ends_with(b"/");
     let rename = |from: &Walk| {
         if slashed {
             no_dir(from)?;
@@ -895,7 +895,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
 /// what a call that changes the name takes (`fs::walk_to`). Lent, not
 /// moved out of the `Result`: moved, the walk's end is copied whole.
 fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
-    fs::walk_to(dirfd, mm::path(path)?).as_ref().map_err(|&e| e).and_then(last)
+    fs::walk_to(dirfd, user::path(path)?).as_ref().map_err(|&e| e).and_then(last)
 }
 
 /// ENOTDIR for a name to change that a trailing slash asks a directory of
@@ -939,7 +939,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
         0 => (0, UTIME_NOW as i64),
         _ => {
             // The second timespec: modification.
-            let t: timespec = mm::read_struct(times + size_of::<timespec>() as u64)?;
+            let t: timespec = user::read_struct(times + size_of::<timespec>() as u64)?;
             (t.tv_sec, t.tv_nsec)
         }
     };
@@ -959,7 +959,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let inode = path_at(AT_FDCWD as u64, mm::path(path)?, true)?;
+    let inode = path_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mtime = match times {
         0 => crate::sched::realtime_ns(),
         // The second timeval: modification.
@@ -999,7 +999,7 @@ fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// fd (`changeable_of`).
 fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
-    let path = mm::path(path)?;
+    let path = user::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         return changeable_of(dirfd);
     }

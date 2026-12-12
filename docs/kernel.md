@@ -15,7 +15,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps | |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
+| `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
 | `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); the clocks, virtual time it advances when every thread waits, and timeouts and deadlines | `time.md`, `processes.md` |
@@ -41,7 +42,7 @@ call nothing above them but `main.rs`'s shared items, except the clocks
 rdtsc reads them, `arch.rs`), where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
 a syscall to `main.rs`'s `handle_syscall`) and where they read or write
-the program's memory (`arch.rs`'s look at a faulting instruction), through `mm.rs`'s helpers.
+the program's memory (`arch.rs`'s look at a faulting instruction), through `user.rs`.
 Threads and processes (`TASKS`) are touched only in `process.rs`,
 `sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
 the rest go through their functions.
@@ -65,7 +66,7 @@ frame and ucontext (the layout is the interface, Go reads it); and a
 program's memory borrowed in place by a syscall rather than copied in and
 out (why hot paths don't allocate; its rule follows).
 
-`Global::get` (and `Late::get`) hands out `&'static mut`, and `mm::bytes` `&'static`
+`Global::get` (and `Late::get`) hands out `&'static mut`, and `user::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
 or across a copy to or from the program's memory (a fault there enters
@@ -78,7 +79,7 @@ Rust takes a reference to be readable: a load the compiler hoists faults
 and is absorbed like any, so at worst a syscall is `EFAULT` where its
 own code wouldn't have touched the bad bytes; NULL makes no slice. What
 an absorbed fault changes, the compiler doesn't see (no call reaches
-it), so the record of it is read behind a compiler barrier (`mm::seen`):
+it), so the record of it is read behind a compiler barrier (`user::seen`):
 without one, clone3 read it before its arguments, and made a child from
 zeros.
 
@@ -108,7 +109,7 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
-| Absorbed faults (`ABSORBED`) | `mm.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
+| Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
 | Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs` | `Frames`: the frames never handed out (`unused`), RAM's and the image's end, the free frames, each frame's count (`shares`); the heap's free lists and pages | boot |
 | The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the root, the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, after the frame lists); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
@@ -128,7 +129,7 @@ being guest RAM; the one thing outside is the host's side of the
 channels, the VMM's sockets, which a branch's copy starts without
 (`vmm.md`).
 
-## Syscalls (`main.rs`, `mm.rs`, `hypercall.rs`)
+## Syscalls (`main.rs`, `user.rs`, `hypercall.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -200,14 +201,14 @@ kernel runs and allocates the same traced or not (`debugging.md`).
 
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory only through `mm.rs`'s helpers
-(`mm::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
+reads and writes the program's memory only through `user.rs`
+(`user::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
 which use it in place, with no copy and no look at the mappings: only
 NULL (Rust has no reference there) and a range past the program's half
 (the kernel's own memory, which wouldn't fault) are `EFAULT` at once. A
 bad address faults when the kernel touches it (a `PROT_NONE` page too:
 its entry isn't present, `memory.md`), and in a syscall the fault is
-absorbed (`mm::absorb`): one the page fault handler refuses (it
+absorbed (`user::absorb`): one the page fault handler refuses (it
 runs first, so copy-on-write and first touches are as before), in the
 program's half, maps a frame of the kernel's there for the kernel alone,
 the entry it replaced kept, and the copy goes on, reading zeros (or what
@@ -216,7 +217,7 @@ is logged (its number and the page), so a kernel bug's wild access shows
 in the run's log (not at the fault, which may come in the middle of a
 copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
-the syscall returns (`mm::absorbing`, around every syscall: a result or
+the syscall returns (`user::absorbing`, around every syscall: a result or
 a wait), and as a process ends (`process::end_process`, before its space
 is let go or handed back to a vfork parent), the entries are put back;
 as it returns, the frame is zeroed too (but not after a process ended
@@ -225,7 +226,7 @@ it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
 mapped (a known difference from Linux). An absorbed page is tolerated within one bounded
 copy, never iterated over: a syscall that copies from or to the program
-in a loop over a length the program chose checks `mm::absorbed` a page
+in a loop over a length the program chose checks `user::absorbed` a page
 (or a chunk) at a time and stops at the first absorbed fault, or a huge
 buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
@@ -246,7 +247,7 @@ first: a known gap), and the tid writes
 of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 `CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
 (the child made all the same): these look at the mappings
-(`mm::write_if_mapped`, `read_if_mapped`), being outside any syscall,
+(`user::write_if_mapped`, `read_if_mapped`), being outside any syscall,
 where nothing is absorbed, or ending the process or skipped rather than
 failing the syscall, so that no syscall that absorbed a fault ends its
 process. It reaches the

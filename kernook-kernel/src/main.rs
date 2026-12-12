@@ -41,6 +41,7 @@ mod pty;
 mod sched;
 mod signal;
 mod socket;
+mod user;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -190,11 +191,11 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
-/// had a fault absorbed (`mm::absorb`), `mm::absorbing` undoes it as the
+/// had a fault absorbed (`user::absorb`), `user::absorbing` undoes it as the
 /// syscall returns (done, about to wait, or its process ended), before
 /// anything else runs, and the syscall fails, EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {
-    let ret = mm::absorbing(regs.rax, || syscall(regs));
+    let ret = user::absorbing(regs.rax, || syscall(regs));
     sched::syscall_done(regs, ret);
 }
 
@@ -298,7 +299,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
         __NR_rt_sigreturn => signal::rt_sigreturn(regs),
-        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(mm::read_struct::<u64>(a0)?)),
+        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_struct::<u64>(a0)?)),
         __NR_pause => signal::rt_sigsuspend(None),
         __NR_rt_sigtimedwait => signal::rt_sigtimedwait(a0, a1, a2),
         __NR_sigaltstack => signal::sigaltstack(a0, a1),
@@ -344,7 +345,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
         // The one answer, of a path or an fd that is there.
-        __NR_statfs => fs::found_at(CWD, mm::path(a0)?, true).and_then(|_| file::statfs(a1)),
+        __NR_statfs => fs::found_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
         __NR_fstatfs => fd::get(a0).and_then(|_| file::statfs(a1)),
         __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
         __NR_access => file::faccessat(CWD, a0, a1),
@@ -396,7 +397,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_poll => poll::poll(a0, a1, sched::timeout_ms(a2), 0),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
-            let set = if a5 == 0 { 0 } else { mm::read_struct::<u64>(a5)? };
+            let set = if a5 == 0 { 0 } else { user::read_struct::<u64>(a5)? };
             poll::unmasked(poll::select(a0, [a1, a2, a3], sched::timeout(a4)?, set))
         }
         __NR_select => poll::select(a0, [a1, a2, a3], sched::timeval(a4)?, 0),
@@ -441,7 +442,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
 /// The system, as programs ask about it.
 fn uname(buf: u64) -> Result<u64> {
     let fields = ["Linux", "kernook", UTS_RELEASE, UTS_VERSION, "x86_64", "(none)"];
-    let out = mm::bytes_mut(buf, size_of::<new_utsname>())?;
+    let out = user::bytes_mut(buf, size_of::<new_utsname>())?;
     out.fill(0);
     for (field, f) in out.chunks_mut(__NEW_UTS_LEN as usize + 1).zip(fields) {
         field[..f.len()].copy_from_slice(f.as_bytes());
@@ -458,6 +459,6 @@ fn sysinfo(info: u64) -> Result<u64> {
     si.freeram = frame::free_bytes();
     si.procs = 1;
     si.mem_unit = 1;
-    mm::write_struct(info, &si)?;
+    user::write_struct(info, &si)?;
     Ok(0)
 }

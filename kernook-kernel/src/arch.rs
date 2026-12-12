@@ -518,7 +518,7 @@ const MXCSR_DEFAULT: u32 = 0x1f80;
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
     // Wine's exception path reads gs's base back, into `addr`.
     if code as u32 == ARCH_GET_GS {
-        crate::mm::write_struct(addr, &arch.gs_base)?;
+        crate::user::write_struct(addr, &arch.gs_base)?;
         return Ok(0);
     }
     // Past the program's half, as Linux refuses it: a non-canonical base
@@ -610,10 +610,10 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // One `page_fault` refuses during a syscall (the kernel's, as no program
-    // code runs then), in the program's half, is absorbed (`mm::absorb`).
+    // code runs then), in the program's half, is absorbed (`user::absorb`).
     let write = regs.error & PF_WRITE != 0;
     let fault = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
-    if fault == Some(Ok(())) || fault.is_some() && crate::mm::absorb(cr2) {
+    if fault == Some(Ok(())) || fault.is_some() && crate::user::absorb(cr2) {
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
@@ -622,7 +622,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
         // (which also gives the CPU's number in ecx). Either answers in
         // edx:eax, and the program goes on after it.
-        let code = crate::mm::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
+        let code = crate::user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
         let len = match code {
             [0x0f, 0x31, _] => 2,
             [0x0f, 0x01, 0xf9] => {

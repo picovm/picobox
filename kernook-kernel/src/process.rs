@@ -18,7 +18,7 @@ use crate::fs::Inode;
 use crate::pty::Pty;
 use crate::sched::{self, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
-use crate::{BLOCK, Global, Result, fd, hypercall, mm, paging};
+use crate::{BLOCK, Global, Result, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -319,7 +319,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
-        mm::write_if_mapped(ptid, &tid);
+        user::write_if_mapped(ptid, &tid);
     }
     if has(CLONE_VFORK) { Err(BLOCK) } else { Ok(tid as u64) }
 }
@@ -334,7 +334,7 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     if size != size_of::<clone_args>() as u64 {
         return Err(crate::unsupported!(EINVAL, "clone3 of {size} bytes"));
     }
-    let a: clone_args = mm::read_struct(args)?;
+    let a: clone_args = user::read_struct(args)?;
     if a.set_tid | a.set_tid_size != 0 {
         return Err(crate::unsupported!(EINVAL, "clone3's set_tid"));
     }
@@ -354,7 +354,7 @@ pub fn exit(code: u64) -> Result<u64> {
     let me = current();
     if me.clear_child_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
-        mm::write_if_mapped(me.clear_child_tid, &0u32);
+        user::write_if_mapped(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
@@ -374,7 +374,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
     let Some(child) = wait_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
-    mm::write_unless_null(status, &child.status)?;
+    user::write_unless_null(status, &child.status)?;
     Ok(child.pid as u64)
 }
 
@@ -393,7 +393,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
         siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
         siginfo[1..].copy_from_slice(&child_info(child));
     }
-    mm::write_unless_null(info, &siginfo)?;
+    user::write_unless_null(info, &siginfo)?;
     Ok(0)
 }
 
@@ -431,7 +431,7 @@ pub(crate) fn exited_with(code: u64) -> u32 {
 /// code, or the signal that killed it. When pid 1 ends, the VM does (128 +
 /// the signal, as a shell reports it).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
-    mm::put_all_back(); // what a syscall absorbed, before its space goes
+    user::put_all_back(); // what a syscall absorbed, before its space goes
     let p = process();
     if p.pid == 1 {
         let code = match status & TERMSIG {
@@ -557,20 +557,20 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
         _ => (u64::MAX, u64::MAX),
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
-        let [soft, hard] = mm::read_struct::<[u64; 2]>(new)?;
+        let [soft, hard] = user::read_struct::<[u64; 2]>(new)?;
         let refused = if soft > hard { EINVAL } else { EPERM };
         if soft > hard || hard > fd::MAX_FDS as u64 {
             return Err(refused);
         }
         files().nofile = soft as usize;
     }
-    mm::write_unless_null(old, &[cur, max])?;
+    user::write_unless_null(old, &[cur, max])?;
     Ok(0)
 }
 
 /// struct rusage: no usage counted (the benchmarks count instructions).
 pub fn getrusage(usage: u64) -> Result<u64> {
-    mm::bytes_mut(usage, size_of::<rusage>())?.fill(0);
+    user::bytes_mut(usage, size_of::<rusage>())?.fill(0);
     Ok(0)
 }
 
@@ -582,8 +582,8 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     match option as u32 {
         PR_SET_NAME => {
             // Its first 15 bytes if it is longer, as Linux's strncpy_from_user.
-            let name = match mm::cstr(arg, COMM_LEN, ENAMETOOLONG) {
-                Err(ENAMETOOLONG) => mm::read_bytes(arg, COMM_LEN)?,
+            let name = match user::cstr(arg, COMM_LEN, ENAMETOOLONG) {
+                Err(ENAMETOOLONG) => user::read_bytes(arg, COMM_LEN)?,
                 name => name?,
             };
             set_comm(name);
@@ -592,8 +592,8 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
         PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NO_NEW_PRIVS | PR_SET_KEEPCAPS => Ok(0),
         PR_GET_DUMPABLE => Ok(1),
         PR_GET_NAME => {
-            mm::write_struct(arg, &current().comm)?;
-            mm::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
+            user::write_struct(arg, &current().comm)?;
+            user::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
         }
         _ => Err(crate::unsupported!(EINVAL, "prctl {option}")),
     }
@@ -608,13 +608,13 @@ const CAPABILITIES: u32 = 0xa80405fb;
 /// version 3 (with no data, 0: libcap asks the version so). Every process
 /// has the same.
 pub fn capget(header: u64, data: u64) -> Result<u64> {
-    let version: u32 = mm::read_struct(header)?;
+    let version: u32 = user::read_struct(header)?;
     if version != _LINUX_CAPABILITY_VERSION_3 {
-        mm::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
+        user::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
         return if data == 0 { Ok(0) } else { Err(EINVAL) };
     }
     // Effective, permitted, inheritable: the low words, then the high.
-    mm::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
+    user::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
     Ok(0)
 }
 
@@ -663,7 +663,7 @@ impl Cred {
 pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
     let ids = process().cred.triple(kind).map(|id| *id);
     for (p, value) in ptrs.into_iter().zip(ids) {
-        mm::write_struct(p, &value)?;
+        user::write_struct(p, &value)?;
     }
     Ok(0)
 }

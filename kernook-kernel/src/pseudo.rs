@@ -4,7 +4,7 @@
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
-use crate::{Global, Late, Result, fd, mm, process};
+use crate::{Global, Late, Result, fd, mm, process, user};
 use kernook_image::tree::Tree;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
@@ -21,7 +21,8 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
         // A page at a time, as `random`: a buffer running into a gap
         // stops there, not after a length the program may make huge.
         DEV_ZERO => {
-            for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed())
+            for page in
+                out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !user::absorbed())
             {
                 page.fill(0);
             }
@@ -48,7 +49,7 @@ pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
     if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {
         return Err(EINVAL);
     }
-    random(mm::bytes_mut(buf, len as usize)?);
+    random(user::bytes_mut(buf, len as usize)?);
     Ok(len)
 }
 
@@ -57,7 +58,7 @@ pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
 /// runs into a gap stops there, its fault absorbed, not after a length the
 /// program may make huge.
 pub fn random(out: &mut [u8]) {
-    for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed()) {
+    for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !user::absorbed()) {
         for b in page {
             *b = xorshift(RANDOM.get()) as u8;
         }

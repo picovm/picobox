@@ -14,7 +14,7 @@
 
 use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnd, PipeRef};
-use crate::{Global, Result, mm};
+use crate::{Global, Result, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -228,11 +228,11 @@ impl Pty {
 pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
     let mut p = end.pty.borrow_mut();
     match req {
-        TCGETS => mm::write_struct(arg, &p.termios)?,
-        TCSETS | TCSETSW | TCSETSF => p.termios = mm::read_struct(arg)?,
-        TIOCGWINSZ => mm::write_struct(arg, &p.winsize)?,
-        TIOCSWINSZ => p.winsize = mm::read_struct(arg)?,
-        TIOCGPTN if end.is_master() => mm::write_struct(arg, &p.n)?,
+        TCGETS => user::write_struct(arg, &p.termios)?,
+        TCSETS | TCSETSW | TCSETSF => p.termios = user::read_struct(arg)?,
+        TIOCGWINSZ => user::write_struct(arg, &p.winsize)?,
+        TIOCSWINSZ => p.winsize = user::read_struct(arg)?,
+        TIOCGPTN if end.is_master() => user::write_struct(arg, &p.n)?,
         TIOCSPTLCK if end.is_master() => {} // never locked
         // The caller's controlling terminal, and its group the foreground
         // one, or bash runs without job control and ^C reaches no one.
@@ -243,11 +243,11 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         // None set: not its controlling terminal, as Linux says (bash then
         // runs without job control rather than waiting to be foreground);
         // not logged, as nothing is missing.
-        TIOCGPGRP => mm::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
+        TIOCGPGRP => user::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
         // A negative group is EINVAL, as Linux's (-1 once had ^C signal
         // pid 1); 0 sets none.
         TIOCSPGRP => {
-            let group: i32 = mm::read_struct(arg)?;
+            let group: i32 = user::read_struct(arg)?;
             p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);
         }
         _ => return Err(crate::unsupported!(ENOTTY, "terminal ioctl {req:#x}")),

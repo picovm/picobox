@@ -11,7 +11,7 @@
 use crate::fd;
 use crate::file::{self, OpenFile, Target};
 use crate::sched::{self, Key};
-use crate::{BLOCK, Result, mm, net, signal, would_block};
+use crate::{BLOCK, Result, net, signal, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -35,7 +35,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     // Read and written in place, not a struct at a time (a look at the
     // mappings for each field was once most of a poll's cost).
     let len = count as usize * size_of::<pollfd>();
-    let fds = mm::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
+    let fds = user::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
         let fd = read_head::<pollfd>(p).fd as u64;
         fd::get(fd).ok()?.borrow().channel()
@@ -76,7 +76,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     let mut want = [[0u8; FD_SETSIZE / 8]; 3];
     for (set, addr) in want.iter_mut().zip(sets) {
         if addr != 0 {
-            set[..len].copy_from_slice(mm::bytes(addr, len)?);
+            set[..len].copy_from_slice(user::bytes(addr, len)?);
         }
     }
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
@@ -99,7 +99,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     found_or_wait(found, timeout, sigmask)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
-            mm::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
+            user::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
         }
     }
     Ok(found)
@@ -129,7 +129,7 @@ fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> 
     if found == 0 {
         let waited = sched::wait_until(sched::deadline(timeout, false, CLOCK_MONOTONIC));
         if sigmask != 0 && waited == Err(BLOCK) {
-            return signal::rt_sigsuspend(Some(mm::read_struct(sigmask)?));
+            return signal::rt_sigsuspend(Some(user::read_struct(sigmask)?));
         }
         waited?;
     }
@@ -188,7 +188,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            let epoll_event { events, data } = mm::read_struct(event)?;
+            let epoll_event { events, data } = user::read_struct(event)?;
             // An error or hangup whether asked for or not, until a
             // one-shot entry's report disarms it, as Linux's.
             let events = events | EPOLLERR | EPOLLHUP;
@@ -218,7 +218,7 @@ pub fn epoll_pwait(
     let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
-    mm::bytes_mut(events, max * EVENT_SIZE)?;
+    user::bytes_mut(events, max * EVENT_SIZE)?;
     map.retain(|_, i| i.file.strong_count() > 0); // closed for good
     net::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
@@ -237,7 +237,7 @@ pub fn epoll_pwait(
         interest.seen = count;
         if report != 0 {
             let event = epoll_event { events: report, data: interest.data };
-            mm::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
+            user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
             if interest.events & EPOLLONESHOT != 0 {
                 interest.events = 0;
             }

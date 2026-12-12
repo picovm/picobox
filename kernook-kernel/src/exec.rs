@@ -3,7 +3,7 @@
 
 use crate::arch::{Regs, TASK_SIZE_MAX};
 use crate::fs::{self, Body, InodeRef, Program};
-use crate::{Result, frame, mm, process};
+use crate::{Result, frame, mm, process, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -24,7 +24,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = mm::STACK_SIZE as usize / 4;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    let Some((entry, sp)) = exec(mm::path(path)?, argv, envp, false)? else {
+    let Some((entry, sp)) = exec(user::path(path)?, argv, envp, false)? else {
         return process::end_process(SIGSEGV); // killed by it, as Linux's
     };
     process::begin_new_exec();
@@ -101,12 +101,12 @@ pub fn exec(
 fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = mm::read_struct::<u64>(ptr)?;
+        let s = user::read_struct::<u64>(ptr)?;
         if s == 0 {
             break;
         }
         // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        let s = mm::cstr(s, 32 * frame::PAGE as usize, E2BIG)?;
+        let s = user::cstr(s, 32 * frame::PAGE as usize, E2BIG)?;
         *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
         strings.push(s.to_vec());
         ptr += 8;
@@ -264,7 +264,7 @@ fn load_elf(elf: &Elf, (base, end): (u64, u64)) -> Loaded {
         // zeroing faults there, the fault ignored), what follows.
         if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 && prot & PROT_WRITE != 0 {
             let tail = addr + ph.p_filesz;
-            mm::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
+            user::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
         }
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
@@ -296,10 +296,10 @@ fn build_stack(
 ) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
-    crate::pseudo::random(mm::bytes_mut(random, 16).unwrap());
+    crate::pseudo::random(user::bytes_mut(random, 16).unwrap());
     // A string, NUL-terminated, at `at` on the stack just mapped (writable).
     let put = |at: u64, s: &[u8]| {
-        let mem = mm::bytes_mut(at, s.len() + 1).unwrap();
+        let mem = user::bytes_mut(at, s.len() + 1).unwrap();
         mem[..s.len()].copy_from_slice(s);
         mem[s.len()] = 0;
     };
@@ -332,7 +332,7 @@ fn build_stack(
     let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
     let sp = (str_at - slots as u64 * 8) & !15;
     // The stack just mapped: writable.
-    let words = mm::bytes_mut(sp, slots * 8).unwrap();
+    let words = user::bytes_mut(sp, slots * 8).unwrap();
     let mut slot = 0;
     let mut push = |v: u64| {
         words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());

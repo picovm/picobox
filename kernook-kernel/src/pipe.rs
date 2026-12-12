@@ -10,7 +10,7 @@
 use crate::fd::install_target;
 use crate::file::{OpenFileRef, Target};
 use crate::sched::{self, Key};
-use crate::{Result, copy_front, mm, process, would_block};
+use crate::{Result, copy_front, process, user, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -159,7 +159,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
         let fd = install_target(Target::Pipe(PipeEnd { rx, tx }), access, flags)?;
-        mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
+        user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }
