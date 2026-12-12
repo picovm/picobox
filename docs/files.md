@@ -425,8 +425,14 @@ the next command, and when a frame can't be had: the syscall returns to
 its boundary, the sweep runs, and it is retried once before ENOSPC (a
 user-mode fault likewise retries the fault); at a boundary no inode is
 half-made, so the roots are complete. It costs a deleted file's frames
-freed late (memory within one command higher, `free` lower until the
-sweep) and one retry path; it buys no counts kept by hand, nothing
+freed late (memory within one command higher; `sysinfo` and `statfs`,
+rare and at a boundary, sweep before they answer, so what they report
+is true) and one rule: a frame that can't be had (today `frame::alloc`
+ends the run, but for a file write's ENOSPC) returns an error up to the
+boundary, where the sweep runs once and the syscall or the faulting
+instruction is retried; only a second failure ends the run. Its test
+first: a program fills memory with a file it unlinks while holding it
+open, closes it, and allocates again. It buys no counts kept by hand, nothing
 written per open and close, and `SLOT`'s pages clean (a branch copies
 fewer). Pipes and sockets keep their counts in the object table: there
 the count is meaning (EOF at the last writer's close), not memory.
