@@ -55,13 +55,13 @@ fork shares them.
 
 Files' pages are not in RAM (but shared anonymous memory's: below): `-m`
 limits programs, as docker's does, and a task can write more than RAM
-holds. The disk (`DISK` in `crates/abi`, up to 128 GiB) is the image,
-then room for files' new pages, and it is the VM's own: the VMM maps the
-image file private, so a page the guest only reads stays shared with
-other VMs in the host's page cache, and one it writes is copied by the
-host, for this VM (and its branches) alone. The flattener gives every file
-pages of its own, so a file from the image is written in place, in its
-pages (`fs::Data`); a file's pages past those, or a new file's, are
+holds. The disk (`DISK` in `crates/abi`, up to 128 GiB) is the image's
+layers, one after another, then room for files' new pages, and it is the
+VM's own: the VMM maps each layer's file private, so a page the guest only
+reads stays shared with other VMs in the host's page cache (any image
+with that layer), and one it writes is copied by the host, for this VM
+(and its branches) alone. Conversion gives every file pages of its own,
+so a file from the image is written in place, in its pages (`fs::Data`); a file's pages past those, or a new file's, are
 frames the kernel hands out from the image's end up
 (`frame::alloc_disk`), counted (a file's frame counts one more, the
 file's own), freed when the file goes, and given back to the host as

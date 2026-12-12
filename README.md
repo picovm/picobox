@@ -160,7 +160,7 @@ numbers, in the measurements.
 | `nook replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
-| `nook rmi <image>` | Remove an image from the store: our image of it, and its blobs no other image there names. |
+| `nook rmi <image>` | Remove an image from the store: its names, and the blobs and our layers of them that no other image there has. |
 
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out

@@ -1,18 +1,21 @@
 # Images
 
-An OCI image (layers of tarballs) is pulled once and flattened into our
-own format, which each VM maps privately as its disk: no unpacking per
-run, no overlay, and VMs share one copy in the host's page cache.
+An OCI image (layers of tarballs) is pulled once and each of its layers
+converted to our own format, once whatever images share it; a VM maps
+an image's layers privately, one after another, as its disk, and the
+kernel merges them as it reads each directory: no unpacking per run,
+and VMs share one copy of a layer in the host's page cache, whatever
+image they run.
 
 ## How images work
 
 `nook pull` fetches an image from its registry into the data directory,
 `~/.local/share/kernook` (`store::data_dir`, the same whatever
-directory `nook` runs in), and flattens it into our format there.
+directory `nook` runs in), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are the source of truth, kept as an OCI image layout
-(`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our flattened images are a
-cache, versioned by `FLATTENED` in their file names. The layout is in
+(`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our layers are a
+cache, one per layer blob, versioned by `LAYER` in their file names. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -57,29 +60,39 @@ auth. Without docker, write that file by hand:
 is said once on stderr, and the pull goes on anonymously. `nook` never
 logs or stores the login.
 
-Flattening (`import.rs`) applies the layers in order, streaming, honoring
-whiteouts (which delete from lower layers only), into a `Builder`
-(`builder.rs`), which writes the format, and puts our `/etc/hosts` and
-`/etc/resolv.conf` in place of the image's (`network.md`). The VMM never
-parses an image. The format (`crates/image/src/lib.rs`, which describes
-its bytes) is the contract between flattener and kernel, which are one
-build, so it has no magic or version. Directories' children are sorted by
+Conversion (`import.rs`) reads a layer's tar, streaming, into a
+`Builder` (`builder.rs`), which writes the format, keeping its whiteouts
+and opaque directories as entries; every image gets one more layer on
+top, ours, with docker's `/etc/hosts` and `/etc/resolv.conf`
+(`import::etc`, `network.md`). The VMM never parses a layer. The format
+(`crates/image/src/lib.rs`, which describes its bytes) is the contract
+between converter and kernel, which are one build, so it has no magic or
+version, and the merge is there with it (`kernook_image::merge`), which
+the kernel and the importer's tests both use: a name is the newest
+layer's, a whiteout hides it in the layers below, and a directory's
+entries are those of every layer down to one that hides what is below
+(an opaque directory, or one made again after a whiteout). A directory a
+layer only implies, holding entries of its own under it, keeps a lower
+layer's metadata, so a layer adding to /tmp leaves it 1777. A hard link
+to a lower layer's file fails the conversion (docker writes none: its
+layers' links are within the layer). Directories' children are sorted by
 name, so a directory lists in the same order everywhere, and the kernel
 reads them all into its tree on the directory's first use. Every file
 starts on a page boundary and has its pages to itself (zeros after it),
 so its pages map straight into programs and the guest writes the file in
 place (+3 to 6% of an image: python:3-slim 117 to 124 MiB, a SWE-bench
-image 2.79 to 2.86 GiB). The entries come last, so the writer can stream data as layers
-are read and add the entries once the tree is final.
+image 2.79 to 2.86 GiB). The entries come last, so the writer can stream data as the layer
+is read and add the entries once its tree is final; the kernel finds
+each layer after the one before by them.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
-Nothing is deleted on its own. `store::remove` deletes a flattened
-image, which its next use makes again (a VM running it keeps its
-mapping: the file is gone, not its pages; a run opening it at that very
-moment fails). Asked to, it deletes the image as pulled too, under
+Nothing is deleted on its own. `store::remove` deletes an image's
+layers that no other image here has, which its next use converts again
+(a VM running one keeps its mapping: the file is gone, not its pages; a
+run opening it at that very moment fails). Asked to, it deletes the image as pulled too, under
 index.json's lock: its names in index.json, its manifest, and its config
 and layers that no other manifest there names (images share layers). A
 pull names its manifest under the same lock, and only once all it names

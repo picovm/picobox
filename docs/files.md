@@ -9,14 +9,15 @@ and polling live here too.
 ## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
-directory's entries are read from the image the first time it is used, and
+directory's entries are read the first time it is used, merged across the
+image's layers that have it (`kernook_image::merge`: `images.md`), and
 a file's data is its pages on the disk: a file from the image is written
 in its pages there, and its pages past them, or a new file's, are frames
-of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so there is no overlay and no
+of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
-numbers are image entry indices (a hard link's are its first entry's),
-then a counter; directory order is by
+numbers are a layer's entry indices, the layer in the high 32 bits (a
+hard link's are its first entry's), then a counter; directory order is by
 name, and `getdents64` resumes after the last name it returned, so
 entries removed meanwhile (`rm -r` deleting as it reads) don't make it
 skip others; `.` carries its directory's inode (glibc's readdir skips

@@ -88,9 +88,9 @@ way (`Stream`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). With nothing listening there, a stream's connect goes to
 the host's same port (`ECONNREFUSED` if nothing listens there either). A datagram socket's connect
-goes to the VMM always, having no listener to reach. Flattening
-(`import.rs`) puts an `/etc/hosts` naming localhost in place of the
-image's, as Docker does in every container, so `localhost` resolves.
+goes to the VMM always, having no listener to reach. Our layer on top
+of every image (`import::etc`) puts an `/etc/hosts` naming localhost in
+place of the image's, as Docker does in every container, so `localhost` resolves.
 
 Unix stream sockets work the same way, by path: `bind` makes a socket
 file, `connect` finds its listener by the file's inode (`ENOENT` with no
@@ -125,8 +125,8 @@ address gets IPv4 only). The programs that listed the interfaces, Postfix
 (the measurements).
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
-UDP), so it needs only that file: flattening puts one in place of the
-image's, naming Docker's fallback resolvers, Google's 8.8.8.8 and
+UDP), so it needs only that file: our layer on top puts one in place of
+the image's, naming Docker's fallback resolvers, Google's 8.8.8.8 and
 8.8.4.4. Docker copies the host's instead, but those are often private
 addresses (a cloud network's resolver), which a replay's or another
 host's network may not reach; public ones work from anywhere, and every

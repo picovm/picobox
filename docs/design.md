@@ -201,14 +201,17 @@ from the actions, not from noise.
 
 ### Images mapped in place
 
-An image is flattened once into a format whose files are page-aligned,
-and each VM maps it privately as the start of its disk: the kernel maps
-image pages straight into programs (shared libraries, Python's standard
-library) and writes files in place, and the host copies a page only when
-it is written, for that VM alone. So starting costs nothing per file,
-many VMs share one copy of an image in the host's page cache, and the
-file system the guest sees is the image plus its own writes, on its
-disk, which branches with it. Files' pages aren't in RAM, so `-m` limits
+An image's layers are each converted once into a format whose files
+are page-aligned, and each VM maps them privately, one after another, as
+the start of its disk: the kernel merges them as it reads each directory
+(the newest layer's name wins, a whiteout hides lower ones), maps their
+pages straight into programs (shared libraries, Python's standard
+library), and writes files in place, and the host copies a page only when
+it is written, for that VM alone: copy-up per page, done by the host. So
+starting costs nothing per file, images share the layers they have in
+common, on disk and in the host's page cache, and the file system the
+guest sees is the image plus its own writes, on its disk, which branches
+with it. Files' pages aren't in RAM, so `-m` limits
 programs, as docker's does.
 
 ### Docker's interface, kept outside the kernel
@@ -245,7 +248,7 @@ that runs untrusted code firewalls what it must).
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/{local,host}.rs`, `crates/vmm/src/net.rs` |
-| `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
+| `images.md` | pulling, converting layers, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `nook run`, live environments, branches | `crates/host` |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
