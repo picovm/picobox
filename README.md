@@ -15,16 +15,24 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 
 ## Numbers
 
-Milliseconds, medians (the benchmark harness); lower is better.
+Each workload cold, under `wl` and other runtimes, each on one core
+(the benchmark harness, drawn by `eval/plot.py`; the commands are in
+`eval/src/workloads.rs`; native can't run images whose working directory
+isn't `/`):
 
-| | `wl` | native (chroot) | crun | gVisor | podman |
-|---|---|---|---|---|---|
-| Cold start (`busybox true`) | **6** | 11 | 10 | 68 | 540 |
-| Run a command in a live environment | **2.5** | — | — | — | 770 |
-| Fork a live environment | **2.2** | — | — | — | 1,440 (files only) |
-| 200 × `echo \| cat` (fork, exec, pipe) | **43** | 130 | 120 | 730 | 620 |
-| `pip --version` | **1,170** | 1,200 | 1,220 | 1,390 | 2,000 |
-| A SWE-bench task's tests (astropy-12907) | **94,600** | — | — | 116,500 | 92,200 |
+
+
+Memory is the peak of all a run starts, in a cgroup of its own. `wl`'s
+includes its own kernel and the VM (about 5 MB) and the files a run
+writes (in memory, as in a tmpfs).
+
+Live environments, milliseconds:
+
+| | `wl` | podman |
+|---|---|---|
+| Run a command in one | **2.5** | 770 |
+| Fork one | **2.2** | 1,440 (files only) |
+| A SWE-bench task's tests (astropy-12907) | 94,600 | **92,200** (gVisor: 116,500) |
 
 ## Quick start
 
