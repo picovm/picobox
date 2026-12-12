@@ -48,10 +48,11 @@ struct Sched {
     last_wait: Cell<u32> = Cell::new(0),
     /// Bumped by anything that may unblock a thread (`wake`).
     wakes: Cell<u64> = Cell::new(0),
-    /// The running thread gave the CPU away (sched_yield, an idle poll's
-    /// `yield_to_others`, a `Wake::Handoff` that woke someone): others go
-    /// first.
-    yielded: Cell<bool> = Cell::new(false),
+    /// The running thread gave the CPU away, others to go first: set by
+    /// sched_yield, by a zero-timeout poll's `yield_to_others`, and by a
+    /// `Wake::Handoff` that woke someone (processes.md's table of the
+    /// reasons a thread switches).
+    gave_way: Cell<bool> = Cell::new(false),
     /// Syscalls since the host channels were last looked at (`poll_blocked`),
     /// whichever threads made them (see `SLICE`).
     syscalls: Cell<u32> = Cell::new(0),
@@ -240,7 +241,7 @@ pub fn wake(key: Key, how: Wake) {
 pub enum Wake {
     /// The woken join the queue; the waker goes on.
     Sync,
-    /// The woken go first, if any (`Sched.yielded`), as with Linux's
+    /// The woken go first, if any (`Sched.gave_way`), as with Linux's
     /// wakeup preemption: a waker that computes without syscalls would
     /// otherwise starve them (V8's compiler threads).
     Handoff,
@@ -324,7 +325,7 @@ fn wake_waiters(key: Key, n: u64, how: Wake, mut woken: impl FnMut(usize) -> boo
     if let Wake::Handoff = how
         && count > 0
     {
-        SCHED.yielded.set(true);
+        SCHED.gave_way.set(true);
     }
     count
 }
@@ -421,7 +422,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             t
         }
     };
-    if !matches!(t.run, Run::Ready) || SCHED.yielded.get() || switch_due(t) {
+    if !matches!(t.run, Run::Ready) || SCHED.gave_way.get() || switch_due(t) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -461,7 +462,7 @@ fn switch_due(t: &Thread) -> bool {
 pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = SCHED.wakes.get();
-    let yielded = SCHED.yielded.take();
+    let gave_way = SCHED.gave_way.take();
     let slice_up = SCHED.syscalls.get() >= SLICE;
     // Busy threads never let the CPU idle: at a slice's end the channels
     // awaited (a live environment's next command, a socket's bytes) are
@@ -470,7 +471,7 @@ pub fn reschedule(regs: &mut Regs) {
     if slice_up {
         poll_blocked(Some(0));
     }
-    if current().runnable() && !yielded {
+    if current().runnable() && !gave_way {
         if slice_up && let Some(i) = next_runnable() {
             switch(regs, i);
         }
@@ -482,10 +483,10 @@ pub fn reschedule(regs: &mut Regs) {
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // one that yielded only once something has happened since.
-        if current().runnable() && !(yielded && SCHED.wakes.get() == wakes_before) {
+        if current().runnable() && !(gave_way && SCHED.wakes.get() == wakes_before) {
             break TASKS.get().current.get();
         }
-        if idle(yielded) {
+        if idle(gave_way) {
             break TASKS.get().current.get();
         }
     };
@@ -493,14 +494,14 @@ pub fn reschedule(regs: &mut Regs) {
 }
 
 pub fn sched_yield() -> Result<u64> {
-    SCHED.yielded.set(true);
+    SCHED.gave_way.set(true);
     Ok(0)
 }
 
 /// Yield if another thread may run; a lone yielder would wait in `idle`.
 pub fn yield_to_others() {
     if !SCHED.queue.get().is_empty() {
-        SCHED.yielded.set(true);
+        SCHED.gave_way.set(true);
     }
 }
 
@@ -543,11 +544,11 @@ fn next_runnable() -> Option<usize> {
 /// work (processes.md). With no timeout, every thread is blocked for good
 /// (nothing will wake them): the run ends, as killed, as a harness's timeout
 /// would end it (by design, as running out of memory ends it).
-fn idle(yielded: bool) -> bool {
+fn idle(gave_way: bool) -> bool {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
     let soonest = deadlines.chain(SCHED.next_alarm.get()).min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
-    if yielded {
+    if gave_way {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
             net::Waited::Ready => return false,

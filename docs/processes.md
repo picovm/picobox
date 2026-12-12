@@ -139,7 +139,7 @@ them back), that is all of its CPU state, kept with a copy of its
 registers while it is off the CPU (`arch::Context`, the thread's
 `context`). After each syscall, a thread goes on unless it has a reason
 to switch. The six reasons are this document's grouping; the code keeps
-one flag for the first three, that the thread gave way (`Sched.yielded`),
+one flag for the first three, that the thread gave way (`Sched.gave_way`),
 beside its `Run`, the slice's count, and the signal and alarm check
 (`sched::syscall_done`):
 
@@ -152,7 +152,7 @@ beside its `Run`, the slice's count, and the signal and alarm check
 | Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `rdtsc_done`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
 | Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
 
-Giving way (the first three) takes the yielded path even if the thread
+Giving way (the first three) takes the gave-way path even if the thread
 also can't go on (an exit wakes its `clear_child_tid` waiter); and the
 slice's look is taken whenever the count is up, a thread that gave way
 at its slice's end looking too. The next thread is chosen round robin:
