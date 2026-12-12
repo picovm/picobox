@@ -3,7 +3,7 @@
 //! little-endian), an ask's type an `Request`, a reply's a `Reply`.
 
 use crate::stat::Count;
-use picobox_init::{EXEC, HEAD, head, payload_len};
+use picobox_init::{EXEC, HEAD, head};
 use std::io::{self, Read};
 
 /// A command's ask: init's EXEC message (the directory and the user spec, each
@@ -100,7 +100,7 @@ const MOST_PAYLOAD: usize = 4 << 20;
 pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; HEAD];
     from.read_exact(&mut head)?;
-    let len = payload_len(&head);
+    let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
     if len > MOST_PAYLOAD {
         return Err(io::ErrorKind::InvalidData.into());
     }

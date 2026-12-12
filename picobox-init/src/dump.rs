@@ -76,7 +76,7 @@ pub fn tool(args: &[*const u8]) -> ! {
 }
 
 pub fn usage() -> ! {
-    let _ = write_all(2, b"usage: /pbox-init dump [--changed] <path> | load <dir>\n");
+    write_all(2, b"usage: /pbox-init dump [--changed] <path> | load <dir>\n");
     exit(2)
 }
 
@@ -303,9 +303,25 @@ impl Out {
 
 /// `bytes` to `fd` (`name`): a write that fails ends the tool, so no
 /// stream or listing is cut short unsaid.
-pub fn write_or_fail(fd: usize, name: &[u8], bytes: &[u8]) {
-    if let Err(e) = write_all(fd, bytes) {
-        fail(name, e)
+pub fn write_or_fail(fd: usize, name: &[u8], mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        let n = syscall(__NR_write, [fd, bytes.as_ptr() as usize, bytes.len(), 0, 0, 0]);
+        if n <= 0 {
+            fail(name, n.unsigned_abs() as u32)
+        }
+        bytes = &bytes[n as usize..];
+    }
+}
+
+fn decimal(mut v: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            return &buf[i..];
+        }
     }
 }
 
@@ -313,7 +329,7 @@ pub fn write_or_fail(fd: usize, name: &[u8], bytes: &[u8]) {
 pub fn fail(path: &[u8], e: u32) -> ! {
     let mut digits = [0; 20];
     for part in [&b"/pbox-init: "[..], path, b": errno ", decimal(e as u64, &mut digits), b"\n"] {
-        let _ = write_all(2, part);
+        write_all(2, part);
     }
     exit(1)
 }

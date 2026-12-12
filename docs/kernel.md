@@ -36,7 +36,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
 | `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
 | `inet.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | `network.md` |
-| `netdev.rs` | the guest's network devices as programs ask about them: the route-netlink socket's canned answers (`route`, the dumps in `data/`), and the device ioctls (`device_ioctl`) | `network.md` |
+| `netlink.rs` | the route-netlink socket's canned answers (`route`, the dumps in `data/`) | `network.md` |
 
 The files are flat; a call into another file names it (`wait::wake`).
 Imports, across the kernel, the VMM, the abi, the image, the CLI, and

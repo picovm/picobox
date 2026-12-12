@@ -435,7 +435,7 @@ impl Building<'_> {
     fn cached(&mut self, cached: &Path, journal: &Path) -> Result<Option<RunMade>, Box<dyn Error>> {
         let Some(entry) = self.entry(cached) else { return Ok(None) };
         let fields: Vec<&str> = entry.split(' ').collect();
-        let [at, hex, size] = fields[..] else { return Err("a cache entry".into()) };
+        let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
         let at: u64 = at.parse()?;
         fs::hard_link(cached.join("journal"), journal)?;
         if oci::here(self.data, hex) {
@@ -722,7 +722,7 @@ pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
                 replay_run(data, &record.join(name), at.parse()?, layer)?;
                 eprintln!("pbox build: {name}: the same layer, sha256:{layer}");
             }
-            _ => return Err(format!("runs: {run:?}").into()),
+            _ => panic!("runs: {run:?}"),
         }
     }
     Ok(())

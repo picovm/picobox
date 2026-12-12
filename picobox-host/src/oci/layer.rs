@@ -223,7 +223,7 @@ pub(crate) fn image_files(
     name: &str,
     tar: &mut tar::Builder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
-    let (meta, blocks) = image.split_last().ok_or("an image without metadata")?;
+    let (meta, blocks) = image.split_last().unwrap();
     let base = Base { meta: Meta::new(meta), blocks };
     let ino = base.meta.walk(ROOT, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
     let mut copied = HashMap::new();
@@ -318,7 +318,7 @@ pub(crate) fn layer(
     listing: &[u8],
     out: impl Write,
 ) -> Result<(), Box<dyn Error>> {
-    let (meta, blocks) = image.split_last().ok_or("an image without metadata")?;
+    let (meta, blocks) = image.split_last().unwrap();
     let base = Base { meta: Meta::new(meta), blocks };
     let changed = listings(listing)?;
     let tar = tar::Builder::new(out);

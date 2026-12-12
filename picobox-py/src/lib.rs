@@ -83,7 +83,7 @@ struct Ran {
 fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let loads = py.import("json")?.getattr("loads")?;
     let all = env::list(&picobox_host::store::data_dir())?;
-    all.iter().map(|status| loads.call1((status.json().to_string(),))).collect()
+    all.iter().map(|status| loads.call1((serde_json::to_string(status).unwrap(),))).collect()
 }
 
 /// `image`'s manifest digest (`sha256:<hex>`) in pbox's store, the one a

@@ -7,9 +7,8 @@
 //! build once its tar is written (`store_tar`), so a
 //! `CHANGESET` bump means pulling (or loading) each image again, a
 //! build's RUN layer made again from its journal (a COPY's from the
-//! context); a blob still here (one
-//! stored when blobs were kept) converts again from it. A
-//! `META` bump needs no blob.
+//! context); a layer whose blob is still here converts again from
+//! it. A `META` bump needs no blob.
 //!
 //! ```text
 //! oci/
@@ -210,7 +209,7 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> 
 /// its metadata (last, as the VMM lays them out in the guest), ours and
 /// the metadata made unless already there; None if a layer isn't converted
 /// (`layers` converts it).
-pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
+fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the versions' directories.
     let ours = ours(data)?;
@@ -300,8 +299,8 @@ pub(crate) fn kernel_path(data: &Path) -> PathBuf {
 
 /// Where `pbox build` caches its steps, this build's own, by its
 /// kernel's and init's digests: another kernel or init replays a RUN's
-/// journal otherwise, or can't read it (one from before the boot seed's
-/// removal from `Boot` panicked a replay).
+/// journal otherwise, or can't read it (a change to `Boot`'s layout
+/// panics a replay).
 pub(crate) fn step_cache(data: &Path) -> PathBuf {
     let build = format!("{}-{:016x}", crate::KERNEL_DIGEST, crate::INIT_DIGEST);
     data.join("builds/cache").join(build)
@@ -383,9 +382,7 @@ pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn E
     // open file, and a checkpoint maps the reader's own kernel. So does
     // its step cache (a build of it at once writes within `GRACE`).
     let roots = if images.is_empty() {
-        ["oci", "layers", "tree", "meta", "kernel", "builds/cache"]
-            .map(|dir| data.join(dir))
-            .to_vec()
+        ["oci", "layers", "meta", "kernel", "builds/cache"].map(|dir| data.join(dir)).to_vec()
     } else {
         vec![data.join("oci"), layer_path(data, ""), meta_path(data, "")]
     };
@@ -830,7 +827,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "00ce1395484efd53"));
-        assert_eq!((META, digest(&meta).as_str()), (40, "2eb91da1220e3fb1"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "ee87bcc86e06a401"));
+        assert_eq!((META, digest(&meta).as_str()), (40, "472088245650511e"));
     }
 }

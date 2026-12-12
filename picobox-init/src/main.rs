@@ -34,7 +34,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_init::*;
 use serve::serve;
-use spawn::{DEFAULTS, DEFAULTS_ROOM, Spawn, Stdio, child, defaults, parse, sets};
+use spawn::{DEFAULTS, DEFAULTS_ROOM, defaults, exec_down_path, parse, sets};
 use sys::*;
 use user::User;
 
@@ -86,7 +86,7 @@ extern "C" fn main(sp: *const usize) -> ! {
     let memory = unsafe { &mut *(&raw mut MEMORY).cast::<Memory>() };
     let mut head = [0u8; HEAD];
     read_exact(&mut head);
-    let len = payload_len(&head);
+    let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
     read_exact(&mut memory.entry[..len]);
     let (&flags, payload) = memory.entry[..len].split_first().unwrap();
     let background = flags & BACKGROUND != 0;
@@ -126,12 +126,13 @@ extern "C" fn main(sp: *const usize) -> ! {
     // In the foreground: its program in init's place, as its user, the
     // rest of CONTROL its stdin, opened again read-only, so a write to it
     // fails (EBADF) as one to a pipe's read end does, not taken and
-    // dropped by the host.
+    // dropped by the host. dup2 leaves fd 0 open across the exec.
+    memory.entry_user.take();
     let path = c"/proc/self/fd/0".as_ptr() as usize;
-    let flags = (O_RDONLY | O_CLOEXEC) as usize;
-    let stdin = syscall(__NR_open, [path, flags, 0, 0, 0, 0]) as usize;
-    let (argv, cwd, user) = (memory.argv.as_ptr(), c"".as_ptr().cast(), &memory.entry_user);
-    child(&Spawn { argv, envp, cwd, stdio: Stdio::Stdin(stdin), user })
+    let stdin = syscall(__NR_open, [path, O_RDONLY as usize, 0, 0, 0, 0]) as usize;
+    syscall(__NR_dup2, [stdin, CONTROL, 0, 0, 0, 0]);
+    close(stdin);
+    exit(exec_down_path(memory.argv.as_ptr(), envp))
 }
 
 /// "working directory <cwd>: <why>" on stderr.
@@ -142,7 +143,7 @@ fn say_no_directory(cwd: &[u8], e: u32) {
         _ => b"not one",
     };
     for part in [&b"working directory "[..], cwd, b": ", why, b"\n"] {
-        let _ = write_all(2, part);
+        write_all(2, part);
     }
 }
 

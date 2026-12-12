@@ -509,9 +509,9 @@ mod tests {
         }
     }
 
-    /// A layer's blob in the store (one a load or pull kept, or from a
-    /// store made when blobs were kept) stays once converted at a first run, so a
-    /// conversion version's bump converts again from it; with both gone
+    /// A layer's blob in the store (one a load or pull kept) stays once
+    /// converted at a first run, so a conversion version's bump converts
+    /// again from it; with both gone
     /// (any layer a load or pull converted, at a bump), it says to pull the
     /// image again.
     #[test]

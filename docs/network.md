@@ -5,13 +5,13 @@ byte channel the VMM dials on a host socket, so the host's TCP/IP does
 the protocol.
 Loopback stays inside the guest, so the host's 127.0.0.1 is out of its
 reach. The guest reaches wherever the host's sockets do, unfiltered
-(below), the host itself at its other addresses (Docker's bridge,
-172.17.0.1, as a container reaches it), and a guest's TCP listener is
+(below), the host itself at its other addresses (as a container
+reaches its host's bridge), and a guest's TCP listener is
 one on the host too, at its environment's own loopback address,
 as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 `--no-publish`, none.
 
-## How it works (`socket.rs`, `inet.rs`, `netdev.rs`; the VMM's `picobox-vmm/src/live.rs`)
+## How it works (`socket.rs`, `inet.rs`, `netlink.rs`; the VMM's `picobox-vmm/src/live.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -408,16 +408,20 @@ AF_INET's by the kernel first, as Linux's), which the host's sockets
 route. What a guest reaches is then what a container on Docker's
 network reaches: the internet, private networks (requests' timeout
 tests connect to 10.255.255.1, which drops it, and expect the timeout),
-the host's services on its addresses other than loopback (the bridge,
-172.17.0.1, the LAN), cloud metadata (169.254.169.254), and other
-containers on 172.17/16; `design.md`'s Limits says why. Not the host's
+the host's services on its addresses other than loopback (a bridge's,
+the LAN's), cloud metadata (169.254.169.254), and other containers on
+the host's bridges; `design.md`'s Limits says why. The guest's
+172.17.0.2/16, and the gateway 172.17.0.1 its routes name, are its own
+answers alone: no host interface has them, and a guest's connect to
+172.17.0.1 goes where the host routes that address (its default
+route where, as on hosts that keep off 172.16.0.0/12, no bridge has it). Not the host's
 loopback: the guest's own addresses are answered inside (above), so a
 program's connect or datagram there never crosses; only a kernel taken
 over could ask for one, which the VMM would dial (another environment's
 listener at its address too). A host that must hide more firewalls it, as for
 containers.
 
-Netlink is route sockets alone (`socket.rs`'s socket, `netdev.rs`'s answers, `route`), enough for
+Netlink is route sockets alone (`socket.rs`'s socket, `netlink.rs`'s answers, `route`), enough for
 `getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
 pipe of its own, a message per send. The answers are canned: an
@@ -456,7 +460,7 @@ it: `dev`, the two devices with netlink's counters, and `route`,
 Docker's routes (its gateway 172.17.0.1; each line's padding to 127
 characters left out), which `route -n` and `netstat` read.
 
-A socket's ioctls of devices (`netdev.rs`'s `device_ioctl`) answer for
+A socket's ioctls of devices (`socket.rs`'s `device_ioctl`) answer for
 the same two, those the JDK's `NetworkInterface` asks (Gradle's, in
 `programs.md`): `SIOCGIFCONF` lists lo's and eth0's names and IPv4
 addresses, a struct ifreq each, as many as fit whole in the buffer

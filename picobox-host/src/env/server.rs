@@ -1,7 +1,7 @@
 //! The server of a live environment's API socket, and its forked
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
-use super::list::{listen_with_record, remove_with_record};
+use super::list::{Parent, listen_with_record, remove_with_record};
 use super::protocol::{self, MOST_STDIN, Reply, Request, message, read_message};
 use super::start::{free_address, random_hex};
 use super::{doing_of, name_of, private_file, readable};
@@ -10,7 +10,7 @@ use crate::profile;
 use crate::record::Recorder;
 use crate::stat::Count;
 use picobox_abi::Channel;
-use picobox_init::{HEAD, SIGNAL, STDIN, payload_len};
+use picobox_init::{HEAD, SIGNAL, STDIN};
 use picobox_vmm::live::{Input, Live, Net, Stdio, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use serde_json::{Value, json};
@@ -212,13 +212,12 @@ impl Server {
     /// (`journal`, in full), and a copy's `parent`, its source and index,
     /// as its record's (so a recording, once gone, still says where it
     /// branched).
-    fn begin_doing(&mut self, journal: Option<&str>, parent: Option<(String, u64)>) {
+    fn begin_doing(&mut self, journal: Option<&str>, parent: Option<Parent>) {
         let Some(path) = &self.path else { return };
         let data = path.parent().and_then(Path::parent).unwrap();
         let file = doing_of(data, name_of(path));
         let dir = file.parent().unwrap();
         self.doing = fs::create_dir_all(dir).and_then(|_| private_file(&file)).ok();
-        let parent = parent.map(|(name, index)| json!({"name": name, "index": index}));
         self.note(json!({"journal": journal, "parent": parent}));
     }
 
@@ -284,7 +283,7 @@ impl Server {
                 unreachable!()
             };
             if let Some(head) = self.from_client.first_chunk::<HEAD>() {
-                let whole = HEAD + payload_len(head);
+                let whole = HEAD + u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
                 if whole > HEAD + MOST_STDIN {
                     self.cancel(true);
                     return Ok(None);
@@ -519,7 +518,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
         }
-        let asked = host.host().source.asked.take();
+        let asked = host.host.source.asked.take();
         let Some(Asked::Pause(answer, client, copies)) = asked else {
             unreachable!("a VM stops only for a pause")
         };
@@ -577,22 +576,6 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 /// no `Written` comes.
 fn write_checkpoint(
     snapshot: &picobox_vmm::Snapshot,
-    host: Served,
-    mut client: UnixStream,
-    name: &[u8],
-) -> Result<(), Box<dyn Error>> {
-    // Never dropped: its socket and journal are the snapshot's.
-    let host = mem::ManuallyDrop::new(host);
-    let written = checkpoint_beside(snapshot, &host, &mut client, name);
-    if let Err(e) = &written {
-        let _ = client.write_all(&message(Reply::Stderr as u8, e.to_string().as_bytes()));
-    }
-    written
-}
-
-/// `write_checkpoint`'s writing.
-fn checkpoint_beside(
-    snapshot: &picobox_vmm::Snapshot,
     host: &Served,
     client: &mut UnixStream,
     name: &[u8],
@@ -620,11 +603,11 @@ fn checkpoint_beside(
 /// path beside the parent's, `<name>.<kind>` for a new name, and what the
 /// copy's record names as its source (`write_record`): the parent's name and
 /// index.
-fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
-    let live = host.host();
+fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, Parent)> {
+    let live = &mut host.host;
     let theirs = live.source.path.take().expect("the parent's socket");
     live.source.doing = None; // the parent's
-    let parent = (name_of(&theirs).to_owned(), live.source.index);
+    let parent = Parent { name: name_of(&theirs).to_owned(), index: live.source.index };
     // Its listeners if at an address (a snapshot's, at none, kept as
     // they are), to listen on again at one of its own.
     if live.net.listen_at.is_some() {
@@ -644,13 +627,13 @@ fn branch_child(
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "sock")?;
-    let live = host.host();
+    let live = &mut host.host;
     let unreachable = listen_again(&mut live.net, &mut live.source.held);
     let vm = snapshot.resume()?;
     // Its own, not interleaved with the original's.
     let console = path.with_extension("console");
     own(&mut host, path, client, parent, &unreachable)?;
-    let server = &mut host.host().source;
+    let server = &mut host.host.source;
     if server.console.is_some() {
         server.console = Some(File::create(console)?);
     }
@@ -696,14 +679,14 @@ fn own(
     host: &mut Served,
     path: PathBuf,
     mut client: UnixStream,
-    parent: (String, u64),
+    parent: Parent,
     unreachable: &[String],
 ) -> io::Result<()> {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     // A snapshot, `.snap`, runs nothing: its journal stays its original's.
     let copy = path.extension() == Some("sock".as_ref());
-    let addr = host.host().net.listen_at;
-    let server = &mut host.host().source;
+    let addr = host.host.net.listen_at;
+    let server = &mut host.host.source;
     let source = Some(parent.clone());
     server.listener = listen_with_record(&path, &server.image, source, addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on
@@ -746,13 +729,13 @@ fn snapshot_child(
 /// same whatever the journal's size.
 pub(super) fn serve_snapshot(
     snapshot: picobox_vmm::Snapshot,
-    mut host: Served,
+    host: Served,
 ) -> Result<(), Box<dyn Error>> {
     // As `serve`'s (a restore's or a replay's snapshot never ran it).
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     loop {
-        let server = &host.host().source;
+        let server = &host.host.source;
         if !readable(server.wait.as_raw_fd(), -1) {
             continue; // a signal cut the wait short
         }
@@ -771,7 +754,14 @@ pub(super) fn serve_snapshot(
             Ask::Branch(copies) => copies,
             Ask::Checkpoint(name) => {
                 if forked(1) {
-                    exit(write_checkpoint(&snapshot, host, client, &name))
+                    // `host` never dropped (`exit` runs no destructors):
+                    // its socket and journal are the snapshot's.
+                    let written = write_checkpoint(&snapshot, &host, &mut client, &name);
+                    if let Err(e) = &written {
+                        let why = e.to_string();
+                        let _ = client.write_all(&message(Reply::Stderr as u8, why.as_bytes()));
+                    }
+                    exit(written)
                 }
                 continue;
             }

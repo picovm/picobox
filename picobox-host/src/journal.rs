@@ -19,7 +19,6 @@ use picobox_abi::*;
 use std::error::Error;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// What a journal ran: enough, with the image, to run it again.
@@ -42,9 +41,9 @@ pub struct Prefix {
 
 impl Prefix {
     /// The journal up to the end, read in `dir` (the branch's) if its
-    /// name isn't a full path, below the branches `below` (`read_below`).
-    pub fn journal(&self, dir: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn Error>> {
-        let mut journal = read_below(&dir.join(&self.name), below)?;
+    /// name isn't a full path.
+    pub fn journal(&self, dir: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut journal = read(&dir.join(&self.name))?;
         if journal.len() < self.end as usize {
             return Err(format!("{}: cut short", self.name).into());
         }
@@ -100,27 +99,10 @@ fn framed(bytes: &[u8]) -> Vec<u8> {
 /// responses in its file. The one reader of a journal's file: replay,
 /// `--at`, a restore, and `pbox journal` take its bytes.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    read_below(path, &mut Vec::new())
-}
-
-/// A file as its device and inode, whatever name reaches it.
-pub type FileId = (u64, u64);
-
-/// `read`, for the parent of the branches `below` (their files): one of
-/// them again is a cycle, a branch moved over its parent's name (`mv
-/// j.abc j`), refused rather than followed until the stack overflows.
-fn read_below(path: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn Error>> {
-    let named = |e| format!("{}: {e}", path.display());
-    let file = fs::metadata(path).map_err(named)?;
-    let id = (file.dev(), file.ino());
-    if below.contains(&id) {
-        return Err(format!("{}: a branch of itself", path.display()).into());
-    }
-    below.push(id);
-    let bytes = fs::read(path).map_err(named)?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut responses = &bytes[..];
     let Origin::Branch(parent) = origin(field(&mut responses)?)? else { return Ok(bytes) };
-    let mut journal = parent.journal(path.parent().unwrap(), below)?;
+    let mut journal = parent.journal(path.parent().unwrap())?;
     journal.extend_from_slice(responses);
     Ok(journal)
 }
@@ -149,10 +131,10 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 /// A header frame's bytes (past its length) back into its `Origin`.
 pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
     match bytes.split_first() {
-        Some((&BOOT, boot)) => Ok(Origin::Boot(header(boot)?)),
+        Some((&BOOT, boot)) => Ok(Origin::Boot(header(boot))),
         Some((&BRANCH, branch)) => {
-            let (end, name) = branch.split_first_chunk::<8>().ok_or("not a journal")?;
-            let name = String::from_utf8(name.to_vec())?;
+            let (end, name) = branch.split_first_chunk::<8>().unwrap();
+            let name = String::from_utf8(name.to_vec()).unwrap();
             Ok(Origin::Branch(Prefix { name, end: u64::from_le_bytes(*end) }))
         }
         _ => Err("not a journal".into()),
@@ -162,29 +144,25 @@ pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
 /// A boot's header bytes (past its tag) back into its `Header`, its boot
 /// block by abi's `read_boot` (its run in the entrypoint's EXEC,
 /// CONTROL's first message).
-fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
-    let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
-    let block = &bytes[nul + 1..];
-    if block.len() < size_of::<Boot>() {
-        return Err("not a journal".into());
-    }
-    let (boot, control) = read_boot(block);
-    let (&flags, payload) = control[picobox_init::HEAD..].split_first().ok_or("not a journal")?;
+fn header(bytes: &[u8]) -> Header {
+    let nul = bytes.iter().position(|&b| b == 0).unwrap();
+    let (boot, control) = read_boot(&bytes[nul + 1..]);
+    let (&flags, payload) = control[picobox_init::HEAD..].split_first().unwrap();
     let (argc, envc, strings) = picobox_init::command(payload);
-    let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()));
-    let mut take = |n| strings.by_ref().take(n).collect::<Result<Vec<_>, _>>();
-    let cwd = take(1)?.concat();
-    let user = take(1)?.concat();
+    let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
+    let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
+    let cwd = take(1).concat();
+    let user = take(1).concat();
     let run = Run {
-        cmd: take(argc)?,
-        env: take(envc)?,
+        cmd: take(argc),
+        env: take(envc),
         cwd,
         user,
         boot_time_ns: boot.boot_time_ns,
         ram: boot.ram,
         serve: flags & picobox_init::BACKGROUND != 0,
     };
-    Ok(Header { image: String::from_utf8(bytes[..nul].to_vec())?, run })
+    Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run }
 }
 
 /// An event of a journal: a response and its data, or a POLL's own
@@ -477,30 +455,6 @@ mod tests {
         Ok((n, then))
     }
 
-    /// A branch whose parent is itself (`mv j.abc j`), a branch of a
-    /// branch of it, or itself by another name (a symlink), fails to read,
-    /// saying so.
-    #[test]
-    fn a_branch_of_itself_is_refused() {
-        let dir = std::env::temp_dir().join(format!("journal-cycle-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let branch = |file: &str, parent: &str| {
-            let parent = Prefix { name: parent.into(), end: 0 };
-            fs::write(dir.join(file), frame(&Origin::Branch(parent))).unwrap();
-        };
-        branch("j", "j");
-        branch("a", "b");
-        branch("b", "a");
-        branch("k", "l");
-        std::os::unix::fs::symlink(dir.join("k"), dir.join("l")).unwrap();
-        let why = |file: &str| read(&dir.join(file)).unwrap_err().to_string();
-        let (own, cycle, linked) = (why("j"), why("a"), why("k"));
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(own.ends_with("j: a branch of itself"), "{own}");
-        assert!(cycle.ends_with("a: a branch of itself"), "{cycle}");
-        assert!(linked.ends_with("l: a branch of itself"), "{linked}");
-    }
-
     /// A journal's commands are its RECVs on CONTROL that begin with an
     /// EXEC, at their indexes: not a STDIN there, an EXEC's bytes on
     /// another channel, or a read with none yet.
@@ -534,17 +488,14 @@ mod tests {
         }
     }
 
-    /// A header's bytes are a file's: any console byte reads (a replay writes
-    /// its console as it asks), and one cut short is not a journal, not a panic.
+    /// Any console byte reads (a replay writes its console as it asks).
     #[test]
-    fn a_header_of_any_bytes_reads_or_fails() {
+    fn a_header_of_any_console_reads() {
         let frame = boot_frame();
         let boot = frame.iter().skip(5).position(|&b| b == 0).unwrap() + 5 + 1;
         let mut console = frame.clone();
         console[boot + std::mem::offset_of!(Boot, console)] = 2;
         assert_eq!(parse(&console).unwrap().0, header());
-        let short = &frame[4..boot + size_of::<Boot>() - 1];
-        assert!(origin(short).is_err());
     }
 
     /// A file that takes 3 bytes a write, after an interrupted one each

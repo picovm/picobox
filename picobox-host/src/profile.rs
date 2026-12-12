@@ -261,18 +261,14 @@ impl<'a> Profile<'a> {
         Ok(())
     }
 
-    /// Write the samples to the file: the line `pbox <commit> kernel
-    /// <digest>`, this build's (`picobox_host::KERNEL_DIGEST`: its kernel's names
-    /// alone are the samples'), then each sample's rip, a little-endian
+    /// Write the samples to the file, each sample's rip a little-endian
     /// u64. By instructions, warn if they are fewer than the instructions
     /// counted give: perf stops a counter that interrupts more often than
     /// kernel.perf_event_max_sample_rate allows, for the rest of the tick,
     /// so what ran then has none.
-    pub fn write(&self, commit: &str) -> io::Result<()> {
+    pub fn write(&self) -> io::Result<()> {
         let samples = &self.samples;
-        let header = format!("pbox {} kernel {}\n", commit, crate::KERNEL_DIGEST);
-        let mut bytes = header.into_bytes();
-        bytes.extend(samples.iter().flat_map(|rip| rip.to_le_bytes()));
+        let bytes: Vec<u8> = samples.iter().flat_map(|rip| rip.to_le_bytes()).collect();
         std::fs::write(self.file, bytes)?;
         let ([_, total], period) = &self.counters;
         let due = count(total)? / period;
@@ -287,31 +283,18 @@ impl<'a> Profile<'a> {
     }
 }
 
-/// The rips `write` wrote to `file`; an error if another kernel's
-/// samples (its digest not this build's: the commit alone can't tell two
-/// -dirty builds apart).
-pub fn read(file: &str, our_commit: &str) -> Result<Vec<u64>, Box<dyn Error>> {
+/// The rips `write` wrote to `file`.
+pub fn read(file: &str) -> Result<Vec<u64>, Box<dyn Error>> {
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    let nl = bytes.iter().position(|&b| b == b'\n').ok_or("not a samples file")?;
-    let header = String::from_utf8_lossy(&bytes[..nl]);
-    let header = header.strip_prefix("pbox ").and_then(|rest| rest.split_once(" kernel "));
-    let (commit, digest) = header.ok_or("not a samples file")?;
-    if digest != crate::KERNEL_DIGEST {
-        let ours = crate::KERNEL_DIGEST;
-        let why = format!(
-            "profiled on kernel {digest} (pbox {commit}); this is {ours} (pbox {our_commit})"
-        );
-        return Err(why.into());
-    }
-    let rips = bytes[nl + 1..].as_chunks::<8>().0;
+    let rips = bytes.as_chunks::<8>().0;
     Ok(rips.iter().map(|rip| u64::from_le_bytes(*rip)).collect())
 }
 
 /// `pbox report`: the samples in `file` as shares, the kernel's and the
 /// programs', then each kernel function's, by the samples whose rip it
 /// holds (self samples), the most first.
-pub fn flat(file: &str, commit: &str) -> Result<String, Box<dyn Error>> {
-    let rips = read(file, commit)?;
+pub fn flat(file: &str) -> Result<String, Box<dyn Error>> {
+    let rips = read(file)?;
     let symbols = kernel_symbols();
     let in_kernel: Vec<u64> = rips.iter().copied().filter(|&rip| rip >= KERNEL_VIRT).collect();
     let mut counts = BTreeMap::<&str, usize>::new();
@@ -372,12 +355,8 @@ pub fn timed_count(mut counter: &File) -> io::Result<Option<u64>> {
     counter.read_exact(&mut words)?;
     let word = |i: usize| u64::from_le_bytes(words[i * 8..][..8].try_into().unwrap());
     let (count, enabled, running) = (word(0), word(1), word(2));
-    Ok(whole(count, enabled, running))
-}
-
-/// `count`, if its counter ran all the time it was enabled.
-fn whole(count: u64, enabled: u64, running: u64) -> Option<u64> {
-    (running == enabled).then_some(count)
+    let ran_throughout = running == enabled;
+    Ok(ran_throughout.then_some(count))
 }
 
 /// perf_event_open of this thread's guest `event`s, overflowing at every
@@ -513,16 +492,6 @@ fn signal_mask(vm: &Vm) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A `--stat` counter that shared the PMU (time running short of
-    /// time enabled) has no count, rather than a short one.
-    #[test]
-    fn a_counter_without_the_pmu_for_a_while_has_no_count() {
-        assert_eq!(whole(1_000, 50, 50), Some(1_000));
-        assert_eq!(whole(0, 0, 0), Some(0));
-        assert_eq!(whole(600, 50, 30), None);
-        assert_eq!(whole(0, 50, 0), None);
-    }
 
     /// A kernel address's word is in memory or None, whatever the
     /// address, however it wraps.

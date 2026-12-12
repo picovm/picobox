@@ -1,10 +1,9 @@
 //! The image config, read on the host and passed in the boot block.
 
-use super::{blob, digest, sha256_hex};
+use super::Manifest;
 use crate::{RAM_SIZE, Run};
 use serde_json::Value;
 use std::error::Error;
-use std::fs;
 use std::path::Path;
 
 /// How an image says to start it (the OCI image config).
@@ -53,11 +52,7 @@ impl Config {
 /// The config of manifest `hex`, `/` its directory if it names none (init
 /// fills in the variables Docker's defaults give: picobox-init's `defaults`).
 pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
-    let json = |hex: &str| -> Result<Value, Box<dyn Error>> {
-        Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
-    };
-    let manifest = json(hex)?;
-    let blob = json(sha256_hex(digest(&manifest["config"])?)?)?;
+    let blob = Manifest::read(data, hex)?.config;
     let config = &blob["config"];
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()

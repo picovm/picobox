@@ -280,7 +280,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             Backing::Pty(end) => crate::pty::ioctl(end, req as u32, arg),
             // A socket's own requests, of network devices (socket.rs).
             Backing::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
-                crate::netdev::device_ioctl(req as u32, arg)
+                crate::socket::device_ioctl(req as u32, arg)
             }
             // Only pseudo-terminals are terminals.
             _ => Err(missing!(ENOTTY, "ioctl {req:#x}")),

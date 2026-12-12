@@ -48,10 +48,8 @@ pub fn spawn(spawn: &Spawn, stack: &mut [u8]) -> isize {
 /// The child: its own session and process group (a SIGNAL's; a session,
 /// as a terminal's needs), its stdio and directory, its user's ids, its
 /// signals unblocked, its program exec'd; or its end with the code Docker's gives
-/// (2: the directory missing, as a shell's `cd`; else exec's). Pid 1 too,
-/// becoming a foreground entrypoint: its group already its own, no
-/// terminal, no signal blocked.
-pub extern "C" fn child(spawn: &Spawn) -> ! {
+/// (2: the directory missing, as a shell's `cd`; else exec's).
+extern "C" fn child(spawn: &Spawn) -> ! {
     syscall(__NR_setsid, [0, 0, 0, 0, 0, 0]);
     let (stdin, fds) = match spawn.stdio {
         Stdio::Null(null) => (null, 0..3),
@@ -78,7 +76,7 @@ pub extern "C" fn child(spawn: &Spawn) -> ! {
 /// Exec argv[0] as execvp finds it, or the code Docker's gives if none
 /// runs: 127 none found (or no command), 126 one found that can't run
 /// (one that is no program too: no /bin/sh retry, as runc's).
-fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
+pub fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
     // SAFETY: argv and envp are NULL-ended arrays of C strings (`parse`),
     // each read up to its NULL alone.
     let argv0 = unsafe { *argv };

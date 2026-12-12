@@ -32,10 +32,6 @@ impl<H: Responder, W: Write> Recorder<H, W> {
         Ok(Recorder { host, out, header: header.clone(), journal })
     }
 
-    pub fn host(&mut self) -> &mut H {
-        &mut self.host
-    }
-
     /// Record to `out` from now on, a forked copy's own journal, `name`,
     /// a file beside this one's: a header pointing at this one as far as
     /// it is now, then the responses from here. Only a recorded run's.

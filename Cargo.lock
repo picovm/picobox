@@ -210,6 +210,7 @@ dependencies = [
  "picobox-vmm",
  "ring",
  "rustc-demangle",
+ "serde",
  "serde_json",
  "tar",
  "ureq",
@@ -245,6 +246,7 @@ version = "0.1.0"
 dependencies = [
  "picobox-host",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

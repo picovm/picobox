@@ -477,7 +477,9 @@ KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
 on. One that comes while the host responds to a call waits for the next
 KVM_RUN, which returns at once: the host's time is sampled at the
 guest's call. A sample reads the guest's registers (KVM_GET_REGS): its rip alone (`pbox
-report` names the kernel's).
+report` names the kernel's). The samples file is those rips alone, a
+little-endian u64 each, so `pbox report` names them right only for
+the build that wrote them.
 
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,

@@ -3,6 +3,7 @@
 //! server's (`pbox gc`).
 
 use super::{doing_of, name_of};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
@@ -26,8 +27,18 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
+/// A copy's (a branch's or a snapshot's) source and the index it was
+/// copied at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parent {
+    pub name: String,
+    pub index: u64,
+}
+
 /// An environment's or a snapshot's record, `<name>.json` beside its API
-/// socket (`write_record`), with its server's memory as it is listed (`list`).
+/// socket (`write_record`), with its server's memory as it is listed
+/// (`list`): as its file holds it and `pbox ps --json` prints it.
+#[derive(Serialize, Deserialize)]
 pub struct Listing {
     pub name: String,
     /// Its image's reference (`pbox run`'s), or `sha256:<digest>` for a
@@ -40,9 +51,8 @@ pub struct Listing {
     pub pid_start: u64,
     /// When its server started, in seconds since 1970.
     pub started: u64,
-    /// A copy's (a branch's or a snapshot's) source and the index it
-    /// was copied at; none for one started, replayed, or restored.
-    pub parent: Option<(String, u64)>,
+    /// A copy's source; none for one started, replayed, or restored.
+    pub parent: Option<Parent>,
     /// Where its servers are on the host (`start.rs`'s `hold_address`), if
     /// anywhere.
     pub addr: Option<Ipv4Addr>,
@@ -58,20 +68,6 @@ pub struct Listing {
     pub doing: Value,
 }
 
-impl Listing {
-    /// Its record, as its file holds it (`write_record`, its `memory` 0 there:
-    /// `listed` reads it from /proc) and `pbox ps --json` gives it.
-    pub fn json(&self) -> Value {
-        let parent = self.parent.as_ref();
-        let parent = parent.map(|(name, index)| json!({"name": name, "index": index}));
-        json!({
-            "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
-            "started": self.started, "parent": parent, "addr": self.addr.map(|a| a.to_string()),
-            "unreachable": self.unreachable, "memory": self.memory, "doing": self.doing,
-        })
-    }
-}
-
 /// This process's record as the server of the API socket `socket`,
 /// `<name>.json` beside it, before the socket is bound (so a socket always
 /// has one; one without a socket yet is starting): written aside, then
@@ -80,7 +76,7 @@ impl Listing {
 fn write_record(
     socket: &Path,
     image: &str,
-    parent: Option<(String, u64)>,
+    parent: Option<Parent>,
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
 ) -> io::Result<()> {
@@ -98,7 +94,7 @@ fn write_record(
         doing: Value::Null,
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
-    fs::write(&aside, status.json().to_string())?;
+    fs::write(&aside, serde_json::to_vec(&status)?)?;
     let linked = fs::hard_link(&aside, socket.with_extension("json"));
     fs::remove_file(&aside)?;
     linked
@@ -109,7 +105,7 @@ fn write_record(
 pub(super) fn listen_with_record(
     path: &Path,
     image: &str,
-    parent: Option<(String, u64)>,
+    parent: Option<Parent>,
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
 ) -> io::Result<UnixListener> {
@@ -184,30 +180,13 @@ pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
 /// whose socket isn't bound yet, its server starting, is there. None for
 /// one removed since too.
 pub(crate) fn listed(path: &Path) -> Option<Listing> {
-    let json: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let pid = u32::try_from(json["pid"].as_u64()?).ok()?;
-    let started_at = json["pid_start"].as_u64()?;
-    if pid_start(pid) != Some(started_at) {
+    let mut listing: Listing = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if pid_start(listing.pid) != Some(listing.pid_start) {
         return None;
     }
-    let memory = resident(pid)?;
-    let parent = match &json["parent"] {
-        Value::Null => None,
-        parent => Some((parent["name"].as_str()?.to_owned(), parent["index"].as_u64()?)),
-    };
-    let text = |key: &str| Some(json[key].as_str()?.to_owned());
-    Some(Listing {
-        name: text("name")?,
-        image: text("image")?,
-        pid,
-        pid_start: started_at,
-        started: json["started"].as_u64()?,
-        parent,
-        addr: json["addr"].as_str().and_then(|addr| addr.parse().ok()),
-        unreachable: serde_json::from_value(json["unreachable"].clone()).ok()?,
-        memory,
-        doing: read_doing(&doing_of(path.parent()?.parent()?, &text("name")?)),
-    })
+    listing.memory = resident(listing.pid)?;
+    listing.doing = read_doing(&doing_of(path.parent()?.parent()?, &listing.name));
+    Some(listing)
 }
 
 /// Whether the environment whose `doing_of` file is `doing` was
@@ -284,14 +263,15 @@ mod tests {
         let socket = run.join("run/env.sock");
         let addr = Some(Ipv4Addr::new(127, 0, 81, 9));
         let unreachable = ["port 80 isn't reachable in the copy: taken".to_owned()];
-        write_record(&socket, "busybox", Some(("parent".into(), 7)), addr, &unreachable).unwrap();
+        let parent = Some(Parent { name: "parent".into(), index: 7 });
+        write_record(&socket, "busybox", parent.clone(), addr, &unreachable).unwrap();
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(
             (ours.name.as_str(), ours.image.as_str(), ours.pid),
             ("env", "busybox", process::id())
         );
-        assert_eq!((ours.parent, ours.addr), (Some(("parent".into(), 7)), addr));
+        assert_eq!((ours.parent, ours.addr), (parent, addr));
         assert_eq!(ours.unreachable, unreachable);
         assert!(ours.memory > 0);
         let mut json: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();

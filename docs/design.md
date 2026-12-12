@@ -424,7 +424,7 @@ loopback address (none with `--no-publish`).
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netlink.rs`, `picobox-vmm/src/live.rs` |
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
 | `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |

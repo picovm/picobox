@@ -449,7 +449,7 @@ fn sample_leaves_the_run_unchanged() {
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--sample", &file], every) == plain, "every {every} instructions");
-        let samples = picobox_host::profile::read(&file, env!("PICOBOX_COMMIT")).unwrap();
+        let samples = picobox_host::profile::read(&file).unwrap();
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
@@ -460,8 +460,7 @@ fn sample_leaves_the_run_unchanged() {
 /// pbox needs nothing but itself to name the kernel's functions: a copy
 /// elsewhere, run where no tool is on the PATH (llvm-addr2line, a build's
 /// ELF read by path, as before), names them in `pbox report` of a
-/// replay's samples and in the report of a replay that fails; and samples
-/// from another build are refused, naming both.
+/// replay's samples and in the report of a replay that fails.
 #[test]
 fn pbox_alone_names_the_kernels_functions() {
     let dir = format!("{}/alone-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -515,24 +514,6 @@ fn pbox_alone_names_the_kernels_functions() {
     std::fs::write(&journal, bytes).unwrap();
     let failed = String::from_utf8(alone(&["replay", &journal]).stderr).unwrap();
     assert!(failed.contains(" is in picobox_kernel::"), "{failed}");
-    // Samples are keyed on the kernel's digest, not the commit: another
-    // commit's, of this kernel, are read; this commit's, of another
-    // kernel, are refused.
-    let ours = format!("pbox {} kernel {}\n", env!("PICOBOX_COMMIT"), picobox_host::KERNEL_DIGEST);
-    let rips = std::fs::read(&samples).unwrap().split_off(ours.len());
-    let with_header = |header: &str| [header.as_bytes(), &rips].concat();
-    let other_commit = format!("pbox 0123-dirty kernel {}\n", picobox_host::KERNEL_DIGEST);
-    std::fs::write(&samples, with_header(&other_commit)).unwrap();
-    assert_eq!(String::from_utf8(alone(&["report", &samples]).stdout).unwrap(), flat);
-    let other_kernel = format!("pbox {} kernel 0123456789abcdef\n", env!("PICOBOX_COMMIT"));
-    std::fs::write(&samples, with_header(&other_kernel)).unwrap();
-    let refused = alone(&["report", &samples]);
-    let why = String::from_utf8(refused.stderr).unwrap();
-    let (commit, digest) = (env!("PICOBOX_COMMIT"), picobox_host::KERNEL_DIGEST);
-    let expected = format!(
-        "pbox: profiled on kernel 0123456789abcdef (pbox {commit}); this is {digest} (pbox {commit})\n"
-    );
-    assert!(!refused.status.success() && why == expected, "{why}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

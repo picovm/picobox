@@ -66,7 +66,7 @@ fn unknown(what: &[u8], name: &[u8], file: &[u8]) {
     let parts =
         [&b"unable to find "[..], what, name, b": no matching entries in ", file, b" file\n"];
     for part in parts {
-        let _ = write_all(2, part);
+        write_all(2, part);
     }
 }
 
