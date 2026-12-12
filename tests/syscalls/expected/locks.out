@@ -2,6 +2,7 @@ exit 0
 server's lock: 0
 its own lock in its way: false
 -k: write lock true, by the server true
+-k: padding kept [[170, 170, 170, 170], [170, 170, 170, 170]]
 a second server's lock: EAGAIN true
 before byte 0: EINVAL true
 type 7: EINVAL true true true

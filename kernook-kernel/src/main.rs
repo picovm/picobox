@@ -22,10 +22,11 @@
 
 extern crate alloc;
 
+use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
-use linux_raw_sys::system::{__NEW_UTS_LEN, new_utsname};
+use linux_raw_sys::system::{__NEW_UTS_LEN, new_utsname, sysinfo};
 
 mod arch;
 mod exec;
@@ -467,14 +468,14 @@ fn uname(buf: u64) -> Result<u64> {
 /// Uptime, total and free RAM (bytes), and one process: what programs size
 /// caches and worker pools by.
 fn sysinfo(info: u64) -> Result<u64> {
-    // SAFETY: a C struct of integers: all zeros is a value (and zeroes its
-    // padding, which `write_struct` copies out).
-    let mut si: linux_raw_sys::system::sysinfo = unsafe { core::mem::zeroed() };
-    si.uptime = (sched::read_clock() / sched::SEC) as _;
-    si.totalram = frame::ram();
-    si.freeram = frame::free_bytes();
-    si.procs = 1;
-    si.mem_unit = 1;
-    user::write_struct(info, &si)?;
+    // Zeros, then the fields, as Linux's memset: a struct's own padding is
+    // unspecified, so none is copied out.
+    user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
+    let at = |offset: usize| info + offset as u64;
+    user::write_struct(at(offset_of!(sysinfo, uptime)), &(sched::read_clock() / sched::SEC))?;
+    user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
+    user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
+    user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
+    user::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
     Ok(0)
 }

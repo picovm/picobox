@@ -65,12 +65,13 @@ pub fn write_unless_null<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
     Ok(())
 }
 
-/// Copy `value` (a number, an array, a C struct) to the program's memory
-/// at `addr`.
+/// Copy `value` (a number, an array, a C struct without padding) to the
+/// program's memory at `addr`.
 pub fn write_struct<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
     // SAFETY: `value`'s own bytes, read for as long as it is borrowed.
-    // Callers pass integers and C structs; a struct with padding is made
-    // zeroed (`mem::zeroed`), so that the padding reads as zeros.
+    // Callers pass integers and C structs without padding, whose padding
+    // bytes would be unspecified: one with padding (sysinfo, flock) is
+    // written a field at a time.
     let bytes =
         unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of_val(value)) };
     bytes_mut(addr, bytes.len())?.copy_from_slice(bytes);

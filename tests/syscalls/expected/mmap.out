@@ -14,6 +14,7 @@ touched page resident: 1
 mincore past a mapping: ENOMEM true
 mincore over 96 TiB into a page: EFAULT true
 sysinfo 0: true
+sysinfo's padding: [0, 0]
 getcpu 0: true
 cpuinfo: true true
 prlimit into read-only memory: EFAULT true

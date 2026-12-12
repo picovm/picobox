@@ -79,6 +79,13 @@ fn main() -> u64 {
         let fd = open();
         let (l_type, pid) = holder(fd, 0, 1);
         println!("-k: write lock {}, by the server {}", l_type == F_WRLCK, pid == me);
+        // F_GETLK writes the lock's fields over the caller's flock, its
+        // padding left as the caller's bytes.
+        let mut asked = flock(F_WRLCK, SEEK_SET, 0, 1);
+        asked[4..8].fill(0xaa);
+        asked[28..].fill(0xaa);
+        syscall3(__NR_fcntl, fd, F_GETLK as u64, asked.as_mut_ptr() as u64);
+        println!("-k: padding kept {:?}", [&asked[4..8], &asked[28..]]);
         let second = lock(fd, F_SETLK, F_WRLCK, 0, 1);
         println!("a second server's lock: EAGAIN {}", -second == EAGAIN as i64);
         guest::exit(0);

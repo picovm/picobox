@@ -126,14 +126,13 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. 43 blocks: `frame.rs` 7 (the frame tables and the inode
+fails the lints. 42 blocks: `frame.rs` 7 (the frame tables and the inode
 table carved from RAM past FRAME_LISTS at boot, a frame's bytes, the heap's
 free lists, the give-back's counts in the lists' unused slots), `arch.rs` 9 (the boot setup of GDT, TSS, IDT, MSRs
 and CR4 in one; rdmsr/wrmsr, xsave/xrstor, cr2, `enter_user`), `user.rs` 7
 (the program's memory, in a range `check` passed: in the program's half,
-where a bad access is absorbed; the compiler barrier `seen`), `main.rs` 5
-(`Global::get`, `Late::get`, the boot block and the image's metadata, a
-zeroed sysinfo), `paging.rs` 5 (a page table through the direct map, cr3,
+where a bad access is absorbed; the compiler barrier `seen`), `main.rs` 4
+(`Global::get`, `Late::get`, the boot block and the image's metadata), `paging.rs` 5 (a page table through the direct map, cr3,
 invlpg), `fs.rs` 3 (the inode slots' raw `Rc` counts),
 `file.rs` 3 (zeroed C structs), `exec.rs` 2 (an ELF header read as bytes),
 `hypercall.rs` 2 (the call area as `Shared`, the port's `out`). Besides:
@@ -281,6 +280,13 @@ through the port, one per VM exit, a request and its response
 frames given back, waits (`hypercall::wait`), and stdin, which
 `hypercall::stdin_read` keeps ahead of the reads (a live environment's READ_STDIN finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
 VM wait in the READ_STDIN); the network's calls are `net.rs`'s (`network.md`).
+
+`write_struct` copies a value's bytes, padding too, which Rust leaves
+unspecified (a zeroed struct's as well), so a program could read bytes
+that differ between builds: a struct with padding is written a field at
+a time instead (`offset_of!`). sysinfo's buffer is zeroed first, as
+Linux's memset; F_GETLK's fields go over the caller's flock, its padding
+left as the caller's bytes, as Linux's.
 
 ## Programs (`exec.rs`)
 

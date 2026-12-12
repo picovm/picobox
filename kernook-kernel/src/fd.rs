@@ -14,6 +14,7 @@ use crate::process::{self, files};
 use crate::sched::{self, Key};
 use crate::{BLOCK, Global, Result, user};
 use alloc::vec::Vec;
+use core::mem::offset_of;
 use core::ops::Range;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -402,7 +403,15 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
                     l_pid: lock.pid as i32,
                 };
             }
-            user::write_struct(arg, &asked).map(|_| 0)
+            // Field by field over the caller's flock, its padding left as
+            // the caller's bytes, as Linux's (a copy's padding is unspecified).
+            let at = |offset: usize| arg + offset as u64;
+            user::write_struct(at(offset_of!(flock, l_type)), &asked.l_type)?;
+            user::write_struct(at(offset_of!(flock, l_whence)), &asked.l_whence)?;
+            user::write_struct(at(offset_of!(flock, l_start)), &asked.l_start)?;
+            user::write_struct(at(offset_of!(flock, l_len)), &asked.l_len)?;
+            user::write_struct(at(offset_of!(flock, l_pid)), &asked.l_pid)?;
+            Ok(0)
         }
         (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {
             sched::wait_on(Key::Locks(lock.ino));

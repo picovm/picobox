@@ -200,10 +200,14 @@ fn main() -> u64 {
     huge_mincore();
 
     // sysinfo: as much RAM free as there is, or less (the values differ).
-    let mut si = [0u64; 14];
+    let mut si = [0xaaaa_aaaa_aaaa_aaaau64; 14];
     let ok = guest::syscall3(__NR_sysinfo, si.as_mut_ptr() as u64, 0, 0);
     let (total, free, unit) = (si[4], si[5], si[13] as u32 as u64);
     guest::println!("sysinfo {ok}: {}", free > 0 && free <= total && unit >= 1);
+    // Its padding (after procs and pad, and after mem_unit) is zeros, over
+    // what the buffer held: the same bytes on every build.
+    let padding = [si[10] >> 32, si[13] >> 32];
+    guest::println!("sysinfo's padding: {padding:?}");
     // getcpu: without it the JVM calls the vsyscall page, which isn't there.
     let (mut cpu, mut node) = (u32::MAX, u32::MAX);
     let ok = guest::syscall3(__NR_getcpu, &raw mut cpu as u64, &raw mut node as u64, 0);
