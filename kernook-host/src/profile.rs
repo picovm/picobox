@@ -40,7 +40,8 @@ const fn address(text: &str) -> u64 {
     }
 }
 
-const HANDLE_SYSCALL: u64 = address(env!("KERNOOK_HANDLE_SYSCALL"));
+/// Where the kernel dispatches a syscall, `handle_syscall`.
+pub const HANDLE_SYSCALL: u64 = address(env!("KERNOOK_HANDLE_SYSCALL"));
 const MONOTONIC_NS: u64 = address(env!("KERNOOK_MONOTONIC_NS"));
 /// The kernel's `TASKS`, whose first word is the running thread's slot.
 const TASKS: u64 = address(env!("KERNOOK_TASKS"));
@@ -365,6 +366,22 @@ pub fn walk(word: impl Fn(u64) -> Option<u64>, rip: u64, rsp: u64, rbp: u64) -> 
         }
     }
     sample
+}
+
+/// Where the guest is, for a kernel's panic or a run's error: `vm`'s
+/// registers, and the kernel function its rip is in (llvm-addr2line, on
+/// the ELF this build's kernel was copied from, `KERNEL_ELF`; "?" without
+/// it). The rip alone: the release kernel has no frame pointers to walk
+/// (they cost the instruction count's rows up to 1.48%: docs/debugging.md).
+pub fn report(vm: &Vm) -> io::Result<String> {
+    let regs = vm.regs()?;
+    let mut addr2line = std::process::Command::new("llvm-addr2line");
+    let rip = format!("{:#x}", regs.rip);
+    let symbolized = addr2line.args(["-f", "-C", "-e", crate::KERNEL_ELF, &rip]).output();
+    let text = symbolized.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let text = text.unwrap_or_default();
+    let function = text.lines().next().unwrap_or("?"); // then its file and line
+    Ok(format!("{regs:#x?}\nrip {rip} is in {function}\n"))
 }
 
 /// A set of SIGPROF alone.

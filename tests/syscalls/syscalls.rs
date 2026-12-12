@@ -259,6 +259,23 @@ fn a_trace_changes_nothing() {
     assert!(lines.iter().all(|l| l.contains(" = ")), "{}", traced.3);
 }
 
+/// A panic's report says where the guest is: stopped at `handle_syscall`
+/// (a probe there), its registers (the rip that address), and the rip
+/// symbolized as that function.
+#[test]
+fn a_report_names_where_the_kernel_is() {
+    let image = image(&program("hot"));
+    let mut vm = host::boot(&image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    vm.probe(&[host::profile::HANDLE_SYSCALL]).unwrap();
+    let mut host = Live::new(Captured::default());
+    let at = host::profile::HANDLE_SYSCALL;
+    assert_eq!(vm.run(&mut host).unwrap(), host::Ran::Probe(at));
+    let report = host::profile::report(&vm).unwrap();
+    assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
+    let named = format!("rip {at:#x} is in kernook_kernel::handle_syscall\n");
+    assert!(report.ends_with(&named), "{report}");
+}
+
 /// A trace's line shows the result of its own thread's syscall, when the
 /// kernel switches threads in it: pingpong.rs's two threads block on their
 /// pipes in turn (fds 3 to 6: the main thread writes 3 bytes to 4 and reads
