@@ -94,6 +94,15 @@ const TERMSIG: u32 = 0x7f;
 const EXIT_SHIFT: u32 = 8;
 
 impl Thread {
+    /// Take `sig` from what is pending: the only way a pending bit is
+    /// cleared, so `shared` (which of them were sent to the process) stays
+    /// within `pending`.
+    pub(crate) fn take(&mut self, sig: u32) {
+        let bit = 1 << (sig - 1);
+        self.pending &= !bit;
+        self.shared &= !bit;
+    }
+
     /// What its syscall's try found not ready, forgotten as it goes back to
     /// the program (its syscall ended, or it runs again: the next try finds
     /// anew), not while it waits.

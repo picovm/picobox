@@ -198,8 +198,7 @@ pub fn deliver(regs: &mut Regs) {
         return;
     }
     let sig = ready.trailing_zeros() + 1;
-    t.pending &= !bit(sig);
-    t.shared &= !bit(sig);
+    t.take(sig);
     act_on(regs, sig, SI_USER, 0);
 }
 
@@ -413,8 +412,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     // waits on a thread of its own, the others blocking it too).
     if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
         let sig = (t.pending & set).trailing_zeros() + 1;
-        t.pending &= !bit(sig);
-        t.shared &= !bit(sig);
+        t.take(sig);
         mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
