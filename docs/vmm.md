@@ -38,7 +38,7 @@ each, its code never does, and it stays in the read-write KVM slot with
 the rest of the first GiB and RAM, shared by a branch's fork, its touched pages in a checkpoint
 (the rest mapped from the file again when it is read),
 the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s start without
-reading but for RAM's size (the host's `Run`, the command, its
+reading it (RAM's size comes beside it, `Vm::new`'s `ram`) (the host's `Run`, the command, its
 environment and directory, the wall clock at boot,
 RAM's size, and whether the kernel writes its console, written by `Run::boot_block`:
 abi's `Boot` head, then
@@ -84,12 +84,12 @@ lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
-references), so each call says so for its type. 93 blocks and 2 impls:
-`picobox-vmm` 34 and `Mmap`'s Send and Sync
+references), so each call says so for its type. 92 blocks and 2 impls:
+`picobox-vmm` 33 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
 counts and madvise, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
-the boot block's head; and live.rs's 18, libc calls with no std wrapper,
+and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
 `Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 51: libc calls with no std

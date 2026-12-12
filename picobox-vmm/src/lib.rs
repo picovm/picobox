@@ -167,14 +167,12 @@ pub struct Vm {
 }
 
 impl Vm {
-    /// A fresh VM about to start `image`'s kernel (a flat binary) on its file
-    /// system (picobox-image format, which the VMM doesn't
-    /// read), handing it `boot`, the boot block as abi encodes it (what to
-    /// run, and RAM's size, which the VM takes from it). Neither is checked
+    /// A fresh VM of `ram` bytes of RAM about to start `image`'s kernel (a
+    /// flat binary) on its file system (picobox-image format, which the VMM
+    /// doesn't read), handing it `boot`, the boot block as abi encodes it
+    /// (what to run, and RAM's size, `ram` again). Neither is checked
     /// here: the host checks both fit (`picobox_host::boot`).
-    pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
-        // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
-        let ram = unsafe { read_head::<Boot>(boot) }.ram;
+    pub fn new(image: &Image, ram: u64, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         let mut memory = Memory::new(ram, image)?;
         let mem = memory.writable_mut();
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);

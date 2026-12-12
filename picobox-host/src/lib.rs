@@ -139,7 +139,7 @@ pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Er
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
-    Vm::new(&image(layers)?, &boot)
+    Vm::new(&image(layers)?, run.ram, &boot)
 }
 
 /// Whether `ram` bytes of RAM, and an image whose layers lie `layers` bytes
