@@ -271,9 +271,13 @@ pub fn record(
 /// gives an environment one).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
-/// A free port on the host's `LISTEN_AT`, for a guest to listen on.
+/// A free port on the host's `LISTEN_AT`, for a guest to listen on: a
+/// bound socket's, never listening. A listener's, though dropped, took
+/// connections while a child another test spawned meanwhile
+/// (`docker_bridge`'s `ip`, curl) held its fd, until its exec: a
+/// `connect_to_guest` then reached it, not the guest, which waited.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind((LISTEN_AT, 0)).unwrap().local_addr().unwrap().port()
+    bound_port(LISTEN_AT).1
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's console. A
@@ -482,13 +486,18 @@ pub fn docker_bridge() -> Option<std::net::Ipv4Addr> {
 /// the socket returned is held: bound, never listening. (One whose
 /// listener was dropped is anyone's to take next.)
 pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
+    bound_port(host_address())
+}
+
+/// A port of `ip`'s, the socket returned bound to it, never listening.
+fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     assert!(fd >= 0, "{}", io::Error::last_os_error());
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut at: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     at.sin_family = libc::AF_INET as u16;
-    at.sin_addr.s_addr = u32::from(host_address()).to_be();
+    at.sin_addr.s_addr = u32::from(ip).to_be();
     let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     let addr = (&raw mut at).cast();
     assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), addr, len) }, 0);

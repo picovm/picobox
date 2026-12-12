@@ -49,19 +49,23 @@ fn a_host_service_on_loopback_alone_is_out_of_reach() {
     let host = host_address();
     let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = loopback.local_addr().unwrap().port();
-    let datagrams = std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    // A port of its own: the TCP listener's, taken for UDP too, may be
+    // another socket's UDP port already (AddrInUse).
+    let datagrams = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let datagram_port = datagrams.local_addr().unwrap().port();
     let server = TcpListener::bind((host, 0)).unwrap();
     let script = format!(
         "import errno, socket
 L = {port}
+D = {datagram_port}
 for at in (('127.0.0.1', L), ('{host}', L)):
     try: socket.create_connection(at, timeout=5)
     except OSError as e: print(errno.errorcode[e.errno])
 for family, ip in ((4, '127.0.0.1'), (4, '0.0.0.0'), (4, '172.17.0.2'), (6, '::1'), (6, '::ffff:127.0.0.1')):
     u = socket.socket(socket.AF_INET6 if family == 6 else socket.AF_INET, socket.SOCK_DGRAM)
-    try: u.sendto(b'x', (ip, L))
+    try: u.sendto(b'x', (ip, D))
     except OSError as e: print(errno.errorcode[e.errno], end=' ')
-    u.connect((ip, L))
+    u.connect((ip, D))
     try: u.send(b'x')
     except OSError as e: print(errno.errorcode[e.errno])
 print(socket.create_connection(('{host}', {})).recv(2))",
