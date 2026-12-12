@@ -36,6 +36,11 @@ pub fn data() -> PathBuf {
     wl::store::data_dir()
 }
 
+/// The repository.
+pub fn root() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap()
+}
+
 /// The config of `reference`, which must have been pulled.
 pub fn config(reference: &str) -> wl::store::Config {
     let hex = wl::store::resolve(&data(), reference).unwrap().unwrap();
