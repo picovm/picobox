@@ -8,6 +8,7 @@ pub mod checkpoint;
 pub mod env;
 mod import;
 pub mod journal;
+pub mod profile;
 pub mod store;
 
 use kernook_abi::{BOOT, KERNEL_ADDR};

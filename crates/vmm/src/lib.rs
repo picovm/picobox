@@ -6,8 +6,8 @@
 
 use kernook_abi::{
     ANSWER_HEAD, Answer, BOOT, Boot, EXIT, EXIT_PANIC, HYPERCALL, HYPERCALL_BUF,
-    HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, MAX_RECV, MEMORY_MAX, PAGE_SIZE, RELEASE, REQUEST_HEAD,
-    Request, SEND, STDERR, STDIN, STDOUT, WAIT, read_head, write_head,
+    HYPERCALL_BUF_SIZE, KERNEL_ADDR, KERNEL_VIRT, LOG, MAX_RECV, MEMORY_MAX, PAGE_SIZE, RELEASE,
+    REQUEST_HEAD, Request, SEND, STDERR, STDIN, STDOUT, WAIT, read_head, write_head,
 };
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -219,6 +219,8 @@ pub struct Vm {
     net: Net,
     /// Paused at this WAIT, for stdin and for good.
     paused: Option<Vec<u8>>,
+    /// With profiling on (`profile`), where the guest was at each SIGPROF.
+    pub samples: Option<Vec<Vec<u64>>>,
 }
 
 impl Vm {
@@ -258,7 +260,7 @@ impl Vm {
 
         let vm = kvm_vm(&memory)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: None })
+        Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: None, samples: None })
     }
 
     /// Where the guest's memory (RAM, then the image) is in this process,
@@ -283,6 +285,57 @@ impl Vm {
         Snapshot { memory: self.memory, ram: self.ram, state, paused }
     }
 
+    /// Profile the guest: from now on, a SIGPROF sent to this thread (by
+    /// the host's counter or timer) interrupts the guest unseen, and
+    /// `samples` gets where it was. SIGPROF is blocked here but inside
+    /// KVM_RUN, whose mask is empty (nook blocks nothing else), so it never
+    /// interrupts a call of the host's own and is never delivered:
+    /// `sample` takes it.
+    pub fn profile(&mut self) -> io::Result<()> {
+        const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
+        let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
+        if unsafe { libc::ioctl(self.vcpu.as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.samples = Some(Vec::new());
+        Ok(())
+    }
+
+    /// Sample the guest, as a SIGPROF interrupted KVM_RUN (one that came
+    /// while the VMM answered a call ends the next KVM_RUN at once: the
+    /// call's site has the VMM's time), and take the signal, pending again
+    /// under the thread's mask. A sample is the guest's rip and, in the
+    /// kernel, the word at the stack's top (where a function without a
+    /// frame of its own, compiler_builtins' memcpy, returns to) and the
+    /// return addresses its frame pointers chain, as far as they stay in
+    /// its image and stack.
+    fn sample(&mut self) -> Result<(), Box<dyn Error>> {
+        const FRAMES: usize = 16;
+        let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
+        let regs = self.vcpu.get_regs()?;
+        let mut sample = vec![regs.rip];
+        // The kernel's image and its stack below it, a frame's two words
+        // within: KERNEL_VIRT maps physical 0.
+        let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT - 2 * size_of::<u64>() as u64;
+        let word = |at: u64| read_head::<u64>(&self.memory[(at - KERNEL_VIRT) as usize..]);
+        if regs.rip >= KERNEL_VIRT {
+            sample.push(if kernel.contains(&regs.rsp) { word(regs.rsp) } else { 0 });
+            let mut frame = regs.rbp;
+            while sample.len() < FRAMES + 2 && kernel.contains(&frame) {
+                let (caller, ret) = (word(frame), word(frame + 8));
+                if !kernel.contains(&ret) || caller <= frame {
+                    break;
+                }
+                sample.push(ret);
+                frame = caller;
+            }
+        }
+        self.samples.as_mut().unwrap().push(sample);
+        Ok(())
+    }
+
     /// Run until the program exits, the kernel panics, or `host` pauses
     /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
@@ -292,7 +345,14 @@ impl Vm {
             return Ok(Exit::Paused);
         }
         loop {
-            match self.vcpu.run()? {
+            let exit = match self.vcpu.run() {
+                Err(e) if e.errno() == libc::EINTR && self.samples.is_some() => {
+                    self.sample()?;
+                    continue;
+                }
+                exit => exit?,
+            };
+            match exit {
                 VcpuExit::IoOut(HYPERCALL, data) => {
                     let len = u32::from_le_bytes(data.try_into().unwrap()) as usize;
                     let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..]
@@ -343,6 +403,13 @@ impl Vm {
     }
 }
 
+/// A set of SIGPROF alone.
+fn sigprof() -> libc::sigset_t {
+    let mut set = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaddset(&mut set, libc::SIGPROF) };
+    set
+}
+
 /// A paused VM without a KVM VM: its memory (RAM, then the image), the
 /// vCPU's state, and the WAIT it is paused at; not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
@@ -361,7 +428,8 @@ impl Snapshot {
         let vm = kvm_vm(&self.memory)?;
         let vcpu = arch::restore(&vm, &self.state)?;
         let Snapshot { memory, ram, paused, .. } = self;
-        Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: Some(paused) })
+        let net = Net::default();
+        Ok(Vm { vcpu, _vm: vm, memory, ram, net, paused: Some(paused), samples: None })
     }
 }
 

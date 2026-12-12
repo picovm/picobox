@@ -10,7 +10,7 @@ boundary's interface is the one `host` sees. About 650 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a WAIT on it or asks `Net`), and the `Snapshot` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a WAIT on it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them (a branch's copy starts with none); and stdin read for a RECV to take |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' heads (`Request`, `Answer`), the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets) |
@@ -172,6 +172,38 @@ then intercepts the guest's invalid-opcode faults (#UD), to emulate what
 Intel's CPUs have and AMD's lack in 64-bit mode (SYSENTER and SYSEXIT),
 so each #UD a program takes is a VM exit and an emulation attempt before
 the guest gets it, as it would have: slower, and the same every run.
+
+## Profiling
+
+`Vm::profile` turns on the sampling profiler (`nook run --profile`;
+the measurements say how to use it): from then on,
+a SIGPROF to the vCPU's thread makes KVM_RUN return `EINTR`, and the run
+loop records where the guest was in `Vm::samples` and runs it on. What
+sends the signal is the host's (`crates/host/src/profile.rs`): a perf
+counter of the thread's guest instructions that overflows every N of
+them, or a timer every N µs. SIGPROF is blocked in the thread but inside
+KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: nook blocks no
+other signal), so it never interrupts a syscall of the VMM's own (a
+poll, a read of stdin) and is never delivered: KVM blocks it again as
+KVM_RUN returns, and the loop takes it with a zero-timeout
+`sigtimedwait`. One that comes while the VMM answers a call waits for
+the next KVM_RUN, which returns at once: the VMM's time is sampled at
+the guest's call. A sample reads the guest's registers (KVM_GET_REGS):
+the rip, and in the kernel (a rip in its half) the word at the top of
+its stack and up to 16 return addresses up its frame-pointer chain, read
+from guest memory where `KERNEL_VIRT` maps physical 0, each frame within
+the kernel's image and its one stack (below `BOOT`), the chain going up
+the stack, and stopping at the first address outside. The word at the
+stack's top is the return address only when the rip is in a function
+without a frame (compiler_builtins' memcpy, built without frame
+pointers); profiling decides. A sample of a program is its rip
+alone.
+
+The guest can't see a sample: the exit and the register read change
+nothing in it, and no host time reaches it, so a profiled run's output,
+trace, and guest instruction and branch counts are an unprofiled run's
+(`crates/host/tests/cli.rs`' `profile_leaves_the_run_unchanged`). A
+sample costs a return to the VMM, about a call's cost (the measurements).
 
 ## Memory map and boot
 

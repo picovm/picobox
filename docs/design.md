@@ -265,7 +265,7 @@ that runs untrusted code firewalls what it must).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot | `crates/vmm`, `crates/abi` |
+| `vmm.md` | the boundary: one hypercall and its seven calls, memory map, boot, the profiler's samples | `crates/vmm`, `crates/abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `user.rs`, `exec.rs`, `fixed.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `sched.rs`, `signal.rs`, `cred.rs`, `arch.rs` |

@@ -49,6 +49,56 @@ fn trace_only_when_asked() {
     assert!(stderr(&["replay", "--log=trace", journal]).contains(write));
 }
 
+/// A profiled run is the run unprofiled: its output, trace, and guest
+/// instruction and branch counts (perf's) are the same (nook's warning
+/// that samples were lost would show in the trace's stderr too), by guest
+/// instructions and by time; samples come in proportion to instructions
+/// (half as many at twice the period), and a kernel one is a rip in its
+/// image, the word at its stack's top, and at most 16 return addresses
+/// (the measurements, "How it's measured").
+#[test]
+fn profile_leaves_the_run_unchanged() {
+    use kernook_abi::{BOOT, KERNEL_ADDR, KERNEL_VIRT};
+    let image = pinned("busybox");
+    let tmp = env!("CARGO_TARGET_TMPDIR");
+    let (file, counted) = (format!("{tmp}/samples"), format!("{tmp}/samples.perf"));
+    let forks = "for i in $(seq 100); do echo $i | cat >/dev/null; done";
+    let run = |profile: &[&str], every: &str| {
+        let mut perf = Command::new("perf");
+        perf.args(["stat", "-x,", "-o", &counted, "-e", "instructions:G,branches:G", "--"]);
+        perf.arg(env!("CARGO_BIN_EXE_nook")).current_dir(nook_command().get_current_dir().unwrap());
+        let args = [&["run", "--log=trace"], profile, &[&image, "sh", "-c", forks]].concat();
+        let out = perf.args(args).env("NOOK_PROFILE_EVERY", every).output().unwrap();
+        assert!(out.status.success());
+        let perf = std::fs::read_to_string(&counted).unwrap();
+        let counts: Vec<String> = perf
+            .lines()
+            .filter(|l| l.contains(":G"))
+            .map(|l| l.split(',').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(counts.len(), 2, "perf's counts: {perf}");
+        (out.stdout, out.stderr, counts)
+    };
+    let kernel = |samples: &[Vec<u64>]| {
+        let image = KERNEL_VIRT + KERNEL_ADDR..KERNEL_VIRT + BOOT;
+        let kernel: Vec<_> = samples.iter().filter(|s| s[0] >= KERNEL_VIRT).collect();
+        assert!(kernel.iter().all(|s| image.contains(&s[0]) && (2..=18).contains(&s.len())));
+        kernel.len()
+    };
+    let plain = run(&[], "");
+    let mut counts = Vec::new();
+    for every in ["100000", "200000"] {
+        assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
+        let samples = host::profile::read(&file).unwrap();
+        assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
+        counts.push(samples.len());
+    }
+    let ratio = counts[0] as f64 / counts[1] as f64;
+    assert!((1.8..2.2).contains(&ratio), "{counts:?} samples at 100,000 and 200,000");
+    assert!(run(&["--profile=time", &file], "100") == plain, "by time");
+    assert!(kernel(&host::profile::read(&file).unwrap()) > 0);
+}
+
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.
 #[test]
 fn working_directory() {

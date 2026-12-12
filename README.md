@@ -168,7 +168,9 @@ numbers, in the measurements.
 
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
-of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`, `--rm`
+of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`,
+`--profile[=time] <file>` (where the kernel's instructions or time go:
+the measurements), `--rm`
 (accepted; an environment leaves nothing behind).
 
 `nook run --log` (and `nook replay --log`) shows the kernel's log, among it
