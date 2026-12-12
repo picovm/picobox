@@ -70,7 +70,8 @@ handler:
 on a shared page copies it, or just makes it writable if no one else maps
 it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
-`mprotect`, and `brk` split VMAs. Unmapping walks the page tables and skips
+`mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
+place, or moves its page table entries to a new range. Unmapping walks the page tables and skips
 missing ones; exit and exec free the page tables too.
 
 Layout: a program linked at a fixed address lives there; a

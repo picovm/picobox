@@ -307,6 +307,61 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// Shrink a mapping, grow it in place, or move it elsewhere if allowed;
+/// its pages move with it (glibc's realloc of large blocks).
+pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
+    let (old_len, new_len) = (
+        old_len.next_multiple_of(PAGE),
+        new_len.next_multiple_of(PAGE),
+    );
+    if !old.is_multiple_of(PAGE) || new_len == 0 {
+        return Err(EINVAL);
+    }
+    let old_end = old + old_len;
+    let space = SPACE.get();
+    let i = space.vmas.partition_point(|v| v.end <= old);
+    let v = space
+        .vmas
+        .get(i)
+        .filter(|v| v.start <= old && old_end <= v.end)
+        .ok_or(EFAULT)?;
+    if new_len <= old_len {
+        unmap(old + new_len, old_end);
+        return Ok(old);
+    }
+    let free = |start: u64, end: u64| {
+        end <= MMAP_TOP && !space.vmas.iter().any(|v| v.start < end && start < v.end)
+    };
+    if v.end == old_end && free(old_end, old + new_len) {
+        space.vmas[i].end = old + new_len;
+        return Ok(old);
+    }
+    if flags as u32 & MREMAP_MAYMOVE == 0 {
+        return Err(ENOMEM);
+    }
+    let new = find_gap(new_len)?;
+    split(old);
+    split(old_end);
+    let i = space.vmas.iter().position(|v| v.start == old).unwrap();
+    let mut v = space.vmas.remove(i);
+    let mut pages = Vec::new();
+    arch::pages(space.pml4, old, old_end, &mut |addr, frame| {
+        pages.push((addr, frame))
+    });
+    arch::unmap(space.pml4, old, old_end, &mut |_| {}); // the frames move, not free
+    for (addr, frame) in pages {
+        let prot = if frame::shared(frame) {
+            v.prot & !PROT_WRITE
+        } else {
+            v.prot
+        };
+        arch::map(space.pml4, new + (addr - old), frame, prot);
+    }
+    (v.start, v.end) = (new, new + new_len);
+    insert(v.start, v.end, v.prot, v.file);
+    Ok(new)
+}
+
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = addr.saturating_add(len.next_multiple_of(PAGE));
     split(addr);
