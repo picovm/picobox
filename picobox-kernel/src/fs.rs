@@ -869,9 +869,16 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
         Found::Image { .. } => return None,
     };
     let meta: &'static Meta = &FS.get().image;
-    let at = match children.get(*hint as usize).filter(|e| meta.order(e, key, name).is_eq()) {
-        Some(_) => Ok(*hint as usize),
-        None => meta.search(children, name),
+    // The name last found, or the one after it: fts (rm -rf, find) looks
+    // up a directory's names in the order it read them.
+    let is_name =
+        |i: u32| children.get(i as usize).is_some_and(|e| meta.order(e, key, name).is_eq());
+    let at = if is_name(*hint) {
+        Ok(*hint as usize)
+    } else if let Some(next) = hint.checked_add(1).filter(|&i| is_name(i)) {
+        Ok(next as usize)
+    } else {
+        meta.search(children, name)
     };
     let Ok(at) = at else { return Some((Spot::Added, None)) };
     let spot = Spot::Image(at as u32);
