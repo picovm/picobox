@@ -384,9 +384,7 @@ mod tests {
             let names: Vec<&[u8]> = meta.children(at).iter().map(|e| meta.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
             assert!(meta.children(at).iter().all(|e| e.key == key(meta.name(e))));
-            assert!(
-                meta.children(at).iter().all(|e| e.ty() == meta.perm(meta.inode(e)).mode & S_IFMT)
-            );
+            assert!(meta.children(at).iter().all(|e| e.ty() == meta.mode(e.ino()) & S_IFMT));
             let dirs = entries.iter().filter(|(_, m)| m.is_dir()).count();
             assert_eq!(at.stat.nlink as usize, 2 + dirs);
             for ((name, m), e) in entries.iter().zip(meta.children(at)) {
@@ -424,7 +422,7 @@ mod tests {
             let mut parent = vec![0; meta.dinodes.len()];
             parent[ROOT as usize] = ROOT;
             let dirs = meta.dinodes.iter().enumerate();
-            for (dir, inode) in dirs.filter(|(_, d)| meta.perm(d).mode & S_IFMT == S_IFDIR) {
+            for (dir, inode) in dirs.filter(|&(dir, _)| meta.mode(dir as u32) & S_IFMT == S_IFDIR) {
                 let subdirs = meta.children(inode).iter().filter(|e| e.ty() == S_IFDIR);
                 subdirs.for_each(|e| parent[e.ino() as usize] = dir as u32);
             }
@@ -464,7 +462,7 @@ mod tests {
         /// A file's contents or a symlink's target, in its layer.
         fn data_of(&self, m: &Merged) -> &[u8] {
             let (layer, inode) = (self.layer(m.at.0), self.inode(m.at));
-            match layer.perm(&inode).mode & S_IFMT {
+            match layer.mode(m.at.1) & S_IFMT {
                 S_IFLNK => layer.target(&inode),
                 _ => &self.0[m.at.0][inode.off as usize * PAGE..][..inode.stat.size as usize],
             }

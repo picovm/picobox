@@ -14,5 +14,4 @@ serde = { version = "1.0.229", features = ["derive"], optional = true }
 std = ["dep:serde"]
 
 [lib]
-test = false
 doctest = false

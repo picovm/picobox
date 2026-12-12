@@ -18,8 +18,8 @@ pub mod store;
 mod symbols;
 
 use kernook_abi::*;
-use kernook_image::tree::{MAX_SYMLINKS, ROOT, Tree};
-use kernook_image::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use kernook_image::tree::{ROOT, Tree};
+use kernook_image::{S_IFMT, S_IFREG};
 pub use kernook_vmm::{Exit, Host, Ran, State, Then, Vm};
 use kernook_vmm::{Image, Mmap};
 pub use profile::Tracing;
@@ -122,56 +122,15 @@ fn program(tree: &Tree, run: &Run) -> String {
     }
     let path = run.env.iter().find_map(|e| e.strip_prefix("PATH=")).unwrap_or("");
     // None if the working directory is missing: the kernel makes it, empty.
-    let cwd = walk(tree, ROOT, run.cwd.as_bytes(), &mut 0);
+    let cwd = tree.walk(ROOT, run.cwd.as_bytes());
     let is_program = |candidate: &String| {
         let from = if candidate.starts_with('/') { Some(ROOT) } else { cwd };
-        let found = from.and_then(|from| walk(tree, from, candidate.as_bytes(), &mut 0));
-        let mode = found.map(|ino| mode(tree, ino));
+        let found = from.and_then(|from| tree.walk(from, candidate.as_bytes()));
+        let mode = found.map(|ino| tree.mode(ino));
         mode.is_some_and(|mode| mode & S_IFMT == S_IFREG && mode & 0o111 != 0)
     };
     let mut candidates = path.split(':').map(|dir| format!("{dir}/{cmd}"));
     candidates.find(is_program).unwrap_or_default()
-}
-
-/// The inode `path` names in `tree` from the directory `dir`, as the
-/// kernel's `fs::walk` finds it: each symlink followed, `links` of them
-/// so far (`MAX_SYMLINKS` in all at most); `..` is a directory's parent,
-/// the root's itself; a trailing slash wants a directory.
-fn walk(tree: &Tree, mut dir: u32, path: &[u8], links: &mut u32) -> Option<u32> {
-    if path.is_empty() {
-        return None;
-    }
-    for name in path.split(|&b| b == b'/').filter(|name| !name.is_empty()) {
-        if mode(tree, dir) & S_IFMT != S_IFDIR {
-            return None;
-        }
-        let inode = &tree.dinodes[dir as usize];
-        dir = match name {
-            b"." => dir,
-            b".." => inode.parent,
-            _ => {
-                let children = tree.children(inode);
-                let found = children[tree.search(children, name).ok()?];
-                if found.ty() != S_IFLNK {
-                    found.ino()
-                } else if *links == MAX_SYMLINKS {
-                    return None;
-                } else {
-                    *links += 1;
-                    let target = tree.target(tree.inode(&found));
-                    let from = if target.starts_with(b"/") { ROOT } else { dir };
-                    walk(tree, from, target, links)?
-                }
-            }
-        };
-    }
-    let is_dir = mode(tree, dir) & S_IFMT == S_IFDIR;
-    (is_dir || !path.ends_with(b"/")).then_some(dir)
-}
-
-/// Inode `ino`'s mode, its type and permissions.
-fn mode(tree: &Tree, ino: u32) -> u32 {
-    tree.perm(&tree.dinodes[ino as usize]).mode
 }
 
 /// An image's file (a layer, or its metadata), open and mapped read-only,

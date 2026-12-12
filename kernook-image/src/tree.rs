@@ -13,6 +13,7 @@
 //! names     names and symlinks' targets, each once
 //! ```
 
+use crate::{S_IFDIR, S_IFLNK, S_IFMT};
 use core::cmp::Ordering;
 use core::mem::size_of;
 use core::slice;
@@ -223,6 +224,55 @@ impl<'a> Tree<'a> {
             if both_in_key { Ordering::Equal } else { self.name(e).cmp(name) }
         })
     }
+
+    /// Inode `ino`'s mode, its type and permissions.
+    pub fn mode(&self, ino: u32) -> u32 {
+        self.perm(&self.dinodes[ino as usize]).mode
+    }
+
+    /// The inode `path` names from the directory `dir`, as the kernel's
+    /// `fs::walk` finds it in the image: empty names none; `.` is the
+    /// directory, `..` its parent (the root's is the root); each symlink
+    /// is followed, its target from the root if absolute, else from its
+    /// directory, `MAX_SYMLINKS` in all at most; a name in what is no
+    /// directory, or a trailing slash on what is none, names nothing.
+    /// For the host (`cli::program`), which finds the boot command.
+    pub fn walk(&self, dir: u32, path: &[u8]) -> Option<u32> {
+        self.walk_from(dir, path, &mut 0)
+    }
+
+    /// `walk`, `links` symlinks followed so far.
+    fn walk_from(&self, mut dir: u32, path: &[u8], links: &mut u32) -> Option<u32> {
+        if path.is_empty() {
+            return None;
+        }
+        for name in path.split(|&b| b == b'/').filter(|name| !name.is_empty()) {
+            if self.mode(dir) & S_IFMT != S_IFDIR {
+                return None;
+            }
+            let inode = &self.dinodes[dir as usize];
+            dir = match name {
+                b"." => dir,
+                b".." => inode.parent,
+                _ => {
+                    let children = self.children(inode);
+                    let found = children[self.search(children, name).ok()?];
+                    if found.ty() != S_IFLNK {
+                        found.ino()
+                    } else if *links == MAX_SYMLINKS {
+                        return None;
+                    } else {
+                        *links += 1;
+                        let target = self.target(self.inode(&found));
+                        let from = if target.starts_with(b"/") { ROOT } else { dir };
+                        self.walk_from(from, target, links)?
+                    }
+                }
+            };
+        }
+        let is_dir = self.mode(dir) & S_IFMT == S_IFDIR;
+        (is_dir || !path.ends_with(b"/")).then_some(dir)
+    }
 }
 
 /// The first `n` `T`s of `bytes`, cast in place; `bytes` goes on past them.
@@ -342,4 +392,65 @@ fn as_bytes<T>(values: &[T]) -> &[u8] {
     // SAFETY: `values`' own bytes, borrowed as long, each initialized: `T` is
     // one of the metadata's structs, with no padding.
     unsafe { slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::S_IFREG;
+
+    /// `walk`'s rules, on a tree of `/bin/sh` and, in the root, a file, a
+    /// symlink to `bin` (relative), one to `/bin/sh` (absolute), one to
+    /// itself, and one to the file with a trailing slash.
+    #[test]
+    fn a_walk_s_rules() {
+        let mut t = Tables::new();
+        let mut perm = |mode| t.perm(Perm { mode, uid: 0, gid: 0 });
+        let (dir, file, link) =
+            (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));
+        let node = |perm, off, size, parent| {
+            let stat = Stat { perm, nlink: 1, mtime: 0, size };
+            Dinode { stat, off, parent }
+        };
+        // The root's six names, then bin's one, each directory's in order.
+        let root_names: [(&[u8], &[u8]); 6] = [
+            (b"abs", b"/bin/sh"),
+            (b"bin", b""),
+            (b"file", b""),
+            (b"link", b"bin"),
+            (b"loop", b"loop"),
+            (b"slash", b"file/"),
+        ];
+        assert_eq!(t.inode(node(dir, 0, 6, ROOT)), ROOT);
+        let mut inos = std::vec::Vec::new();
+        for (name, target) in root_names {
+            let inode = match name {
+                b"bin" => node(dir, 6, 1, ROOT),
+                b"file" => node(file, 0, 0, 0),
+                _ => node(link, t.name(target), target.len() as u64, 0),
+            };
+            inos.push((name, t.inode(inode)));
+        }
+        let sh = t.inode(node(file, 0, 0, 0));
+        inos.iter().for_each(|&(name, ino)| t.dentry(name, ino));
+        t.dentry(b"sh", sh);
+        let tree = t.meta();
+        let bin = inos[1].1;
+        let walk = |dir, path: &str| tree.walk(dir, path.as_bytes());
+
+        assert_eq!(walk(ROOT, "/bin/sh"), Some(sh));
+        assert_eq!(walk(ROOT, "//bin//./sh"), Some(sh));
+        assert_eq!(walk(ROOT, ".."), Some(ROOT)); // the root's parent is the root
+        assert_eq!(walk(bin, "../bin/sh"), Some(sh)); // relative, from `dir`
+        assert_eq!(walk(ROOT, "link/sh"), Some(sh)); // a symlink on the way
+        assert_eq!(walk(bin, "../abs"), Some(sh)); // and at the end, absolute
+        assert_eq!(walk(ROOT, "link/../file"), Some(inos[2].1)); // `..` of where it led
+        assert_eq!(walk(ROOT, "bin/"), Some(bin));
+        assert_eq!(walk(ROOT, ""), None);
+        assert_eq!(walk(ROOT, "nothing"), None);
+        assert_eq!(walk(ROOT, "file/sh"), None); // no directory
+        assert_eq!(walk(ROOT, "file/"), None); // a trailing slash wants one
+        assert_eq!(walk(ROOT, "slash"), None); // in a symlink's target too
+        assert_eq!(walk(ROOT, "loop"), None); // MAX_SYMLINKS
+    }
 }
