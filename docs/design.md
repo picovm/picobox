@@ -83,33 +83,41 @@ position-independent one at `0x5555_5555_4000`, as Linux does without
 address randomization, with its brk heap after it; its ELF interpreter
 wherever `mmap` puts it.
 
-## Processes (`proc.rs`, `arch/x86_64/trap.rs`)
+## Processes and threads (`proc.rs`, `arch/x86_64/trap.rs`)
 
-One vCPU and cooperative scheduling: a process runs until a syscall blocks
+One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
-with nothing ready) doesn't wait inside the kernel: it rewinds the
-program's instruction pointer to its `syscall` instruction and marks the
-process blocked; when the process runs again, it simply retries. So there
-are no kernel threads and one kernel stack serves all. Which blocked
-processes are worth retrying comes from an event count, bumped whenever a
-pipe is written or closed or a process exits; if no process can run, it is
-a deadlock and the kernel panics.
+with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
+it rewinds the program's instruction pointer to its `syscall` instruction
+and marks the thread blocked; when the thread runs again, it simply
+retries (a thread woken from a futex or a timeout returns the result it
+was given instead). So there are no kernel threads and one kernel stack
+serves all. Which blocked threads are worth retrying comes from an event
+count, bumped whenever a pipe is written or closed or a process exits.
+Waits with a timeout end when virtual time reaches it; when no thread can
+run, time jumps to the earliest timeout, and with none it is a deadlock
+and the kernel panics.
 
-The syscall entry saves all of the program's registers (`TrapFrame`); with
-the FPU and SSE state and the TLS pointer (`Cpu`), that is all of a
-process's CPU state. Switching processes swaps those, the address space,
-and the fd table. After each syscall, if the current process can't go on
-(blocked, exited, or a vfork parent), the next one that can runs, in
-round-robin order.
+A process is a group of threads (its pid is its first thread's tid)
+sharing an address space and fd table; the running process's live in `mm`
+and `file`, the others' in `proc`'s `groups`. The syscall entry saves all
+of a thread's registers (`TrapFrame`); with the FPU and SSE state and the
+TLS pointer (`Cpu`), that is all of its CPU state. After each syscall, if
+the current thread can't go on (blocked, exited, a vfork parent, or it
+yielded), the next one that can runs, in round-robin order; switching to
+another process swaps the address space and fd table too.
 
-`setsid` returns the pid (there is one session). `fork`, `vfork`, and
-`clone` without `CLONE_VM` create a process (threads
-are not supported); a vfork parent waits until its child execs or exits.
-`execve` replaces the program after checking it can (errors leave the old
-one); fds marked close-on-exec are closed. `exit` frees the process's
-memory and fds and leaves a zombie for `wait4`; when pid 1 exits, the VM
-does, as a container does with its main process. There are no signals yet,
-and a fault in a program panics the kernel.
+`fork` and `vfork` create a process (a vfork parent waits until its child
+execs or exits); `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+`futex` wait and wake work per process; a thread's exit zeroes and wakes
+its `CLONE_CHILD_CLEARTID` word (pthread_join), and the last thread's exit
+ends the process; `exit_group` ends them all. `execve` replaces the
+program after checking it can (errors leave the old one), ends the other
+threads, and closes fds marked close-on-exec. An exited process stays a
+zombie for `wait4`; when pid 1 exits, the VM does, as a container does
+with its main process. `setsid` returns the pid (there is one session).
+There are no signals yet (`sigaltstack` and `tgkill` are accepted), and a
+fault in a program panics the kernel.
 
 ## Files (`fs.rs`, `file.rs`)
 
@@ -157,8 +165,9 @@ Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
 Time is virtual: one counter starts at 2026-01-01 and advances 1 µs per
 read (`clock_gettime`, `gettimeofday`, `time`, emulated `rdtsc`, a new
 file's mtime), so loops waiting for time to pass still end and every run
-sees the same times. Sleeping (`nanosleep`, `clock_nanosleep`) takes no
-real time: the counter jumps ahead by the duration. There is no vDSO, so libc asks the kernel. The wall
+sees the same times. Sleeping (`nanosleep`, `clock_nanosleep`) is a wait
+with a timeout: other threads run meanwhile, and when none can, the
+counter jumps ahead, so it takes no real time. There is no vDSO, so libc asks the kernel. The wall
 clock is the counter; every other clock counts from boot. `getrandom` and
 `AT_RANDOM` give the same bytes every run.
 

@@ -211,12 +211,21 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
             user_bytes_mut(tail, (file_end - tail) as usize).fill(0);
         }
     }
+    // Where the program headers are in memory: PT_PHDR says, or else the
+    // segment that maps the file from offset 0 has them at e_phoff.
+    let phdr = match headers().find(|&ph| u32_at(ph) == 6) {
+        Some(ph) => u64_at(ph + 16),
+        None => {
+            let first = loads()
+                .find(|&ph| u64_at(ph + 8) == 0)
+                .expect("headers not loaded");
+            u64_at(first + 16) + phoff as u64
+        }
+    };
     Loaded {
         base,
         entry: base + u64_at(24),
-        // The program headers, assuming the first PT_LOAD maps the file
-        // from offset 0 (true for what linkers produce).
-        phdr: base + phoff as u64,
+        phdr: base + phdr,
         phnum: phnum as u64,
         end: base + hi,
     }

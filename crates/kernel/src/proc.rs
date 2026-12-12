@@ -1,65 +1,114 @@
-//! Processes, scheduled cooperatively: one runs until a syscall blocks or
-//! it exits. A blocking syscall doesn't wait in the kernel: it rewinds to
-//! its syscall instruction, and the process retries it when it next runs,
-//! so one kernel stack serves all. The running process's address space and
-//! files live in mm and file; the others keep theirs in their slots.
+//! Processes and threads, scheduled cooperatively: a thread runs until a
+//! syscall blocks or it exits. A blocking syscall doesn't wait in the
+//! kernel: it rewinds to its syscall instruction, and the thread retries it
+//! when it next runs, so one kernel stack serves all.
+//!
+//! A process is a group of threads sharing an address space and files; its
+//! pid is its first thread's tid. The running process's address space and
+//! files live in mm and file; the others' wait in `groups`.
 
 use crate::arch::{Cpu, TrapFrame};
-use crate::{Global, Result, exec, file, log, mm, sys_exit, user_bytes, user_bytes_mut, user_cstr};
+use crate::{BLOCK, Global, Result, exec, file, log, mm, sys, sys_exit};
+use crate::{user_bytes, user_bytes_mut, user_cstr};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-struct Process {
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    /// Until a FUTEX_WAKE on this address, or the timeout (ETIMEDOUT).
+    Futex(u64),
+    /// Until the timeout.
+    Sleep,
+}
+
+struct Thread {
+    tid: u32,
     pid: u32,
     ppid: u32,
-    /// Its wait status, once it has exited.
+    /// The process's wait status, once it has exited (its first thread).
     zombie: Option<u32>,
+    /// Exited: the first thread lingers until its process exits; others go.
+    exited: bool,
     /// Blocked when the event count was this; worth retrying once it moved.
     blocked: Option<u64>,
+    /// Waiting: in FUTEX_WAIT, or asleep.
+    wait: Option<Wait>,
+    /// When the wait ends anyway, in virtual time.
+    timeout: Option<u64>,
+    /// What the blocked syscall returns when retried, once woken.
+    woken: Option<Result<u64>>,
+    /// Gave the CPU away (sched_yield): others go first.
+    yielded: bool,
+    /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
+    clear_tid: u64,
+    /// Its alternate signal stack (stack_t), kept for when signals come.
+    sigaltstack: [u8; 24],
     /// A vfork parent waits until this child execs or exits.
     vfork_child: Option<u32>,
     frame: TrapFrame,
     cpu: Cpu,
-    space: mm::Space,
-    files: file::Files,
+}
+
+impl Thread {
+    fn new(tid: u32, pid: u32, ppid: u32, frame: TrapFrame, cpu: Cpu) -> Self {
+        Thread {
+            tid,
+            pid,
+            ppid,
+            zombie: None,
+            exited: false,
+            blocked: None,
+            wait: None,
+            timeout: None,
+            woken: None,
+            yielded: false,
+            clear_tid: 0,
+            sigaltstack: SS_NONE,
+            vfork_child: None,
+            frame,
+            cpu,
+        }
+    }
+
+    fn runnable(&self, events: u64) -> bool {
+        !self.exited
+            && self.vfork_child.is_none()
+            && self.wait.is_none()
+            && self.blocked.is_none_or(|b| b < events)
+    }
 }
 
 struct Procs {
-    list: Vec<Process>,
+    list: Vec<Thread>,
     current: usize,
-    next_pid: u32,
+    next_tid: u32,
     events: u64,
+    /// The address spaces and files of the processes not running.
+    groups: BTreeMap<u32, (mm::Space, file::Files)>,
 }
 
 static PROCS: Global<Procs> = Global::new(Procs {
     list: Vec::new(),
     current: 0,
-    next_pid: 2,
+    next_tid: 2,
     events: 0,
+    groups: BTreeMap::new(),
 });
 
 /// The first process, pid 1, is the one running at boot.
 pub fn init() {
-    PROCS.get().list.push(Process {
-        pid: 1,
-        ppid: 0,
-        zombie: None,
-        blocked: None,
-        vfork_child: None,
-        frame: TrapFrame::default(),
-        cpu: Cpu::default(),
-        space: mm::Space::EMPTY,
-        files: file::Files::EMPTY,
-    });
+    let first = Thread::new(1, 1, 0, TrapFrame::default(), Cpu::default());
+    PROCS.get().list.push(first);
 }
 
-fn cur() -> &'static mut Process {
+fn cur() -> &'static mut Thread {
     let procs = PROCS.get();
     &mut procs.list[procs.current]
 }
 
-/// Something happened that may unblock a process: a pipe was written or
+/// Something happened that may unblock a thread: a pipe was written or
 /// closed, a process exited.
 pub fn event() {
     PROCS.get().events += 1;
@@ -69,50 +118,127 @@ pub fn getpid() -> Result<u64> {
     Ok(cur().pid as u64)
 }
 
+pub fn gettid() -> Result<u64> {
+    Ok(cur().tid as u64)
+}
+
 pub fn getppid() -> Result<u64> {
     Ok(cur().ppid as u64)
 }
 
-fn runnable(p: &Process, events: u64) -> bool {
-    p.zombie.is_none() && p.vfork_child.is_none() && p.blocked.is_none_or(|b| b < events)
+pub fn set_tid_address(addr: u64) -> Result<u64> {
+    cur().clear_tid = addr;
+    gettid()
 }
 
-/// The current process's syscall must wait; it runs again later.
+/// stack_t with ss_flags = SS_DISABLE.
+const SS_NONE: [u8; 24] = {
+    let mut ss = [0; 24];
+    ss[8] = linux_raw_sys::general::SS_DISABLE as u8;
+    ss
+};
+
+pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
+    let t = cur();
+    if old != 0 {
+        user_bytes_mut(old, 24).copy_from_slice(&t.sigaltstack);
+    }
+    if new != 0 {
+        t.sigaltstack.copy_from_slice(user_bytes(new, 24));
+    }
+    Ok(0)
+}
+
+pub fn sched_yield() -> Result<u64> {
+    cur().yielded = true;
+    Ok(0)
+}
+
+/// The result for a syscall being retried after its thread was woken.
+pub fn woken() -> Option<Result<u64>> {
+    cur().woken.take()
+}
+
+/// The current thread's syscall must wait; it runs again later.
 pub fn block(frame: &mut TrapFrame) {
     frame.restart_syscall();
     cur().blocked = Some(PROCS.get().events);
 }
 
-/// After a syscall: if the current process can't go on, switch to the next
-/// one that can (in pid order, round robin).
+/// After a syscall: if the current thread can't go on (or yielded), switch
+/// to the next one that can, round robin. With none, time jumps to the
+/// earliest timeout; with no timeout either, it is a deadlock.
 pub fn reschedule(frame: &mut TrapFrame) {
     let procs = PROCS.get();
+    for t in procs
+        .list
+        .iter_mut()
+        .filter(|t| t.timeout.is_some_and(|w| w <= sys::now()))
+    {
+        time_out(t);
+    }
     let (n, cur, events) = (procs.list.len(), procs.current, procs.events);
-    if runnable(&procs.list[cur], events) {
+    let me = &mut procs.list[cur];
+    let stay = me.runnable(events) && !me.yielded;
+    me.yielded = false;
+    if stay {
         return;
     }
-    let next = (1..=n)
-        .map(|i| (cur + i) % n)
-        .find(|&i| runnable(&procs.list[i], events))
-        .expect("deadlock: every process is blocked");
-    let p = &mut procs.list[cur];
-    if p.zombie.is_none() {
-        p.frame = frame.clone();
-        p.cpu.save();
-        mm::swap(&mut p.space);
-        file::swap(&mut p.files);
+    let others = (1..n).map(|i| (cur + i) % n).chain([cur]);
+    let mut next = others.into_iter().find(|&i| procs.list[i].runnable(events));
+    if next.is_none() {
+        let waiting = procs.list.iter().enumerate();
+        let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
+        let (when, i) = earliest.expect("deadlock: every thread is blocked");
+        sys::jump_to(when);
+        time_out(&mut procs.list[i]);
+        next = Some(i);
     }
-    let p = &mut procs.list[next];
-    mm::swap(&mut p.space);
-    file::swap(&mut p.files);
-    p.cpu.restore();
-    *frame = p.frame.clone();
-    p.blocked = None;
-    procs.current = next;
+    switch(frame, next.unwrap());
 }
 
-/// fork, vfork, and clone without CLONE_VM (threads aren't supported). The
-/// child gets a copy of the memory and shares the open files.
+fn time_out(t: &mut Thread) {
+    t.woken = Some(match t.wait {
+        Some(Wait::Futex(_)) => Err(ETIMEDOUT),
+        _ => Ok(0),
+    });
+    (t.wait, t.timeout, t.blocked) = (None, None, None);
+}
+
+fn switch(frame: &mut TrapFrame, next: usize) {
+    let procs = PROCS.get();
+    let (old_pid, new_pid) = (procs.list[procs.current].pid, procs.list[next].pid);
+    if next != procs.current {
+        let me = &mut procs.list[procs.current];
+        if !me.exited {
+            me.frame = frame.clone();
+            me.cpu.save();
+        }
+        if old_pid != new_pid {
+            if procs.list.iter().any(|t| t.pid == old_pid && !t.exited) {
+                let mut group = (mm::Space::EMPTY, file::Files::EMPTY);
+                mm::swap(&mut group.0);
+                file::swap(&mut group.1);
+                procs.groups.insert(old_pid, group);
+            }
+            let mut group = procs.groups.remove(&new_pid).unwrap();
+            mm::swap(&mut group.0);
+            file::swap(&mut group.1);
+        }
+        let t = &mut procs.list[next];
+        t.cpu.restore();
+        *frame = t.frame.clone();
+    }
+    procs.list[next].blocked = None;
+    let tid = procs.list[next].tid;
+    // Exited threads go, but a process's first thread stays as its zombie.
+    procs.list.retain(|t| !t.exited || t.tid == t.pid);
+    procs.current = procs.list.iter().position(|t| t.tid == tid).unwrap();
+}
+
+/// fork, vfork, and threads (clone with CLONE_VM and CLONE_THREAD). A new
+/// process gets a copy of the memory and shares the open files; a thread
+/// shares both.
 pub fn clone(
     frame: &TrapFrame,
     flags: u64,
@@ -122,13 +248,14 @@ pub fn clone(
     tls: u64,
 ) -> Result<u64> {
     let flags = flags as u32;
-    if flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0 {
-        log!("threads are not supported yet");
+    let thread = flags & CLONE_THREAD != 0;
+    if flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0 && !thread {
+        log!("clone with CLONE_VM but not CLONE_THREAD is not supported");
         return Err(ENOSYS);
     }
     let procs = PROCS.get();
-    let pid = procs.next_pid;
-    procs.next_pid += 1;
+    let tid = procs.next_tid;
+    procs.next_tid += 1;
     let mut child = frame.clone();
     child.set_ret(0);
     if stack != 0 {
@@ -139,38 +266,42 @@ pub fn clone(
     if flags & CLONE_SETTLS != 0 {
         cpu.set_tls(tls);
     }
-    let space = mm::fork();
-    if flags & CLONE_CHILD_SETTID != 0 {
-        mm::poke(&space, ctid, pid);
+    let me = cur();
+    let mut t = match thread {
+        true => Thread::new(tid, me.pid, me.ppid, child, cpu),
+        false => Thread::new(tid, tid, me.pid, child, cpu),
+    };
+    if flags & CLONE_CHILD_CLEARTID != 0 {
+        t.clear_tid = ctid;
     }
     if flags & CLONE_PARENT_SETTID != 0 {
-        user_bytes_mut(ptid, 4).copy_from_slice(&pid.to_le_bytes());
+        user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
-    let ppid = cur().pid;
+    if thread {
+        if flags & CLONE_CHILD_SETTID != 0 {
+            user_bytes_mut(ctid, 4).copy_from_slice(&tid.to_le_bytes());
+        }
+    } else {
+        let space = mm::fork();
+        if flags & CLONE_CHILD_SETTID != 0 {
+            mm::poke(&space, ctid, tid);
+        }
+        procs.groups.insert(tid, (space, file::fork()));
+    }
     if flags & CLONE_VFORK != 0 {
         // Memory is copied, not shared, but the parent still waits.
-        cur().vfork_child = Some(pid);
+        me.vfork_child = Some(tid);
     }
-    procs.list.push(Process {
-        pid,
-        ppid,
-        zombie: None,
-        blocked: None,
-        vfork_child: None,
-        frame: child,
-        cpu,
-        space,
-        files: file::fork(),
-    });
-    Ok(pid as u64)
+    procs.list.push(t);
+    Ok(tid as u64)
 }
 
 /// The vfork parent of the current process may go on.
 fn release_vfork_parent() {
-    let pid = cur().pid;
-    for p in &mut PROCS.get().list {
-        if p.vfork_child == Some(pid) {
-            p.vfork_child = None;
+    let tid = cur().tid;
+    for t in &mut PROCS.get().list {
+        if t.vfork_child == Some(tid) {
+            t.vfork_child = None;
         }
     }
 }
@@ -190,6 +321,13 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     };
     let (argv, envp) = (strings(argv)?, strings(envp)?);
     let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;
+    // The process's other threads end (it keeps its pid).
+    let (me, pid) = (cur().tid, cur().pid);
+    for t in PROCS.get().list.iter_mut() {
+        if t.pid == pid && t.tid != me {
+            t.exited = true;
+        }
+    }
     file::close_on_exec();
     Cpu::default().restore();
     *frame = TrapFrame::new(entry, sp);
@@ -197,20 +335,47 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     Ok(0)
 }
 
-/// exit and exit_group: there is one thread per process. When pid 1 exits,
-/// the VM does, as a container does with its main process.
+/// exit: the thread ends, and its process with its last thread. When pid 1
+/// ends, the VM does, as a container does with its main process.
 pub fn exit(code: u64) -> Result<u64> {
-    if cur().pid == 1 {
+    let me = cur();
+    if me.clear_tid != 0 {
+        user_bytes_mut(me.clear_tid, 4).fill(0);
+        futex_wake(me.clear_tid, 1);
+    }
+    me.exited = true;
+    let pid = me.pid;
+    if PROCS.get().list.iter().any(|t| t.pid == pid && !t.exited) {
+        event();
+        return Ok(0);
+    }
+    end_process(code)
+}
+
+/// exit_group: every thread of the process ends.
+pub fn exit_group(code: u64) -> Result<u64> {
+    let pid = cur().pid;
+    for t in PROCS.get().list.iter_mut().filter(|t| t.pid == pid) {
+        t.exited = true;
+    }
+    end_process(code)
+}
+
+fn end_process(code: u64) -> Result<u64> {
+    let pid = cur().pid;
+    if pid == 1 {
         sys_exit(code);
     }
     mm::exit();
     file::exit();
-    let p = cur();
-    p.zombie = Some((code as u32 & 0xff) << 8);
-    let pid = p.pid;
     release_vfork_parent();
-    for child in PROCS.get().list.iter_mut().filter(|c| c.ppid == pid) {
-        child.ppid = 1;
+    for t in &mut PROCS.get().list {
+        if t.tid == pid {
+            t.zombie = Some((code as u32 & 0xff) << 8);
+        }
+        if t.ppid == pid {
+            t.ppid = 1;
+        }
     }
     event();
     Ok(0)
@@ -219,16 +384,17 @@ pub fn exit(code: u64) -> Result<u64> {
 pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
     let procs = PROCS.get();
     let me = procs.list[procs.current].pid;
-    let wanted = |p: &Process| p.ppid == me && (pid as i32 <= 0 || p.pid == pid as u32);
-    let Some(i) = procs
+    let wanted =
+        |t: &Thread| t.tid == t.pid && t.ppid == me && (pid as i32 <= 0 || t.pid == pid as u32);
+    let found = procs
         .list
         .iter()
-        .position(|p| wanted(p) && p.zombie.is_some())
-    else {
+        .position(|t| wanted(t) && t.zombie.is_some());
+    let Some(i) = found else {
         return match procs.list.iter().any(wanted) {
             false => Err(ECHILD),
             true if options as u32 & WNOHANG != 0 => Ok(0),
-            true => Err(crate::BLOCK),
+            true => Err(BLOCK),
         };
     };
     let child = procs.list.remove(i);
@@ -239,4 +405,61 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
         user_bytes_mut(status, 4).copy_from_slice(&child.zombie.unwrap().to_le_bytes());
     }
     Ok(child.pid as u64)
+}
+
+/// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same address in the same
+/// process, or its timeout.
+pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
+    let op = op as u32;
+    let cmd = op & FUTEX_CMD_MASK as u32;
+    match cmd {
+        FUTEX_WAIT | FUTEX_WAIT_BITSET => {
+            let word = u32::from_le_bytes(user_bytes(addr, 4).try_into().unwrap());
+            if word != val as u32 {
+                return Err(EAGAIN);
+            }
+            let t = cur();
+            t.wait = Some(Wait::Futex(addr));
+            // FUTEX_WAIT's timeout is relative; FUTEX_WAIT_BITSET's is a
+            // time on the monotonic clock, or with FUTEX_CLOCK_REALTIME on
+            // the wall clock.
+            let clock = match op & FUTEX_CLOCK_REALTIME {
+                0 => CLOCK_MONOTONIC,
+                _ => CLOCK_REALTIME,
+            };
+            t.timeout = (timeout != 0)
+                .then(|| sys::deadline(sys::timespec(timeout), cmd != FUTEX_WAIT, clock));
+            Err(BLOCK)
+        }
+        FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(addr, val)),
+        _ => Err(ENOSYS),
+    }
+}
+
+/// Wake up to `n` threads of this process waiting on `addr`.
+fn futex_wake(addr: u64, n: u64) -> u64 {
+    let pid = cur().pid;
+    let mut woken = 0;
+    for t in PROCS.get().list.iter_mut() {
+        if woken < n && t.pid == pid && t.wait == Some(Wait::Futex(addr)) {
+            (t.wait, t.timeout, t.blocked) = (None, None, None);
+            t.woken = Some(Ok(0));
+            woken += 1;
+        }
+    }
+    woken
+}
+
+/// Sleeping waits until its time comes; other threads run meanwhile, and
+/// if none can, time jumps there.
+pub fn nanosleep(req: u64) -> Result<u64> {
+    clock_nanosleep(CLOCK_MONOTONIC as u64, 0, req)
+}
+
+pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
+    let absolute = flags as u32 & TIMER_ABSTIME != 0;
+    let t = cur();
+    t.wait = Some(Wait::Sleep);
+    t.timeout = Some(sys::deadline(sys::timespec(req), absolute, clock as u32));
+    Err(BLOCK)
 }

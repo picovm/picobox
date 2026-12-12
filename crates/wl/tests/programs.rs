@@ -154,3 +154,8 @@ fn fork() {
 fn exec() {
     assert_same_as_host(program!("exec"));
 }
+
+#[test]
+fn threads() {
+    assert_same_as_host(program!("threads"));
+}
