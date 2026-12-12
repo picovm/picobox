@@ -115,7 +115,7 @@ three lists of CPUs, `/sys/devices/system/cpu/possible`, `present`,
 and `online`, beside what an image has under /sys; and
 docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
 the image's; and our init, `/kernook-init` (`running.md`), in place of
-any of the image's, zeros after it to 16 KiB (`INIT_ROOM`), so that
+any of the image's, zeros after it to 32 KiB (`INIT_ROOM`), so that
 its bytes change neither our layer's changeset nor any image's tree:
 our layer's blocks alone are kept per init, by its digest (`store.rs`)
 (`import::ours`, kept under `TREE`'s version, so a change to

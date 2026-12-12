@@ -47,7 +47,7 @@ pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_KERNOOK_INIT"));
 /// so our layer's changeset, and so every image's tree, stay the same as
 /// init changes, and only our layer's blocks are kept per init
 /// (`store::ours`, by `INIT_DIGEST`).
-pub const INIT_ROOM: usize = 16 << 10;
+pub const INIT_ROOM: usize = 32 << 10;
 const _: () = assert!(
     INIT.len() <= INIT_ROOM,
     "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's TREE (every tree changes)"

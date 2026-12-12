@@ -103,7 +103,7 @@ const CHANGESET: u32 = 15;
 /// What `write_tree` writes: bump it when that changes (the kernel's
 /// format), since trees are kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
-const TREE: u32 = 33;
+const TREE: u32 = 34;
 
 /// The blocks of the layer blob `hex`.
 pub fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -602,6 +602,6 @@ mod tests {
             include_str!("oci/import.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "3d9834325cc8766c"));
-        assert_eq!((TREE, digest(&tree).as_str()), (33, "a76d96277953a314"));
+        assert_eq!((TREE, digest(&tree).as_str()), (34, "a76d96277953a314"));
     }
 }

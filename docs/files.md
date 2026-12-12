@@ -217,7 +217,7 @@ mounts hide them: boot names nothing. A device is an inode of type
 `from_lower` makes a device inode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). Our init is there too,
-`/kernook-init` (`running.md`): `ls -l` shows it 16,384 bytes, its ELF
+`/kernook-init` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
 then zeros to `INIT_ROOM`, so that no image's tree changes with init's
 bytes (`images.md`); the loader reads only the ELF's segments. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
