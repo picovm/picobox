@@ -5,7 +5,8 @@
 #   unit             the crates' own tests and the docs' links     1 min
 #   syscalls         test programs in the VM against native Linux  1 min
 #   images           commands and applications in real images      20 s
-#   features         pbox end to end                               2 min
+#   features         pbox end to end                               1 min
+#   cli              the pbox command                              30 s
 #   kani             picobox-abi's proofs (./setup.sh --dev)       long
 #   fuzz-vmm [s]     the VMM's fuzzer (./setup.sh --dev)           2 min
 #   fuzz-kernel [s]  Trinity, a syscall fuzzer, on the debug
@@ -20,7 +21,7 @@ cd "$(dirname "$0")"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300"
 tier=${1:-unit}
 case $tier in
-all | lint | unit | syscalls | images | features) ;;
+all | lint | unit | syscalls | images | features | cli) ;;
 kani)
 	cargo kani --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
 	# Three at once: a harness peaks at about 6 GB.
@@ -40,10 +41,10 @@ fuzz-kernel) exec tests/trinity.sh "${2:-60}" ;;
 stress)
 	# As long as it's asked to run, and 5 minutes more.
 	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout $((${2:-60} + 300))" PBOX_STRESS_SECONDS="${2:-60}"
-	exec cargo test --release --test fuzz stress -- --ignored --nocapture
+	exec cargo test --release --test stress -- --ignored --nocapture
 	;;
 *)
-	echo "usage: ./test.sh [lint | unit | syscalls | images | features | kani | fuzz-vmm [seconds] | fuzz-kernel [seconds] | stress [seconds]]" >&2
+	echo "usage: ./test.sh [lint | unit | syscalls | images | features | cli | kani | fuzz-vmm [seconds] | fuzz-kernel [seconds] | stress [seconds]]" >&2
 	exit 2
 	;;
 esac
@@ -66,8 +67,10 @@ if on images; then
 	cargo test --release --test images
 fi
 if on features; then
-	cargo test --release --test layers --test environment --test branch --test memory \
-		--test network --test python --test cli --test output --test teardown
+	cargo test --release --test features --test environment --test branch
 	# One case at a time: it measures the host's memory.
 	cargo test --release --test resident -- --test-threads=1
+fi
+if on cli; then
+	cargo test --release --test cli --test output --test teardown
 fi

@@ -8,12 +8,14 @@ repository.workspace = true
 readme.workspace = true
 publish.workspace = true
 
-# The system's tests beyond the unit tests, a directory per thing tested
-# (test.sh runs them by tier): syscalls/, the test programs in the VM
-# against their native output; images/, base images' commands and
-# applications (images.json, scripts/), each case with its expected output;
-# features/, pbox's own; cli/, the `pbox` command; repo/, the repository's
-# checks. src/ is what they share; build.rs finds the test programs.
+# The system's tests beyond the unit tests, a directory per tier and a
+# test binary per directory, named after it, but where a test needs a
+# process of its own (said at each) (test.sh runs them by tier):
+# syscalls/, the test programs in the VM against their native output;
+# images/, base images' commands and applications (images.json, scripts/),
+# each case with its expected output; features/, pbox's own; cli/, the
+# `pbox` command; docs/, the documents' links; stress/, stress-ng in an
+# environment. src/ is what they share; build.rs finds the test programs.
 [lib]
 path = "src/lib.rs"
 test = false
@@ -21,59 +23,55 @@ doctest = false
 
 [[test]]
 name = "syscalls"
-path = "syscalls/syscalls.rs"
+path = "syscalls/main.rs"
 
 [[test]]
 name = "images"
-path = "images/images.rs"
+path = "images/main.rs"
 
 [[test]]
-name = "cli"
-path = "cli/cli.rs"
+name = "features"
+path = "features/main.rs"
 
-[[test]]
-name = "output"
-path = "cli/output.rs"
-
-[[test]]
-name = "teardown"
-path = "cli/teardown.rs"
-
-[[test]]
-name = "layers"
-path = "features/layers.rs"
-
+# A binary of its own only for a reason of the process's: a branch forks
+# the process, which is safe only while no other test's thread runs in it.
 [[test]]
 name = "environment"
 path = "features/environment.rs"
 
+# The same: each case forks the process.
 [[test]]
 name = "branch"
 path = "features/branch.rs"
 
-[[test]]
-name = "memory"
-path = "features/memory.rs"
-
+# It measures the host's memory (smaps): one VM in the process, a case at
+# a time, nothing else running.
 [[test]]
 name = "resident"
 path = "features/resident.rs"
 
 [[test]]
-name = "network"
-path = "features/network.rs"
+name = "cli"
+path = "cli/main.rs"
 
+# Its own: another test's spawn could fork while pbox's output pipe is
+# open and hold a copy of it until its exec.
 [[test]]
-name = "python"
-path = "features/python.rs"
+name = "output"
+path = "cli/output.rs"
+
+# Its own: it makes the process the subreaper of what it starts.
+[[test]]
+name = "teardown"
+path = "cli/teardown.rs"
 
 [[test]]
 name = "docs"
-path = "repo/docs.rs"
+path = "docs/links.rs"
 
 [[test]]
-name = "fuzz"
-path = "fuzz/main.rs"
+name = "stress"
+path = "stress/main.rs"
 
 [dependencies]
 serde_json = "1.0.154"
