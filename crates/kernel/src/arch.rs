@@ -29,8 +29,14 @@ pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 /// MSRs (model-specific registers) are CPU settings outside the usual
 /// registers, read and written by number with `rdmsr`/`wrmsr`. FS_BASE is
 /// where the fs segment starts, which programs use as their thread-local
-/// storage pointer.
+/// storage pointer; GS_BASE is gs's, which the kernel doesn't use (no
+/// swapgs), so it is the program's alone.
 const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_GS_BASE: u32 = 0xc000_0101;
+
+/// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
+/// has only ARCH_SET_FS).
+const ARCH_SET_GS: u32 = 0x1001;
 
 /// rflags bits: TF single-steps (a trap after each instruction); IF lets
 /// interrupts in; DF makes string instructions run backwards; IOPL is a
@@ -342,15 +348,17 @@ extern "C" fn exception_entry() -> ! {
     )
 }
 
-/// Only setting the TLS pointer (fs's base). Kept in the thread's `arch`
-/// too: with CR4.FSGSBASE off, only this and clone set it, so a switch
-/// needn't read it back.
+/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
+/// wasm2c sandboxes point it at their memory). Kept in the thread's `arch`
+/// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
+/// needn't read them back.
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
-    if code != u64::from(ARCH_SET_FS) {
-        return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}"));
+    match code as u32 {
+        ARCH_SET_FS => arch.fs_base = addr,
+        ARCH_SET_GS => arch.gs_base = addr,
+        _ => return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}")),
     }
-    arch.fs_base = addr;
-    unsafe { wrmsr(MSR_FS_BASE, addr) };
+    arch.write_bases();
     Ok(0)
 }
 
@@ -463,15 +471,16 @@ impl Regs {
 }
 
 /// A thread's CPU state while it is off the CPU: its registers, the FPU,
-/// SSE, and AVX registers (as xsave saves them; kernook-abi's XCR0), and
-/// the TLS pointer (fs's base, which `arch_prctl` keeps). Kernel code uses
-/// neither of the last two.
+/// SSE, and AVX registers (as xsave saves them; kernook-abi's XCR0), the
+/// TLS pointer (fs's base), and gs's base, which `arch_prctl` keeps.
+/// Kernel code uses none of the last three.
 #[derive(Clone)]
 #[repr(C, align(64))]
 pub struct Context {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
     pub regs: Regs,
+    gs_base: u64,
 }
 
 /// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
@@ -494,7 +503,7 @@ impl Default for Context {
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
         xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
-        Context { xsave, fs_base: 0, regs: Regs::default() }
+        Context { xsave, fs_base: 0, gs_base: 0, regs: Regs::default() }
     }
 }
 
@@ -532,7 +541,12 @@ impl Context {
     pub fn restore(&self) {
         let p = self.xsave.as_ptr();
         unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
+        self.write_bases();
+    }
+
+    fn write_bases(&self) {
         unsafe { wrmsr(MSR_FS_BASE, self.fs_base) };
+        unsafe { wrmsr(MSR_GS_BASE, self.gs_base) };
     }
 }
 
