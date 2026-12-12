@@ -14,7 +14,6 @@ use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::wait::{Key, end_for_signal, interrupt, wait_on, wait_until, wake};
 use crate::{Result, time, user};
-use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::*;
@@ -211,10 +210,9 @@ impl Thread {
     /// program sent to the thread alone came from tkill or tgkill, so it is
     /// SI_TKILL (glibc's pthread_cancel checks it).
     fn take(&mut self, sig: u32) -> (u32, Sender) {
-        let i = sig as usize - 1;
         if self.signals.pending & bit(sig) != 0 {
             self.signals.pending &= !bit(sig);
-            let from = self.process.get().signals.thread_from[i];
+            let from = self.process.get().signals.thread_from[sig as usize - 1];
             let code = if from == 0 { SI_USER } else { SI_TKILL as u32 };
             (code, from)
         } else {
@@ -254,12 +252,12 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
 /// process).
 pub fn kill_group(group: u32, sig: u64) -> Result<u64> {
     let live = processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
-    let pids: Vec<u32> = live.map(|p| p.pid).collect();
-    if pids.is_empty() {
+    let mut live = live.peekable();
+    if live.peek().is_none() {
         return Err(ESRCH);
     }
-    for pid in pids {
-        signal_to(pid, sig, None)?;
+    for p in live {
+        signal_to(p.pid, sig, None)?;
     }
     Ok(0)
 }
@@ -289,11 +287,10 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
     if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !default_kills(pid, sig))) {
         return;
     }
-    let i = sig as usize - 1;
     match thread {
         Some((_, from)) => {
             list[first].signals.pending |= bit(sig);
-            list[first].process.get().signals.thread_from[i] = from;
+            list[first].process.get().signals.thread_from[sig as usize - 1] = from;
         }
         None => list[first].process.get().signals.pending |= bit(sig),
     }
@@ -322,7 +319,8 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
-/// Signal 0 only checks the target is there; one past _NSIG is EINVAL.
+/// Signal 0 sends nothing (kill and tkill have checked the target is
+/// there); one past _NSIG is EINVAL.
 fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
     if sig > _NSIG as u64 {
         return Err(EINVAL);

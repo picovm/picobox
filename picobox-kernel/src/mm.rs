@@ -343,10 +343,9 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let mm = mm();
     let at = mm.vmas.partition_point(|vma| vma.end <= old);
     // The range must lie inside one mapping.
-    let Some(vma) = mm.vmas.get(at) else { return Err(EFAULT) };
-    if old < vma.start || vma.end < old_end {
+    let Some(vma) = mm.vmas.get(at).filter(|v| v.start <= old && old_end <= v.end) else {
         return Err(EFAULT);
-    }
+    };
     if new_len <= old_len {
         mm.unmap(old + new_len, old_end);
         return Ok(old);
@@ -513,61 +512,62 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         // page is left.
         paging::clear_entry(e, page);
     }
-    if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = vma.map {
-        let image =
-            |index| (index < image_pages as u64).then(|| frame::image_page(first_page, index));
-        match image((offset + page - vma.start) / PAGE_SIZE) {
-            Some(_) if !write => map_around(leaf, page, vma, offset, image),
-            src => {
-                let frame = page_frame(src.is_none())?;
-                if let Some(src) = src {
-                    frame::bytes(frame).copy_from_slice(frame::bytes(src));
+    match &vma.map {
+        Map::Private { offset, extent: Some((first_page, image_pages)), .. } => {
+            let image = |index| {
+                (index < *image_pages as u64).then(|| frame::image_page(*first_page, index))
+            };
+            match image((offset + page - vma.start) / PAGE_SIZE) {
+                Some(_) if !write => map_around(leaf, page, vma, *offset, image),
+                src => {
+                    let frame = page_frame(src.is_none())?;
+                    if let Some(src) = src {
+                        frame::bytes(frame).copy_from_slice(frame::bytes(src));
+                    }
+                    paging::set_entry(e, page, frame, vma.prot);
                 }
-                paging::set_entry(e, page, frame, vma.prot);
             }
         }
-        return Ok(());
-    }
-    if let Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } = &vma.map {
-        let mut vnode = vnode.borrow_mut();
-        let at = offset + page - vma.start;
-        let index = at / PAGE_SIZE;
-        let held = vnode.page(index);
-        let in_image = held.is_some_and(frame::in_image);
-        // A shared mapping maps the file's own pages, but a read of a page in
-        // the image (which is never written) maps it read-only, as a private
-        // mapping does. A write then copies the file to RAM (I1), as a read
-        // past such a file's end does (SIGBUS on Linux).
-        if vma.map.is_shared() && (write || !in_image) {
-            // None where RAM can't hold it (a page far past the file's end,
-            // or RAM full). The process gets SIGBUS, as on Linux past a
-            // file's end, and the environment goes on.
-            let frame = vnode.page_for_write(index).ok_or(Fault::Bus)?;
-            frame::hold(frame);
-            paging::set_entry(e, page, frame, vma.prot);
-        } else if !write && held.is_none() && at < vnode.stat.size {
-            // A private read of a hole: the file's page, made now and
-            // mapped in place, so a later write through a shared mapping
-            // shows here, as on Linux (Wine's session memory). A file in
-            // the image has every page, so this copies nothing to RAM.
-            vnode.page_for_write(index).ok_or(Fault::Bus)?;
-        } else if write || held.is_none() {
-            let frame = page_frame(true)?;
-            vnode.read(at, frame::bytes(frame));
-            paging::set_entry(e, page, frame, vma.prot);
-            return Ok(());
+        Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } => {
+            let mut vnode = vnode.borrow_mut();
+            let at = offset + page - vma.start;
+            let index = at / PAGE_SIZE;
+            let held = vnode.page(index);
+            let in_image = held.is_some_and(frame::in_image);
+            // A shared mapping maps the file's own pages, but a read of a page in
+            // the image (which is never written) maps it read-only, as a private
+            // mapping does. A write then copies the file to RAM (I1), as a read
+            // past such a file's end does (SIGBUS on Linux).
+            if vma.map.is_shared() && (write || !in_image) {
+                // None where RAM can't hold it (a page far past the file's end,
+                // or RAM full). The process gets SIGBUS, as on Linux past a
+                // file's end, and the environment goes on.
+                let frame = vnode.page_for_write(index).ok_or(Fault::Bus)?;
+                frame::hold(frame);
+                paging::set_entry(e, page, frame, vma.prot);
+            } else if !write && held.is_none() && at < vnode.stat.size {
+                // A private read of a hole: the file's page, made now and
+                // mapped in place, so a later write through a shared mapping
+                // shows here, as on Linux (Wine's session memory). A file in
+                // the image has every page, so this copies nothing to RAM.
+                vnode.page_for_write(index).ok_or(Fault::Bus)?;
+            } else if write || held.is_none() {
+                let frame = page_frame(true)?;
+                vnode.read(at, frame::bytes(frame));
+                paging::set_entry(e, page, frame, vma.prot);
+                return Ok(());
+            }
+            // A read maps the file's page in place, read-only, with the pages
+            // around it that the file has and that aren't mapped yet. A write
+            // then faults, and copies the page or, in a shared mapping, makes it
+            // writable, or copies a file still in the image to RAM (above).
+            // LMbench's lat_pagefault reads a shared mapping.
+            if !write {
+                map_around(leaf, page, vma, *offset, vnode.pages());
+            }
         }
-        // A read maps the file's page in place, read-only, with the pages
-        // around it that the file has and that aren't mapped yet. A write
-        // then faults, and copies the page or, in a shared mapping, makes it
-        // writable, or copies a file still in the image to RAM (above).
-        // LMbench's lat_pagefault reads a shared mapping.
-        if !write {
-            map_around(leaf, page, vma, *offset, vnode.pages());
-        }
-        return Ok(());
+        Map::Anon => paging::set_entry(e, page, page_frame(true)?, vma.prot),
     }
-    paging::set_entry(e, page, page_frame(true)?, vma.prot);
     Ok(())
 }
 

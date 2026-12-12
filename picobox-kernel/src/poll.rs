@@ -97,14 +97,14 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         Some(Await { channel, events: read | write })
     };
     let below = |&(fd, _): &(usize, _)| fd < n;
-    let wanted = |&(fd, _): &(usize, _)| want.iter().any(|s| has(s, fd));
+    let is_wanted = |fd: usize| want.iter().any(|s| has(s, fd));
     // Each wanted fd is looked at once; the first host socket among them
     // asks the host about all of them (`poll_ready`) before its own look.
     let mut asked = false;
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let mut found = 0;
     for fd in 0..n {
-        if !want.iter().any(|s| has(s, fd)) {
+        if !is_wanted(fd) {
             continue;
         }
         let file = fd::file(fd as u64)?;
@@ -114,7 +114,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
             // The channels come from a walk of the open fds, not a lookup
             // of each.
             let open = fd::open_fds().take_while(below);
-            inet::poll_ready(open.filter(wanted).filter_map(channel));
+            inet::poll_ready(open.filter(|&(fd, _)| is_wanted(fd)).filter_map(channel));
             asked = true;
             f = file.borrow();
         }

@@ -293,11 +293,12 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
-    let free = tasks.threads.iter().position(|t| !t.is_live() && !t.queued);
-    let slot = free.unwrap_or(tasks.threads.len());
-    match free {
-        Some(_) => tasks.threads[slot] = t,
-        None => tasks.threads.push(t),
+    let len = tasks.threads.len();
+    let slot = tasks.threads.iter().position(|t| !t.is_live() && !t.queued).unwrap_or(len);
+    if slot < len {
+        tasks.threads[slot] = t;
+    } else {
+        tasks.threads.push(t);
     }
     sched::queue(slot);
     // After the table's last borrow, because a fault while writing to the
@@ -346,7 +347,7 @@ pub fn exit(code: u64) -> Result<u64> {
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
-    wait::mark_exited(me);
+    me.run = Run::Exited;
     // Its vfork parent must not wait forever once the thread that clone
     // made is gone, even if its process lives on (a first thread leaving
     // before the others) or was never its own (a CLONE_THREAD one).
@@ -402,7 +403,7 @@ pub fn begin_new_exec() {
     // Its other threads end, their waits stale, their own signals with
     // them (the process's stay).
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
-        wait::mark_exited(other);
+        other.run = Run::Exited;
     }
     // The new program's one thread has the pid as its tid (gettid,
     // tgkill(pid, pid)), whichever thread called exec.
@@ -420,26 +421,22 @@ pub(crate) fn exited_with(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
 }
 
-/// The exit code a shell reports for wait `status`: the code, or 128 +
-/// the signal that killed it.
-pub(crate) fn code_of(status: u32) -> u32 {
-    match status & TERMSIG {
-        0 => status >> EXIT_SHIFT,
-        sig => 128 + sig,
-    }
-}
-
 /// End the current process, all its threads, with wait `status`: an exit
-/// code, or the signal that killed it. When pid 1 ends, the VM ends too
-/// (with `code_of` its status).
+/// code, or the signal that killed it. When pid 1 ends, the VM ends too.
 pub(crate) fn end_process(status: u32) {
     user::put_back(0); // what a syscall absorbed, before its space goes
     let pid = process().pid;
     if pid == 1 {
-        hypercall::exit(code_of(status) as u64);
+        // With the exit code a shell reports: the code, or 128 + the
+        // killing signal.
+        let code = match status & TERMSIG {
+            0 => status >> EXIT_SHIFT,
+            sig => 128 + sig,
+        };
+        hypercall::exit(code as u64);
     }
     time::set_alarm(pid, 0);
-    threads_of(pid).for_each(wait::mark_exited); // their waits stale
+    threads_of(pid).for_each(|t| t.run = Run::Exited); // their waits stale
     // Leave its page tables first, because the last to let go of its space
     // frees them.
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
@@ -676,11 +673,10 @@ pub(crate) fn set_comm(name: &[u8]) {
 
 // ## Whom a process acts as
 //
-// Whom a process acts as: its user and group ids (real, effective, and
-// saved), and the syscalls that read and change them. Root at first; apt
-// drops to its own user and checks it can't come back.
+// Its user and group ids (real, effective, and saved), and the syscalls
+// that read and change them. Root at first; apt drops to its own user and
+// checks it can't come back.
 
-/// Root at first.
 #[derive(Clone, Copy, Default)]
 pub struct Cred {
     pub ruid: u32,

@@ -50,8 +50,8 @@ pub(crate) enum Run {
     /// past its deadline (a retried wait keeps its first deadline), or for a
     /// signal, as its `kind` says.
     Waiting { kind: Wait, woke: Woke },
-    /// Its slot (in `Tasks.threads`) is free once it is out of the run
-    /// queue.
+    /// Its waits are stale, and its slot (in `Tasks.threads`) is free once
+    /// it is out of the run queue.
     Exited,
 }
 
@@ -334,8 +334,7 @@ const BUCKETS: usize = 256;
 /// ppoll's mask put back) leaves it to another, without the retargeting at
 /// a mask change that Linux does.
 pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
-    let tasks = TASKS.get();
-    let me = &tasks.threads[tasks.current.get()];
+    let me = current();
     if open(me) && matches!(me.run, Run::Ready) {
         return;
     }
@@ -408,12 +407,6 @@ pub(crate) fn vfork_answered() -> Option<u64> {
     Some(child as u64)
 }
 
-/// Thread `t` exited, so its waits are stale and its slot is free once it
-/// is out of the run queue.
-pub(crate) fn mark_exited(t: &mut Thread) {
-    t.run = Run::Exited;
-}
-
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// first dropping a list's stale waiters if the list would grow. It is out
 /// of line because, inlined in `after_syscall`, its registers cost the exit
@@ -430,7 +423,7 @@ pub(crate) fn enlist(threads: &mut [Thread], slot: usize) {
         if list.len() == list.capacity() {
             list.retain(|w| live(threads, w));
         }
-        list.push_back(Waiter { slot, wait_id: t.wait_id, on });
+        list.push_back(Waiter { slot, wait_id, on });
     }
 }
 
@@ -475,8 +468,11 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             // the wall clock.
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
-            let deadline =
-                first.or(time::deadline(time::timeout(utime)?, cmd != FUTEX_WAIT, clock));
+            // The timeout is read once, at the first try.
+            let deadline = match first {
+                Some(when) => Some(when),
+                None => time::deadline(time::timeout(utime)?, cmd != FUTEX_WAIT, clock),
+            };
             // Without a timeout a handler with SA_RESTART runs it again; with
             // one, it ends (Linux would restart it with the time left).
             let kind = if deadline.is_none() { Wait::Restartable } else { Wait::Timed(deadline) };
