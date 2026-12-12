@@ -362,15 +362,20 @@ const PERF_TYPE_RAW: u64 = 4;
 pub const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRUCTIONS
 pub const BRANCHES: Event = (PERF_TYPE_HARDWARE, 4); // PERF_COUNT_HW_BRANCH_INSTRUCTIONS
 
-/// The event of conditional branches retired, where this host's PMU is
-/// one we know it on: Skylake's (Cascade Lake's too, as sysfs names
-/// them) BR_INST_RETIRED.CONDITIONAL, event 0xc4 umask 1 (perf's
-/// `br_inst_retired.conditional`). Others may encode it otherwise, or
-/// have none.
+/// Conditional branches retired, a raw event (event 0xc4) a CPU model's,
+/// as sysfs names the model's PMU: Skylake's (Cascade Lake's too)
+/// BR_INST_RETIRED.CONDITIONAL, umask 1; Ice Lake's BR_INST_RETIRED.COND,
+/// umask 0x11 (its umask 1 counts the taken alone). Each counted the same
+/// at the same point in every run of a program, on a host of that model.
+const CONDITIONAL_BRANCHES: [(&str, u64); 2] = [("skylake", 0x01c4), ("icelake", 0x11c4)];
+
+/// This host's event of conditional branches retired, if its CPU model
+/// is one `CONDITIONAL_BRANCHES` knows: others may encode it otherwise,
+/// or have none.
 pub fn conditional_branches() -> Option<Event> {
-    let pmu = std::fs::read_to_string("/sys/bus/event_source/devices/cpu/caps/pmu_name");
-    let skylake = pmu.is_ok_and(|name| name.trim() == "skylake");
-    skylake.then_some((PERF_TYPE_RAW, 0x01c4))
+    let pmu = std::fs::read_to_string("/sys/bus/event_source/devices/cpu/caps/pmu_name").ok()?;
+    let (_, config) = CONDITIONAL_BRANCHES.iter().find(|(model, _)| *model == pmu.trim())?;
+    Some((PERF_TYPE_RAW, *config))
 }
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),

@@ -80,9 +80,9 @@ part in it. The fields, in order:
 - `branches` and `conditional_branches`: the guest's branches retired
   (`profile::BRANCHES`, perf's `branches:G`) and its conditional ones
   (`profile::conditional_branches`, the raw event perf names
-  `br_inst_retired.conditional`, only where the PMU is `skylake`, as
-  sysfs's `caps/pmu_name` names it: others may encode it otherwise, or
-  have none), by counters opened as the instructions' is, and
+  `br_inst_retired.conditional`, only where the PMU is one its table
+  knows, as sysfs's `caps/pmu_name` names it, `skylake` or `icelake`:
+  others may encode it otherwise, or have none), by counters opened as the instructions' is, and
   unavailable where it is. Branches repeat exactly from run to run, the
   instructions only to about 1 ppm: a host interrupt inside a `rep`
   string instruction counts it twice, where no branch retires twice
