@@ -1066,9 +1066,9 @@ pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
 }
 
 /// Where `path` ends, relative to `dirfd`, a symlink there not followed:
-/// for a call that changes the name, all of them through one copy of the
-/// walk (`nameless`), where a closure each made 4 to 6 KB of text each. The
-/// lookups keep their own, `walk` inlined into them.
+/// for a call that changes the name, all of them but unlinkat's through one
+/// copy of the walk (`nameless`), where a closure each made 4 to 6 KB of
+/// text each. The lookups keep their own, `walk` inlined into them.
 pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<Walk<'_>> {
     Ok(Walk { name: last_name(path), ..walk_at(dirfd, path, false, nameless)? })
 }

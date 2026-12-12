@@ -189,7 +189,7 @@ struct Dialed {
 pub const MAX_LISTENERS: usize = 64;
 
 /// A dialed channel's socket: a stream's; a datagram one's, whose RECVs
-/// bring the sender; or a listener's, whose RECVs accept.
+/// bring the sender; or a listener's, which ACCEPTs take connections from.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Stream,

@@ -456,7 +456,7 @@ pub struct Await {
 
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`wait`), and
-/// so its key (`sched::listen`).
+/// so its key (`sched::enlist`).
 pub fn awaits(channel: u32, events: u32) {
     process::current().sched.awaits.push(Await { channel, events });
 }

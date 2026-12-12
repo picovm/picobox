@@ -3,13 +3,13 @@
 //! (mkdir, mknod, symlink, link, unlink, rename, readlink), its metadata
 //! (stat, access, chmod, chown, utimensat, statfs). The fd table is in fd.rs.
 //!
-//! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
-//! room) each match once on its `Target`, and what each does is with its
-//! type: an object's, a VMM channel's (fd 0 to 2) in vmm.rs, a pipe's
-//! `PipeEnd` in pipe.rs, a socket's in socket.rs, a terminal's in pty.rs, an
-//! eventfd's and an epoll's in poll.rs; a tree file's then on its inode's
-//! `Body`: a regular file's `Inode` methods over its `Pages` in fs.rs, a
-//! device's `dev_read` in pseudo.rs.
+//! An open file's operations (`OpenFile`'s read_at, write_at, ready,
+//! unread, room) each match once on its `Target`, and what each does is
+//! with its type: an object's, a VMM channel's (fd 0 to 2) in vmm.rs, a
+//! pipe's `PipeEnd` in pipe.rs, a socket's in socket.rs, a terminal's in
+//! pty.rs, an eventfd's and an epoll's in poll.rs; a tree file's then on
+//! its inode's `Body`: a regular file's `Inode` methods over its `Pages` in
+//! fs.rs, a device's `dev_read` in pseudo.rs.
 //!
 //! Sections, in order:
 //! - Open files: `OpenFile`, its `Target`, and what each kind does.
@@ -827,7 +827,8 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A named pipe alone (valgrind's vgdb): no program makes anything else.
+/// A named pipe (valgrind's vgdb), or an empty regular file (Python's
+/// os.mknod).
 pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
     // A FIFO, or an empty regular file (of type 0 too: Python's
@@ -869,7 +870,8 @@ pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> R
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     let path = user::path(path)?;
     let slashed = path.ends_with(b"/");
-    // Its own copy of the walk (`fs::walk_to`): rm conda's 21,806 unlinks.
+    // Its own copy of the walk, rather than `fs::walk_to`: rm conda's
+    // 21,806 unlinks.
     let remove = |w: Walk| {
         if slashed {
             no_dir(&w)?;

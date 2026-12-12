@@ -58,8 +58,8 @@ enum State {
     /// Connections from inside the guest waiting for `accept`, and how
     /// many ever came; and an internet socket's listener on the host's
     /// loopback, whose connections `accept` takes once the queue is empty
-    /// (none: an environment started without `--addr`, past its 64 host
-    /// listeners, the host's port taken, or a branch's copy lost it).
+    /// (none: an environment started without `--addr`, the host's port
+    /// taken, or a branch's copy lost it).
     Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<Dialed> },
     /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: PipeEnd, peer: Addr },

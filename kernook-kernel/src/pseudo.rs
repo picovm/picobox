@@ -87,7 +87,7 @@ pub fn xorshift(state: &mut u64) -> u64 {
 #[derive(Clone, Copy)]
 pub enum ProcFile {
     /// /proc/self/maps: looked up, a file of the address space as it is at
-    /// an open's first read (`OpenFile::make_maps`).
+    /// an open's first read (`make_maps`).
     Maps,
     /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
     /// /dev/fd/N, a link here).
@@ -96,8 +96,8 @@ pub enum ProcFile {
     /// reads to check a process is single-threaded, and each live thread's
     /// directory, empty, which it waits on to go.
     Task,
-    /// /proc/<pid>: its exe, cmdline, stat, and status, and the running
-    /// process's maps, fd, and task.
+    /// /proc/<pid>: its exe, cmdline, comm, stat, and status, and the
+    /// running process's maps, fd, and task.
     Pid(u32),
 }
 
@@ -221,8 +221,8 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     Ok(new_inode(mode, body))
 }
 
-/// /proc/<pid>'s cmdline, stat, or status (`name`), of process `p`, whose
-/// space is `space` (none for a zombie), as a file of its text.
+/// /proc/<pid>'s cmdline, comm, stat, or status (`name`), of process `p`,
+/// whose space is `space` (none for a zombie), as a file of its text.
 fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<InodeRef> {
     let pid = p.pid;
     // Its first thread's name (once that has exited, another's, where
