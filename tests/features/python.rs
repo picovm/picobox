@@ -333,7 +333,8 @@ print("ok")
 /// cat or tar: a tree uploaded (modes, mtimes, symlinks, root-owned as
 /// docker cp makes them, a fifo skipped and named in the error), a file
 /// uploaded, and the tree downloaded whole; bytes written and read back
-/// (`write`, `read`, a symlink followed); errors are `picobox.Error`.
+/// (`write`, `read`, a symlink followed, /proc's whole); errors are
+/// `picobox.Error`.
 #[test]
 fn files_in_and_out_without_the_image_s_tools() {
     let script = r#"
@@ -376,7 +377,11 @@ with picobox.run(image) as env:
     env.write("/w/bytes", data)  # in a directory made, a file there replaced
     assert env.read("/w/bytes") == data
     assert env.read("/up/deep") == b"x"  # a symlink followed
-    for path, why in [("/up", "not a file"), ("/", "not a file"), ("/nosuch", "errno 2")]:
+    big = os.urandom(200 << 10)  # past cat's 64 KiB a read
+    env.write("/w/big", big)
+    assert env.read("/w/big") == big
+    assert env.read("/proc/meminfo").startswith(b"MemTotal:")  # read to its end, not by size
+    for path, why in [("/up", "errno 21"), ("/nosuch", "errno 2")]:
         try:
             env.read(path)
             raise AssertionError(f"read {path}")

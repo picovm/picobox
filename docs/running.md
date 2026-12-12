@@ -305,11 +305,10 @@ any is; a host's hard link is uploaded as a copy.
 `Env::write(path, data)` and `Env::read(path)` are the two in memory,
 with no host file: `write` loads one entry, the file `path`, root's,
 0644, its mtime the host's now, replacing what is there (a symlink
-too, not followed); `read` dumps
-`path` and returns the file's bytes, a symlink followed (its target
-dumped in turn, at most 40, Linux's limit), anything else an error (a
-directory's only after its whole dump). A file of /proc or /sys reads
-as `download` copies it, by the size statx gives: empty.
+too, not followed); `read` is init's third tool, `cat <path>`: the
+file opened as open does (a symlink followed) and read to its end, so
+a /proc file whole (`dump` sends a file by its size, which /proc's says
+is 0); a directory is its read's EISDIR.
 `pbox cp <name>:<path> <dest>` is `download`, into `<dest>` under the
 path's own name if `<dest>` is a directory (but a `<path>/.`'s contents
 into it), as `docker cp` out of a container.

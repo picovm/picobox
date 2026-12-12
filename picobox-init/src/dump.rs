@@ -3,8 +3,9 @@
 //! one. With `--changed`, only what lacks statx's NODUMP (what the run made
 //! or changed), then each changed directory's names on stderr, for the
 //! host's deletions and renames (docs/running.md, "Files in and out").
-//! /proc, /dev and /sys are skipped, and sockets left out. An error ends
-//! the tool, its path and errno on stderr, exit code 1.
+//! /proc, /dev and /sys are skipped, and sockets left out. `cat <path>`
+//! writes one file's bytes, read to its end. An error ends the tool, its
+//! path and errno on stderr, exit code 1.
 
 use crate::sys::*;
 use core::mem::offset_of;
@@ -36,6 +37,7 @@ pub fn tool(args: &[*const u8]) -> ! {
     match args.next() {
         Some(b"dump") => {}
         Some(b"load") => crate::load::load(args),
+        Some(b"cat") => cat(args),
         _ => usage(),
     }
     let mut path = args.next();
@@ -70,7 +72,7 @@ pub fn tool(args: &[*const u8]) -> ! {
 }
 
 pub fn usage() -> ! {
-    let _ = write_all(2, b"usage: /pbox-init dump [--changed] <path> | load <dir>\n");
+    let _ = write_all(2, b"usage: /pbox-init dump [--changed] <path> | load <dir> | cat <path>\n");
     exit(2)
 }
 
@@ -292,6 +294,23 @@ impl Out {
     fn flush(&mut self) {
         write_or_fail(1, b"stdout", &self.bytes[..self.used]);
         self.used = 0;
+    }
+}
+
+/// `cat <path>`: the file's bytes to stdout, read to its end (a /proc
+/// file's too, whose size says 0), a symlink followed as open follows it.
+fn cat<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
+    let (Some(path), None) = (args.next(), args.next()) else { usage() };
+    let flags = (O_RDONLY | O_CLOEXEC) as usize;
+    let fd = check(path, syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]));
+    let mut data = [0u8; 1 << 16];
+    loop {
+        let read = [fd as usize, data.as_mut_ptr() as usize, data.len(), 0, 0, 0];
+        let got = check(path, syscall(__NR_read, read)) as usize;
+        if got == 0 {
+            exit(0)
+        }
+        write_or_fail(1, b"stdout", &data[..got]);
     }
 }
 

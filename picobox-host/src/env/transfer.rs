@@ -1,9 +1,9 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
 //! as the file stream (`picobox_init::Head`), for a RUN's layer
-//! (`Env::changes_then_stop`) and copies out (`Env::download`,
-//! `Env::read`); `load <dir>` reads one on stdin, for copies in
-//! (`Env::upload`, `Env::write`). Each is
+//! (`Env::changes_then_stop`) and copies out (`Env::download`); `cat
+//! <path>` writes one file's bytes (`Env::read`); `load <dir>` reads a
+//! stream on stdin, for copies in (`Env::upload`, `Env::write`). Each is
 //! init's own binary, so an image without a shell or tar takes them; what
 //! goes in is a command's stdin, so the journal keeps it.
 
@@ -110,40 +110,15 @@ impl Env {
         self.load(dir, stream)
     }
 
-    /// The bytes of the environment's file `path` (`dump <path>`), a
-    /// symlink followed as `open` follows it: `download` to memory. Not a
-    /// file, or past `MAX_SYMLINKS` symlinks, an error.
+    /// The bytes of the environment's file `path` (init's `cat <path>`),
+    /// a symlink followed: `download` to memory.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        let mut path = path.to_owned();
-        for _ in 0..=MAX_SYMLINKS {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let argv = tool(&["dump", &path]);
-            match self.exec("/", "0", &argv, &[], 0, None, None, &mut out, &mut err)? {
-                (0, ..) => {}
-                (code, ..) => return Err(failed("dump", code, &err).into()),
-            }
-            let mut stream = &out[..];
-            let entry = read_entry(&mut stream)?;
-            // None, or another's, for a path with no entry of its own: `/`.
-            let Some(Entry { head, path: named }) = entry else { break };
-            if named != Path::new(path.trim_start_matches('/')) {
-                break;
-            }
-            let data = bytes(&mut stream, head.len)?;
-            match head.kind {
-                FILE => return Ok(data),
-                SYMLINK => {
-                    let target = String::from_utf8(data)?;
-                    path = if target.starts_with('/') {
-                        target
-                    } else {
-                        format!("{}/{target}", dir_and_name(&path).0)
-                    };
-                }
-                _ => break,
-            }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let argv = tool(&["cat", path]);
+        match self.exec("/", "0", &argv, &[], 0, None, None, &mut out, &mut err)? {
+            (0, ..) => Ok(out),
+            (code, ..) => Err(failed("cat", code, &err).into()),
         }
-        Err(format!("{path}: not a file").into())
     }
 
     /// Init's `load <dir>` of `stream` (its end added), as root (as docker
@@ -160,9 +135,6 @@ impl Env {
         }
     }
 }
-
-/// Linux's MAXSYMLINKS: the most symlinks one lookup follows.
-const MAX_SYMLINKS: usize = 40;
 
 /// A tool's failure: its exit code and what it said.
 fn failed(tool: &str, code: i32, stderr: &[u8]) -> String {
