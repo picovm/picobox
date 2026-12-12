@@ -335,7 +335,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // private one does: a write then copies the file up (I1), as a read
         // past a lower file's end does (SIGBUS on Linux).
         if f.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
-            let frame = inode.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
+            let frame = inode.page_for_write(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::get(frame);
             paging::set(e, page, frame, v.prot);
         } else if write || inode.page(at / PAGE).is_none() {

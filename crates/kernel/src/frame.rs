@@ -2,8 +2,8 @@
 //! heap, programs, and files:
 //!
 //! ```text
-//! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
-//! HEAP_START ..     each frame's count, the free list, then the kernel heap's
+//! 0 .. FRAME_LISTS  boot page tables, the kernel and its stack, the boot block
+//! FRAME_LISTS ..    each frame's count, the free list, then the kernel heap's
 //!                   frames, growing up
 //!          .. RAM   page frames for programs, page tables, and files' copies
 //!                   and new pages, growing down
@@ -19,7 +19,8 @@ use crate::{Global, paging, phys};
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
-use kernook_abi::{FRAME_LIST_BYTES, HEAP_START};
+use core::slice;
+use kernook_abi::{FRAME_LIST_BYTES, FRAME_LISTS};
 use linked_list_allocator::Heap;
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
@@ -41,7 +42,7 @@ static FREE: Global<Pool> = Global::new(Pool::new());
 /// programs' from RAM's top): a file's frame counts the file (`fs::Pages`)
 /// and each mapping. Less one, so that an image page, held by its file
 /// (or the image, once its file is copied: never freed) until a mapping
-/// shares it, needs no count written: the host gave them all zero. At HEAP_START, not on the
+/// shares it, needs no count written: the host gave them all zero. At FRAME_LISTS, not on the
 /// heap, which counts the frames it takes.
 static EXTRA_REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
@@ -178,13 +179,13 @@ pub fn init(ram: u64, image_len: u64) {
     *NEXT.get() = ram;
     *END.get() = ram + image_len.next_multiple_of(PAGE);
     let frames = (*END.get() / PAGE) as usize;
-    *EXTRA_REFS.get() = unsafe { core::slice::from_raw_parts_mut(phys(HEAP_START).cast(), frames) };
+    *EXTRA_REFS.get() = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free list after the counts (FRAME_LIST_BYTES a frame in all,
-    // which the VMM's small_pages counts on), off the heap too: it takes
+    // which the VMM's small_pages_end counts on), off the heap too: it takes
     // freed frames. A Vec over memory the allocator never gave, with room
     // for every frame, so it never grows (which would free it to the
     // heap). The host backs only the pages that fill.
-    let list = HEAP_START + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
+    let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
     FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
     *BOTTOM.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
     map_heap(HEAP_VIRT, PAGE);
@@ -210,7 +211,7 @@ pub fn out_of_memory() -> ! {
 }
 
 pub fn bytes(frame: u64) -> &'static mut [u8] {
-    unsafe { core::slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
+    unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }
 
 /// RAM not in use: never handed out, and freed.
@@ -290,8 +291,7 @@ pub fn give_back() {
     // The addresses as they are in memory (little-endian u64s), not a
     // copy: after a process of GBs ends, that would be MBs of heap.
     let frames = &pool.free[pool.released..to];
-    let bytes =
-        unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
+    let bytes = unsafe { slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
     crate::vmm::give_back(bytes);
     pool.released = to;
 }

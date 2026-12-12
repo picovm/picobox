@@ -87,7 +87,7 @@ macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
         if *$crate::vmm::LOG_LEVEL.get() != kernook_abi::Log::Off {
-            let _ = writeln!($crate::vmm::Log, $($arg)*);
+            let _ = writeln!($crate::vmm::LogWriter, $($arg)*);
         }
     }};
 }
@@ -116,8 +116,8 @@ extern "C" fn kmain() -> ! {
     let boot = unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() };
     *vmm::LOG_LEVEL.get() = boot.log;
     time::init(boot.boot_time_ns);
-    let index = unsafe { kernook_image::index::Index::at(phys(boot.memory + boot.index)) };
-    frame::init(boot.memory, boot.index + index.span() as u64);
+    let index = unsafe { kernook_image::index::Index::at(phys(boot.ram + boot.index)) };
+    frame::init(boot.ram, boot.index + index.span() as u64);
     fs::init(index);
     proc::init(fd::init());
     pseudo::init_proc();
@@ -444,12 +444,12 @@ pub fn would_block(nonblock: bool) -> u32 {
 
 /// The kernel's release and version as programs see them (uname,
 /// /proc/version): a Linux new enough for what they check.
-pub const RELEASE: &str = "6.8.0";
-pub const VERSION: &str = "#1 SMP";
+pub const UTS_RELEASE: &str = "6.8.0";
+pub const UTS_VERSION: &str = "#1 SMP";
 
 /// The system, as programs ask about it.
 fn uname(buf: u64) -> Result<u64> {
-    let fields = ["Linux", "kernook", RELEASE, VERSION, "x86_64", "(none)"];
+    let fields = ["Linux", "kernook", UTS_RELEASE, UTS_VERSION, "x86_64", "(none)"];
     let out = mm::bytes_mut(buf, 6 * 65)?; // struct new_utsname
     out.fill(0);
     for (field, f) in out.chunks_mut(65).zip(fields) {

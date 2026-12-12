@@ -289,7 +289,7 @@ impl Inode {
     /// copied up first; None if RAM is all used, so that a write is ENOSPC
     /// where a program's page ends the run (no RAM is kept back for the
     /// steps after it: no task has needed one).
-    pub fn frame(&mut self, index: u64) -> Option<u64> {
+    pub fn page_for_write(&mut self, index: u64) -> Option<u64> {
         let frames = self.copy_up(self.dinode.size)?;
         let index = index as usize;
         // The map's slots up to the page are heap, whose growth past RAM
@@ -355,7 +355,7 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     }
     let mut done = 0;
     for (index, in_page, part) in pieces(off, bytes.len()) {
-        let Some(frame) = inode.borrow_mut().frame(index) else { break };
+        let Some(frame) = inode.borrow_mut().page_for_write(index) else { break };
         frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
         done = part.end;
     }

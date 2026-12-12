@@ -152,9 +152,9 @@ pub fn missing(what: fmt::Arguments) {
     }
 }
 
-pub struct Log;
+pub struct LogWriter;
 
-impl Write for Log {
+impl Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         out(LOG, s.as_bytes());
         Ok(())

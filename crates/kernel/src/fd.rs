@@ -97,7 +97,7 @@ pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     if fd >= MAX_FDS {
         return Err(EMFILE);
     }
-    put(fd, file, cloexec);
+    install_at(fd, file, cloexec);
     Ok(fd as u64)
 }
 
@@ -110,7 +110,7 @@ pub fn install_inode(inode: InodeRef, access: u32, flags: u32) -> Result<u64> {
 }
 
 /// Put `file` at `fd`, growing the table.
-fn put(fd: usize, file: FileRef, cloexec: bool) {
+fn install_at(fd: usize, file: FileRef, cloexec: bool) {
     let fds = fds();
     if fd >= fds.len() {
         fds.resize(fd + 1, None);
@@ -249,6 +249,6 @@ pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     if fd == new {
         return Err(EINVAL);
     }
-    put(new as usize, file, flags as u32 & O_CLOEXEC != 0);
+    install_at(new as usize, file, flags as u32 & O_CLOEXEC != 0);
     Ok(new)
 }

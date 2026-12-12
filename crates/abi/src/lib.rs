@@ -4,14 +4,14 @@
 //! Guest physical memory map:
 //!
 //! ```text
-//! 0x00_0000_0000  RAM, Boot::memory bytes
+//! 0x00_0000_0000  RAM, Boot::ram bytes
 //!   0x0000_1000    the boot page tables, written by the VMM
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to HYPERCALL_BUF)
 //!   0x001c_0000    HYPERCALL_BUF: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
-//!   0x0020_0000    HEAP_START: the rest, the kernel's to lay out
-//!                  (docs/memory.md)
-//! Boot::memory    the image: its layers (kernook-image), then its index,
+//!   0x0020_0000    FRAME_LISTS: the kernel's frame lists, then its heap
+//!                  and the rest, the kernel's to lay out (docs/memory.md)
+//! Boot::ram       the image: its layers (kernook-image), then its index,
 //!                 one after another; the VM's own copy, its frames files'
 //!                 pages, written in place (docs/memory.md)
 //! ```
@@ -88,21 +88,22 @@ use core::net::{IpAddr, SocketAddr};
 // ## The memory map
 
 pub const PAGE_SIZE: u64 = 4096;
-/// The host's large pages, which back RAM above `small_pages`.
+/// The host's large pages, which back RAM above `small_pages_end`.
 const HUGE_PAGE_SIZE: u64 = 2 << 20;
 /// Where the kernel's frame counts start, then its free list and its
 /// heap's frames, after the kernel and the boot block.
-pub const HEAP_START: u64 = 2 << 20;
+pub const FRAME_LISTS: u64 = 2 << 20;
 /// The kernel's frame lists' bytes for each frame of RAM and the image: a
 /// frame's count (u32), and a free frame's address (u64).
 pub const FRAME_LIST_BYTES: u64 = 12;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
 /// ones: the kernel, its frame lists, and the heap's next 2 MiB touch
-/// little of theirs. `memory` is RAM and the image.
-pub const fn small_pages(memory: u64) -> u64 {
-    let frame_lists = (memory / PAGE_SIZE * FRAME_LIST_BYTES).next_multiple_of(HUGE_PAGE_SIZE);
-    HEAP_START + frame_lists + HUGE_PAGE_SIZE
+/// little of theirs.
+pub const fn small_pages_end(ram_and_image: u64) -> u64 {
+    let frame_lists =
+        (ram_and_image / PAGE_SIZE * FRAME_LIST_BYTES).next_multiple_of(HUGE_PAGE_SIZE);
+    FRAME_LISTS + frame_lists + HUGE_PAGE_SIZE
 }
 
 /// The boot page tables, which the VMM writes and the kernel extends: the
@@ -141,7 +142,7 @@ pub struct Boot {
     /// What the kernel sends on channel LOG.
     pub log: Log,
     /// RAM, in bytes.
-    pub memory: u64,
+    pub ram: u64,
 }
 
 /// What the kernel logs: nothing, its messages, or those and a line per

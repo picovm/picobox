@@ -13,7 +13,7 @@ run gets the same addresses.
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. Two ends use
-4 KiB pages instead: below `small_pages` (10 MiB with 2 GiB), where the
+4 KiB pages instead: below `small_pages_end` (10 MiB with 2 GiB), where the
 kernel, the frame lists, and the start of the heap touch little, and the
 top 2 MiB, where programs' frames start (an idle shell's few hundred KB
 would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
@@ -57,7 +57,7 @@ The counts and the free list are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
 list's pages cost startup 4% in guest instructions). They have room for
-all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages`
+all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages_end`
 counts on; the host backs only what they fill), so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
 frees GBs at once.
@@ -108,7 +108,7 @@ boot or when its inode is made (the host gave every count zero). A write
 to one that is mapped copies the page (a private mapping's) or, in a
 shared mapping, copies its file up if it isn't yet and maps the copy's
 page; `frame::in_image` tells which. A file's copy, its pages
-past it, or a new file's, are RAM's (`fs::Inode::frame`), so `-m` bounds
+past it, or a new file's, are RAM's (`fs::Inode::page_for_write`), so `-m` bounds
 programs and files together, as Docker's memory cgroup counts tmpfs and
 the page cache: what a run wrote counts, a file from the image whole
 once written, and a deleted one gives nothing back (see the measurements,

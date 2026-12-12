@@ -3,7 +3,7 @@
 
 use crate::file::FileRef;
 use crate::fs::{self, Dir, InodeRef, Kind, Pages, mkdir_p, new_inode};
-use crate::{Global, RELEASE, Result, VERSION, fd, mm, proc};
+use crate::{Global, Result, UTS_RELEASE, UTS_VERSION, fd, mm, proc};
 use alloc::vec::Vec;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
@@ -106,7 +106,7 @@ pub fn init_proc() {
     let cpuinfo = || b"processor\t: 0\nflags\t\t: pni\n\n".to_vec();
     // As uname says; LibreOffice's launcher takes /proc for not mounted
     // without it.
-    let version = || alloc::format!("Linux version {RELEASE} {VERSION}\n").into_bytes();
+    let version = || alloc::format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n").into_bytes();
     let in_self = [
         (&b"exe"[..], file(S_IFLNK | 0o777, ProcFile::Exe)),
         (b"maps", text(mm::maps)),

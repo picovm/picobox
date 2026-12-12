@@ -123,7 +123,7 @@ impl Mmap {
     /// the run (`kvm_vm`'s read-only slot) where the host would have copied
     /// it. RAM is in 2 MiB host pages where possible: shorter EPT walks
     /// make memory-heavy programs up to 20% faster. Not below
-    /// `small_pages`, where the kernel touches little, nor in RAM's top `SMALL_TOP`, where program pages start (frames go
+    /// `small_pages_end`, where the kernel touches little, nor in RAM's top `SMALL_TOP`, where program pages start (frames go
     /// from the top down) and an idle shell holds a few hundred KB: whole
     /// 2 MiB pages there would cost each VM MBs for nothing.
     pub fn memory(ram: usize, image: &[Mmap]) -> io::Result<Self> {
@@ -132,7 +132,7 @@ impl Mmap {
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, prot, flags, -1)?;
-        let low = kernook_abi::small_pages(len as u64) as usize;
+        let low = kernook_abi::small_pages_end(len as u64) as usize;
         let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         let mut at = ram;
@@ -224,7 +224,7 @@ impl Vm {
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
             log,
-            memory: ram,
+            ram,
         };
         let mut boot = vec![0; size_of::<Boot>()];
         write_head(&mut boot, head);
