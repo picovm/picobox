@@ -12,6 +12,7 @@ use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::ops::Deref;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -379,7 +380,7 @@ fn the_background_runs_between_commands() {
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    let copy = env.branch().unwrap();
+    let copy = branch(env);
     assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
     copy.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
@@ -428,14 +429,14 @@ fn branches() {
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     assert_eq!(run(env, "", &echo), out("out\n", 3));
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
-    let copy = env.branch().unwrap();
+    let copy = branch(env);
     let id = copy.name().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     // The copy's kernel console is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let copy2 = copy.branch().unwrap();
+    let copy2 = branch(&copy);
     let id2 = copy2.name().to_owned();
     copy2.stop().unwrap();
     copy.stop().unwrap();
@@ -499,7 +500,7 @@ except TimeoutError: print('timed out')";
     let ask = ["python3", "-c", client];
     assert_eq!(run(env, "", &ask), out("answered\n", 0));
     assert_eq!(from_the_host(port), "answered"); // the host's listener too
-    let copy = env.branch().unwrap();
+    let copy = branch(env);
     assert_eq!(run(&copy, "", &ask), out("answered\n", 0));
     assert_eq!(run(env, "", &ask), out("answered\n", 0));
     copy.stop().unwrap();
@@ -535,7 +536,7 @@ except TimeoutError: print('timed out')"
     in_background(env, &server, "true");
     assert_eq!(from_the_host(port), "accepted"); // the host's listener
     while run(env, "", &["test", "-e", "/tmp/accepted"]).1 != 0 {}
-    let copy = env.branch().unwrap();
+    let copy = branch(env);
     assert_eq!(run(&copy, "", &["python3", "-c", &client]), out("accepted\n", 0));
     copy.stop().unwrap();
     let dir = served.dir.clone();
@@ -643,6 +644,29 @@ fn a_checkpoint_cut_short_fails() {
     assert!(!file.exists(), "a failed checkpoint left its file");
     writer.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A branch of `env`, stopped when dropped.
+fn branch(env: &Env) -> Branch {
+    Branch(env.branch().unwrap())
+}
+
+/// A branch's copy, a process of its own holding this one's output open:
+/// one a failed assertion left running would keep cargo waiting. Dropped,
+/// it is stopped; after a test's own `stop` that stop fails, ignored.
+struct Branch(Env);
+
+impl Deref for Branch {
+    type Target = Env;
+    fn deref(&self) -> &Env {
+        &self.0
+    }
+}
+
+impl Drop for Branch {
+    fn drop(&mut self) {
+        let _ = self.0.stop();
+    }
 }
 
 /// An environment (of busybox, or python) served in this process, recorded, its
