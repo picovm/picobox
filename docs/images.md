@@ -197,7 +197,10 @@ other name with it, by its digest): its manifest and our metadata of it,
 and its config and layers, as pulled and as converted, that no other
 manifest there names (images share layers; a VM running one keeps its
 mapping: the file is gone, not its pages; a run opening it at that very
-moment fails). All of it is under the names' lock, the name and the
+moment fails). Each file it removes is named on stderr, as gc names
+its, since every agent's test tiers and Harbor runs share the store; a
+count of a version directory while a conversion runs includes its
+`.tmp`. All of it is under the names' lock, the name and the
 files at once: a pull naming the same manifest in between once lost its
 name and blobs. A pull names its manifest under the same lock, and only
 once all it names is here, else it fetches again: a layer it found here

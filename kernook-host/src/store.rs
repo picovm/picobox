@@ -624,7 +624,15 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     }
     let ours = named(data, &hex)?.unwrap_or_default();
     // A file may not be there: a layer never converted, metadata never made.
-    let remove = |path: PathBuf| if_there(fs::remove_file(path));
+    // Each one removed is named, as gc names its, since every run and test
+    // shares the store.
+    let remove = |path: PathBuf| {
+        let gone = if_there(fs::remove_file(&path))?;
+        if gone.is_some() {
+            eprintln!("nook rmi: removed {}", path.display());
+        }
+        io::Result::Ok(gone)
+    };
     remove(meta_path(data, &hex))?;
     remove(blob(data, &hex))?;
     let mut kept = HashSet::new();
