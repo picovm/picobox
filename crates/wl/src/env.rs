@@ -97,7 +97,8 @@ impl Env {
     /// In the forked copy: serve at `path` from now on, the parent's
     /// connections reset, and answer who asked with our `id`.
     pub fn forked(&mut self, id: &str, listener: UnixListener, path: PathBuf) {
-        (self.listener, self.path) = (listener, path);
+        self.listener = listener;
+        self.path = path;
         self.net.reset();
         if let Some(mut forker) = self.forker.take() {
             let _ = forker.write_all(id.as_bytes());
@@ -118,7 +119,7 @@ impl Env {
 impl Host for Env {
     fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.out.extend(bytes);
-        let found = (self.out.windows(self.marker.len())).position(|w| w == self.marker);
+        let found = self.out.windows(self.marker.len()).position(|w| w == self.marker);
         let Some(at) = found else {
             // Keep what could be the start of a marker.
             let keep = self.out.len().min(self.marker.len() - 1);
@@ -157,7 +158,8 @@ impl Host for Env {
             client.read_to_end(&mut ask)?;
             match ask.split_first() {
                 Some((b'x', request)) => {
-                    (self.request, self.client) = (request.to_vec(), Some(client))
+                    self.request = request.to_vec();
+                    self.client = Some(client);
                 }
                 Some((b's', _)) => {
                     self.stopper = Some(client);
@@ -257,8 +259,5 @@ pub fn fork(socket: &Path) -> io::Result<String> {
     s.shutdown(std::net::Shutdown::Write)?;
     let mut id = String::new();
     s.read_to_string(&mut id)?;
-    match id.is_empty() {
-        true => Err(io::Error::other("the fork failed")),
-        false => Ok(id),
-    }
+    if id.is_empty() { Err(io::Error::other("the fork failed")) } else { Ok(id) }
 }

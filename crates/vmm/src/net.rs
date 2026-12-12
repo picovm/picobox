@@ -10,7 +10,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
-    NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN, NET_SOCKET, NET_WAIT,
+    NET_ADDR_SIZE, NET_ANSWER_HEAD, NET_CLOSE, NET_CONNECT, NET_RECV, NET_REQUEST_HEAD, NET_SEND,
+    NET_SHUTDOWN, NET_SOCKET, NET_WAIT,
 };
 
 /// A guest's host sockets, by the number the guest knows them by, and
@@ -47,8 +48,8 @@ fn check(ret: isize) -> i64 {
 fn sockaddr(addr: &[u8]) -> Option<&[u8]> {
     let family = u16::from_le_bytes(addr.get(..2)?.try_into().unwrap()) as i32;
     match family {
-        libc::AF_INET => addr.get(..16),
-        libc::AF_INET6 => addr.get(..28),
+        libc::AF_INET => addr.get(..size_of::<libc::sockaddr_in>()),
+        libc::AF_INET6 => addr.get(..size_of::<libc::sockaddr_in6>()),
         _ => None,
     }
 }
@@ -68,32 +69,30 @@ impl Net {
     /// private, and shared (CGNAT) networks are unreachable: the VMM is
     /// the boundary, and these are behind it.
     fn refuse(&self, addr: &[u8]) -> Option<i64> {
-        let ip = match addr.len() {
-            16 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&addr[4..8]).unwrap())),
-            _ => {
-                let v6 = Ipv6Addr::from(<[u8; 16]>::try_from(&addr[8..24]).unwrap());
-                v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4)
-            }
-        };
         if self.host {
             return None;
         }
-        let (own, local) = match ip {
+        // sin_addr, or sin6_addr (an IPv4 address there is one).
+        let ip = if addr.len() == size_of::<libc::sockaddr_in>() {
+            IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&addr[4..8]).unwrap()))
+        } else {
+            let v6 = Ipv6Addr::from(<[u8; 16]>::try_from(&addr[8..24]).unwrap());
+            v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4)
+        };
+        let local = match ip {
             IpAddr::V4(a) => {
                 let [x, y, ..] = a.octets();
                 let shared = x == 100 && y & 0xc0 == 64;
-                let own = a.is_loopback() || a.is_unspecified();
-                (own, a.is_private() || a.is_link_local() || a.is_broadcast() || shared)
+                a.is_private() || a.is_link_local() || a.is_broadcast() || shared
             }
-            IpAddr::V6(a) => (
-                a.is_loopback() || a.is_unspecified(),
-                a.is_unicast_link_local() || a.is_unique_local(),
-            ),
+            IpAddr::V6(a) => a.is_unicast_link_local() || a.is_unique_local(),
         };
-        match (own, local) {
-            (true, _) => Some(-libc::ECONNREFUSED as i64),
-            (_, true) => Some(-libc::ENETUNREACH as i64),
-            _ => None,
+        if ip.is_loopback() || ip.is_unspecified() {
+            Some(-libc::ECONNREFUSED as i64)
+        } else if local {
+            Some(-libc::ENETUNREACH as i64)
+        } else {
+            None
         }
     }
 
@@ -107,30 +106,29 @@ impl Net {
 
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
-        let (result, answer) = answer.split_at_mut(8);
-        let (time, out) = answer.split_at_mut(8);
+        let (head, out) = answer.split_at_mut(NET_ANSWER_HEAD);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        time.copy_from_slice(&(now.unwrap().as_nanos() as u64).to_le_bytes());
-        let (value, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
-            (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(request, 8)), 0),
-            (Some(NET_WAIT), Some(_)) => self.wait(&request[8..], out),
+        head[8..].copy_from_slice(&(now.unwrap().as_nanos() as u64).to_le_bytes());
+        let data = request.get(NET_REQUEST_HEAD..).unwrap_or_default();
+        let (result, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
+            (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(data, 0)), 0),
+            (Some(NET_WAIT), Some(_)) => self.wait(data, out),
             (Some(op), Some(sock)) => {
-                match (op, self.sockets.get(sock as usize).and_then(Option::as_ref)) {
-                    (_, None) => (-libc::EBADF as i64, 0),
-                    (NET_CLOSE, _) => {
+                match self.sockets.get(sock as usize).and_then(Option::as_ref) {
+                    None => (-libc::EBADF as i64, 0),
+                    // A reset socket can still be closed.
+                    Some(_) if op == NET_CLOSE => {
                         self.sockets[sock as usize] = None;
                         (0, 0)
                     }
-                    (_, Some(Socket::Reset)) => (-libc::ECONNRESET as i64, 0),
-                    (_, Some(Socket::Host(fd))) => {
-                        self.use_socket(fd.as_raw_fd(), op, &request[8..], out)
-                    }
+                    Some(Socket::Reset) => (-libc::ECONNRESET as i64, 0),
+                    Some(Socket::Host(fd)) => self.use_socket(fd.as_raw_fd(), op, data, out),
                 }
             }
             _ => (EINVAL, 0),
         };
-        result.copy_from_slice(&value.to_le_bytes());
-        16 + extra
+        head[..8].copy_from_slice(&result.to_le_bytes());
+        NET_ANSWER_HEAD + extra
     }
 
     /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6.
@@ -204,7 +202,9 @@ impl Net {
         let Some(timeout) = data.get(..8).map(|t| u64::from_le_bytes(t.try_into().unwrap())) else {
             return (EINVAL, 0);
         };
-        let mut fds: Vec<libc::pollfd> = (data[8..].as_chunks::<8>().0.iter())
+        let (awaited, _) = data[8..].as_chunks::<8>();
+        let mut fds: Vec<libc::pollfd> = awaited
+            .iter()
             .map(|p| {
                 let (fd, revents) = match self.sockets.get(u32_at(p, 0).unwrap() as usize) {
                     Some(Some(Socket::Host(fd))) => (fd.as_raw_fd(), 0),
@@ -216,22 +216,26 @@ impl Net {
             })
             .take(out.len() / 4)
             .collect();
-        let reset = fds.iter().any(|fd| fd.revents != 0);
-        let ms = match timeout {
-            _ if reset => 0,
-            u64::MAX => -1,
-            ns => ns.div_ceil(1_000_000).min(i32::MAX as u64) as i32,
-        };
+        // Kept apart: poll overwrites revents.
         let resets: Vec<i16> = fds.iter().map(|fd| fd.revents).collect();
+        let any_reset = resets.iter().any(|&r| r != 0);
+        let ms = if any_reset {
+            0
+        } else if timeout == u64::MAX {
+            -1
+        } else {
+            timeout.div_ceil(1_000_000).min(i32::MAX as u64) as i32
+        };
         let start = Instant::now();
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
         if n < 0 {
             return (errno(), 0);
         }
         // Timed out: exactly the timeout passed, as far as the guest knows.
-        let passed = match n {
-            0 if !reset => timeout,
-            _ => (start.elapsed().as_nanos() as u64).min(timeout),
+        let passed = if n == 0 && !any_reset {
+            timeout
+        } else {
+            (start.elapsed().as_nanos() as u64).min(timeout)
         };
         for ((o, fd), r) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds).zip(resets) {
             o.copy_from_slice(&((fd.revents | r) as u16 as u32).to_le_bytes());

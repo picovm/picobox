@@ -98,6 +98,10 @@ pub const NET_RECV: u32 = 4;
 pub const NET_SHUTDOWN: u32 = 5;
 pub const NET_CLOSE: u32 = 6;
 pub const NET_WAIT: u32 = 7;
+/// A request's op and socket, before the op's data.
+pub const NET_REQUEST_HEAD: usize = 8;
+/// An answer's result and the host's time, before the op's data.
+pub const NET_ANSWER_HEAD: usize = 16;
 /// Room for a sockaddr_in6, the largest internet address.
 pub const NET_ADDR_SIZE: usize = 28;
 

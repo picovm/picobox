@@ -61,9 +61,10 @@ pub fn image(reference: &str) -> &'static Mmap {
 
 /// The name podman needs, with the registry.
 pub fn qualified(reference: &str) -> String {
-    match reference.contains('/') {
-        true => format!("docker.io/{reference}"),
-        false => format!("docker.io/library/{reference}"),
+    if reference.contains('/') {
+        format!("docker.io/{reference}")
+    } else {
+        format!("docker.io/library/{reference}")
     }
 }
 

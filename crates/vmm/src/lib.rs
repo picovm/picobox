@@ -237,17 +237,16 @@ impl<'a> Vm<'a> {
                             host.net(&request, buf)?;
                         }
                         RELEASE => {
-                            let frames: Vec<u64> = (buf[..len].as_chunks::<8>().0)
-                                .iter()
-                                .map(|f| u64::from_le_bytes(*f))
-                                .collect();
+                            let (frames, _) = buf[..len].as_chunks::<8>();
+                            let frames = frames.iter().map(|f| u64::from_le_bytes(*f)).collect();
                             release(&self.ram, frames);
                         }
-                        _ => {
+                        STDIN => {
                             if !self.read(host, len)? {
                                 return Ok(Exit::Paused);
                             }
                         }
+                        _ => unreachable!(),
                     }
                 }
                 VcpuExit::MmioWrite(EXIT, data) => {

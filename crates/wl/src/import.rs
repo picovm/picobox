@@ -154,7 +154,7 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
         fs::create_dir_all(dir.join("oci/blobs/sha256")).unwrap();
         let layers: Vec<String> =
-            (layers.iter()).map(|l| descriptor(media_type, &blob(dir, l))).collect();
+            layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
         let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
         let manifest =
             format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{}]}}"#, layers.join(","));

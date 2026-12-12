@@ -93,10 +93,10 @@ impl Config {
             Some(e) => vec![e.to_owned()],
             None => self.entrypoint.clone(),
         };
-        match (args.is_empty(), entrypoint) {
-            (false, _) => argv.extend(args.iter().map(|a| a.to_string())),
-            (true, None) => argv.extend(self.cmd.iter().cloned()),
-            (true, Some(_)) => {}
+        if !args.is_empty() {
+            argv.extend(args.iter().map(|a| a.to_string()));
+        } else if entrypoint.is_none() {
+            argv.extend(self.cmd.iter().cloned());
         }
         argv
     }
@@ -127,7 +127,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
         cmd: strings(&config["Cmd"]),
         env,
         cwd: cwd.into(),
-        created: (blob["created"].as_str().and_then(unix_ns)).map_or(EARLIEST, |t| t.max(EARLIEST)),
+        created: blob["created"].as_str().and_then(unix_ns).unwrap_or(0).max(EARLIEST),
     })
 }
 
