@@ -136,7 +136,7 @@ impl Drop for Pty {
 }
 
 fn path(n: u32) -> Vec<u8> {
-    alloc::format!("/dev/pts/{n}").into_bytes()
+    format!("/dev/pts/{n}").into_bytes()
 }
 
 /// Walk to /dev/pts/N in the tree itself, not from the caller's root,

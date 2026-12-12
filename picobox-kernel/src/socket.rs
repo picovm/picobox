@@ -7,14 +7,12 @@
 //! We keep what programs see (the fd, the addresses, readiness), so poll
 //! and epoll work as for any file.
 //!
-//! Each syscall here takes its arguments, then matches on the socket's
-//! `State`.
-//!
 //! Sections, in order:
 //! - Sockets: `Socket` and its `State`.
 //! - The socket syscalls.
 //! - Sockets as files: send, receive, readiness.
 //! - Connections inside the guest: loopback, Unix sockets, socketpairs.
+//! - Devices' ioctls.
 //! - Messages: `sendmsg`, `sendmmsg`, `recvmsg`, and control messages.
 //! - Addresses: socket addresses read and written back.
 use crate::file::{Backing, OpenFileRef};
@@ -266,7 +264,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
         // An IPv6 socket's IPv4 peer is IPv4-mapped, as Linux gives it.
         let peer = match peer {
             SocketAddr::V4(v4) if s.family == AF_INET6 => {
-                SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
+                (v4.ip().to_ipv6_mapped(), v4.port()).into()
             }
             _ => peer,
         };
@@ -310,8 +308,9 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     match &s.state {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
-        State::Connected { .. } | State::Fixed(_) => return Err(EISCONN),
-        State::Host(Inet::Connected(..)) => return Err(EISCONN),
+        State::Connected { .. } | State::Fixed(_) | State::Host(Inet::Connected(..)) => {
+            return Err(EISCONN);
+        }
         State::Listening { .. } => return Err(EINVAL),
         _ => {}
     }
@@ -496,9 +495,6 @@ fn socket_of(fd: u64, flags: u32) -> Result<(SocketRef, bool)> {
 }
 
 // ## Sockets as files
-//
-// What the file calls (`file.rs`, `fd.rs`, `poll.rs`) use: sockets as
-// files.
 
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
 /// reader is gone, unless `flags` has MSG_NOSIGNAL.
@@ -1026,7 +1022,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
         .map(|v| user::bytes_mut(v.iov_base as u64, v.iov_len as usize))
         .collect::<Result<_>>()?;
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
-    let mut buf = alloc::vec![0; room.min(MAX_RECV)];
+    let mut buf = vec![0; room.min(MAX_RECV)];
     let peek = flags & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
     let whole = flags | MSG_TRUNC;

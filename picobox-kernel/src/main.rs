@@ -20,6 +20,7 @@
 // comment saying what it relies on (docs/kernel.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+#[macro_use]
 extern crate alloc;
 
 use linux_raw_sys::errno::*;
@@ -141,7 +142,7 @@ extern "C" fn kmain() -> ! {
     task::init(fd::init());
 
     // Our init, pid 1, takes no arguments: CONTROL says what to run.
-    let argv = alloc::vec![INIT.to_vec()];
+    let argv = vec![INIT.to_vec()];
     let loaded = exec::exec(INIT, argv, &[]).expect("pbox-init missing or not executable");
     arch::enter_user(&loaded.expect("pbox-init's segments don't fit the address space"))
 }

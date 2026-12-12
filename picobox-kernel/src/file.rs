@@ -549,12 +549,14 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
+    let regular =
+        input.borrow().vnode().is_some_and(|vnode| matches!(vnode.borrow().body, Body::File(_)));
     // A copy of a file into itself is EINVAL, where Linux refuses only
     // ranges that overlap: copied on, it would read what it
     // wrote, and no program copies within a file.
-    if let (Some(from), Some(to)) = (input.borrow().vnode(), out.borrow().vnode())
+    if regular
+        && let (Some(from), Some(to)) = (input.borrow().vnode(), out.borrow().vnode())
         && Rc::ptr_eq(from, to)
-        && matches!(from.borrow().body, Body::File(_))
     {
         return Err(EINVAL);
     }
@@ -572,8 +574,6 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     // file in one call), but no more than Linux's most for one call, which a
     // sparse file's huge count would otherwise pass without end. From
     // anything else, copy one page.
-    let regular =
-        input.borrow().vnode().is_some_and(|vnode| matches!(vnode.borrow().body, Body::File(_)));
     let most = if regular { MAX_RW_COUNT } else { PAGE_SIZE };
     let limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE_SIZE as usize];
@@ -815,9 +815,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     st.st_uid = perm.uid as _;
     st.st_gid = perm.gid as _;
     st.st_blksize = STAT_BLOCK as _;
-    if ty == S_IFCHR {
-        st.st_rdev = rdev as _;
-    }
+    st.st_rdev = rdev as _;
     let secs = of.mtime.div_euclid(SEC as i64);
     let nsec = of.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);

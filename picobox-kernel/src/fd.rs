@@ -56,7 +56,7 @@ pub fn init() -> Files {
     let (control, stdout, stderr) = (Channel::CONTROL, Channel::STDOUT, Channel::STDERR);
     let root = fs::tree_root();
     Files {
-        fds: alloc::vec![fd(control, true), fd(stdout, false), fd(stderr, false)],
+        fds: vec![fd(control, true), fd(stdout, false), fd(stderr, false)],
         cwd: root.clone(),
         root,
         umask: 0o022,

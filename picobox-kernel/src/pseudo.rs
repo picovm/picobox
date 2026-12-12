@@ -123,7 +123,7 @@ pub static PROC_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 /// each process's directory. It returns a `Dir`, not a `Result`, because
 /// getdents64's `?` on it cost every directory's listing (rm conda +0.20%).
 fn proc_entries(image: &'static [Dirent]) -> Dir {
-    let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
+    let pid_name = |pid| format!("{pid}").into_bytes().into();
     let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
     // Their texts made only when looked up: ps lists /proc often.
     let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
@@ -133,7 +133,7 @@ fn proc_entries(image: &'static [Dirent]) -> Dir {
 
 /// /proc/self: a link to the running process's number, as Linux's.
 fn self_link() -> VnodeRef {
-    let pid = alloc::format!("{}", task::process().pid).into_bytes();
+    let pid = format!("{}", task::process().pid).into_bytes();
     new_vnode(S_IFLNK | 0o777, Body::Symlink(pid.into()))
 }
 
@@ -209,7 +209,7 @@ pub fn proc_stat(file: ProcNode, st: &mut stat) {
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
 fn fd_entries() -> Dir {
-    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), fd_link(f)));
+    let fds = fd::open_fds().map(|(n, f)| (format!("{n}").into_bytes().into(), fd_link(f)));
     Dir::of(&[], fds)
 }
 
@@ -250,7 +250,7 @@ fn maps() -> Vec<u8> {
         };
         let s = if v.map.is_shared() { 's' } else { 'p' };
         let (start, end) = (v.start, v.end);
-        let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
+        let line = format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
         out.extend(line.bytes().chain(path.iter().copied()).chain(*b"\n"));
     }
     out
@@ -305,14 +305,14 @@ fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<Vn
     let text = match name {
         // Each argument ended by a NUL.
         b"cmdline" => argv.iter().flat_map(|a| a.iter().chain(&[0])).copied().collect(),
-        b"comm" => alloc::format!("{comm}\n").into_bytes(),
+        b"comm" => format!("{comm}\n").into_bytes(),
         // Linux's 52 fields, with those it counts given as 0 here.
-        b"stat" => alloc::format!(
+        b"stat" => format!(
             "{pid} ({comm}) {state} {ppid} {pgid} {pgid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} {}\n",
             ["0"; 32].join(" ")
         )
         .into_bytes(),
-        b"status" => alloc::format!(
+        b"status" => format!(
             "Name:\t{comm}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
              Uid:\t{0}\t{0}\t{0}\t{0}\nGid:\t{1}\t{1}\t{1}\t{1}\nThreads:\t{threads}\n\
              CapBnd:\t{2:016x}\n",
@@ -336,7 +336,7 @@ fn meminfo() -> Result<VnodeRef> {
         [("MemTotal:", total), ("MemFree:", free), ("MemAvailable:", free), ("Slab:", slab)];
     let zeros = ["Buffers:", "Cached:", "SwapCached:", "SwapTotal:", "SwapFree:", "Shmem:"];
     let lines = shown.into_iter().chain(zeros.map(|name| (name, 0)));
-    let line = |(name, kb)| alloc::format!("{name:<16}{kb:>8} kB\n");
+    let line = |(name, kb)| format!("{name:<16}{kb:>8} kB\n");
     text_file(lines.map(line).collect::<alloc::string::String>().as_bytes())
 }
 
@@ -346,7 +346,7 @@ fn meminfo() -> Result<VnodeRef> {
 /// mounted"), and takes processes' ages from it.
 fn uptime() -> Result<VnodeRef> {
     let hundredths = time::now() / (time::SEC / 100);
-    text_file(alloc::format!("{}.{:02} 0.00\n", hundredths / 100, hundredths % 100).as_bytes())
+    text_file(format!("{}.{:02} 0.00\n", hundredths / 100, hundredths % 100).as_bytes())
 }
 
 /// A /proc file of `text`, made now.
@@ -363,7 +363,7 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 /// path walked.
 fn fd_link(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();
-    let nameless = |kind| alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
+    let nameless = |kind| format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
     let target = match &f.backing {
         Backing::File { vnode, .. } | Backing::Dir { vnode, .. } if fs::has_name(vnode) => {
             fs::path_of(vnode)

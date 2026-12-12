@@ -5,7 +5,7 @@ use crate::arch::Regs;
 use crate::fs::{self, Body, Program, Vnode, VnodeRef};
 use crate::{Result, frame, mm, task, user};
 use alloc::rc::Rc;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
 use linux_raw_sys::elf_uapi::*;
 use linux_raw_sys::errno::*;

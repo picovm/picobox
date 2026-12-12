@@ -872,9 +872,7 @@ pub fn walk<T>(
             },
         };
         // A symlink is followed on the way, and at the end if asked.
-        let follows_link = !end || follow;
-        let target =
-            if follows_link { found.as_ref().and_then(|f| f.borrow().target()) } else { None };
+        let target = found.as_ref().filter(|_| !end || follow).and_then(|f| f.borrow().target());
         if let Some(target) = target {
             if *links == MAX_SYMLINKS {
                 return Err(ELOOP);
@@ -933,8 +931,7 @@ pub fn program_at(path: &[u8]) -> Result<Program> {
     walk_at(AT_FDCWD as u64, path, true, |w| {
         let file = w.found.clone().ok_or(ENOENT)?;
         // Where exec found it: none for a name the kernel makes (/proc's).
-        let dir = w.spot.is_ok().then(|| w.dir.clone());
-        let name = dir.map(|dir| ExecName { dir, name: w.name.into() });
+        let name = w.spot.is_ok().then(|| ExecName { dir: w.dir.clone(), name: w.name.into() });
         Ok(Program { file, name })
     })
 }
@@ -1132,12 +1129,10 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A named pipe (valgrind's vgdb), or an empty regular file (Python's
-/// os.mknod).
+/// A named pipe (valgrind's vgdb), or an empty regular file, of type 0
+/// too (Python's os.mknod(path) asks so).
 pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
-    // A FIFO, or an empty regular file (of type 0 too: Python's
-    // os.mknod(path) asks so).
     let (ty, body) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::new())),
         0 | S_IFREG => (S_IFREG, Body::EMPTY_FILE),
