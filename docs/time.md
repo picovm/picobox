@@ -46,12 +46,14 @@ syscall takes no time. There is no vDSO, so libc asks the kernel.
 
 Every source a program can draw on gives the same values every run:
 
-- `getrandom`, `/dev/random`, and `/dev/urandom`: one xorshift64 from a
+- `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64 from a
   fixed seed (`sys::random`).
 - `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
-  guard from: the same constant bytes for every program (`proc/exec.rs`).
-- `rdtsc` and `rdtscp`: virtual time plus a second xorshift64's noise
-  (`time::tsc`).
+  guard from: the next 16 of the same stream, so each program has its own
+  (`proc/exec.rs`).
+- `rdtsc` and `rdtscp`: virtual time plus noise from a second state
+  (`time::tsc`), kept apart so that how often a program reads the clock
+  doesn't change what `getrandom` gives.
 - `RDRAND` and `RDSEED` are masked from CPUID (`vmm/src/arch.rs`), and
   there is no address randomization.
 

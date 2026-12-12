@@ -147,6 +147,26 @@ pub fn args() -> impl Iterator<Item = &'static CStr> {
     (1..=argc).map(move |i| unsafe { CStr::from_ptr(*sp.add(i) as *const _) })
 }
 
+/// The value of auxv's entry `key`, which follows argv and envp, each
+/// NULL-terminated.
+pub fn aux(key: u64) -> Option<u64> {
+    let sp = unsafe { ARGS };
+    let argc = unsafe { *sp } as usize;
+    let mut p = unsafe { sp.add(1 + argc + 1) }; // envp
+    while unsafe { *p } != 0 {
+        p = unsafe { p.add(1) };
+    }
+    p = unsafe { p.add(1) };
+    loop {
+        let entry = unsafe { [*p, *p.add(1)] };
+        match entry {
+            [0, _] => return None,
+            [k, value] if k == key => return Some(value),
+            _ => p = unsafe { p.add(2) },
+        }
+    }
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write as _;

@@ -128,9 +128,8 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
 /// Build that below the stack's top.
 fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
     let top = mm::STACK_TOP;
-    // Not random: the same bytes every run (from a seed, once there is one).
     let random = top - 16;
-    user_bytes_mut(random, 16).copy_from_slice(b"worldline random");
+    crate::sys::random(user_bytes_mut(random, 16));
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = random - strings as u64;
     let auxv = [

@@ -3,7 +3,7 @@
 //! path to a symlink to a hard link: /proc/self/exe is still absolute
 //! (glibc's ld.so asserts it), and names the file. A thread other than the first execs, after writing through
 //! a shared file mapping: the new program reads what it wrote, and has no
-//! alternate signal stack.
+//! alternate signal stack, and AT_RANDOM bytes of its own.
 
 #![no_std]
 #![no_main]
@@ -11,16 +11,32 @@
 use guest::errno::{ELOOP, ENOEXEC};
 use guest::linux::*;
 use guest::{println, syscall3};
+use linux_raw_sys::auxvec::AT_RANDOM;
 
 guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut MAP: u64 = 0;
 
+/// The 16 bytes AT_RANDOM points at, in hex, NUL-terminated.
+fn at_random() -> [u8; 33] {
+    let bytes = guest::aux(AT_RANDOM as u64).unwrap() as *const u8;
+    let mut hex = [0u8; 33];
+    for i in 0..16 {
+        let b = unsafe { *bytes.add(i) };
+        hex[2 * i] = b"0123456789abcdef"[(b >> 4) as usize];
+        hex[2 * i + 1] = b"0123456789abcdef"[(b & 0xf) as usize];
+    }
+    hex
+}
+
 fn main() -> u64 {
     let fd_open = |fd| syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) >= 0;
     if guest::args().count() > 1 {
         println!("after exec: fd 3 open: {}, fd 4 open: {}", fd_open(3), fd_open(4));
+        // The old program's AT_RANDOM came as the argument: each gets its own.
+        let old = guest::args().nth(1).unwrap().to_bytes();
+        println!("AT_RANDOM new: {}", &at_random()[..32] != old);
         // stack_t: sp, flags (then padding), size.
         let mut old = [0u64; 3];
         syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);
@@ -116,7 +132,8 @@ extern "C" fn thread() {
     syscall3(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0);
     unsafe { core::ptr::copy_nonoverlapping(b"new\n".as_ptr(), MAP as *mut u8, 4) };
     let me = c"./l";
-    let argv = [me.as_ptr(), c"again".as_ptr(), core::ptr::null()];
+    let random = at_random();
+    let argv = [me.as_ptr(), random.as_ptr().cast(), core::ptr::null()];
     let envp = [core::ptr::null::<u8>()];
     let ret = syscall3(__NR_execve, me.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64);
     println!("execve failed: {ret}");
