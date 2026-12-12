@@ -16,7 +16,7 @@ use kernook_abi::*;
 use kernook_vmm::{Host, Then};
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
@@ -175,9 +175,10 @@ impl<S: Source> Host for Live<S> {
 pub struct Net {
     channels: BTreeMap<u32, Dialed>,
     /// Where the guest's listeners are on the host, if anywhere: the
-    /// address `nook run -d --addr` gave, in 127/8 (none: its servers are
-    /// its own, a LISTEN's EACCES).
-    pub listen_at: Option<Ipv4Addr>,
+    /// address `nook run -d --addr` gave, in 127/8, and what holds it for
+    /// this VM alone (`env::hold_address`; a copy's Net has none). None:
+    /// its servers are its own, a LISTEN's EACCES.
+    pub listen_at: Option<(Ipv4Addr, UdpSocket)>,
 }
 
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
@@ -236,8 +237,8 @@ impl Net {
     /// guest's server listening again binds past its old connections'
     /// TIME_WAIT.
     fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
-        let address = self.listen_at.ok_or(-libc::EACCES as i64)?;
-        let at = sockaddr(SocketAddr::new(address.into(), port));
+        let (address, _) = self.listen_at.as_ref().ok_or(-libc::EACCES as i64)?;
+        let at = sockaddr(SocketAddr::new((*address).into(), port));
         let listeners = self.channels.values().filter(|d| d.kind == Socket::Listener).count();
         if listeners == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
@@ -519,7 +520,8 @@ mod tests {
     /// its listener accepts (here, that dial's other end).
     #[test]
     fn streams_have_nagle_off() {
-        let mut net = Net { listen_at: Some(Ipv4Addr::LOCALHOST), ..Default::default() };
+        let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut net = Net { listen_at: Some((Ipv4Addr::LOCALHOST, held)), ..Default::default() };
         net.listen(1, 0).unwrap();
         let listener = TcpListener::from(net.channels[&1].socket.try_clone().unwrap());
         net.dial(2, Kind::Tcp { to: listener.local_addr().unwrap() }).unwrap();

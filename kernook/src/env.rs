@@ -153,9 +153,6 @@ pub struct Server {
     paused_by: Option<(Pause, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the control socket.
     log: Option<File>,
-    /// With `--addr`, what holds the address for this environment alone
-    /// (`hold_address`); a copy doesn't keep it.
-    pub address: Option<UdpSocket>,
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// position: a copy's goes on from its original's, as its journal does.
     pub at: u64,
@@ -190,7 +187,6 @@ impl Server {
             stopper: None,
             paused_by: None,
             log,
-            address: None,
             at: 0,
         })
     }
@@ -388,7 +384,6 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
     let live = host.host();
     let theirs = live.source.path.take().expect("the parent's socket");
     let parent = (id(&theirs).to_owned(), live.source.at);
-    live.source.address = None;
     live.net = Net::default(); // a copy's servers are its own (no address)
     Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
 }
@@ -518,15 +513,15 @@ pub fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
 /// guest's gateway, and systemd-resolved's 127.0.0.53), and no other live
 /// environment's. A UDP socket bound at
 /// its port 65535 holds it (a guest's listeners are TCP), freed when the
-/// environment's process ends.
-fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {
+/// environment's process ends: the address and its socket.
+fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
     let [a, b, c, _] = address.octets();
     if a != 127 || (b, c) == (0, 0) {
         let why = format!("--addr {address}: not in 127/8 outside 127.0.0.0/24");
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let taken = |_| io::Error::other(format!("--addr {address}: another environment's"));
-    UdpSocket::bind((address, 65535)).map_err(taken)
+    Ok((address, UdpSocket::bind((address, 65535)).map_err(taken)?))
 }
 
 /// Random hex, for ids.
@@ -755,7 +750,7 @@ fn detach(
         }
         let boot = || crate::boot(image, &header.run, opts.log);
         let mut env = Live::new(server);
-        (env.source.address, env.net.listen_at) = (address, opts.addr);
+        env.net.listen_at = address;
         let (file, bytes, n, state) = match start {
             Start::Boot { .. } => return Ok((boot()?, Record::new(env, out, header)?)),
             Start::Replay { file, journal: bytes, n, state } => (file, bytes, n, state),
