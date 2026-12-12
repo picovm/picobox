@@ -258,14 +258,14 @@ impl Snapshot {
 
 /// A new environment of `image` (its command, or `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
-/// it: `8g`; `addr` an address as `--addr` takes it, False for none, as
+/// it: `8g`; `publish` an address as `--addr` takes it, False for none, as
 /// `--no-publish`, and by default a free one); it ends with this process unless `detach`. Not up within
 /// `timeout` seconds, its `pbox` is killed and `Timeout` raised, saying
 /// what each of its threads was doing (not with `detach`: that `pbox`
 /// forks the server, which the kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
-    image, args=Vec::new(), *, memory=None, addr=None, seed=None, journal=None,
+    image, args=Vec::new(), *, memory=None, publish=None, seed=None, journal=None,
     cwd=None, name=None, entrypoint=None, console=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
@@ -274,7 +274,7 @@ fn run(
     image: String,
     args: Vec<String>,
     memory: Option<Bound<'_, PyAny>>,
-    addr: Option<Bound<'_, PyAny>>,
+    publish: Option<Bound<'_, PyAny>>,
     seed: Option<u32>,
     journal: Option<PathBuf>,
     cwd: Option<String>,
@@ -290,8 +290,8 @@ fn run(
     let memory = memory.map(|size| size.str()).transpose()?;
     let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
-    // `addr=False`: `--no-publish`; an address: `--addr`; none: a free one.
-    let addr = match addr {
+    // `publish=False`: `--no-publish`; an address: `--addr`; none: a free one.
+    let addr = match publish {
         Some(addr) if addr.is_instance_of::<PyBool>() && !addr.is_truthy()? => {
             flags.push("--no-publish".into());
             None

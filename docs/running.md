@@ -661,10 +661,11 @@ Without `--at`, `pbox replay` runs the journal offline instead
 ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `pbox` is, no protocol of its own:
 
-- `picobox.run(image, args=[], *, memory=, addr=, seed=, journal=, cwd=,
+- `picobox.run(image, args=[], *, memory=, publish=, seed=, journal=, cwd=,
   name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
-  `addr` a free address by default, `False` for `--no-publish`);
+  `publish` a free address by default, an address as `--addr` takes
+  it, `False` for `--no-publish`);
   not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
