@@ -36,12 +36,7 @@ set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
 # a hang fails in 5 minutes ("exit status: 124"), not blocks the agent;
-# and with a data directory of its own (tests/data.sh), its images
-# PBOX_DATA's if set (an absolute path), else the tests' own store,
-# ~/.cache/picobox-test-store, hard-linked on first use from the user's
-# (the images the tests' code names alone; rm -rf it to fill it again,
-# or to free what the user's gc removed of them):
-# never the user's data directory unless PBOX_DATA names it.
+# and tests/data.sh.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
 tier=${1:-all}
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }

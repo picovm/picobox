@@ -893,9 +893,9 @@ fn an_image_s_home_is_every_user_s() {
 
 /// `pbox`'s output, once it has succeeded.
 fn pbox(args: &[&str]) -> String {
-    let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(args).output().unwrap();
-    assert!(ran.status.success(), "pbox {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
-    String::from_utf8(ran.stdout).unwrap()
+    let (code, out, err) = run(args);
+    assert_eq!(code, 0, "pbox {args:?}: {err}");
+    out
 }
 
 /// The environments a test started, the image it named, and its scratch

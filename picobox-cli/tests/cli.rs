@@ -1964,23 +1964,14 @@ fn events(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
     events_of(picobox_host::journal::parse(journal).unwrap().1)
 }
 
-/// `events`' responses in a journal's responses, the whole ones.
-fn events_of(mut events: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    let mut responses = Vec::new();
-    while let Some((len, rest)) = events.split_first_chunk() {
-        let Some(response) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
-        // 4 bytes, a POLL's own timeout's channel count: its result not kept, 0 here.
-        let (result, data) = match response {
-            [_, _, _, _] => (0, &[][..]),
-            _ => {
-                let head = picobox_abi::Response::read(response);
-                (head.result, &response[picobox_abi::RESPONSE_HEAD..])
-            }
-        };
-        responses.push((result, data.to_vec()));
-        events = &rest[response.len()..];
-    }
-    responses
+/// `events`' responses in a journal's responses, the whole ones; a POLL's
+/// own timeout's result not kept, 0 here.
+fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
+    let result_and_data = |event| match event {
+        picobox_host::journal::Event::Response(head, data) => (head.result, data.to_vec()),
+        picobox_host::journal::Event::Timeout(_) => (0, Vec::new()),
+    };
+    picobox_host::journal::events(events).map(result_and_data).collect()
 }
 
 /// An input is one call, so one event, its bytes: `cat` of one line
