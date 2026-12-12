@@ -267,7 +267,7 @@ pub fn hypercall(
     // Output (a SEND on a channel from boot: `decode` gives it no
     // address): all taken, nothing from outside.
     let (response, then) = match call {
-        Hypercall::Send { channel, bytes, .. } if !channel.dialed() => {
+        Hypercall::Send { channel, bytes, .. } if !channel.is_dialed() => {
             responder.output(channel, bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }

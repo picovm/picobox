@@ -235,7 +235,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).
 pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
-    let t = TASKS.get().threads.iter().find(|t| t.tid == tid as u32 && t.live());
+    let t = TASKS.get().threads.iter().find(|t| t.tid == tid as u32 && t.is_live());
     signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
 }
 
@@ -245,7 +245,7 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
 pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
-    let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
+    let live = |t: &Thread| t.is_live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
     let Some(first) = list.iter().position(live) else { return };
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it

@@ -100,7 +100,7 @@ impl Thread {
         self.process.get().pid
     }
 
-    pub(crate) fn live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         !matches!(self.run, Run::Exited)
     }
 }
@@ -147,7 +147,7 @@ pub(crate) fn process() -> &'static mut Process {
 
 /// The live threads of process `pid`.
 pub(crate) fn threads_of(pid: u32) -> impl Iterator<Item = &'static mut Thread> {
-    TASKS.get().threads.iter_mut().filter(move |t| t.live() && t.pid() == pid)
+    TASKS.get().threads.iter_mut().filter(move |t| t.is_live() && t.pid() == pid)
 }
 
 /// Every process, live or a zombie.
@@ -205,7 +205,7 @@ fn new_tid(tasks: &mut Tasks) -> u32 {
     loop {
         let tid = tasks.next_tid;
         tasks.next_tid = if tid + 1 == PID_MAX { PID_WRAP } else { tid + 1 };
-        let thread_holds = tasks.threads.iter().any(|t| t.live() && t.tid == tid);
+        let thread_holds = tasks.threads.iter().any(|t| t.is_live() && t.tid == tid);
         let mut processes = tasks.processes.iter().map(|p| p.get());
         let process_holds = processes.any(|p| p.pid == tid || p.pgid == tid);
         if !thread_holds && !process_holds {
@@ -307,7 +307,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
-    let free = tasks.threads.iter().position(|t| !t.live() && !t.queued);
+    let free = tasks.threads.iter().position(|t| !t.is_live() && !t.queued);
     let slot = free.unwrap_or(tasks.threads.len());
     match free {
         Some(_) => tasks.threads[slot] = t,

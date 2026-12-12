@@ -106,7 +106,7 @@ impl Channel {
     pub const STDERR: Channel = Channel(STDERR);
     pub const CONSOLE: Channel = Channel(CONSOLE);
     /// Whether the guest dialed it, rather than a fixed one.
-    pub fn dialed(self) -> bool {
+    pub fn is_dialed(self) -> bool {
         self.0 >= FIRST_DIALED
     }
 }
@@ -246,7 +246,7 @@ impl Hypercall<'_> {
         let Request { op, channel: number, arg, flags } = Request::read(request);
         let data = &request[REQUEST_HEAD..];
         let channel = Channel::new(number);
-        let dialed = |number| Channel::new(number).filter(|channel| channel.dialed());
+        let dialed = |number| Channel::new(number).filter(|channel| channel.is_dialed());
         let most = (arg as usize <= MAX_RECV).then_some(arg as usize);
         let call = || {
             Some(match op {

@@ -335,7 +335,7 @@ pub fn as_vnode(file: &OpenFileRef) -> VnodeRef {
 /// /proc/self/fd/N does, or a read whose dropped file's `Pty::drop` walks
 /// there (`pseudo::proc_child`). No call walks holding a pipe or a
 /// terminal.
-pub fn unheld(file: &OpenFileRef) -> bool {
+pub fn is_borrowable(file: &OpenFileRef) -> bool {
     let Ok(f) = file.try_borrow() else { return false };
     match &f.backing {
         Backing::Socket(socket) => socket.try_borrow().is_ok(),
@@ -374,14 +374,16 @@ fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
         Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
         Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
-        // it again (`socket::reopens`), a pipe's end a new end of its pipe as the open asks (a
+        // it again (`socket::is_reopenable`), a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
         // another socket's, an eventfd's, an epoll's, or an inotify fd's
         // doesn't, as Linux's.
         Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Backing::Pty(end) => Backing::Pty(end.reopen()?),
-            Backing::Socket(socket) if socket::reopens(socket) => Backing::Socket(socket.clone()),
+            Backing::Socket(socket) if socket::is_reopenable(socket) => {
+                Backing::Socket(socket.clone())
+            }
             Backing::Socket(_) => return Err(ENXIO), // as Linux's
             _ => return Err(EACCES),
         },

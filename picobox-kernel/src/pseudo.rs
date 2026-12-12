@@ -4,7 +4,7 @@
 //! and a write to it or to /dev/random mixes into that.
 //! /dev and /proc are Linux's pseudo file systems.
 
-use crate::file::{Backing, OpenFileRef, as_vnode, unheld};
+use crate::file::{Backing, OpenFileRef, as_vnode, is_borrowable};
 use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
 use crate::mm::{self, Map};
 use crate::time::{GOLDEN, xorshift};
@@ -181,7 +181,7 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
             let fd = text.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
             // Held by the call that walked here: a loop (a known difference from Linux).
-            if !unheld(&file) {
+            if !is_borrowable(&file) {
                 return Err(ELOOP);
             }
             Ok(if link { fd_link(&file) } else { as_vnode(&file) })

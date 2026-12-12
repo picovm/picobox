@@ -46,7 +46,7 @@ fn any_channel() -> Channel {
 }
 fn any_dialed() -> Channel {
     let channel = any_channel();
-    kani::assume(channel.dialed());
+    kani::assume(channel.is_dialed());
     channel
 }
 fn any_address() -> SocketAddr {

@@ -519,7 +519,7 @@ fn switch(regs: &mut Regs, next: usize) {
         return;
     }
     let me = &mut tasks.threads[tasks.current.get()];
-    if me.live() {
+    if me.is_live() {
         me.context.regs = regs.clone();
         me.context.save_fpu();
     }

@@ -310,7 +310,7 @@ as without `-t`. A program run by `pbox run` has 0 to 2 as init left
 them (0 the rest of CONTROL: its stdin); a live environment's command,
 1 and 2, and 0 a pipe of its own. /proc/self/fd/1 and 2 (`/dev/stdout`,
 `/dev/stderr`) and 0 (`/dev/stdin`) open as the same socket again
-(`socket::reopens`; another socket's is `ENXIO`, as Linux's). /proc has
+(`socket::is_reopenable`; another socket's is `ENXIO`, as Linux's). /proc has
 no other process's fds, so nothing but init reaches its CONTROL.
 
 ### Copy calls
@@ -541,7 +541,7 @@ to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
 an eventfd's or an epoll's (`EACCES`, as Linux's
 anonymous inode). A file a call is using (its open file or socket held:
 a Unix socket's connect to its own /proc/self/fd/N)
-is `ELOOP` there, not read again inside that call (`file::unheld`,
+is `ELOOP` there, not read again inside that call (`file::is_borrowable`,
 a known difference from Linux).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a

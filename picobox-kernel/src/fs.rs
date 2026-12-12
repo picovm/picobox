@@ -1236,12 +1236,12 @@ pub fn link(vnode: &VnodeRef, w: &Walk) -> Result<()> {
 pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
     let vnode = from.vnode().ok_or(ENOENT)?;
     let (old, new) = (from.spot?, to.spot?);
-    if removed(&to.dir) {
+    if is_removed(&to.dir) {
         return Err(ENOENT);
     }
     let (from_dir, to_dir) = (from.dir(), to.dir());
     let moves_dir = is_dir(&vnode);
-    if moves_dir && under(&to_dir, &vnode) {
+    if moves_dir && is_under(&to_dir, &vnode) {
         return Err(EINVAL);
     }
     match &to.found {
@@ -1262,20 +1262,20 @@ fn vacant_spot(w: &Walk) -> Result<Spot> {
     if w.found.is_some() {
         return Err(EEXIST);
     }
-    if removed(&w.dir) {
+    if is_removed(&w.dir) {
         return Err(ENOENT);
     }
     w.spot
 }
 
 /// Whether `dir` is a directory removed (rmdir counts its names 0).
-fn removed(dir: &Found) -> bool {
+fn is_removed(dir: &Found) -> bool {
     matches!(dir, Found::Vnode(dir) if dir.borrow().stat.nlink == 0)
 }
 
 /// Whether `vnode` is `dir` or one of its parents: a directory can't move
 /// there, under itself (EINVAL, as on Linux; the tree would get a cycle).
-fn under(dir: &VnodeRef, vnode: &VnodeRef) -> bool {
+fn is_under(dir: &VnodeRef, vnode: &VnodeRef) -> bool {
     let mut d = dir.clone();
     while !Rc::ptr_eq(&d, vnode) {
         let p = parent(&d);

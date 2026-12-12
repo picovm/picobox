@@ -480,7 +480,7 @@ pub fn boot_channel(channel: Channel) -> OpenFileRef {
 /// (`/dev/stdin`, `/dev/stdout`, which scripts use); no other socket, as
 /// Linux's. (/proc/<pid>/fd is the caller's alone, so no command reaches
 /// init's CONTROL.)
-pub fn reopens(socket: &SocketRef) -> bool {
+pub fn is_reopenable(socket: &SocketRef) -> bool {
     matches!(socket.borrow().state, State::Fixed(_))
 }
 
