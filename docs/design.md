@@ -264,7 +264,9 @@ steps fall. An interactive terminal at the interface (`docker exec -t`)
 is left out: its steps would have no end to mark.
 Inside, programs make their own pseudo-terminals,
 which is how Terminal-Bench's Terminus drives tmux: each
-`send-keys` and `capture-pane` is a command, a step with an end.
+`send-keys` and `capture-pane` is a command, a step with an end. But
+the VM waits between commands, so what a step types into tmux runs
+only while a later command runs (the benchmarks).
 
 ### The network at the socket level
 
