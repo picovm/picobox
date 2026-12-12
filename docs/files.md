@@ -339,12 +339,11 @@ all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). Epoll's `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
 came since: for a host socket, an edge the VMM saw on it (`network.md`);
-for any other file, anything that may unblock a thread
-(`sched::wake_all`). On Linux each new event is an edge, even on a file
+for any other file, any change a thread may wait on (`sched::wake`). On Linux each new event is an edge, even on a file
 already ready (mio's waker writes an eventfd it never reads, and tokio
-programs slept through it to their timeouts), so an eventfd is waited on
-even while readable (a pipe or a Unix socket only while empty:
-a known gap); this reports more edges than Linux, never fewer.
+programs slept through it to their timeouts), so an eventfd, and a
+pipe's or an in-guest socket's read side, is waited on even while
+readable; this reports more edges than Linux, never fewer.
 
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is

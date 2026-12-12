@@ -1,6 +1,6 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
-//! the legacy epoll_create too), an eventfd (a waker's write waking a
-//! blocked epoll_wait), a socketpair, a poll timeout, a pipe whose reader
+//! the legacy epoll_create too; a write waking a blocked edge-triggered
+//! epoll_wait), an eventfd, a socketpair, a poll timeout, a pipe whose reader
 //! has gone, and hundreds of fds watched, some closed.
 
 #![no_std]
@@ -18,14 +18,48 @@ use guest::{println, syscall3, syscall4};
 guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
-static mut WAKER: u64 = 0;
-static mut WOKEN: u32 = 0;
+/// The writer's round (u32::MAX: done), and the fd it writes.
+static mut ROUND: u32 = 0;
+static mut TARGET: u64 = 0;
 
-/// mio's waker: a write to the eventfd, then a wait for the epoll_wait to
-/// have seen it (an exit would wake every blocked thread).
-extern "C" fn waker() {
-    guest::write(unsafe { WAKER }, &1u64.to_le_bytes());
-    guest::futex(&raw const WOKEN, FUTEX_WAIT, 0, 0);
+/// At each round, once the main thread has blocked (a 1 ms sleep), a
+/// write to TARGET; between rounds a futex wait, not an exit, which would
+/// wake every blocked thread.
+extern "C" fn writer() {
+    let round = || unsafe { (&raw const ROUND).read_volatile() };
+    let mut seen = 0;
+    loop {
+        while round() == seen {
+            guest::futex(&raw const ROUND, FUTEX_WAIT, seen, 0);
+        }
+        seen = round();
+        if seen == u32::MAX {
+            return;
+        }
+        let one_ms = [0u64, 1_000_000];
+        syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
+        guest::write(unsafe { TARGET }, &1u64.to_le_bytes());
+    }
+}
+
+/// epoll_wait(-1) on `file`, readable, reported and not drained (EPOLLET),
+/// beside an empty pipe: the writer's write to `to` must wake it, an edge
+/// on Linux each write. Three rounds, each with an empty pipe of its own,
+/// as each pipe's bit in the wake mask may be `file`'s by chance, waking
+/// it without the bit `file` must give; the result of each wait.
+fn woken_by_write(file: u64, to: u64) -> [i64; 3] {
+    [(); 3].map(|_| {
+        let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+        add(ep, file, EPOLLIN | EPOLLET, 1);
+        let (idle, _) = guest::pipe(O_NONBLOCK); // its write end kept open
+        add(ep, idle, EPOLLIN, 2);
+        poll(ep); // reports `file`
+        unsafe { TARGET = to };
+        unsafe { (&raw mut ROUND).write_volatile(ROUND + 1) };
+        guest::futex(&raw const ROUND, FUTEX_WAKE, 1, 0);
+        let mut event = [0u8; 12];
+        syscall4(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, u64::MAX)
+    })
 }
 
 /// epoll_wait with a zero timeout: how many events, and the first one's data.
@@ -110,19 +144,21 @@ fn main() -> u64 {
     println!("waker, nothing new: {:?}", poll(ep3));
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, written again: {:?}", poll(ep3));
-    // And it wakes an epoll_wait blocked beside a file not ready: tokio's
-    // driver waits so, on its waker and its signal pipe (uv sat out its
-    // pool threads' 10 s timeouts for each wake, then hung).
-    let (idle, _idle_w) = guest::pipe(O_NONBLOCK);
-    add(ep3, idle, EPOLLIN, 6);
-    unsafe { WAKER = efd };
-    guest::thread(&raw mut STACK, waker);
-    let mut event = [0u8; 12];
-    let n = syscall4(__NR_epoll_pwait, ep3, event.as_mut_ptr() as u64, 1, u64::MAX);
-    let data = u64::from_le_bytes(event[4..].try_into().unwrap());
-    unsafe { (&raw mut WOKEN).write_volatile(1) };
-    guest::futex(&raw const WOKEN, FUTEX_WAKE, 1, 0);
-    println!("waker, from another thread while blocked: {n} {data}");
+    // And a write wakes an epoll_wait blocked beside a file not ready: the
+    // waker's (tokio's driver waits so, beside its signal pipe; uv sat out
+    // 10 s pool timeouts for each wake, then hung), a pipe's, a socket's.
+    guest::thread(&raw mut STACK, writer);
+    let waker = woken_by_write(efd, efd);
+    let (pr, pw) = guest::pipe(0);
+    guest::write(pw, b"x");
+    let pipe = woken_by_write(pr, pw);
+    let mut fds = [0u32; 2];
+    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64);
+    guest::write(fds[1] as u64, b"x");
+    let socket = woken_by_write(fds[0] as u64, fds[1] as u64);
+    unsafe { (&raw mut ROUND).write_volatile(u32::MAX) };
+    guest::futex(&raw const ROUND, FUTEX_WAKE, 1, 0);
+    println!("a write wakes a blocked EPOLLET reader: {waker:?} {pipe:?} {socket:?}");
 
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;

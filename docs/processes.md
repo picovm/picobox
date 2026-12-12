@@ -19,8 +19,8 @@ returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from the wake
 mask (`Thread.wake_mask`): a bit per object its syscall's try found not
-ready, a pipe, an eventfd, a host channel (and an eventfd even while
-readable: `files.md`), hashed by `sched::wake_bit`
+ready, a pipe, an eventfd, a host channel (and an eventfd or a pipe's
+read side even while readable: `files.md`), hashed by `sched::wake_bit`
 (cleared, with the awaited host channels, as the thread goes back to the
 program: `Thread::reset_waits`), which a change
 of the object names too (`sched::wake`: a pipe or an eventfd

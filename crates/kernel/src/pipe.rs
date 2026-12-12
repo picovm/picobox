@@ -276,15 +276,14 @@ impl Ends {
         self.tx.as_ref().is_some_and(|p| p.borrow().no_reader())
     }
 
-    /// Whether a read, and a write, would go ahead now (what wouldn't is
-    /// waited on).
+    /// Whether a read, and a write, would go ahead now; the read side waited
+    /// on even when readable, as an EPOLLET entry that reported it waits
+    /// for its next write (the write side only with less than `PIPE_BUF`
+    /// free: `room`).
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
-            let ready = !p.borrow().buf.is_empty() || p.borrow().no_writer();
-            if !ready {
-                sched::waits_on(wake_bit(p));
-            }
-            ready
+            sched::waits_on(wake_bit(p));
+            !p.borrow().buf.is_empty() || p.borrow().no_writer()
         });
         (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
     }
