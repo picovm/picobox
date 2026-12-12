@@ -87,9 +87,9 @@ pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 // and pkill read /proc/<pid>: TUA-Bench's 034, 107, 109). Only what
 // programs read is here.
 
-/// A file of /proc that the kernel answers when it is used.
+/// A node of /proc (a file or a directory) the kernel answers when used.
 #[derive(Clone, Copy)]
-pub enum ProcFile {
+pub enum ProcNode {
     /// /proc/self/maps: looked up, a file of the address space as it is at
     /// an open's first read (`make_maps`).
     Maps,
@@ -164,8 +164,8 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
     let text = core::str::from_utf8(name).ok();
     let Body::Proc(file) = dir.borrow().body else { unreachable!() };
     match file {
-        ProcFile::Pid(pid) => pid_file(pid, name),
-        ProcFile::Fd => {
+        ProcNode::Pid(pid) => pid_file(pid, name),
+        ProcNode::Fd => {
             let fd = text.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
             Ok(if link { fd_link(&file) } else { as_inode(&file) })
@@ -192,16 +192,16 @@ pub fn fd_entries() -> Dir {
 /// read costs nothing (chromedriver's thread that forks Chrome opens it and
 /// closes it unread).
 pub fn make_maps(file: &InodeRef) -> Result<()> {
-    let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
+    let Body::Proc(ProcNode::Maps) = file.borrow().body else { return Ok(()) };
     file.borrow_mut().body = Body::EMPTY_FILE;
     // RAM full (no frame taken): the next read tries again, not an EOF.
-    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
+    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcNode::Maps);
     fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
 }
 
 /// A process's directory, as it is listed or looked up.
 fn pid_dir(pid: u32) -> InodeRef {
-    new_inode(S_IFDIR | 0o555, Body::Proc(ProcFile::Pid(pid)))
+    new_inode(S_IFDIR | 0o555, Body::Proc(ProcNode::Pid(pid)))
 }
 
 /// /proc/<pid>'s `name`, made from the process as it is now: maps, fd,
@@ -218,9 +218,9 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
             let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
             (S_IFLNK | 0o777, Body::Symlink(exe.into()))
         }
-        b"maps" if mine => (S_IFREG | 0o444, Body::Proc(ProcFile::Maps)),
-        b"fd" if mine => (S_IFDIR | 0o500, Body::Proc(ProcFile::Fd)),
-        b"task" if mine => (S_IFDIR | 0o555, Body::Proc(ProcFile::Task)),
+        b"maps" if mine => (S_IFREG | 0o444, Body::Proc(ProcNode::Maps)),
+        b"fd" if mine => (S_IFDIR | 0o500, Body::Proc(ProcNode::Fd)),
+        b"task" if mine => (S_IFDIR | 0o555, Body::Proc(ProcNode::Task)),
         _ => return pid_text(p, space, name),
     };
     Ok(new_inode(mode, body))

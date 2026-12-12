@@ -22,7 +22,7 @@
 //! - Paths from inodes: `path_of`, and a program's path.
 use crate::file::as_inode;
 use crate::frame::{self, PAGE};
-use crate::pseudo::{self, ProcFile};
+use crate::pseudo::{self, ProcNode};
 use crate::sched::SEC;
 use crate::{Global, Late, Result, fd, user};
 use alloc::borrow::Cow;
@@ -74,7 +74,7 @@ pub enum Body {
     Dev(u32),
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
-    Proc(ProcFile),
+    Proc(ProcNode),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
     /// /dev/pts/N, and its device number: opening it gives its terminal end.

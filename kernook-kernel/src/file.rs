@@ -24,7 +24,7 @@ use crate::fs::{self, Body, Found, InodeRef, inode_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::process;
-use crate::pseudo::{self, ProcFile};
+use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
 use crate::sched::SEC;
 use crate::{Global, Result, hypercall, socket, user, would_block};
@@ -470,8 +470,8 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         Body::Dir(_) => 0,
         // A /proc text not made yet, which a seek doesn't make: as Linux's
         // seq_file, no end to seek from (Python's open asks where it is).
-        Body::Proc(ProcFile::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
-        Body::Proc(ProcFile::Maps) => 0,
+        Body::Proc(ProcNode::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
+        Body::Proc(ProcNode::Maps) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Body::Dev(_) => return Ok(0),
         _ => return Err(ESPIPE),
@@ -598,7 +598,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let n = dir.borrow();
     let links;
     let names = match &n.body {
-        Body::Proc(ProcFile::Fd) => {
+        Body::Proc(ProcNode::Fd) => {
             links = pseudo::fd_entries();
             &links
         }
@@ -783,7 +783,7 @@ fn stat_of(inode: &InodeRef) -> stat {
     let mut st = stat(n.ino, &n.stat, rdev);
     if let Body::Proc(file) = n.body {
         (st.st_size, st.st_blocks) = (0, 0);
-        if let ProcFile::Task = file {
+        if let ProcNode::Task = file {
             st.st_nlink = 2 + process::threads_of(process::process().pid).count() as u64;
         }
     }

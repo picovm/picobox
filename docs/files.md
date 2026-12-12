@@ -543,7 +543,7 @@ them coreutils' df fails ("cannot read table of mounted file systems",
 mountinfo), as do util-linux's mount and findmnt (mountinfo, then
 mounts) and psutil's `disk_partitions` (filesystems, then mounts); a
 /proc/<pid> has none of them, being the kernel's alone. `/proc/self/maps`, looked
-up, is a file of its own (`ProcFile::Maps`), its text made at an open's
+up, is a file of its own (`ProcNode::Maps`), its text made at an open's
 first read (`pseudo::make_maps`), so an open never read makes nothing
 (chromedriver's thread that forks Chrome opens it and closes it
 unread); stat gives it no size before, as Linux's. Read, it is a file made then from the
