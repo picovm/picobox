@@ -497,6 +497,22 @@ Decided (moved from the known gaps, 2026-11-14):
   loopback, which nothing refuses now. A host that runs untrusted code
   firewalls what it must (a network namespace, egress rules for pbox's
   user).
+- **The VMM is not confined** (2026-11-06, 13 and 14: no
+  seccomp filter, no jail; `use-cases.md`): it runs as pbox's user, with
+  every right that user has. The numbers (the design critique of
+  2026-11-17, `/mnt/pmem/kernook-build/design-critique-2026-11-17.md`):
+  after the first KVM_RUN, four strace'd runs (a run, a live
+  environment's exec, snapshot and branch, a recorded run and its
+  replay) made 33 distinct host syscalls, about 45 to 50 with the paths
+  only the code has. A filter for them, 110 to 140 lines of BPF, still
+  can't close `openat`, `connect`, or the KVM ioctls, because a branch
+  opens /dev/kvm (and makes its API socket) after the guest has run: it
+  narrows the host kernel's surface, not the user's files or the other
+  environments. Being irreversible and process-wide, it would live in
+  the pbox binary, not picobox-vmm, so no in-process test or fuzz run
+  would exercise it, and a syscall a rarely tested path adds (a guest's
+  listen, ICMP, a recorded branch) would end a run while the tests
+  pass.
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'
   output. Its exit code can't be: our init sends it out of band, on
