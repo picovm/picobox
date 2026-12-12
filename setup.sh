@@ -7,7 +7,7 @@
 set -e
 cd "$(dirname "$0")"
 
-. bench/scripts/common.sh # apt_install
+. bench/setup/common.sh # apt_install
 
 missing=
 command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
