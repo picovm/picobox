@@ -6,9 +6,10 @@
 //! top of the address space, its program headers' address past 2^64; and
 //! an interpreter's path 1 TiB long (Linux's limit is PATH_MAX); a
 //! segment whose file part ends past the largest file, but one with no
-//! file part (.bss only) runs, its offset whatever it is. Each
+//! file part (.bss only) runs, its offset whatever it is; and one over
+//! the stack (Linux maps the stack first, and refuses it). Each
 //! ends as on Linux, ENOEXEC or killed by SIGSEGV past the point of no return,
-//! not a kernel panic (each was one once).
+//! not a kernel panic (most were one once).
 
 #![no_std]
 #![no_main]
@@ -28,6 +29,10 @@ const PHOFF_FAR: usize = 0x2000;
 /// Where the program, if it runs, has its code: exit(0).
 const BASE: u64 = 0x400000;
 const CODE: [u8; 9] = [0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05];
+/// The top of user space, and how far below it Linux may put the stack
+/// (its randomization, 16 GiB, and some).
+const USER_TOP: u64 = 0x7fff_ffff_f000;
+const STACK_REACH: u64 = 32 << 30;
 
 /// An ELF file of `e_type` with `load` (offset 0, so it holds the headers)
 /// and, if any, a PT_INTERP naming `interp`; the code after the headers.
@@ -116,6 +121,10 @@ fn main() -> u64 {
     write(c"data/huge-ld", elf(3, Load(0, full, 0x7fff_ff7f_0000, rx), b""));
     write(c"data/huge-interp", elf(2, Load(BASE, full, full, rx), b"data/huge-ld\0"));
     write(c"data/runs", elf(2, Load(BASE, full, full, rx), b""));
+    // A segment over the stack, its file part up to user space's top: Linux
+    // can't map it where the stack is (kills the process, SIGSEGV).
+    let over_stack = Load(USER_TOP - STACK_REACH, STACK_REACH, STACK_REACH, rx);
+    write(c"data/over-stack", elf(2, over_stack, b""));
     // Another machine's (aarch64), and big-endian.
     let (mut arm, len) = elf(2, Load(BASE, full, full, rx), b"");
     arm[18] = 0xb7;
@@ -150,6 +159,7 @@ fn main() -> u64 {
         c"data/relocatable",
         c"data/huge-interp",
         c"data/runs",
+        c"data/over-stack",
         c"data/aarch64",
         c"data/big-endian",
         c"data/phdrs-past-top",

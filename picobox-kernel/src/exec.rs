@@ -216,7 +216,8 @@ fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
 /// addresses add (a shared object's put its lowest page at `dyn_at(span)`,
 /// an executable's nothing), and its end. A segment's end must not pass
 /// user space, as the file gives it (a shared object's too, as Linux's
-/// check) and as loaded, its file part not be longer than it nor end past
+/// check), nor the stack's bottom as loaded (Linux maps the stack first
+/// and refuses a segment over it), its file part not be longer than it nor end past
 /// the largest file, and its offset be its address's in a page, as Linux's
 /// mapping asks.
 fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
@@ -239,7 +240,7 @@ fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64
         _ => 0, // ET_EXEC (`parse`)
     };
     let end = base.wrapping_add(hi);
-    (end <= mm::TASK_SIZE_MAX).then_some((base, end))
+    (end <= mm::MMAP_TOP).then_some((base, end))
 }
 
 /// Map each PT_LOAD segment from the file at its address plus `base`

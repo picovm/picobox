@@ -244,7 +244,8 @@ fn enosys() {
 /// elfbounds.rs's executables that Linux won't map (a segment in the
 /// kernel's half, an end that overflows, an interpreter larger than the
 /// address space, a file of another type, another machine's, a shared
-/// object whose program headers' address passes 2^64) end as on the host,
+/// object whose program headers' address passes 2^64, a segment over the
+/// stack) end as on the host,
 /// as a big-endian one runs as there; most were a kernel panic once.
 #[test]
 fn elfbounds() {
