@@ -113,8 +113,10 @@ as for containers. It used to refuse those, which failed requests'
 timeout tests (they connect to 10.255.255.1, which drops it, and expect
 the timeout).
 
-There is no netlink: an `AF_NETLINK` socket is `EAFNOSUPPORT`, logged as
-missing, so `getifaddrs` and `if_nameindex` fail, and glibc's
+There is no netlink: an `AF_NETLINK` socket is `EINVAL`, logged as
+missing (not Linux's `EAFNOSUPPORT` for a family it lacks: ZeroMQ, a
+Jupyter kernel's, takes `EINVAL` from `getifaddrs` for no interfaces, as
+on WSL 1, and aborts on any other error), so `getifaddrs` and `if_nameindex` fail, and glibc's
 `AI_ADDRCONFIG`, unable to look, assumes both IPv4 and IPv6 (a name
 resolves to its IPv6 addresses too, where a Docker container with no IPv6
 address gets IPv4 only). The programs that listed the interfaces, Postfix

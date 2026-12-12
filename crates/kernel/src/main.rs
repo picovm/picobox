@@ -299,6 +299,15 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             // and setting it changes nothing (CPU time isn't counted).
             __NR_getpriority => Ok(20),
             __NR_setpriority => Ok(0),
+            // Every thread runs under SCHED_NORMAL, at its only priority, 0,
+            // and setting them changes nothing (ZeroMQ's threads read them
+            // and set them back, through pthread_{get,set}schedparam).
+            __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
+            __NR_sched_setscheduler => Ok(0),
+            __NR_sched_getparam => {
+                user::write_struct(a1, &0i32);
+                Ok(0)
+            }
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
 
             // x86-64's older calls, as the ones that replaced them.

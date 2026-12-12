@@ -73,8 +73,9 @@ without `CLONE_VM` or `CLONE_FILES` (it shares them); `SA_NODEFER` and `SA_RESET
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); `SO_PASSCRED` before
-connecting (no effect); a socket of a family (netlink's too), type, or
-protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`); a terminal
+connecting (no effect); a socket of a family, type, or
+protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
+`EINVAL`, for ZeroMQ: `network.md`); a terminal
 ioctl but those `fs/pty.rs` has (`ENOTTY`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark

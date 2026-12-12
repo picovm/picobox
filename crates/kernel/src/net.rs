@@ -28,9 +28,9 @@ use host::HostSocket;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD,
-    SHUT_RDWR, SHUT_WR, SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET,
-    SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK,
+    SHUT_RD, SHUT_RDWR, SHUT_WR, SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM,
+    SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
 };
 
 pub struct Socket {
@@ -96,6 +96,10 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             let e = match family {
                 AF_UNIX => EOPNOTSUPP,
                 AF_INET | AF_INET6 => EINVAL,
+                // So getifaddrs fails with EINVAL, which ZeroMQ's bind (a
+                // Jupyter kernel's) takes for no interfaces, as on WSL 1;
+                // EAFNOSUPPORT, for a family Linux lacks, it aborts on.
+                AF_NETLINK => EINVAL,
                 _ => EAFNOSUPPORT,
             };
             crate::host::missing(format_args!("socket({family}, {ty}, {protocol}) (errno {e})"));

@@ -105,7 +105,9 @@ child is in its parent's; `setsid` makes a process its own group), which
 `kill` sends to (0: the caller's; -g: group g; -1, every process, is
 logged as missing); `getsid` gives the group. Every process has nice 0
 (`getpriority` 20), and `setpriority` changes nothing: sudo's PAM
-session (`pam_limits`) fails without the three. `ptrace(PTRACE_TRACEME)`
+session (`pam_limits`) fails without the three. Every thread is
+`SCHED_NORMAL` at priority 0, and `sched_setscheduler` changes nothing
+(ZeroMQ's threads read their policy and set it back). `ptrace(PTRACE_TRACEME)`
 succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`.
 
