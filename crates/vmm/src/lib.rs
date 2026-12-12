@@ -14,7 +14,7 @@ use std::{ptr, slice};
 pub use worldline_abi::BOOT_STDIN;
 use worldline_abi::{
     BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE,
-    READ,
+    READ, RELEASE,
 };
 
 mod arch;
@@ -173,6 +173,17 @@ impl<'a> Vm<'a> {
         })
     }
 
+    /// How much guest RAM the host holds now, in bytes.
+    pub fn resident(&self) -> usize {
+        let mut pages = vec![0u8; self.ram.len.div_ceil(4096)];
+        let p = self.ram.ptr.cast();
+        assert_eq!(
+            unsafe { libc::mincore(p, self.ram.len, pages.as_mut_ptr()) },
+            0
+        );
+        pages.iter().filter(|&&b| b & 1 != 0).count() * 4096
+    }
+
     /// A copy of this paused VM in a new process: `fork` returns true
     /// there and false here. The child's guest RAM is the host's
     /// copy-on-write copy of ours, under its own KVM VM (KVM keeps a VM to
@@ -205,7 +216,7 @@ impl<'a> Vm<'a> {
         }
         loop {
             match self.vcpu.run()? {
-                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ | NET), data) => {
+                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ | NET | RELEASE), data) => {
                     let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
                     match reg {
@@ -214,6 +225,13 @@ impl<'a> Vm<'a> {
                         NET => {
                             let request = buf[..len].to_vec();
                             host.net(&request, buf)?;
+                        }
+                        RELEASE => {
+                            let frames: Vec<u64> = (buf[..len].as_chunks::<8>().0)
+                                .iter()
+                                .map(|f| u64::from_le_bytes(*f))
+                                .collect();
+                            release(&self.ram, frames);
                         }
                         _ => {
                             if !self.read(host, len)? {
@@ -247,6 +265,19 @@ impl<'a> Vm<'a> {
             Err(e) => return Err(e.into()),
         }
         Ok(true)
+    }
+}
+
+/// Give the host back the guest's free `frames` (from the guest: only
+/// page-aligned ones in RAM count), a run of adjacent ones at a time; they
+/// read as zero after.
+fn release(ram: &Mmap, mut frames: Vec<u64>) {
+    frames.retain(|&f| f % 4096 == 0 && f < ram.len as u64);
+    frames.sort_unstable();
+    let mut runs = frames.chunk_by(|a, b| b - a == 4096);
+    for run in &mut runs {
+        let addr = unsafe { ram.ptr.add(run[0] as usize) };
+        unsafe { libc::madvise(addr.cast(), run.len() * 4096, libc::MADV_DONTNEED) };
     }
 }
 

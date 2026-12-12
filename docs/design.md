@@ -26,7 +26,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 `wl run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (about 3,600 lines of Rust),
-behind a VMM (about 600 lines) whose whole interface to the guest is five
+behind a VMM (about 600 lines) whose whole interface to the guest is six
 registers. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses those registers,
@@ -189,7 +189,7 @@ private networks, or cloud metadata.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: five registers, memory map, boot | `crates/vmm`, `crates/abi` |
+| `vmm.md` | the boundary: six registers, memory map, boot | `crates/vmm`, `crates/abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `exec.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking | `proc.rs` |

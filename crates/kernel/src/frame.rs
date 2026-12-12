@@ -9,7 +9,9 @@
 //! They meet when RAM runs out. The host backs RAM with 2 MiB pages and
 //! zeroes each on first touch, so both stay packed at their ends, and freed
 //! frames are reused first (LIFO): a run touches few host pages, and
-//! addresses are the same every run. Frames are counted: fork shares them
+//! addresses are the same every run. Freed frames go back to the host
+//! (`give_back`) while the program waits for input, so a live environment
+//! holds the memory it uses, not the most it ever used. Frames are counted: fork shares them
 //! until one side writes. The image's pages (above RAM) are mapped in
 //! place, never counted or freed.
 
@@ -29,6 +31,8 @@ const RAM_PAGES: usize = (worldline_abi::RAM_SIZE / PAGE) as usize;
 /// The lowest frame handed out so far; below it, frames never were.
 static NEXT: Global<u64> = Global::new(worldline_abi::RAM_SIZE);
 static FREE: Global<Vec<u64>> = Global::new(Vec::new());
+/// FREE[..RELEASED] went back to the host: they read as zero.
+static RELEASED: Global<usize> = Global::new(0);
 /// How many mappings share each frame of RAM.
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
@@ -72,6 +76,10 @@ pub fn free_bytes() -> u64 {
 /// A zeroed frame. Running out panics (there is no OOM killer).
 pub fn alloc() -> u64 {
     let frame = match FREE.get().pop() {
+        Some(frame) if FREE.get().len() < *RELEASED.get() => {
+            *RELEASED.get() = FREE.get().len();
+            frame // the host's again, so zero
+        }
         Some(frame) => {
             unsafe { phys(frame).write_bytes(0, PAGE as usize) };
             frame
@@ -111,4 +119,22 @@ pub fn release(frame: u64) {
             FREE.get().push(frame);
         }
     }
+}
+
+/// Free frames kept back from the host (32 MiB), the last freed, which are
+/// reused first: a typical next step runs in them, without the host
+/// faulting pages in again (giving all back cost a Python step 20%).
+const KEEP: usize = 8192;
+
+/// Give the host back the frames freed since the last time, but `KEEP`.
+pub fn give_back() {
+    let free = FREE.get();
+    let to = free.len().saturating_sub(KEEP).max(*RELEASED.get());
+    let bytes: Vec<u8> = (free[*RELEASED.get()..to].iter())
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    if !bytes.is_empty() {
+        crate::out(crate::RELEASE, &bytes);
+    }
+    *RELEASED.get() = to;
 }

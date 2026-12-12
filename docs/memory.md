@@ -23,6 +23,17 @@ freed ones are reused first, so the same run gets the same addresses;
 they carry a reference count, since fork shares them. The image's pages
 are mapped in place and never counted. `busybox true` touches 3 of the host's 2 MiB pages.
 
+Memory goes back to the host when the program waits for input (a live
+environment, between commands: a VM exit that happens anyway): the
+kernel sends the frames freed since then (`RELEASE`), and the VMM drops
+them (`madvise(MADV_DONTNEED)`), so they read as zero, and taking one
+again needs no zeroing. The 32 MiB freed last stay, since they are
+reused first: giving all back cost the next Python step 20%, re-faulting
+its pages. So an environment holds what it uses plus 32 MiB, not the
+most it ever used: after a step that built a million strings, 28 MB
+instead of 63. Asking for memory needs no register: the host gives a
+page the first time the guest touches it.
+
 ## Virtual memory (`mm.rs`, `arch/paging.rs`)
 
 A process's address space (`Space`) is its page table plus a sorted `Vec`

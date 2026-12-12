@@ -19,6 +19,9 @@
 //!                 in IO_BUF
 //! 0x40_0000_0020  NET: a network request (see below) of the u64 written
 //!                 bytes in IO_BUF; the VMM puts the answer there
+//! 0x40_0000_0028  RELEASE: free frames the host may take back (they read as
+//!                 zero after): the u64 written is how many bytes of their
+//!                 addresses (u64s) are in IO_BUF
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
 //!
@@ -79,6 +82,7 @@ pub const EXIT: u64 = 0x40_0000_0008;
 pub const LOG: u64 = 0x40_0000_0010;
 pub const READ: u64 = 0x40_0000_0018;
 pub const NET: u64 = 0x40_0000_0020;
+pub const RELEASE: u64 = 0x40_0000_0028;
 pub const EXIT_PANIC: u64 = 256;
 
 pub const NET_SOCKET: u32 = 1;

@@ -27,6 +27,7 @@ const CONSOLE: *mut u8 = phys(worldline_abi::CONSOLE);
 const EXIT: *mut u8 = phys(worldline_abi::EXIT);
 const LOG: *mut u8 = phys(worldline_abi::LOG);
 const READ: *mut u8 = phys(worldline_abi::READ);
+const RELEASE: *mut u8 = phys(worldline_abi::RELEASE);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 mod arch;
@@ -372,6 +373,9 @@ fn out(reg: *mut u8, bytes: &[u8]) {
 /// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits,
 /// so nothing else runs meanwhile, and the run doesn't depend on timing.
 fn stdin_read(buf: &mut [u8]) -> usize {
+    // The program waits for input (a live environment, for its next
+    // command): a time to give memory back, at no cost to running.
+    frame::give_back();
     let max = buf.len().min(worldline_abi::IO_BUF_SIZE - 8);
     unsafe {
         READ.cast::<u64>().write_volatile(max as u64);

@@ -16,7 +16,7 @@ container:
 - **Forkable.** A live environment copies itself, copy-on-write, in under
   a millisecond.
 - **Small.** One vCPU, no emulated devices, and a VMM whose whole interface
-  is five registers.
+  is six registers.
 
 It is a research prototype: x86-64 Linux with KVM, and only the syscalls
 real programs have needed so far.
@@ -171,7 +171,7 @@ implement (`unimplemented syscall N`); most programs carry on without one.
   fork knows which memory to copy.
 - **The VMM is the security boundary, not the guest kernel.** The kernel
   trusts the program; the VMM checks everything that crosses to the host.
-- **One narrow boundary.** Output, stdin, and the network cross five MMIO
+- **One narrow boundary.** Output, stdin, and the network cross six MMIO
   registers. The network crosses at the socket level: no TCP/IP stack in
   the guest and no emulated network card. That boundary is also what the
   journal records: the answers that came in, not the guest's syscalls.
