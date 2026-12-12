@@ -83,11 +83,11 @@ against the journal (no digest, as no versions:
 ## Steps, and branching a recording
 
 A recorded live environment marks each step in its journal: a `C`
-record where each wait for a command begins (the server pauses there,
-`Server::read`, and `serve` writes it, `Record::mark`), before stdin's
-RECV is answered (the call comes again after the pause), so the first
-is the wait for the first command and the k+1-th the wait after the
-k-th. A replay counts them as it passes them (`Replay::call`).
+record where each wait for a command begins: `Record::call` writes it
+at a RECV of stdin the host says waits for one (`Host::waits`), before
+answering it, and once though the RECV comes again after a pause there.
+So the first is the wait for the first command and the k+1-th the wait
+after the k-th. A replay counts them as it passes them (`Replay::call`).
 `nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
 starts a new environment as the recorded one was after its k-th
 command: its VM replays the journal (`Replay::until`), pauses at the

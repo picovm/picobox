@@ -4,7 +4,7 @@
 //! answer from outside (`R`: `Host::call`'s, all that comes in, stdin and
 //! the network, with the host's time where something came, `time.md`),
 //! and in a live environment's a `C`, with no fields, where each wait for
-//! a command begins (a step: `Record::mark`, where a replay can stop); at
+//! a command begins (a step, `Host::waits`, where a replay can stop); at
 //! the end `E`: the exit (u32: the code, or the abi's `EXIT_PANIC` for a
 //! kernel panic). The guest is deterministic, so the same image, command,
 //! and inputs give the same output and calls: replay answers from the
@@ -78,12 +78,15 @@ pub struct Record<H, W: Write> {
     host: H,
     out: W,
     header: Header,
+    /// This wait for a command is marked (its RECV comes again after a
+    /// pause there).
+    marked: bool,
 }
 
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
         out.write_all(&header_record(header))?;
-        Ok(Self::continued(host, out, header))
+        Ok(Record { host, out, header: header.clone(), marked: false })
     }
 
     fn record(&mut self, tag: u8, parts: &[&[u8]]) -> io::Result<()> {
@@ -91,10 +94,10 @@ impl<H: Host, W: Write> Record<H, W> {
     }
 
     /// A journal's recording continued in `out`, after a replay of its
-    /// first records (`Replay::until`): the header is already there
-    /// (`header`).
+    /// first records (`Replay::until`), paused in the wait it marked: the
+    /// header is already there (`header`).
     pub fn continued(host: H, out: W, header: &Header) -> Self {
-        Record { host, out, header: header.clone() }
+        Record { host, out, header: header.clone(), marked: true }
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -106,7 +109,7 @@ impl<H: Host, W: Write> Record<H, W> {
     }
 
     /// A step: an environment begins to wait for its next command (before
-    /// the RECV is answered: the call comes again, `Server::read`).
+    /// the RECV is answered).
     pub fn mark(&mut self) -> io::Result<()> {
         self.record(b'C', &[])
     }
@@ -129,9 +132,16 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.host.out(channel, bytes)
     }
 
-    /// Once answered (a call that pauses the VM comes again on resuming).
+    /// Once answered (a call that pauses the VM comes again on resuming),
+    /// a step marked first where the host waits for a command.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        let Request { op, channel, .. } = read_head(request);
+        if (op, channel) == (RECV, STDIN) && self.host.waits() && !self.marked {
+            self.mark()?;
+            self.marked = true;
+        }
         let n = self.host.call(net, request, answer)?;
+        self.marked = false;
         self.record(b'R', &[&answer[..n]])?;
         Ok(n)
     }
@@ -282,8 +292,8 @@ mod tests {
         }
     }
 
-    /// Marks a step before each call, as a live environment's server does
-    /// before each wait for a command.
+    /// Marks a step before each call, as `Record::call` does where a live
+    /// environment's server waits for a command.
     struct Stepped<'a, W: Write>(&'a mut Record<Fake, W>);
 
     impl<W: Write> Host for Stepped<'_, W> {

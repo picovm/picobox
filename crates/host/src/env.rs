@@ -26,9 +26,9 @@
 //! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, `c` writes it as a
 //! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
-//! it holds to the client and exits. Recorded, the
-//! server also pauses at each wait for a command, and `serve` marks it in
-//! the journal (`Record::mark`), where a replay can stop.
+//! it holds to the client and exits. Each wait for a command is a step
+//! (`Host::waits`), which a journal marks (`Record::call`), where a
+//! replay can stop.
 
 use crate::checkpoint;
 use crate::journal::Record;
@@ -127,11 +127,6 @@ pub struct Server {
     paused_by: Option<(u8, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the socket.
     log: Option<File>,
-    /// Steps are marked in the journal (it is recorded somewhere: `serve`).
-    marks: bool,
-    /// This wait for a command is marked; `stepping`, its mark is due.
-    marked: bool,
-    stepping: bool,
 }
 
 impl Server {
@@ -146,17 +141,7 @@ impl Server {
             stopper: None,
             paused_by: None,
             log,
-            marks: false,
-            marked: false,
-            stepping: false,
         }
-    }
-
-    /// Resuming in a wait its journal already marks (a branch of a
-    /// recording, `Replay::until`).
-    pub fn in_marked_wait(mut self) -> Self {
-        self.marked = true;
-        self
     }
 
     fn send(&mut self, tag: u8, bytes: &[u8]) {
@@ -229,12 +214,6 @@ impl Host for Server {
     /// The server asks for its next command: wait for a client.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.request.is_empty() {
-            if self.marks && !self.marked {
-                // A step: `serve` marks it in the journal first.
-                self.marked = true;
-                self.stepping = true;
-                return Err(io::ErrorKind::Interrupted.into());
-            }
             let (mut client, _) = self.listener.accept()?;
             let mut ask = Vec::new();
             client.read_to_end(&mut ask)?;
@@ -242,7 +221,6 @@ impl Host for Server {
                 Some((b'x', request)) => {
                     self.request = request.to_vec();
                     self.client = Some(client);
-                    self.marked = false; // the next wait is a step of its own
                 }
                 Some((b's', _)) => {
                     let _ = client.write_all(&[TAKEN]);
@@ -260,6 +238,10 @@ impl Host for Server {
         buf[..n].copy_from_slice(&self.request[..n]);
         self.request.drain(..n);
         Ok(n)
+    }
+
+    fn waits(&self) -> bool {
+        self.request.is_empty()
     }
 }
 
@@ -279,17 +261,10 @@ type Served = Record<Server, Box<dyn Write>>;
 pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-    // A journal not written anywhere needs no steps.
-    host.host().marks = record.is_some();
     let exit = loop {
         let exit = vm.run(&mut host)?;
         if exit != Exit::Paused {
             break exit;
-        }
-        if host.host().stepping {
-            host.host().stepping = false;
-            host.mark()?;
-            continue;
         }
         let (ask, mut client) = host.host().paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };
