@@ -24,7 +24,7 @@ pub use picobox_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use picobox_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
-pub use respond::{Input, Live, Net, Source};
+pub use respond::{Input, ListenAt, Live, Net, Source};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};

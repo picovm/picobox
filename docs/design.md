@@ -83,7 +83,7 @@ structures. So:
   makes only internet sockets (every address a request names is an
   internet one, which the host's sockets route as they are; a listen
   names only its port, which the host binds at the environment's
-  `--addr`): a guest can reach nothing else (what it reaches through
+  address): a guest can reach nothing else (what it reaches through
   them: "Limits").
 
 And because the kernel is ours, virtual time makes runs faster, not
@@ -382,9 +382,9 @@ socket's connection is a byte channel the VMM dials on a host socket, so
 the host's TCP/IP does the protocol (as gVisor's host network and libkrun's TSI do). Loopback
 stays in the guest, as a container's localhost does, so the host's
 127.0.0.1 is out of reach; every other address goes where the host's
-sockets go, unfiltered ("Limits" says what that reaches); in an environment
-started with `--addr`, a guest's TCP listener is one on the host at
-that address too.
+sockets go, unfiltered ("Limits" says what that reaches); a
+guest's TCP listener is one on the host too, at its environment's own
+loopback address (none with `--no-addr`).
 
 ## The parts
 
@@ -412,13 +412,17 @@ In scope (2026-11-12): daemons run for clients inside the
 environment, on loopback or Unix sockets (a mail system, sshd for git
 pushes, a web server the tests fetch from); and reaching them from the
 host
-(opt-in
-per environment): inbound only for an environment started with
-`--addr`, on its own loopback address, where a guest's TCP listener is
-one on the host too, at the same port (a GUI through noVNC in the
-guest, a dev server, Jupyter; a port the host already uses there stays
-the guest's alone; at most 64 a VM, a listen past them `EMFILE`), its connections inputs a journal records; without
-it, an environment's servers are its own, so benchmark runs stay apart. A
+(first opt-in
+per environment, then on by default):
+each environment and each branch on a
+loopback address of its own, a free one or `--addr`'s, where a guest's
+TCP listener is one on the host too, at the same port (a GUI through
+noVNC in the guest, a dev server, Jupyter; a port the host already uses
+there stays the guest's alone; at most 64 a VM, a listen past them
+`EMFILE`), a branch's listeners its own again at its address, its
+connections inputs a journal records; with `--no-addr`, an
+environment's servers are its own, so benchmark runs on a shared host
+stay apart. A
 daemon runs between commands too: while the server waits for the
 next command, its timers take real time, as beside any wait for a host
 socket; with nothing in the background, the VM sleeps in one POLL.

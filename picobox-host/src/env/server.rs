@@ -4,16 +4,17 @@
 use super::client::name_of;
 use super::list::{published, unpublish};
 use super::protocol::{Ask, MOST_STDIN, Reply, message, read_message};
-use super::start::{private_file, random_hex};
+use super::start::{address, free_address, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::Record;
-use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
+use crate::respond::{AfterBranch, Input, ListenAt, Live, Net, Source, epoll_of};
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::mem;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -423,7 +424,8 @@ fn write_checkpoint(
 /// In a forked child, first: the parent's socket is not ours to remove
 /// when we end (until `own` gives us one of our own), nor its VM's
 /// sockets ours to use (our copies of them closed: in the copy, a call on
-/// a channel dialed before is ECONNRESET). Returns a new API socket's
+/// a channel dialed before is ECONNRESET; its listeners, if the
+/// host's, are kept to listen on again in a copy, `copy`). Returns a new API socket's
 /// path beside the parent's, `<name>.<kind>` for a new name, and what the
 /// copy's record names as its source (`publish`): the parent's name and
 /// index.
@@ -431,19 +433,30 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
     let live = host.host();
     let theirs = live.source.path.take().expect("the parent's socket");
     let parent = (name_of(&theirs).to_owned(), live.source.at);
-    live.net = Net::default(); // a copy's servers are its own (no address)
+    let listen_at = match mem::take(&mut live.net.listen_at) {
+        ListenAt::At(..) => ListenAt::Copied(live.net.listeners()),
+        kept => kept, // none, or a snapshot's listeners
+    };
+    live.net = Net::default();
+    live.net.listen_at = listen_at;
     Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving a new socket,
-/// `<name>.sock`, until it is stopped.
+/// `<name>.sock`, until it is stopped. Its original's listeners, if the
+/// host's, are the host's again before it resumes, at an address of its
+/// own; a port the host can't take there fails it, `client` told why.
 fn copy(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
     from: Option<String>,
-    client: UnixStream,
+    mut client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "sock")?;
+    if let Err(why) = listen_again(&mut host.host().net) {
+        let _ = client.write_all(format!("\0{why}").as_bytes()); // `copy_of`'s failure
+        return Err(why.into());
+    }
     let vm = snapshot.resume()?;
     // Its own, not interleaved with the original's.
     let console = path.with_extension("console");
@@ -453,6 +466,23 @@ fn copy(
         server.console = Some(File::create(console)?);
     }
     serve(vm, host, journal)
+}
+
+/// A copy's listeners (`ListenAt::Copied`), if any, the host's again at
+/// an address of its own: each of its original's, on its channel at its
+/// port, so the guest sees no change. Err names a port the host couldn't
+/// take there.
+fn listen_again(net: &mut Net) -> io::Result<()> {
+    let ListenAt::Copied(listeners) = mem::take(&mut net.listen_at) else { return Ok(()) };
+    let (address, held) = free_address()?;
+    net.listen_at = ListenAt::At(address, held);
+    for (channel, port) in listeners {
+        if let Err(e) = net.listen(channel, port) {
+            let why = io::Error::from_raw_os_error(-e as i32);
+            return Err(io::Error::other(format!("port {port} at {address}: {why}")));
+        }
+    }
+    Ok(())
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
@@ -471,8 +501,9 @@ fn own(
     parent: (String, u64),
 ) -> io::Result<Option<String>> {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let addr = address(&host.host().net.listen_at);
     let server = &mut host.host().source;
-    server.listener = published(&path, &server.image, Some(parent))?;
+    server.listener = published(&path, &server.image, Some(parent), addr)?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
@@ -578,4 +609,32 @@ pub(super) fn readable(fd: i32, ms: i32) -> bool {
 /// `epoll_of`, its -errno an `io::Error`.
 fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
     epoll_of(fds, events).map_err(|e| io::Error::from_raw_os_error(-e as i32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    /// A copy listens again on its original's listeners' channels, at their
+    /// ports, at a free address of its own; a port the host can't take
+    /// there (one listened on at every address) fails, named.
+    #[test]
+    fn a_copy_listens_again_at_its_own_address() {
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let mut net = Net::default();
+        net.listen_at = ListenAt::Copied(vec![(5, port)]);
+        listen_again(&mut net).unwrap();
+        assert_eq!(net.listeners(), [(5, port)]);
+        let address = address(&net.listen_at).expect("an address");
+        TcpStream::connect((address, port)).expect("listening there");
+        let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let mut net = Net::default();
+        net.listen_at = ListenAt::Copied(vec![(5, port)]);
+        let why = listen_again(&mut net).unwrap_err().to_string();
+        assert!(why.contains(&format!("port {port} at 127.")), "{why}");
+    }
 }

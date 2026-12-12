@@ -9,7 +9,7 @@ use picobox_host::env;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBool, PyBytes};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
@@ -245,7 +245,8 @@ impl Snapshot {
 
 /// A new environment of `image` (its command, or `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
-/// it: `8g`); it ends with this process unless `detach`. Not up within
+/// it: `8g`; `addr` an address as `--addr` takes it, False for none, as
+/// `--no-addr`, and by default a free one); it ends with this process unless `detach`. Not up within
 /// `timeout` seconds, its `pbox` is killed and `Timeout` raised, saying
 /// what each of its threads was doing (not with `detach`: that `pbox`
 /// forks the server, which the kill would miss).
@@ -260,7 +261,7 @@ fn run(
     image: String,
     args: Vec<String>,
     memory: Option<Bound<'_, PyAny>>,
-    addr: Option<String>,
+    addr: Option<Bound<'_, PyAny>>,
     seed: Option<u32>,
     journal: Option<PathBuf>,
     cwd: Option<String>,
@@ -276,6 +277,14 @@ fn run(
     let memory = memory.map(|size| size.str()).transpose()?;
     let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
+    // `addr=False`: `--no-addr`; an address: `--addr`; none: a free one.
+    let addr = match addr {
+        Some(addr) if addr.is_instance_of::<PyBool>() && !addr.is_truthy()? => {
+            flags.push("--no-addr".into());
+            None
+        }
+        addr => addr.map(|addr| addr.extract::<String>()).transpose()?,
+    };
     let options = [
         ("-m", memory),
         ("--addr", addr),

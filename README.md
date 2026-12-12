@@ -78,7 +78,7 @@ GUI program").
 A Linux desktop is started the same way: the benchmarks' desktop-gui image
 (Debian's Xfce and Firefox ESR) or an Ubuntu-based desktop image
 (Ubuntu 24.04's Xfce and Mozilla's Firefox, built from its Dockerfile),
-each run with `-m 4g` and an `--addr` of its own.
+each run with `-m 4g`.
 
 Each change is checked on the images and commands in
 [`tests/commands/commands.json`](tests/commands/commands.json) and
@@ -115,9 +115,11 @@ pbox replay j.pbox                                               # 42 again, wit
 A program has the network: its sockets are host sockets, reaching
 wherever the host's do, unfiltered (cloud metadata and the host's
 bridge, 172.17.0.1, too), but its localhost is its own, as a
-container's: the host's 127.0.0.1 is out of reach. Its servers are its
-own, unless `pbox run -d --addr 127.x.y.z` puts them on the host at
-that address. A recorded run replays offline.
+container's: the host's 127.0.0.1 is out of reach. An environment's
+servers are on the host too, at a loopback address of its own (`pbox
+ls` shows it; `--addr 127.x.y.z` picks one), where every local user of
+the host reaches them: on a shared machine, `pbox run -d --no-addr`
+keeps them its own. A recorded run replays offline.
 
 ```sh
 url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
@@ -151,29 +153,33 @@ pbox stop $snap; pbox stop $back; pbox stop $copy
 Selenium's Firefox image, with its web viewer (noVNC) built in, runs
 unchanged but for one exec: x11vnc needs SysV shared memory, which pbox
 lacks, and `noshm` in its `~/.x11vncrc` turns it off.
-`--addr` puts the guest's listeners on the host at that address.
+The guest's listeners are on the host at the environment's own
+address, which `pbox ls` shows.
 
 ```sh
 img=selenium/standalone-firefox@sha256:e85b262cd5e07a7dbaf9f871a2476263ff24b4dc5d0969f58cb52d15d18dba07
-pbox run -d --name browser --addr 127.0.81.60 -m 4g $img
+pbox run -d --name browser -m 4g $img
 sleep 15   # supervisord starts X, VNC, noVNC, and Selenium
 pbox exec browser bash -c 'echo noshm > ~/.x11vncrc &&
   /home/seluser/venv/bin/supervisorctl -c /etc/supervisord.conf restart vnc'
+pbox ls    # its address last on its line: 127.0.81.1 if no other environment runs
 ```
 
-From a laptop, `ssh -L 7900:127.0.81.60:7900 <host>`, then open
+From a laptop, `ssh -L 7900:127.0.81.1:7900 <host>`, then open
 http://localhost:7900/vnc.html (password `secret`): the desktop, with the
-Firefox that WebDriver at 127.0.81.60:4444 drives (forward 4444 too to
+Firefox that WebDriver at 127.0.81.1:4444 drives (forward 4444 too to
 drive it from there). `pbox stop browser` ends it.
 
 A snapshot keeps it, the WebDriver session open, and a branch of the
-snapshot goes on from there apart from it. A branch keeps no address,
-so its servers are reached from inside, through `pbox exec`:
+snapshot goes on from there apart from it, its servers on the same
+ports at an address of its own: the copy's noVNC is at its address's
+7900, beside the original's.
 
 ```sh
 snap=$(pbox snapshot browser)
 copy=$(pbox branch $snap)
-pbox exec $copy curl -s localhost:4444/status   # the grid; the open session answers too
+pbox ls    # the copy under the snapshot, at its own address: 127.0.81.2, say
+curl -s 127.0.81.2:4444/status   # the copy's grid; its open session answers too
 pbox stop $copy; pbox stop $snap
 ```
 
@@ -229,7 +235,7 @@ numbers, in the measurements.
 | `pbox cp <name>:<path> <dest>` | Copy a file or a directory out of an environment to the host, as `docker cp` does. |
 | `pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] <context>` | Build an image from a Dockerfile as `docker build` does, in pbox (each RUN in an environment, its changes a layer and its journal kept; no docker, no build cache); print its digest. The forms the benchmarks use; multi-stage builds and the rest are refused (`docs/running.md`). |
 | `pbox stop <name>`, `pbox rm -f <name>` | End an environment, or free a snapshot. |
-| `pbox ps [--json]`, `pbox ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the index it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
+| `pbox ps [--json]`, `pbox ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the index it was copied at; a source gone, marked so), each with its image, age, memory, and address (where its servers are on the host); `--json`, their records (`docs/running.md`). |
 | `pbox replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--sample <samples>` samples it and `--stat` counts it as `pbox run`'s do. |
 | `pbox report <samples>` | Print a run's or replay's samples (`--sample`) by kernel function, the names pbox's own (only the pbox that wrote them reads them). |
 | `pbox journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their indexes; `-v`, every event. |

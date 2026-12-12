@@ -404,12 +404,13 @@ request asks for: written once by the server, before it binds the
 socket (aside, then hard-linked into place, so no reader sees part of
 one, and a name taken fails the link as the socket's does), and
 removed with the socket when the server ends (`publish`, `unpublish`):
-`{"id", "image", "pid", "pid_start", "started", "parent"}`, the image's
+`{"name", "image", "pid", "pid_start", "started", "parent", "addr"}`, the image's
 reference as `pbox run` was given it, the server's pid and when that
 process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
 `parent`, `{"name", "index"}`, its source and the index it was
-copied at, or null. A branch of a snapshot names the snapshot; an
+copied at, or null, and `addr`, where its servers are on the host
+(Seeing a GUI program, below), or null (`--no-addr`, a snapshot). A branch of a snapshot names the snapshot; an
 environment replayed `--at` or restored has no parent and names
 its image `sha256:<digest>`, all the journal or checkpoint holds. If a
 start fails, the process that wrote the record removes it and the
@@ -427,7 +428,7 @@ to one: a connect wakes a waiting guest and writes to its journal
 (measured: two responses for each listing, which moved indexes and
 broke the tests that fill a journal's FIFO exactly). `pbox ps` (`ls`
 too) prints them as a tree by parent, oldest first: a line each, its
-name, image, age (`5s`, `3m`, `2h`, `4d`), and memory, a copy's indented
+name, image, age (`5s`, `3m`, `2h`, `4d`), memory, and address, a copy's indented
 under its source with `at <index>`, and one whose source has gone
 under a `<name> (gone)` line; `pbox ps --json` prints a record a line,
 with its `memory` in bytes.
@@ -467,6 +468,8 @@ MSRs. They are read after one more `KVM_RUN` with
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
 `Net` responds with `ECONNRESET` for them, and a wait finds them ready at once.
+Its listeners are its own again, at an address of its own, before it
+resumes (`network.md`; with `--no-addr`, the original has none on the host).
 This is decided (2026-10-20), and it is what every
 other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends; related work): a program
@@ -649,7 +652,8 @@ environments with the client `pbox` is, no protocol of its own:
 
 - `picobox.run(image, args=[], *, memory=, addr=, seed=, journal=, cwd=,
   name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
-  run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`);
+  run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
+  `addr` a free address by default, `False` for `--no-addr`);
   not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks); `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
@@ -870,16 +874,22 @@ neither reads nor removes `builds/` (a known gap).
 
 A GUI program's display lives in the guest: an X server (Xvfb), a VNC
 server on it, and noVNC serving that to a browser, all inside the
-environment. noVNC listens in the guest, and in an environment started
-with `pbox run -d --addr 127.0.6.80` a guest's TCP listener is also one
-on the host at that address (`network.md`), so from a laptop `ssh -L
-6080:127.0.6.80:6080 <dev machine>` and http://localhost:6080/vnc.html
-show it. Without `--addr` an environment's servers are its own: no
-host listeners, so benchmark runs stay apart. The address is in 127/8
+environment. noVNC listens in the guest, and a guest's TCP listener is
+also one on the host at its environment's address (`network.md`), which
+`pbox ls` shows: with 127.0.81.1 there, from a laptop `ssh -L
+6080:127.0.81.1:6080 <dev machine>` and http://localhost:6080/vnc.html
+show it. Each `pbox run -d` and each branch takes the first address
+from 127.0.81.1 to 127.0.255.255 that no live environment holds
+(`env/start.rs`'s `free_address`); `pbox run -d --addr 127.x.y.z` names one, in 127/8
 but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
-of a guest's reach),
-and no other live environment's (`env/start.rs`'s `hold_address` holds it, by a UDP
-socket bound at its port 65535); a branch doesn't keep it.
+of a guest's reach), and no other live environment's (`hold_address`).
+A UDP socket bound at its port 65535 holds an address, freed as the
+environment's process ends, so a stopped environment's is free again.
+With `--no-addr` an environment's servers are its own: no host
+listeners, so benchmark runs on a shared host stay apart.
+Otherwise an environment's servers are on the host's loopback, where every
+local user of the host reaches them (below): on a shared machine, start
+environments with `--no-addr`.
 the Wine image is such an image, Notepad++ under Wine (the README's
 commands build, load, and run it with `pbox run -d --addr`). Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
@@ -902,8 +912,7 @@ seconds; with openbox a key reaches the window in about 25 ms
 a benchmark image is a Linux desktop the same way: Xfce 4.18 (its
 session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
 Firefox ESR opening a local page, then a site, run with `-m 4g` and
-otherwise started as `wine-gui` is (its own `--addr`, another than
-wine-gui's if both run). The desktop, the pages, and typing
+otherwise started as `wine-gui` is (each with an address of its own). The desktop, the pages, and typing
 and clicks through VNC are as under docker, the captures the same pixels
 but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
 without its compositor: one coming up after Firefox's window has Firefox
@@ -915,7 +924,7 @@ Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
 without: Xvfb's and Xfce's Xft/DPI, so text and widgets grow on a small
 screen), and `-e VNC_PASSWORD=none`, which starts x11vnc with no
 password (`-nopw`) instead of waiting for one; but every guest listener
-at `--addr` is on the host's loopback, and this host has several local
+is on the host's loopback, and this host has several local
 users, so a desktop without a password is open to every one of them.
 The desktops' Firefox reaches the internet as it starts, unless told
 not to: its background services (telemetry, updates, safe browsing)

@@ -6,10 +6,10 @@ the protocol.
 Loopback stays inside the guest, so the host's 127.0.0.1 is out of its
 reach. The guest reaches wherever the host's sockets do, unfiltered
 (below), the host itself at its other addresses (Docker's bridge,
-172.17.0.1, as a container reaches it), and in an environment started with `--addr
-127.x.y.z` a guest's TCP listener is one on the host at that address
-too, as `docker run -p 127.x.y.z:P:P` would make it for each
-port; without `--addr`, none.
+172.17.0.1, as a container reaches it), and a guest's TCP listener is
+one on the host too, at its environment's own loopback address,
+as `docker run -p 127.x.y.z:P:P` would make it for each port; with
+`--no-addr`, none.
 
 ## How it works (`socket.rs`, `net.rs`; the host's `picobox-host/src/respond.rs`)
 
@@ -259,18 +259,30 @@ Linux, and a loopback TCP one whose SYN is dropped. A non-blocking Unix
 connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway
 (a known gap).
 
-In an environment started with `pbox run -d --addr 127.x.y.z`, a listen
-of an internet stream is also the host's, so a server in the guest is
-reached from the host (a GUI through noVNC, a dev server, Jupyter):
+Each environment has a loopback address of its own on the host
+(`running.md`: 127.0.81.1 and up, free ones, or `pbox run -d --addr
+127.x.y.z`'s), and a listen of an internet stream is also the host's
+there, so a server in the guest is reached from the host (a GUI through
+noVNC, a dev server, Jupyter):
 `listen` LISTENs on a channel at the guest's port (the port alone
 crosses, whatever address the guest bound), and the host binds that
-port at the environment's address (`Net`'s `listen_at`; loopback
+port at the environment's address (`Net`'s `listen_at`,
+`ListenAt::At`; loopback
 only: nothing beyond the host reaches in), with SO_REUSEADDR, and
-listens, non-blocking. Without `--addr` (`listen_at` none) the host
+listens, non-blocking. With `--no-addr` (`ListenAt::Nowhere`) the host
 answers `EACCES` and the listener is the guest's alone, unlogged:
-benchmark runs stay apart. The address is in 127/8 outside
-127.0.0.0/24 and no other live environment's (`running.md`); a branch
-doesn't keep it, its servers its own. The tests' VMs listen at
+benchmark runs on a shared host stay apart. Otherwise an environment's
+servers are on the host's loopback, where any local user reaches them: a server
+in the guest without authentication of its own is open to all of them,
+so on a shared machine an environment is started with `--no-addr`
+(a known gap). A branch's copy has an address of its own: the original's
+listeners (`Net::listeners`, a channel and port each) are kept
+(`ListenAt::Copied`, a snapshot's too), and the copy, before its VM
+resumes, takes a free address and listens on each again, on its
+channel at its port (`env/server.rs`'s `listen_again`), so the guest
+sees no change and no POLLNVAL, and its server answers there as the
+original's answers at its own. A port it can't take there fails the
+branch, naming the port. The tests' VMs listen at
 `LISTEN_AT`, 127.0.9.9. A port the host can't take there
 (`EADDRINUSE`) leaves the listener the guest's alone, logged as
 missing. A VM holds at most 64 host listeners
@@ -299,12 +311,14 @@ channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's HANGUP (all), which closes the host's socket. An accept's
 response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
-incoming connections replays. A branch's copy has lost the host's
-listener, and its listener goes on in the guest alone, as it would
-without `--addr`: once a POLL finds the channel gone (POLLNVAL), the
+incoming connections replays. A branch of a restored or replayed
+snapshot (`pbox restore`, `pbox replay --at`) has lost the host's
+listeners the checkpoint's or journal's VM had, and each goes on in the
+guest alone, as it would with `--no-addr` (its new listens are the host's,
+at its own address): once a POLL finds the channel gone (POLLNVAL), the
 listener's readiness lets the channel go (HANGUP, which the copy's host,
 not knowing it, answers 0) and is its queue's alone, not readable for
-the POLLNVAL; an accept that comes first, blocked in it at the branch,
+the POLLNVAL; an accept that comes first, blocked in it at the checkpoint,
 gets the host's `ECONNRESET`, lets it go the same way, and waits on the
 queue or is `EAGAIN`. Else a poll would find it readable, and a
 blocking accept on it wait for ever (Xvfb's `-listen tcp` one, under
@@ -382,7 +396,7 @@ containers on 172.17/16; `design.md`'s Limits says why. Not the host's
 loopback: the guest's own addresses are answered inside (above), so a
 program's connect or datagram there never crosses; only a kernel taken
 over could ask for one, which the VMM would dial (another environment's
-`--addr` listener too). A host that must hide more firewalls it, as for
+listener at its address too). A host that must hide more firewalls it, as for
 containers.
 
 Netlink is route sockets alone (`socket.rs`'s socket and its answers, `route`), enough for

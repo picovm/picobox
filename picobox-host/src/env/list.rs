@@ -5,6 +5,7 @@ use super::client::name_of;
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
+use std::net::Ipv4Addr;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -40,6 +41,9 @@ pub struct Status {
     /// A copy's (a branch's or a snapshot's) source and the index it
     /// was copied at; none for one started, replayed, or restored.
     pub parent: Option<(String, u64)>,
+    /// Where its servers are on the host (`start.rs`'s `address`), if
+    /// anywhere.
+    pub addr: Option<Ipv4Addr>,
     /// Its server's resident memory (VmRSS) as it is listed, in bytes (not
     /// in the record): the guest RAM it has touched, what it shares with
     /// its copies counted in each.
@@ -53,7 +57,7 @@ impl Status {
         let parent = parent.map(|(name, index)| json!({"name": name, "index": index}));
         json!({
             "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
-            "started": self.started, "parent": parent,
+            "started": self.started, "parent": parent, "addr": self.addr.map(|a| a.to_string()),
         })
     }
 
@@ -70,7 +74,12 @@ impl Status {
 /// has one; one without a socket yet is starting): written aside, then
 /// linked into place whole, so no reader sees part of one; a name taken
 /// fails the link, as `listen`'s.
-fn publish(socket: &Path, image: &str, parent: Option<(String, u64)>) -> io::Result<()> {
+fn publish(
+    socket: &Path,
+    image: &str,
+    parent: Option<(String, u64)>,
+    addr: Option<Ipv4Addr>,
+) -> io::Result<()> {
     let pid = process::id();
     let status = Status {
         name: name_of(socket).to_owned(),
@@ -79,6 +88,7 @@ fn publish(socket: &Path, image: &str, parent: Option<(String, u64)>) -> io::Res
         pid_start: pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?,
         started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
         parent,
+        addr,
         memory: 0, // not in the record
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
@@ -94,8 +104,9 @@ pub(super) fn published(
     path: &Path,
     image: &str,
     parent: Option<(String, u64)>,
+    addr: Option<Ipv4Addr>,
 ) -> io::Result<UnixListener> {
-    publish(path, image, parent)?;
+    publish(path, image, parent, addr)?;
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
@@ -154,6 +165,7 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
         pid_start: started_at,
         started: json["started"].as_u64()?,
         parent,
+        addr: json["addr"].as_str().and_then(|addr| addr.parse().ok()),
         memory,
     })
 }
@@ -198,14 +210,15 @@ mod tests {
         let _ = fs::remove_dir_all(&run);
         fs::create_dir_all(run.join("run")).unwrap();
         let socket = run.join("run/env.sock");
-        publish(&socket, "busybox", Some(("parent".into(), 7))).unwrap();
+        let addr = Some(Ipv4Addr::new(127, 0, 81, 9));
+        publish(&socket, "busybox", Some(("parent".into(), 7)), addr).unwrap();
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(
             (ours.name.as_str(), ours.image.as_str(), ours.pid),
             ("env", "busybox", process::id())
         );
-        assert_eq!(ours.parent, Some(("parent".into(), 7)));
+        assert_eq!((ours.parent, ours.addr), (Some(("parent".into(), 7)), addr));
         assert!(ours.memory > 0);
         let mut json: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
         json["pid_start"] = (ours.pid_start + 1).into();

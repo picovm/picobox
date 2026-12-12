@@ -1550,6 +1550,11 @@ fn ps_shows_the_tree_by_parent() {
     assert_eq!([root.1, branched.1, kept.1, from_kept.1], [0, 2, 2, 4], "{tree}");
     assert!((root.0 + 1..=root.0 + 3).contains(&branched.0), "{tree}");
     assert!(kept.0 > root.0 && from_kept.0 == kept.0 + 1, "{tree}");
+    // Each environment at an address of its own, the snapshot at none.
+    let addrs = [&env, &branch, &started].map(|name| listed[name]["addr"].as_str().unwrap());
+    let distinct: std::collections::HashSet<_> = addrs.iter().collect();
+    assert_eq!(distinct.len(), 3, "{addrs:?}");
+    assert!(listed[&snapshot]["addr"].is_null(), "{}", listed[&snapshot]);
     let index = &listed[&branch]["parent"]["index"];
     assert!(tree.lines().nth(branched.0).unwrap().ends_with(&format!("at {index}")), "{tree}");
 
@@ -2354,22 +2359,24 @@ fn journals_and_checkpoints_are_private() {
     assert_eq!(modes, [0o600; 3]);
 }
 
-/// Inbound is opt-in: an environment's servers are reached from the
-/// host only at the address `pbox run -d --addr` gave it, none without one
-/// (benchmark runs isolated); two on one port at different addresses each
+/// An environment's servers are reached from the host only at the address
+/// `pbox run -d --addr` gave it, none with `--no-addr` (benchmark
+/// runs isolated); two on one port at different addresses each
 /// reach only their own, and a connect to localhost with no listener inside
 /// is refused there, never another's, nor is another's reached at Docker's
 /// bridge, 172.17.0.1. An address outside 127/8,
-/// in 127.0.0.0/24, or another live environment's is refused.
+/// in 127.0.0.0/24, or another live environment's is refused; one is free
+/// again once its environment has stopped.
 #[test]
 fn inbound_only_at_an_environments_own_addr() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let pid = std::process::id();
+    // In 127.1/16: 127.0.81.1 and up are environments' without `--addr`.
     let (a_at, b_at) =
-        (format!("127.0.{}.1", pid % 200 + 20), format!("127.0.{}.2", pid % 200 + 20));
+        (format!("127.1.{}.1", pid % 200 + 20), format!("127.1.{}.2", pid % 200 + 20));
     let start = |name: &str, addr: Option<&str>| {
         let id = format!("{name}-{pid}");
-        let addr = addr.map_or(vec![], |a| vec!["--addr", a]);
+        let addr = addr.map_or(vec!["--no-addr"], |a| vec!["--addr", a]);
         let image = pinned("python");
         let args = [&["run", "-d", "--name", &id][..], &addr, &[&image]].concat();
         let out = pbox_command().args(args).output().unwrap();
@@ -2434,7 +2441,11 @@ for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
     serve(&a);
     let (at_a, at_b) = (fetch(&a_at, true), fetch(&b_at, true));
     let at_localhost = fetch("127.0.0.1", false);
-    for id in [&none, &a, &b] {
+    let held = |at: &str| std::net::UdpSocket::bind((at, 65535)).is_err();
+    let held_live = held(&a_at);
+    pbox(&["stop", &a]);
+    let held_stopped = held(&a_at);
+    for id in [&none, &b] {
         pbox(&["rm", "-f", id]);
     }
     assert!(a_ok && b_ok);
@@ -2443,6 +2454,51 @@ for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
     assert_eq!(at_localhost, "connection refused");
     assert_eq!(from_a, "ConnectionRefusedError\n".repeat(3));
     assert_eq!((at_a, at_b), (a, b));
+    assert_eq!((held_live, held_stopped), (true, false), "{a_at} held, then free");
+}
+
+/// Without `--addr`, each environment gets an address of its own
+/// (127.0.81.1 and up), in its record: a server in each, on one port,
+/// answers at its own.
+#[test]
+fn environments_get_addresses_of_their_own() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let image = pinned("python");
+    let envs = [(); 2].map(|_| Stopping::start(&["run", "-d", &image]));
+    let records = pbox(&["ps", "--json"]);
+    let records: Vec<serde_json::Value> =
+        records.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let addr = |name: &str| {
+        let record = records.iter().find(|r| r["name"] == name).unwrap();
+        record["addr"].as_str().unwrap_or_else(|| panic!("no addr: {record}")).to_owned()
+    };
+    let at = envs.each_ref().map(|env| addr(env));
+    assert_ne!(at[0], at[1]);
+    for env in &envs {
+        let server = format!(
+            "import socket
+l = socket.create_server(('', {port}))
+while True:
+    c, _ = l.accept(); c.sendall(b'{}'); c.close()",
+            &**env
+        );
+        pbox(&["exec", env, "sh", "-c", "python3 -c \"$1\" >/dev/null 2>&1 &", "sh", &server]);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let answered = at.each_ref().map(|at| {
+        loop {
+            match std::net::TcpStream::connect((at.as_str(), port)) {
+                Ok(mut conn) => {
+                    let mut name = String::new();
+                    io::Read::read_to_string(&mut conn, &mut name).unwrap();
+                    break name;
+                }
+                Err(e) if std::time::Instant::now() > deadline => panic!("{at}:{port}: {e}"),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
+    });
+    assert_eq!(answered, envs.each_ref().map(|env| env.to_string()));
 }
 
 /// pbox loads no libraries as it starts, linked statically (0.27 ms of a

@@ -1107,7 +1107,7 @@ fn status(mut conn: TcpStream) -> String {
     response.lines().next().unwrap_or_default().to_string()
 }
 
-/// A guest's TCP listener is one on the host too, at its `--addr`
+/// A guest's TCP listener is one on the host too, at its environment's address
 /// (the tests' `LISTEN_AT`): Python's http.server in the guest answers curl on the host, and two
 /// clients at once (the second answered while the first's request is yet
 /// to come). Recorded with its incoming connections, and replayed the

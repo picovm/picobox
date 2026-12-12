@@ -38,4 +38,4 @@ pub use client::{Env, Snapshot};
 pub(crate) use list::listed;
 pub use list::{Status, list};
 pub use server::{Server, serve};
-pub use start::{Options, journal, plan, replay, restore, start};
+pub use start::{Addr, Options, journal, plan, replay, restore, start};

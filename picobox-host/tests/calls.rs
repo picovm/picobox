@@ -340,7 +340,7 @@ fn a_connected_udp_socket_is_connected_on_the_host() {
     assert_eq!(call(recv).0, 1);
 }
 
-/// A listener: with no address (no `--addr`) LISTEN is EACCES;
+/// A listener: with no address (`--no-addr`) LISTEN is EACCES;
 /// with one, it binds the port there; an ACCEPT on it takes a connection
 /// onto the channel it names, responding with that channel and the peer
 /// (-EAGAIN with none waiting, and the host's time only with one), the
@@ -350,10 +350,11 @@ fn a_listener_accepts_onto_a_new_channel() {
     let mut host = Live::new(Input(vec![], 0));
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let listen = Hypercall::Listen { channel: ch(5), port };
-    // No address (no `--addr`): the guest's listeners are its own.
+    // No address (`--no-addr`): the guest's listeners are its own.
     assert_eq!(call(&mut host, listen).0, -libc::EACCES as i64);
     let address = std::net::Ipv4Addr::new(127, 0, 9, 10);
-    host.net.listen_at = Some((address, UdpSocket::bind((address, 0)).unwrap()));
+    host.net.listen_at =
+        picobox_host::ListenAt::At(address, UdpSocket::bind((address, 0)).unwrap());
     assert_eq!(call(&mut host, listen), (0, 0, vec![]));
     let accept = Hypercall::Accept { listener: ch(5), into: ch(6) };
     assert_eq!(call(&mut host, accept), (-libc::EAGAIN as i64, 0, vec![]));
@@ -376,7 +377,8 @@ fn a_listener_accepts_onto_a_new_channel() {
 fn at_most_64_listeners() {
     let mut host = Live::new(Input(vec![], 0));
     let address = std::net::Ipv4Addr::new(127, 0, 9, 11);
-    host.net.listen_at = Some((address, UdpSocket::bind((address, 0)).unwrap()));
+    host.net.listen_at =
+        picobox_host::ListenAt::At(address, UdpSocket::bind((address, 0)).unwrap());
     let mut listen = |n| call(&mut host, Hypercall::Listen { channel: ch(n), port: 0 }).0;
     let past = FIRST_DIALED + respond::MAX_LISTENERS as u32;
     assert!((FIRST_DIALED..past).all(|channel| listen(channel) == 0));

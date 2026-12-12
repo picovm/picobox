@@ -467,14 +467,14 @@ fn branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A branch keeps no host listener (`--addr`'s): a guest listener whose
-/// host side is gone is the guest's alone, as without `--addr`. A server
+/// A restore keeps no host listener (the recorded VM's), nor does a branch
+/// of it: a guest listener whose host side is gone is the guest's alone. A server
 /// polling a blocking TCP listener and a Unix one (Xvfb with `-listen
 /// tcp`, as Selenium's image starts it) answers a Unix client in the copy:
 /// the lost listener was readable once a POLL found its channel gone, and
 /// the server's accept on it waited for a guest connection that never came.
 #[test]
-fn a_branch_serves_beside_a_lost_listener() {
+fn a_restore_serves_beside_a_lost_listener() {
     let served = Served::listening("lostpoll");
     let env = &served.env;
     let port = free_port();
@@ -499,22 +499,22 @@ except TimeoutError: print('timed out')";
     in_background(env, &server, "test -S /tmp/u");
     let ask = ["python3", "-c", client];
     assert_eq!(run(env, "", &ask), out("answered\n", 0));
-    assert_eq!(from_the_host(port), "answered"); // the host's listener too
-    let copy = branch(env);
-    assert_eq!(run(&copy, "", &ask), out("answered\n", 0));
+    assert_eq!(from_the_host(LISTEN_AT, port), "answered"); // the host's listener too
+    let copy = restored(&served);
+    assert_eq!(run(&copy.env, "", &ask), out("answered\n", 0));
     assert_eq!(run(env, "", &ask), out("answered\n", 0));
-    copy.stop().unwrap();
+    copy.stop();
     let dir = served.dir.clone();
     served.stop();
     fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A thread in (or about to make) a blocking accept on that listener at
-/// the branch takes a guest client's connection in the copy, through
+/// the checkpoint takes a guest client's connection in the copy, through
 /// loopback: the host's ECONNRESET at its accept leaves it the guest's
 /// queue.
 #[test]
-fn a_branch_accepts_on_a_lost_listener() {
+fn a_restore_accepts_on_a_lost_listener() {
     let served = Served::listening("lostaccept");
     let env = &served.env;
     let port = free_port();
@@ -534,22 +534,94 @@ try: print(c.recv(8).decode())
 except TimeoutError: print('timed out')"
     );
     in_background(env, &server, "true");
-    assert_eq!(from_the_host(port), "accepted"); // the host's listener
+    assert_eq!(from_the_host(LISTEN_AT, port), "accepted"); // the host's listener
     while run(env, "", &["test", "-e", "/tmp/accepted"]).1 != 0 {}
-    let copy = branch(env);
-    assert_eq!(run(&copy, "", &["python3", "-c", &client]), out("accepted\n", 0));
-    copy.stop().unwrap();
+    let copy = restored(&served);
+    assert_eq!(run(&copy.env, "", &["python3", "-c", &client]), out("accepted\n", 0));
+    copy.stop();
     let dir = served.dir.clone();
     served.stop();
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// What the guest's server on `port` sends a connection from the host,
-/// once it listens there (refused till then).
-fn from_the_host(port: u16) -> String {
+/// A branch's copy listens at an address of its own, on its original's
+/// listeners' ports and channels, before it resumes: one a server polls,
+/// and one a thread waits on in a blocking accept at the branch. Each
+/// answers there with the copy's own, the original's at the original's
+/// address still; a branch of a snapshot answers at an address of its own
+/// too.
+#[test]
+fn a_branch_listens_at_its_own_address() {
+    let served = Served::listening("relisten");
+    let env = &served.env;
+    let (polled, blocking) = (free_port(), free_port());
+    let server = format!(
+        "import os, select, socket, threading
+def answer(c):
+    c.sendall(open('/tmp/who', 'rb').read())
+    c.close()
+b = socket.create_server(('', {blocking}))
+def accepting():
+    while True:
+        open('/tmp/accepting', 'w').close()
+        answer(b.accept()[0])
+        os.remove('/tmp/accepting')
+threading.Thread(target=accepting).start()
+p = socket.create_server(('', {polled}))
+while True:
+    select.select([p], [], [])
+    answer(p.accept()[0])"
+    );
+    assert_eq!(run(env, "", &["sh", "-c", "echo original > /tmp/who"]), out("", 0));
+    in_background(env, &server, "true");
+    for port in [polled, blocking] {
+        assert_eq!(from_the_host(LISTEN_AT, port), "original\n");
+    }
+    // In (or about to make) its blocking accept again.
+    while run(env, "", &["test", "-e", "/tmp/accepting"]).1 != 0 {}
+    let copy = branch(env);
+    assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/who"]), out("", 0));
+    let address = |env: &Env| -> std::net::Ipv4Addr {
+        let record = fs::read(served.dir.join(format!("{}.json", env.name()))).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        record["addr"].as_str().expect("an address").parse().unwrap()
+    };
+    let at = address(&copy);
+    assert_ne!(at, LISTEN_AT);
+    for port in [polled, blocking] {
+        assert_eq!(from_the_host(at, port), "copy\n", "port {port}");
+        assert_eq!(from_the_host(LISTEN_AT, port), "original\n", "port {port}");
+    }
+    copy.stop().unwrap();
+    let snapshot = env.snapshot().unwrap();
+    let started = Branch(snapshot.branch().unwrap());
+    let at = address(&started);
+    assert_ne!(at, LISTEN_AT);
+    for port in [polled, blocking] {
+        assert_eq!(from_the_host(at, port), "original\n", "port {port}");
+    }
+    started.stop().unwrap();
+    snapshot.stop().unwrap();
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `served` restored from its checkpoint (its host's listeners none).
+fn restored(served: &Served) -> Served {
+    let file = served.dir.join("checkpoint");
+    served.env.checkpoint(&file).unwrap();
+    Served::restore(&served.dir, "copy", &mut File::open(&file).unwrap())
+}
+
+/// What the guest's server on `port` sends a connection from the host at
+/// `at`, once it listens there (refused till then; 30 s at most).
+fn from_the_host(at: std::net::Ipv4Addr, port: u16) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut conn = loop {
-        match std::net::TcpStream::connect((LISTEN_AT, port)) {
+        match std::net::TcpStream::connect((at, port)) {
             Ok(conn) => break conn,
+            Err(e) if std::time::Instant::now() > deadline => panic!("{at}:{port}: {e}"),
             Err(_) => thread::sleep(std::time::Duration::from_millis(50)),
         }
     };
@@ -741,7 +813,7 @@ impl Served {
                 );
                 if listening {
                     let held = std::net::UdpSocket::bind((LISTEN_AT, 0)).unwrap();
-                    env.net.listen_at = Some((LISTEN_AT, held));
+                    env.net.listen_at = picobox_host::ListenAt::At(LISTEN_AT, held);
                 }
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();

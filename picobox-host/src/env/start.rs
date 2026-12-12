@@ -8,7 +8,7 @@ use super::server::{Served, Server, exit, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
 use crate::oci;
-use crate::respond::{Live, Source};
+use crate::respond::{ListenAt, Live, Source};
 use crate::store;
 use crate::{Frozen, Layer};
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
@@ -30,11 +30,49 @@ pub(super) fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
     File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
 }
 
+/// Where an environment's servers are on the host (`Options::addr`).
+#[derive(Default, Clone, Copy)]
+pub enum Addr {
+    /// The first address from `FIRST_FREE` up that is free
+    /// (`free_address`), as a branch's is.
+    #[default]
+    Free,
+    /// `--addr`'s (`hold_address`).
+    At(Ipv4Addr),
+    /// `--no-addr`: nowhere, its servers its own.
+    Nowhere,
+}
+
+/// Where the addresses environments are given start: past 127.0.0.0/24
+/// and the tests' (127.0.9.9).
+const FIRST_FREE: Ipv4Addr = Ipv4Addr::new(127, 0, 81, 1);
+
+/// The port of an address's that holds it (a guest's listeners are TCP).
+const HOLDING_PORT: u16 = 65535;
+
+/// Where `addr` says the environment's listeners are, the address held.
+fn listen_at(addr: Addr) -> io::Result<ListenAt> {
+    let (address, held) = match addr {
+        Addr::Free => free_address()?,
+        Addr::At(address) => hold_address(address)?,
+        Addr::Nowhere => return Ok(ListenAt::Nowhere),
+    };
+    Ok(ListenAt::At(address, held))
+}
+
+/// `listen_at`'s address, if it has one (in the environment's record).
+pub(super) fn address(listen_at: &ListenAt) -> Option<Ipv4Addr> {
+    match listen_at {
+        ListenAt::At(address, _) => Some(*address),
+        _ => None,
+    }
+}
+
 /// `pbox run -d --addr`'s address held for one environment: in 127/8,
 /// not in 127.0.0.0/24 (127.0.0.1, where the host's services are, a
 /// guest's gateway, and systemd-resolved's 127.0.0.53), and no other live
 /// environment's. A UDP socket bound at
-/// its port 65535 holds it (a guest's listeners are TCP), freed when the
+/// its `HOLDING_PORT` holds it, freed when the
 /// environment's process ends: the address and its socket.
 fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
     let [a, b, c, _] = address.octets();
@@ -43,7 +81,26 @@ fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let taken = |_| io::Error::other(format!("--addr {address}: another environment's"));
-    Ok((address, UdpSocket::bind((address, 65535)).map_err(taken)?))
+    Ok((address, UdpSocket::bind((address, HOLDING_PORT)).map_err(taken)?))
+}
+
+/// Past the addresses environments are given (beyond it, only `--addr`'s):
+/// a socket on the host holding port 65535 at every address fails a
+/// start after 44,800 tries, not 16 million.
+const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
+
+/// The first address from `FIRST_FREE` up that no live environment
+/// holds, held as `hold_address` holds one.
+pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
+    for n in u32::from(FIRST_FREE)..u32::from(PAST_FREE) {
+        let address = Ipv4Addr::from(n);
+        match UdpSocket::bind((address, HOLDING_PORT)) {
+            Ok(held) => return Ok((address, held)),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {} // another's
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!("no free address from {FIRST_FREE} to {PAST_FREE}")))
 }
 
 /// Random hex, for ids.
@@ -60,9 +117,8 @@ pub struct Options<'a> {
     /// `--journal`: its journal.
     pub journal: Option<&'a str>,
     pub entrypoint: Option<&'a str>,
-    /// `--addr`: where the guest's servers are on the host (none: its own
-    /// only).
-    pub addr: Option<Ipv4Addr>,
+    /// `--addr`, `--no-addr`: where the guest's servers are on the host.
+    pub addr: Addr,
     /// `--name`: its name (none: a random one).
     pub name: Option<&'a str>,
     pub workdir: Option<&'a str>,
@@ -234,9 +290,12 @@ fn snapshot_at(
         // no parent: neither names an environment.
         let image_named = format!("sha256:{}", header.image);
         let owner = end_with.map(pidfd).transpose()?;
-        let listener = published(&path, &image_named, None)?;
+        let listener = published(&path, &image_named, None, None)?;
         let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
         kept.source.at = n as u64; // its responses so far, replayed
+        // Its branches listen at addresses of their own; the guest's
+        // listeners so far, never the host's here, are lost.
+        kept.net.listen_at = ListenAt::Copied(Vec::new());
         let (mut vm, at) = match state {
             Some((state, at)) => (state.resume()?, at),
             None => (crate::boot(image, &header.run, false)?, 0),
@@ -280,7 +339,8 @@ fn detach(
     }
     let journal = opts.journal.map(full).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
-    let address = opts.addr.map(hold_address).transpose()?;
+    let listen_at = listen_at(opts.addr)?;
+    let addr = address(&listen_at);
     // The environment ready to serve: its VM booted, its socket bound (so
     // the socket names this process as its peer: `pbox stop` kills it by
     // that pid if it is too busy to answer), and its recording begun.
@@ -291,12 +351,12 @@ fn detach(
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
-        let listener = published(&path, reference, None)?;
+        let listener = published(&path, reference, None, addr)?;
         let console =
             opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
-        env.net.listen_at = address;
+        env.net.listen_at = listen_at;
         Ok((crate::boot(image, &header.run, opts.console)?, Record::new(env, out, header)?))
     };
     // A journal begun for a start that failed goes with it.

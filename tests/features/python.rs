@@ -101,6 +101,11 @@ with picobox.run(image) as env:
 for memory in [256 << 20, "256m"]:
     with picobox.run(image, memory=memory) as env:
         assert env.exec(["true"]).exit_code == 0
+# addr: a free address by default, in the record; False for none (`--no-addr`).
+with picobox.run(image) as free, picobox.run(image, addr=False) as none:
+    listed = {r["name"]: r for r in picobox.list()}
+    assert listed[free.name]["addr"].startswith("127."), listed[free.name]
+    assert listed[none.name]["addr"] is None, listed[none.name]
 try:
     picobox.run(image, memory="lots")
     raise AssertionError("ran with memory='lots'")

@@ -166,11 +166,22 @@ impl<S: Source> Host for Live<S> {
 #[derive(Default)]
 pub struct Net {
     channels: BTreeMap<u32, Dialed>,
-    /// Where the guest's listeners are on the host, if anywhere: the
-    /// address `pbox run -d --addr` gave, in 127/8, and what holds it for
-    /// this VM alone (`env/start.rs`'s `hold_address`; a copy's Net has none). None:
-    /// its servers are its own, a LISTEN's EACCES.
-    pub listen_at: Option<(Ipv4Addr, UdpSocket)>,
+    pub listen_at: ListenAt,
+}
+
+/// Where a guest's listeners are on the host (`Net::listen_at`).
+#[derive(Default)]
+pub enum ListenAt {
+    /// Nowhere (`--no-addr`): its servers are its own, a LISTEN's EACCES.
+    #[default]
+    Nowhere,
+    /// At an address in 127/8, held for this VM alone by the socket
+    /// (`env/start.rs`'s `hold_address`).
+    At(Ipv4Addr, UdpSocket),
+    /// Not yet: a snapshot's, or a copy's until it has an address of its
+    /// own, where it listens again on each of these channels at its port,
+    /// as its original did (`env/server.rs`'s `listen_again`).
+    Copied(Vec<(u32, u16)>),
 }
 
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
@@ -188,12 +199,13 @@ struct Dialed {
 pub const MAX_LISTENERS: usize = 64;
 
 /// A dialed channel's socket: a stream's; a datagram one's, whose READs
-/// bring the sender; or a listener's, which ACCEPTs take connections from.
+/// bring the sender; or a listener's at the guest's `port`, which ACCEPTs
+/// take connections from.
 #[derive(Clone, Copy, PartialEq)]
 enum Socket {
     Stream,
     Datagram,
-    Listener,
+    Listener { port: u16 },
 }
 
 impl Net {
@@ -228,11 +240,10 @@ impl Net {
     /// an ACCEPT takes a connection. SO_REUSEADDR, as servers set it, so a
     /// guest's server listening again binds past its old connections'
     /// TIME_WAIT.
-    fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
-        let (address, _) = self.listen_at.as_ref().ok_or(-libc::EACCES as i64)?;
-        let at = sockaddr(SocketAddr::new((*address).into(), port));
-        let listeners = self.channels.values().filter(|d| d.kind == Socket::Listener).count();
-        if listeners == MAX_LISTENERS {
+    pub(crate) fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
+        let ListenAt::At(address, _) = self.listen_at else { return Err(-libc::EACCES as i64) };
+        let at = sockaddr(SocketAddr::new(address.into(), port));
+        if self.listeners().len() == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
         }
         let socket = socket(libc::AF_INET, libc::SOCK_STREAM, 0)?;
@@ -242,7 +253,16 @@ impl Net {
         os(unsafe { libc::bind(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) })?;
         // SAFETY: no memory involved.
         os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
-        self.watch(channel, socket, Socket::Listener)
+        self.watch(channel, socket, Socket::Listener { port })
+    }
+
+    /// The host's listeners: each one's channel and port.
+    pub(crate) fn listeners(&self) -> Vec<(u32, u16)> {
+        let port = |(&channel, dialed): (&u32, &Dialed)| match dialed.kind {
+            Socket::Listener { port } => Some((channel, port)),
+            _ => None,
+        };
+        self.channels.iter().filter_map(port).collect()
     }
 
     /// A connection waiting on the listener `fd`, taken on `channel`, Nagle
@@ -299,7 +319,7 @@ impl Net {
                 self.dialed(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
             Hypercall::Accept { listener, into } => match self.dialed(listener) {
-                Some((fd, Socket::Listener)) => self.accept(fd, into.number(), out),
+                Some((fd, Socket::Listener { .. })) => self.accept(fd, into.number(), out),
                 Some(_) => (-libc::EINVAL as i64, 0),
                 None => reset,
             },
@@ -533,7 +553,8 @@ mod tests {
     #[test]
     fn streams_have_nagle_off() {
         let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mut net = Net { listen_at: Some((Ipv4Addr::LOCALHOST, held)), ..Default::default() };
+        let mut net =
+            Net { listen_at: ListenAt::At(Ipv4Addr::LOCALHOST, held), ..Default::default() };
         net.listen(1, 0).unwrap();
         let listener = TcpListener::from(net.channels[&1].socket.try_clone().unwrap());
         net.dial(2, Kind::Tcp { to: listener.local_addr().unwrap() }).unwrap();
