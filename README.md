@@ -22,9 +22,11 @@ nook run busybox:musl echo hello           # pulls the image, runs it: hello
 ```
 
 Images go in `~/.local/share/kernook`, pulled on first use; `data` in
-the checkout links there. `./setup.sh --all` adds the runtimes
-`./test.sh --all` and the benchmark compare against: docker (the
-reference), podman, gVisor, and Kata.
+the checkout links there. `./setup.sh --all` adds docker, which
+`./test.sh --all` compares against (the reference);
+the benchmark setup what the benchmarks compare against too: podman, gVisor,
+and Kata on QEMU, Cloud Hypervisor, and Firecracker (on a containerd of
+its own, as its users run it), and Harbor.
 
 ## Examples
 
