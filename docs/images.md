@@ -178,5 +178,5 @@ pulled (or loaded) again.
 
 ## Design notes
 
-The store, leaner (old versions' files deleted, a layer's data apart
-from its metadata).
+The store, leaner (old versions' files deleted, `docker save` loaded
+as a stream): an earlier design.
