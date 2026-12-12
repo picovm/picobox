@@ -5,8 +5,7 @@ use crate::arch::Regs;
 use crate::fs::{self, Body, Program, Vnode, VnodeRef};
 use crate::{Result, frame, mm, process, user};
 use alloc::rc::Rc;
-use alloc::vec;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use linux_raw_sys::auxvec::*;
 use linux_raw_sys::elf_uapi::*;
 use linux_raw_sys::errno::*;
@@ -247,7 +246,6 @@ fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64
 /// (`place`'s, which checked them; its pages load on first touch), with
 /// zeros for the rest of it (.bss), and its permissions.
 fn load_elf(elf: &Elf, base: u64) -> Loaded {
-    let header = elf.header;
     let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);
     // Whole image pages map in place. A page two segments share is the
     // later's, as on Linux.
@@ -279,12 +277,12 @@ fn load_elf(elf: &Elf, base: u64) -> Loaded {
     // segment that maps the file from offset 0 has them at e_phoff.
     let phdr = match elf.phdrs.iter().find(|ph| ph.p_type == PT_PHDR) {
         Some(ph) => ph.p_vaddr,
-        None => loads().find(|ph| ph.p_offset == 0).unwrap().p_vaddr + header.e_phoff,
+        None => loads().find(|ph| ph.p_offset == 0).unwrap().p_vaddr + elf.header.e_phoff,
     };
     Loaded {
-        entry: base.wrapping_add(header.e_entry),
+        entry: base.wrapping_add(elf.header.e_entry),
         phdr: base.wrapping_add(phdr),
-        phnum: header.e_phnum as u64,
+        phnum: elf.header.e_phnum as u64,
     }
 }
 

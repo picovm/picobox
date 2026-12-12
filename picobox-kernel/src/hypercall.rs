@@ -6,8 +6,7 @@ use crate::{OneCpu, Result, Unchecked, arch, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::{cell::Cell, panic::PanicInfo};
-use picobox_abi::{Channel, Shared};
-use picobox_abi::{HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response};
+use picobox_abi::{Channel, HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response, Shared};
 
 // ## The log macros (main.rs declares this module first, so every file has them)
 

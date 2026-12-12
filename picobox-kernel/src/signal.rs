@@ -27,25 +27,19 @@ const SIG_IGN: u64 = 1;
 /// A signal's action, as rt_sigaction takes it (struct sigaction): the
 /// handler (or SIG_DFL, SIG_IGN), flags, the restorer it returns to, and
 /// the mask it runs with.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct Action {
-    handler: u64,
-    flags: u64,
-    restorer: u64,
-    mask: u64,
+    handler: u64 = SIG_DFL,
+    flags: u64 = 0,
+    restorer: u64 = 0,
+    mask: u64 = 0,
 }
 
 /// Every signal's action, the signals 1 to _NSIG, a bit each in a mask
-/// (Default isn't derived for arrays over 32, hence the impl).
+/// (Default isn't derived for arrays over 32: ProcessSignals' field says it).
 #[derive(Clone, Copy)]
 pub(crate) struct SigActions([Action; _NSIG as usize]);
-
-impl Default for SigActions {
-    fn default() -> Self {
-        SigActions([Action::default(); _NSIG as usize])
-    }
-}
 
 impl SigActions {
     fn get(&mut self, sig: u32) -> &mut Action {
@@ -57,7 +51,7 @@ impl SigActions {
 /// waiting, the child that exited last.
 #[derive(Default)]
 pub(crate) struct ProcessSignals {
-    pub(crate) actions: SigActions,
+    pub(crate) actions: SigActions = SigActions([Action { .. }; _NSIG as usize]),
     /// Those sent to it (kill, a child's SIGCHLD, an alarm), a bit per
     /// signal, for any of its threads that doesn't block one to take
     /// (Linux's shared queue).
@@ -173,7 +167,7 @@ pub fn unmask() {
 
 /// A process's handlers after exec: the default, but for ignored signals.
 pub(crate) fn after_exec(actions: &SigActions) -> SigActions {
-    let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action::default() };
+    let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action { .. } };
     SigActions(actions.0.map(reset))
 }
 

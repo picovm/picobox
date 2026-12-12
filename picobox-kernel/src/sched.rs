@@ -16,8 +16,7 @@
 
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
-use crate::time::GOLDEN;
-use crate::time::{self, SEC};
+use crate::time::{self, GOLDEN, SEC};
 use crate::{OneCpu, Result, Unchecked, hypercall, mm, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
