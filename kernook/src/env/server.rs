@@ -203,10 +203,10 @@ pub(super) type Served = Record<Live<Server>, Box<dyn Write>>;
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
 /// or the snapshot (`keep`), in a new process, gets a new id and socket
 /// beside ours. A copy journals to a file of its own, a branch of
-/// `record` (if any, a full path) as far as it is; a snapshot keeps that point for its
+/// `journal` (if any, a full path) as far as it is; a snapshot keeps that point for its
 /// copies, its process the VM's state then. Returns once the VM is gone,
 /// after answering the stop.
-pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
+pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -226,7 +226,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         // SAFETY: the server is one thread, so the child has every lock and
         // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
-            respond(pause, vm.freeze(state), host, record.clone(), client)
+            respond(pause, vm.freeze(state), host, journal.clone(), client)
         } // the parent's client dropped: the child's responds, or none did
     }
     let mut env = host.finish()?;

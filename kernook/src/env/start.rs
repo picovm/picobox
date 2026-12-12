@@ -241,7 +241,7 @@ fn detach(
     if path.exists() || json.exists() {
         return Err(format!("{id} exists (nook rm -f {id})").into());
     }
-    let record = match start {
+    let journal = match start {
         Start::Replay { file, .. } => Some(full(&format!("{file}.{id}"))?),
         Start::Boot { .. } => opts.journal.map(full).transpose()?,
     };
@@ -259,7 +259,7 @@ fn detach(
     // and its recording begun.
     let ready = || -> Result<(Vm, Served), Box<dyn Error>> {
         close_inherited()?;
-        let out = journal(record.as_deref())?;
+        let out = self::journal(journal.as_deref())?;
         let owner = opts.end_with.map(pidfd).transpose()?;
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
@@ -296,7 +296,7 @@ fn detach(
             Ok(ready) => ready,
             Err(e) => {
                 // A journal begun for a start that failed (a replay's).
-                let _ = record.as_deref().map(fs::remove_file);
+                let _ = journal.as_deref().map(fs::remove_file);
                 return Err(format!("the environment didn't start: {e}").into());
             }
         };
@@ -305,7 +305,7 @@ fn detach(
         if let_go().is_err() {
             process::exit(1);
         }
-        serve_alone(vm, host, record)
+        serve_alone(vm, host, journal)
     }
     let (mut from_child, mut to_parent) = UnixStream::pair()?;
     // SAFETY: one thread runs here (any scoped ones joined), so the child
@@ -323,13 +323,13 @@ fn detach(
                 Ok(ready) => ready,
                 Err(e) => {
                     let _ = write!(to_parent, "{e}");
-                    let _ = record.as_deref().map(fs::remove_file);
+                    let _ = journal.as_deref().map(fs::remove_file);
                     process::exit(1);
                 }
             };
             let _ = to_parent.write_all(b"up");
             drop(to_parent);
-            serve_alone(vm, host, record)
+            serve_alone(vm, host, journal)
         }
         _ => {}
     }
@@ -359,8 +359,8 @@ fn let_go() -> io::Result<()> {
 
 /// Serve the environment `host` is, in this process, until it is stopped,
 /// then exit: never returning into the caller's code.
-fn serve_alone(vm: Vm, host: Served, record: Option<String>) -> ! {
-    process::exit(if serve(vm, host, record).is_err() { 1 } else { 0 })
+fn serve_alone(vm: Vm, host: Served, journal: Option<String>) -> ! {
+    process::exit(if serve(vm, host, journal).is_err() { 1 } else { 0 })
 }
 
 /// End this process when `starter`, its parent, ends (`Options::end_with`):
@@ -417,8 +417,8 @@ impl Source for Quiet {
 
 /// Where a run's journal goes: `--journal`'s file, or nowhere (a run is
 /// recorded either way, so both run the same code).
-pub fn journal(record: Option<&str>) -> io::Result<Box<dyn Write>> {
-    match record {
+pub fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
+    match file {
         Some(file) => Ok(Box::new(private_file(file)?)),
         None => Ok(Box::new(io::sink())),
     }
