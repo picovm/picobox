@@ -249,5 +249,5 @@ arm64 port the prototype began on is in git history). The host runs Linux
 7.0, where a KVM memory slot's cost doesn't grow with its size (not Ubuntu
 24.04's stock 6.8: `vmm.md`). The syscalls are the ones real images have needed: `wl
 run --log` shows each missing one once (and each missing `/proc` or
-`/sys` path), and the parity runs against podman say
+`/sys` path), and the parity runs against docker say
 which come next.

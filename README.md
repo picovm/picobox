@@ -23,7 +23,8 @@ wl run busybox:musl echo hello            # pulls the image, runs it: hello
 
 Images go in `~/.local/share/worldline`, pulled on first use; `data` in
 the checkout links there. `./setup.sh --all` adds the runtimes
-`./test.sh --all` and the benchmark compare against: podman and gVisor.
+`./test.sh --all` and the benchmark compare against: podman (the tests'
+reference), docker (the task suites'), and gVisor.
 
 ## Examples
 
