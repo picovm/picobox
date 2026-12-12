@@ -6,7 +6,7 @@
 
 use crate::answer::{Live, Source};
 use kernook_abi::*;
-use kernook_vmm::{Guest, Mmap, Ran, walk};
+use kernook_vmm::{Mmap, Ran, hypercall, walk};
 use std::io::{self, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::sync::OnceLock;
@@ -60,22 +60,21 @@ pub fn steps(mut bytes: &[u8]) {
     }
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
-    let memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut guest = Guest { memory, ram: RAM as u64 };
-    let guard = unsafe { guest.memory.as_mut_slice().as_mut_ptr().add(RAM) };
+    let mut memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
+    let guard = unsafe { memory.as_mut_slice().as_mut_ptr().add(RAM) };
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
     while let [kind] = take(&mut bytes, 1) {
         if *kind == 0 {
             let [rip, rsp, rbp] = [(); 3].map(|_| u64::from_le_bytes(word(&mut bytes)));
-            assert!(walk(&guest.memory, rip, rsp, rbp).len() <= 18);
+            assert!(walk(&memory, rip, rsp, rbp).len() <= 18);
             continue;
         }
         let port_len = take(&mut bytes, 1).first().map_or(0, |n| *n as usize % 9);
         let port = take(&mut bytes, port_len).to_vec();
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
-        let buf = &mut guest.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+        let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, .. } = read_head(buf);
         let data = &mut buf[REQUEST_HEAD..];
@@ -91,11 +90,11 @@ pub fn steps(mut bytes: &[u8]) {
             data[..8].copy_from_slice(&(timeout % 1_000_000).to_le_bytes());
         }
         // A stop comes after an answer: the VM goes on as from any.
-        match guest.hypercall(&mut host, &port) {
+        match hypercall(&mut memory, RAM as u64, &mut host, &port) {
             Ok(None | Some(Ran::Paused | Ran::Probe(_))) => {}
             Ok(Some(Ran::Exited(_))) | Err(_) => return,
         }
-        let Answer { result, .. } = read_head(&guest.memory[HYPERCALL_BUF as usize..]);
+        let Answer { result, .. } = read_head(&memory[HYPERCALL_BUF as usize..]);
         assert!(result >= -4095, "{result}");
     }
 }

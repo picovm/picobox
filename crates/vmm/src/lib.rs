@@ -202,25 +202,18 @@ impl Drop for Mmap {
     }
 }
 
-/// A VM: its memory (RAM, then the image), one vCPU, and its host
-/// sockets. With no devices or interrupts, this and its memory are all of
-/// its state.
+/// A VM: its memory (RAM, then the image) and one vCPU. With no devices
+/// or interrupts, this and its memory are all of its state.
 pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
     /// Kept open: the vCPU belongs to it.
     _vm: VmFd,
-    guest: Guest,
+    memory: Mmap,
+    /// RAM's size: where the image starts.
+    ram: u64,
     /// With profiling on (`profile`), where the guest was at each SIGPROF.
     pub samples: Option<Vec<Vec<u64>>>,
-}
-
-/// A VM but its vCPU: all a hypercall reads and changes, so fuzz/
-/// drives one with no KVM.
-pub struct Guest {
-    pub memory: Mmap,
-    /// RAM's size: where the image starts.
-    pub ram: u64,
 }
 
 impl Vm {
@@ -250,15 +243,13 @@ impl Vm {
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        let guest = Guest { memory, ram };
-        Ok(Vm { vcpu, _vm: vm, guest, samples: None })
+        Ok(Vm { vcpu, _vm: vm, memory, ram, samples: None })
     }
 
     /// Where the guest's memory (RAM, then the image) is in this process,
     /// for measuring what the host holds of it.
     pub fn memory(&self) -> std::ops::Range<usize> {
-        let memory = &self.guest.memory;
-        memory.ptr as usize..memory.ptr as usize + memory.len
+        self.memory.ptr as usize..self.memory.ptr as usize + self.memory.len
     }
 
     /// The state of this stopped VM's vCPU, read here, where its KVM VM
@@ -273,7 +264,7 @@ impl Vm {
     /// made it) or keep as a snapshot. Its host sockets close here: their
     /// connections stay the original's.
     pub fn snapshot(self, state: State) -> Snapshot {
-        Snapshot { memory: self.guest.memory, ram: self.guest.ram, state }
+        Snapshot { memory: self.memory, ram: self.ram, state }
     }
 
     /// Profile the guest: from now on, a SIGPROF sent to this thread (by
@@ -301,7 +292,7 @@ impl Vm {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
         let regs = self.vcpu.get_regs()?;
-        let sample = walk(&self.guest.memory, regs.rip, regs.rsp, regs.rbp);
+        let sample = walk(&self.memory, regs.rip, regs.rsp, regs.rbp);
         self.samples.as_mut().unwrap().push(sample);
         Ok(())
     }
@@ -330,7 +321,7 @@ impl Vm {
     /// kernel's image and stack), if there are: a taken-over kernel's
     /// registers can hold any address.
     pub fn kernel_memory(&self, addr: u64, len: usize) -> Option<&[u8]> {
-        kernel_slice(&self.guest.memory, addr, len)
+        kernel_slice(&self.memory, addr, len)
     }
 
     /// Run until the program exits, the kernel panics, `host` stops the VM,
@@ -346,7 +337,7 @@ impl Vm {
             };
             match exit {
                 VcpuExit::IoOut(HYPERCALL, port) => {
-                    if let Some(exit) = self.guest.hypercall(host, port)? {
+                    if let Some(exit) = hypercall(&mut self.memory, self.ram, host, port)? {
                         return Ok(exit);
                     }
                 }
@@ -372,36 +363,36 @@ impl Vm {
     }
 }
 
-impl Guest {
-    /// The guest's hypercall, `port` its port write (the request's
-    /// length): answered (None), or the VM's end.
-    pub fn hypercall(
-        &mut self,
-        host: &mut dyn Host,
-        port: &[u8],
-    ) -> Result<Option<Ran>, Box<dyn Error>> {
-        let len = request_len(port)?;
-        let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
-        let request = &buf[..len];
-        // Output, and frames given back: all taken, nothing from outside.
-        let taken = match parse(request)? {
-            Call::Output { channel, bytes } => host.out(channel, bytes).map(|_| bytes.len())?,
-            Call::Release(frames) => {
-                let frames = frames.to_vec(); // they are in guest RAM
-                release(&frames, &self.memory, self.ram);
-                frames.len()
-            }
-            Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
-            _ => {
-                let request = request.to_vec();
-                let reply = host.call(parse(&request)?, buf)?;
-                return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
-            }
-        };
-        let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
-        write_answer(buf, taken as i64, 0);
-        Ok(None)
-    }
+/// The guest's hypercall, `port` its port write (the request's length),
+/// on its `memory` (`ram` of it RAM): answered (None), or the VM's end. A
+/// function of the memory alone, so fuzz/ drives one with no KVM.
+pub fn hypercall(
+    memory: &mut Mmap,
+    ram: u64,
+    host: &mut dyn Host,
+    port: &[u8],
+) -> Result<Option<Ran>, Box<dyn Error>> {
+    let len = request_len(port)?;
+    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+    let request = &buf[..len];
+    // Output, and frames given back: all taken, nothing from outside.
+    let taken = match parse(request)? {
+        Call::Output { channel, bytes } => host.out(channel, bytes).map(|_| bytes.len())?,
+        Call::Release(frames) => {
+            let frames = frames.to_vec(); // they are in guest RAM
+            release(&frames, memory, ram);
+            frames.len()
+        }
+        Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
+        _ => {
+            let request = request.to_vec();
+            let reply = host.call(parse(&request)?, buf)?;
+            return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
+        }
+    };
+    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF as usize..];
+    write_answer(buf, taken as i64, 0);
+    Ok(None)
 }
 
 /// `len` bytes of `memory` at the kernel address `addr` (KERNEL_VIRT maps
@@ -532,8 +523,7 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let guest = Guest { memory: self.memory, ram: self.ram };
-        Ok(Vm { vcpu, _vm: vm, guest, samples: None })
+        Ok(Vm { vcpu, _vm: vm, memory: self.memory, ram: self.ram, samples: None })
     }
 }
 

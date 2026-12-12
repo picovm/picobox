@@ -118,7 +118,7 @@ stays in the guest.
 
 Any other exit (another port, MMIO, a read) ends the VM with an error.
 The kernel is ours, built with the VMM, but a program may have taken it
-over (above), so `Guest::hypercall` takes nothing on trust. It decodes
+over (above), so `hypercall` takes nothing on trust. It decodes
 the port write once (`request_len`): one of other than 4 bytes, or a
 length short of a head or past the buffer, ends the VM with an error.
 Then it parses the request once, before any `Host` sees it, so that
@@ -139,7 +139,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
-| `Guest::hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
+| `hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to HYPERCALL_BUF's 64 KiB |
 | `Host::call`, a RECV of stdin | `arg`, the most to read | `parse`: at most MAX_RECV |
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `parse`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the answer's room past a datagram's sender's |
@@ -153,9 +153,9 @@ VMM and a live host but the exit's kind, with no KVM (`crates/host/tests/fuzz`,
 and the host's `src/answer` included by path, since the fuzz cannot
 depend on the host crate, whose build.rs refuses the sanitizer's
 RUSTFLAGS): a
-`Guest` of 2 MiB of RAM, a page no one may touch past it, and steps,
+memory of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
-HYPERCALL_BUF, then `Guest::hypercall`, a stop gone on from as
+HYPERCALL_BUF, then `hypercall`, a stop gone on from as
 `Vm::run` does) or a profiler's walk of made-up registers. Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
@@ -180,11 +180,12 @@ program's own, which the host's Linux checks as it would the program's
 an IPv6 one).
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
-the KVM VM, and a `Guest`: guest RAM and the image, all a hypercall
-reads or changes, so the fuzzer drives one with no vCPU (the guest's
-dialed channels are a live host's, below). Everything else (the file tree, processes, time, even
+the KVM VM, and guest memory (RAM and the image) with RAM's size; a
+hypercall is a function of the memory alone (`hypercall`), so the fuzzer
+drives one with no vCPU (the guest's dialed channels are a live host's,
+below). Everything else (the file tree, processes, time, even
 `HYPERCALL_BUF`) is
-in guest RAM. `Vm::run` hands a hypercall's exit to `Guest::hypercall`,
+in guest RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
 which turns it into calls on a `Host`: SEND on
 `STDOUT`, `STDERR`, or `LOG` goes to its `out`, with the channel
 (the terminal for `nook run`, a live environment's server, a buffer in
