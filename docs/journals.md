@@ -27,7 +27,11 @@ requests, and the exit aren't recorded; a give-back follows from a POLL's
 response (its timeout passed, or the host's early answer after a
 branch, nothing ready: `memory.md`), so a replay gives back where the
 run did. It wraps the `Host`, so it sees
-exactly what crosses the boundary. Output is not kept: the guest is
+exactly what crosses the boundary. Each response is one writev (its
+length, head, and data, the data not copied), made before the guest is
+handed it; nothing buffers or fsyncs a journal, so a VMM that dies loses
+no response its guest had (at most the one it was writing, cut short),
+and a host that crashes loses what writeback hadn't reached the disk. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input
 records only its header, a few hundred bytes however much it prints.
 Without `--journal`, `pbox` records the run to nowhere, so both run the

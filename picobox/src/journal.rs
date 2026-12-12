@@ -21,7 +21,7 @@ use picobox_abi::*;
 use picobox_vmm::{Host, Then, check_response};
 use std::error::Error;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IoSlice, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -146,12 +146,21 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     /// Every response, a stop's too: its head, then its data.
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         let (head, n, then) = self.host.respond(call, data)?;
-        let mut response = vec![0; RESPONSE_HEAD];
+        let mut response = [0; RESPONSE_HEAD];
         head.write(&mut response);
-        // One write: a response is in the file whole or not at all.
-        let event = framed(&[&response, &data[..n]].concat());
-        self.out.write_all(&event)?;
-        self.end += event.len() as u64;
+        let len = ((RESPONSE_HEAD + n) as u32).to_le_bytes();
+        // `framed`'s bytes in one writev, the data not copied (a RECV's
+        // is up to 64 KiB): a response is in the file whole or not at all.
+        let mut event = [IoSlice::new(&len), IoSlice::new(&response), IoSlice::new(&data[..n])];
+        let mut parts = &mut event[..];
+        while !parts.is_empty() {
+            let written = self.out.write_vectored(parts)?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut parts, written);
+        }
+        self.end += (len.len() + RESPONSE_HEAD + n) as u64;
         Ok((head, n, then))
     }
 
