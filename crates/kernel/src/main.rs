@@ -39,8 +39,9 @@ use proc::{exec, signal};
 use alloc::vec::Vec;
 use arch::TrapFrame;
 
-/// Kernel state: the statics, and a process's space and files (shared by
-/// its threads behind an `Rc`). Safe to hand out as `&mut`: one CPU and no
+/// Kernel state: the statics, and what is shared behind an `Rc`: a process
+/// (by its threads), its space and files (by vfork and CLONE_FILES
+/// children). Safe to hand out as `&mut`: one CPU and no
 /// preemption, so nothing else runs while a syscall uses it, and callers
 /// don't hold it across calls that change what they use. Not a `RefCell`:
 /// a page fault while a syscall writes to the program takes the space the
@@ -337,7 +338,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     match ret {
         Err(BLOCK) => proc::block(frame),
         _ => {
-            proc::clear_timeout();
+            proc::syscall_done();
             frame.set_result(ret);
         }
     }

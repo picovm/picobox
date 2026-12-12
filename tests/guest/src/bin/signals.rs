@@ -9,7 +9,8 @@
 //! si_code. kill: a child's handler runs, or by
 //! default it ends, killed. A process's threads share its handlers and
 //! its group, and a signal for it goes to the thread that doesn't block
-//! it, also once its first thread has gone.
+//! it, also once its first thread has gone; a fault in one thread ends
+//! them all.
 
 #![no_std]
 #![no_main]
@@ -142,6 +143,10 @@ extern "C" fn unblocker() {
     let me = syscall6(__NR_gettid, 0, 0, 0, 0, 0, 0);
     let code = if unsafe { BY } == me { 3 } else { 4 };
     syscall6(__NR_exit_group, code, 0, 0, 0, 0, 0);
+}
+
+extern "C" fn faults() {
+    unsafe { core::ptr::read_volatile(core::ptr::null::<u64>()) };
 }
 
 fn mask(how: u32, set: u64) -> u64 {
@@ -309,6 +314,13 @@ fn main() -> u64 {
         core::arch::asm!("xor ecx, ecx", "div ecx", out("eax") _, out("ecx") _, out("edx") _)
     };
     println!("crashed: signals {} {}", crash(null), crash(divide));
+    // A fault in a second thread ends the whole process, the first too.
+    let in_thread = || {
+        guest::thread(&raw mut STACK, faults);
+        let one = [1u64, 0];
+        syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0);
+    };
+    println!("crashed in a second thread: signal {}", crash(in_thread));
 
     // A child killed: SIGCHLD's siginfo says so, with the signal.
     let act = [handler as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
@@ -506,7 +518,7 @@ fn main() -> u64 {
     let pid = guest::fork();
     if pid == 0 {
         mask(SIG_BLOCK, 1 << (SIGUSR1 - 1));
-        guest::thread(&raw mut STACK, unblocker);
+        let other = guest::thread(&raw mut STACK, unblocker);
         while unsafe { (&raw const READY).read_volatile() } == 0 {
             guest::futex(&raw const READY, FUTEX_WAIT, 0, 0);
         }
@@ -514,9 +526,10 @@ fn main() -> u64 {
         syscall6(__NR_rt_sigaction, SIGUSR1 as u64, 0, act.as_mut_ptr() as u64, 8, 0, 0);
         let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0);
         println!(
-            "threads: the handler shared {}, the group {}",
+            "threads: the handler shared {}, the group {}, by the other's tid {}",
             act[0] == by_thread as *const () as u64,
-            syscall6(__NR_getpgrp, 0, 0, 0, 0, 0, 0) == me
+            syscall6(__NR_getpgrp, 0, 0, 0, 0, 0, 0) == me,
+            syscall6(__NR_getpgid, other as u64, 0, 0, 0, 0, 0) == me
         );
         guest::write(w, b"r");
         guest::exit(0); // this thread only
@@ -524,5 +537,15 @@ fn main() -> u64 {
     guest::read(r, &mut [0u8; 1]);
     syscall6(__NR_kill, pid as u64, SIGUSR1 as u64, 0, 0, 0, 0);
     println!("a signal for the process, to its other thread: status {:#x}", guest::wait(pid));
+
+    // The alarm is the process's: a fork's child has none, and its parent
+    // keeps its own.
+    syscall6(__NR_alarm, 50, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::exit(syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0) as u64);
+    }
+    let child = guest::wait(pid);
+    println!("alarm: the child's {child:#x}, ours {}", syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0));
     0
 }

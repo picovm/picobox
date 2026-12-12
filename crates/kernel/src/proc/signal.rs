@@ -5,7 +5,6 @@
 use super::*;
 use crate::time::SEC;
 use crate::user;
-use alloc::collections::BTreeMap;
 
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
 /// field, as the program wrote them): none at first (SS_DISABLE).
@@ -43,8 +42,6 @@ pub(super) struct Action {
 /// the impl).
 #[derive(Clone, Copy)]
 pub(super) struct SigActions([Action; 64]);
-/// A process's actions, shared by its threads.
-pub(super) type SigActionsRef = Rc<RefCell<SigActions>>;
 
 impl Default for SigActions {
     fn default() -> Self {
@@ -63,15 +60,9 @@ impl SigActions {
 }
 
 /// A process's handlers after exec: the default, but for ignored signals.
-pub(super) fn after_exec(actions: &SigActionsRef) -> SigActionsRef {
-    let actions = actions.borrow().0;
+pub(super) fn after_exec(actions: &SigActions) -> SigActions {
     let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action::default() };
-    Rc::new(RefCell::new(SigActions(actions.map(reset))))
-}
-
-/// `sig`'s handler in `actions`.
-fn handler_of(actions: &SigActionsRef, sig: u32) -> u64 {
-    actions.borrow().get(sig).handler
+    SigActions(actions.0.map(reset))
 }
 
 pub(super) fn bit(sig: u32) -> u64 {
@@ -92,8 +83,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     {
         crate::host::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
     }
-    let mut actions = cur().actions.borrow_mut();
-    let action = actions.get_mut(sig);
+    let action = process().actions.get_mut(sig);
     if old != 0 {
         user::write_struct(old, action);
     }
@@ -165,14 +155,17 @@ pub fn deliver(frame: &mut TrapFrame) {
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends
     // wait4 and sends SIGCHLD); blocking again, it gets the signal then.
-    if ready == 0 || t.retry && t.blocked_at.is_none() {
+    // Woken from a wait, its syscall returns first, so that the handler's
+    // first syscall (Go's rt_sigreturn) doesn't end with its result.
+    if ready == 0 || matches!(t.run, Run::Blocked { since: None, .. } | Run::Woken(_)) {
         return;
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
     // Blocked when sent, now unblocked: spare pid 1 its default end, as
     // `send` does, except for the kernel's own SIGKILL (out of memory).
-    if t.pid == 1 && sig != SIGKILL && handler_of(&t.actions, sig) == SIG_DFL && fatal(sig) {
+    let p = process();
+    if p.pid == 1 && sig != SIGKILL && p.actions.get(sig).handler == SIG_DFL && fatal(sig) {
         // A wait's mask goes, as in `act_on`.
         t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
@@ -185,7 +178,7 @@ pub fn deliver(frame: &mut TrapFrame) {
 /// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
 fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let t = cur();
-    let Action { handler, flags, restorer, mask } = *t.actions.borrow().get(sig);
+    let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
     if handler == SIG_DFL && fatal(sig) {
         // Killed: the process ends, and the next thread runs (and maybe
         // gets a signal of its own).
@@ -198,17 +191,11 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
         t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
     }
-    // Woken from a wait, the thread's syscall ends first; else the handler's
-    // first syscall (Go's rt_sigreturn) would end with its result.
-    if let Some(ret) = t.woken.take() {
-        frame.finish_syscall(ret);
-        t.retry = false;
-    }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it isn't a wait
     // for a signal, a poll, or a sleep (pause would wait on forever).
-    if core::mem::take(&mut t.retry) {
-        (t.wait, t.blocked_at) = (None, None);
+    if let Run::Blocked { .. } | Run::Futex { .. } | Run::Sleep { .. } = t.run {
+        t.run = Run::Ready;
         let nr = frame.rax as u32;
         let waits = matches!(
             nr,
@@ -225,7 +212,6 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
                 | __NR_clock_nanosleep
         );
         if flags & SA_RESTART as u64 == 0 || waits {
-            t.timeout = None;
             frame.finish_syscall(Err(EINTR));
         }
     }
@@ -300,13 +286,10 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// block the signal; otherwise the process ends, killed by it (Linux
 /// forces the default action so).
 pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
-    let t = cur();
-    let mut actions = t.actions.borrow_mut();
-    let action = actions.get_mut(sig);
-    if action.handler == SIG_DFL || action.handler == SIG_IGN || t.sigmask & bit(sig) != 0 {
+    let action = process().actions.get_mut(sig);
+    if action.handler == SIG_DFL || action.handler == SIG_IGN || cur().sigmask & bit(sig) != 0 {
         *action = Action::default();
     }
-    drop(actions);
     act_on(frame, sig, code, addr);
 }
 
@@ -322,21 +305,21 @@ fn fatal(sig: u32) -> bool {
 /// dropped: unblocked, and ignored (explicitly or by default) or, for pid
 /// 1, fatal by default (Linux spares a namespace's init).
 fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
-    let threads = THREADS.get();
-    let list = &mut threads.all;
-    let live = |t: &Thread| t.pid == pid && !t.exited && tid.is_none_or(|tid| t.tid == tid);
+    let tasks = TASKS.get();
+    let list = &mut tasks.threads;
+    let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
     let first = list.iter().position(live)?;
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it
     // is unblocked (sigtimedwait takes it so).
-    let handler = handler_of(&list[first].actions, sig);
+    let handler = list[first].process.get().actions.get(sig).handler;
     let blocked = list[first].sigmask & bit(sig) != 0;
     if !blocked && (handler == SIG_IGN || handler == SIG_DFL && (!fatal(sig) || pid == 1)) {
         return None;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
-    let i = if open(&list[threads.current]) {
-        threads.current
+    let i = if open(&list[tasks.current]) {
+        tasks.current
     } else {
         list.iter().position(open).unwrap_or(first)
     };
@@ -344,10 +327,9 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let t = &mut list[i];
     t.pending |= bit(sig);
     // A futex wait or sleep ends for the handler: the syscall gives EINTR
-    // or restarts (`act_on`) with its deadline kept. A blocked thread looks
-    // again.
-    if wakes && t.wait.take().is_some() {
-        t.blocked_at = None;
+    // or restarts (`act_on`). A blocked thread looks again.
+    if wakes && let Run::Futex { .. } | Run::Sleep { .. } = t.run {
+        t.run = Run::Blocked { since: None, deadline: t.deadline() };
     }
     notify();
     Some(i)
@@ -356,7 +338,7 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
 pub(super) fn sigchld(parent: u32, child: u32, status: u32) {
     if let Some(i) = send(parent, SIGCHLD, None) {
-        THREADS.get().all[i].child = ChildExit { pid: child, status };
+        TASKS.get().threads[i].child = ChildExit { pid: child, status };
     }
 }
 
@@ -364,28 +346,18 @@ pub(super) fn sigchld(parent: u32, child: u32, status: u32) {
 /// writing thread, as Linux does, which by default ends it (`... | head`).
 pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     if ret == Err(EPIPE) {
-        let t = cur();
-        send(t.pid, SIGPIPE, Some(t.tid));
+        send(process().pid, SIGPIPE, Some(cur().tid));
     }
     ret
 }
 
-/// Each process's real-time timer (setitimer's ITIMER_REAL, alarm), by
-/// pid: when it fires, in virtual time, once. A fork's child has none;
-/// exec keeps it, as on Linux.
-static TIMERS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
-
 /// What is left of the current process's timer.
 fn timer() -> u64 {
-    TIMERS.get().get(&cur().pid).map_or(0, |when| when.saturating_sub(time::now()))
+    process().alarm.map_or(0, |when| when.saturating_sub(time::now()))
 }
 
 fn arm(value: u64) {
-    if value == 0 {
-        TIMERS.get().remove(&cur().pid);
-    } else {
-        TIMERS.get().insert(cur().pid, time::now().saturating_add(value));
-    }
+    process().alarm = if value == 0 { None } else { Some(time::now().saturating_add(value)) };
 }
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
@@ -421,9 +393,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     let set = user::read_struct::<u64>(set) & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's
     // waits on a thread of its own, the others blocking it too).
-    let pid = cur().pid;
-    let mine = |t: &&mut Thread| t.pid == pid && !t.exited && t.pending & set != 0;
-    if let Some(t) = THREADS.get().all.iter_mut().find(mine) {
+    if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
         let sig = (t.pending & set).trailing_zeros() + 1;
         t.pending &= !bit(sig);
         user::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
@@ -439,22 +409,15 @@ pub(super) fn fire_timers() {
     if next_timer().is_none_or(|when| when > now) {
         return; // on every syscall: mostly no timer at all
     }
-    let due: Vec<u32> =
-        TIMERS.get().iter().filter(|(_, when)| **when <= now).map(|(&pid, _)| pid).collect();
-    for pid in due {
-        TIMERS.get().remove(&pid);
-        send(pid, SIGALRM, None);
+    for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
+        p.alarm = None;
+        send(p.pid, SIGALRM, None);
     }
-}
-
-/// A process's timer goes with it.
-pub(super) fn drop_timer(pid: u32) {
-    TIMERS.get().remove(&pid);
 }
 
 /// When the next timer fires.
 pub(super) fn next_timer() -> Option<u64> {
-    TIMERS.get().values().copied().min()
+    processes().filter_map(|p| p.alarm).min()
 }
 
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
@@ -463,16 +426,16 @@ pub(super) fn next_timer() -> Option<u64> {
 /// 64 is EINVAL once a target is found (a known difference from Linux).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pid = pid as i32;
-    let leaders = THREADS.get().all.iter().filter(|t| t.tid == t.pid);
     let pids: Vec<u32> = match pid {
-        1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
+        1.. => processes().filter(|p| p.pid as i32 == pid).map(|p| p.pid).collect(),
         -1 => {
             crate::host::missing(format_args!("kill(-1) (ESRCH)"));
             Vec::new()
         }
         _ => {
-            let group = if pid == 0 { cur().pgid } else { pid.unsigned_abs() };
-            leaders.filter(|t| t.zombie.is_none() && t.pgid == group).map(|t| t.pid).collect()
+            let group = if pid == 0 { process().pgid } else { pid.unsigned_abs() };
+            let live = processes().filter(|p| p.exit.is_none() && p.pgid == group);
+            live.map(|p| p.pid).collect()
         }
     };
     if pids.is_empty() {
@@ -486,8 +449,8 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).
 pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
-    let t = THREADS.get().all.iter().find(|t| t.tid == tid as u32 && !t.exited);
-    signal_to(t.ok_or(ESRCH)?.pid, sig, Some(tid as u32))
+    let t = TASKS.get().threads.iter().find(|t| t.tid == tid as u32 && t.live());
+    signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
 }
 
 /// Signal 0 only checks the target is there; one past 64 is EINVAL.

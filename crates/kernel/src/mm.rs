@@ -53,8 +53,8 @@ impl Vma {
 }
 
 /// An address space, shared by a process's threads and by processes made
-/// with CLONE_VM (vfork, posix_spawn): each holds a `SpaceRef`, and the
-/// last to let go frees it.
+/// with CLONE_VM (vfork, posix_spawn): each process holds a `SpaceRef`,
+/// and the last to let go frees it.
 pub struct Space {
     pml4: u64,
     /// Its program's file (/proc/self/exe), as exec found it.
@@ -67,7 +67,7 @@ pub struct Space {
 
 pub type SpaceRef = Rc<Global<Space>>;
 
-/// The running thread's space.
+/// The running process's space.
 fn space() -> &'static mut Space {
     crate::proc::space_slot().as_ref().unwrap().get()
 }

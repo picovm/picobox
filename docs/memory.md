@@ -139,7 +139,7 @@ Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
 table entries to a new range. Walks of the page tables (unmapping,
 `mprotect`) visit only the entries in their range and skip missing
 tables; the space's pages and page tables go, in one walk, when the last
-thread holding it exits or execs. A page table entry is flushed from the
+process holding it exits or execs. A page table entry is flushed from the
 TLB only if it was present. `madvise(MADV_DONTNEED)` (and `MADV_FREE`)
 drops a private mapping's pages, so they read as zeros, or the file,
 again, as allocators expect (jemalloc checks); `mincore` says which

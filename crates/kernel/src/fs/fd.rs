@@ -22,7 +22,7 @@ struct Fd {
 }
 
 /// A process's fd table, cwd, root, and umask (Linux's files and fs),
-/// shared by its threads (CLONE_FILES), copied by fork.
+/// shared by its threads and a CLONE_FILES child, copied by fork.
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,

@@ -24,7 +24,7 @@ reaches it (a retried wait keeps its first deadline). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
-for good: their processes (each with a thread left, its first or not)
+for good: their processes (every one not exited but pid 1)
 are killed (SIGKILL), as a harness's timeout
 would kill them, so a live environment's shell (pid 1) reports the
 command's end (137) and lives on; with only pid 1 stuck, the run ends,
@@ -35,14 +35,28 @@ wakes doesn't spin forever; it only looks at the network, without
 waiting, since what it waits for may be no socket. (A thread woken by a
 ready socket runs: it is not yielding, though no other thread can run.)
 
-A process is a group of threads (its pid is its first thread's tid)
-sharing an address space and a file table (fds, cwd, umask). Each thread
-holds both as reference-counted handles, as Linux's tasks hold their mm
-and files: `CLONE_VM` (threads, vfork) shares the space and `CLONE_FILES`
-the files, otherwise the child gets a copy; the running thread's are the
-ones in use, and the last handle to go frees them (exec lets go of the
-other threads', and makes a file table shared with another process its
-own). The syscall entry saves all
+A process (`Process`) is what its threads share, as Linux's
+signal_struct and sighand are with the mm and files its tasks point to:
+its pid (its first thread's tid), parent, group, handlers, `alarm` timer,
+address space, and file table (fds, cwd, umask), and once it has exited
+its wait status, a zombie's until `wait4`. Its threads hold it by a
+reference-counted handle, and a table (`Tasks`) keeps every thread and
+every process, live or a zombie, in the order they were made, for
+`wait4`, `kill`, and groups. A new process's space and files are
+reference-counted handles too: `CLONE_VM` (vfork) shares the parent's
+space and `CLONE_FILES` its files, otherwise it gets a copy, and a new
+thread (`CLONE_THREAD`) uses its process's (one asking for its own,
+which no program has, is logged as missing); the last handle to go frees
+them (exit lets go of them, exec of the old space, and makes a file
+table shared with another process its own). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
+and pending signals, alternate stack, user and group ids, and where it
+is (`Run`), which the scheduler and everything that wakes a thread match
+on: ready; blocked at a syscall to retry once the event count moves (or
+at once, once switched to or past its deadline), with the deadline its
+retries keep; in a futex wait or asleep, until woken, its deadline, or a
+signal; woken, with what its syscall returns when it runs again; a vfork
+parent waiting for its child; or exited, gone from the table at the next
+switch. The syscall entry saves all
 of a thread's registers (`TrapFrame`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
@@ -95,7 +109,8 @@ tracing another process is `EPERM`.
 
 Whom a process acts as (`proc/cred.rs`): its user and group ids, each
 real, effective, and saved, and its supplementary groups, held by each
-thread and copied by `clone`; root at first.
+thread (as in Linux: glibc and musl change every thread's) and copied by
+`clone`; root at first.
 `setresuid` and the like change them, and only root (effective uid 0)
 may take an id it doesn't already have, so a process that dropped all
 three can't come back: apt drops to `_apt` and checks that. Nothing else
