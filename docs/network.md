@@ -26,7 +26,9 @@ datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
 once bound, and options are the socket's in every state. The end of
 `socket.rs` reads and writes addresses: their family, an internet one's
-port and IP, a Unix one's path.
+port and IP, a Unix one's path; a program's address is at most a struct
+sockaddr_storage's 128 bytes (a longer one is `EINVAL` at bind, connect,
+and sendto, and cut at sendmsg, as Linux's), so none past it is copied.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
