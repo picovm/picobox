@@ -1,6 +1,7 @@
 //! Writing the file system: create, write, append, truncate, mkdir,
-//! rename, unlink, rmdir, chdir, and dup sharing the file offset. Works in
-//! a fresh directory under the test fixture, so it runs natively too.
+//! rename, unlink, rmdir, chdir, dup sharing the file offset, and shared
+//! mappings. Works in a fresh directory under the test fixture, so it runs
+//! natively too.
 
 #![no_std]
 #![no_main]
@@ -104,6 +105,18 @@ fn main() -> u64 {
         "links after unlink: {:?}",
         guest::stat(c"data/w/b.txt", 0).map(|st| st.st_nlink)
     );
+
+    // A write to a shared mapping reaches the file; one to a private
+    // mapping does not.
+    let fd = new(c"data/w/b.txt", O_RDWR);
+    for (flags, byte) in [(MAP_SHARED, 0), (MAP_PRIVATE, 1)] {
+        let prot = (PROT_READ | PROT_WRITE) as u64;
+        let p = unsafe { guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, fd, 0) };
+        unsafe { (p as *mut u8).add(byte).write(b'M') };
+        syscall3(__NR_munmap, p as u64, 4096, 0);
+    }
+    guest::close(fd);
+    show(c"data/w/b.txt");
 
     // Relative paths after chdir.
     println!(

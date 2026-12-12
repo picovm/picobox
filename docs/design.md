@@ -32,10 +32,12 @@ leaves (on AMD, RDRAND still works; see the README's risks).
 
 ## Memory map and boot
 
-Guest physical memory (`crates/abi`): RAM (256 MiB, in 2 MiB host pages
-where possible: memory-heavy programs run 10-20% faster, for about 18 MiB
-more host memory per VM) at 0, MMIO at 1 GiB,
-the image at 4 GiB (a read-only memory slot: the VMM gets the image file
+Guest physical memory (`crates/abi`): RAM (1 GiB, of which the host
+allocates only what is touched, but KVM's bookkeeping for the memory slot
+grows with its size: 4 GiB adds 1 ms to every start; in 2 MiB host pages where possible:
+memory-heavy programs run 10-20% faster, for about 18 MiB more host memory
+per VM) at 0, MMIO at 256 GiB and the image at 384 GiB, out of RAM's way
+(the image is a read-only memory slot: the VMM gets the image file
 mapped, so its pages load on first touch and VMs share them in the host's
 page cache). The VMM writes boot page tables at `PAGE_TABLES` that map the
 kernel at `KERNEL_VIRT` (the top 2 GiB) and all physical memory at
@@ -52,7 +54,7 @@ the kernel emulates it from virtual time.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
-and `OUT_BUF`; then comes a 64 MiB kernel heap (`linked_list_allocator`,
+and `OUT_BUF`; then comes a 256 MiB kernel heap (`linked_list_allocator`,
 which carves allocations from the bottom; a buddy allocator writes into
 every half it splits), which holds the file tree and written file data;
 the rest is page frames. Frames are handed out from the bottom up (never
@@ -65,7 +67,12 @@ out of frames panics. `busybox true` touches 3 of the host's 2 MiB pages.
 
 A process's address space (`Space`) is its page table plus a sorted `Vec`
 of VMAs: a range, its protection, and optionally a file and offset (for
-`mmap` of a file). Pages are allocated on first touch, in the page fault
+`mmap` of a file), which is a snapshot of the file: nothing else writes it
+meanwhile, we assume. A writable `MAP_SHARED` file mapping copies its
+touched pages back into the file when it is unmapped (`munmap`, exit,
+exec), which is enough for Go's linker, which writes its output that way;
+a `read` before then sees the old data, and a forked child's copy is
+private. Pages are allocated on first touch, in the page fault
 handler:
 
 - anonymous: a zeroed frame;
@@ -141,10 +148,15 @@ the console, which looks like a pipe, as under `docker run` without `-t`.
 Pipes have unbounded buffers, so writers never block; a read blocks while
 the pipe is empty and has writers (or fails with `EAGAIN` with
 `O_NONBLOCK`, set at open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl`
-says nothing is a terminal. `/proc/self/exe` is a symlink to the running
+says nothing is a terminal. A `socketpair` (Unix, stream) is two pipes,
+one each way. Some answers are fixed: `flock` always succeeds (one
+environment, few contenders), `statfs` describes a tmpfs, `fallocate` is
+unsupported (callers fall back), and `utimensat` does nothing, as file
+times are not kept. `/proc/self/exe` is a symlink to the running
 program's file, the only file in `/proc` so far.
 
-`poll.rs` has readiness: a pipe is readable with data or no writers left,
+`poll.rs` has readiness: a pipe (or a socket's incoming one) is readable
+with data or no writers left,
 an eventfd (a counter) with a count, everything else always. `ppoll` and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
 time) when nothing is ready; epoll's `EPOLLET` entries report only what

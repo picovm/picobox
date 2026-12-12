@@ -140,10 +140,18 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_write => file::write(a0, a1, a2),
             __NR_writev => sys::writev(a0, a1, a2),
             __NR_pread64 => file::pread64(a0, a1, a2, a3),
+            __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
+            __NR_socketpair => file::socketpair(a0, a1, a3),
+            __NR_statfs | __NR_fstatfs => file::statfs(a1),
+            __NR_flock => Ok(0), // always granted: one environment, few contenders
             __NR_openat => file::openat(a0, a1, a2, a3),
             __NR_close => file::close(a0),
             __NR_lseek => file::lseek(a0, a1, a2),
             __NR_ftruncate => file::ftruncate(a0, a1),
+            // Optional for a file system; callers fall back (Go's linker
+            // ftruncates instead).
+            __NR_fallocate => Err(EOPNOTSUPP),
+            __NR_utimensat => Ok(0), // file times are not kept
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
             __NR_getdents64 => file::getdents64(a0, a1, a2),

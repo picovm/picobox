@@ -26,8 +26,11 @@ struct Vma {
     start: u64,
     end: u64,
     prot: u32,
-    /// A private file mapping: the file, and the offset of `start` in it.
+    /// A file mapping: the file, and the offset of `start` in it.
     file: Option<(NodeRef, u64)>,
+    /// MAP_SHARED and writable: its pages are written back to the file when
+    /// it is unmapped (not earlier: read() meanwhile sees the old data).
+    shared: bool,
 }
 
 /// A process's address space.
@@ -62,6 +65,7 @@ impl Space {
             end: STACK_TOP,
             prot: RW,
             file: None,
+            shared: false,
         };
         Space {
             pml4: arch::new_page_table(),
@@ -73,6 +77,9 @@ impl Space {
 
     /// Free its pages and page tables. It must not be the active one.
     fn free(self) {
+        for v in &self.vmas {
+            write_back(self.pml4, v);
+        }
         arch::unmap(self.pml4, 0, USER_END, &mut frame::release);
         arch::free_tables(self.pml4);
         frame::release(self.pml4);
@@ -89,12 +96,18 @@ pub fn swap(other: &mut Space) {
 }
 
 /// A copy of the running process's space, for fork: both share its pages,
-/// read-only, until one of them writes.
+/// read-only, until one of them writes. The child's shared file mappings
+/// become private: only the parent writes them back.
 pub fn fork() -> Space {
     let cur = SPACE.get();
     let new = Space {
         pml4: arch::new_page_table(),
-        vmas: cur.vmas.clone(),
+        vmas: (cur.vmas.iter())
+            .map(|v| Vma {
+                shared: false,
+                ..v.clone()
+            })
+            .collect(),
         ..*cur
     };
     for v in &cur.vmas {
@@ -149,7 +162,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
     copy
 }
 
-fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
+fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
     let vmas = &mut SPACE.get().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     vmas.insert(
@@ -159,6 +172,7 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
             end,
             prot,
             file,
+            shared,
         },
     );
 }
@@ -177,6 +191,7 @@ fn split(addr: u64) {
             end: v.end,
             prot: v.prot,
             file,
+            shared: v.shared,
         };
         vmas[i].end = addr;
         vmas.insert(i + 1, tail);
@@ -193,7 +208,26 @@ fn unmap(start: u64, end: u64) {
         .partition(|v| start <= v.start && v.end <= end);
     space.vmas = kept;
     for v in gone {
+        write_back(space.pml4, &v);
         arch::unmap(space.pml4, v.start, v.end, &mut frame::release);
+    }
+}
+
+/// Copy a shared file mapping's pages that were touched into the file, up to
+/// its end.
+fn write_back(pml4: u64, v: &Vma) {
+    let (true, Some((node, off))) = (v.shared, &v.file) else {
+        return;
+    };
+    let Kind::File(data) = &mut node.borrow_mut().kind else {
+        return;
+    };
+    let data = data.owned();
+    for (addr, frame) in arch::pages(pml4, v.start, v.end) {
+        let from = (off + addr - v.start) as usize;
+        let n = data.len().saturating_sub(from).min(PAGE as usize);
+        let page = unsafe { core::slice::from_raw_parts(phys(frame), n) };
+        data[from..from + n].copy_from_slice(page);
     }
 }
 
@@ -260,21 +294,24 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         return Err(EINVAL);
     }
     let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
-    // Private or not, a file mapping is a snapshot: nothing else writes
-    // files while we run, and shared writes to files are not supported.
+    // A file mapping is a snapshot of the file, as nothing else writes it
+    // while the mapping is in use (or so we assume).
     let file = match flags & MAP_ANONYMOUS {
         0 => Some((crate::file::node(fd)?, off)),
         _ => None,
     };
-    if flags & MAP_FIXED != 0 {
-        addr.checked_add(len)
-            .filter(|&e| e <= USER_END)
-            .ok_or(EINVAL)?;
-        map_fixed(addr, addr + len, prot as u32, file);
-        return Ok(addr);
-    }
-    let start = find_gap(len)?;
-    insert(start, start + len, prot as u32, file);
+    let shared = file.is_some() && flags & MAP_SHARED != 0 && prot as u32 & PROT_WRITE != 0;
+    let start = match flags & MAP_FIXED {
+        0 => find_gap(len)?,
+        _ => {
+            addr.checked_add(len)
+                .filter(|&e| e <= USER_END)
+                .ok_or(EINVAL)?;
+            unmap(addr, addr + len);
+            addr
+        }
+    };
+    insert(start, start + len, prot as u32, file, shared);
     Ok(start)
 }
 
@@ -347,7 +384,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         );
     }
     (v.start, v.end) = (new, new + new_len);
-    insert(v.start, v.end, v.prot, v.file);
+    insert(v.start, v.end, v.prot, v.file, v.shared);
     Ok(new)
 }
 
@@ -385,10 +422,10 @@ fn is_free(start: u64, end: u64) -> bool {
 }
 
 /// Map [start, end) privately from a file at an offset, or zeroed (the ELF
-/// loader, and mmap at a fixed address).
+/// loader).
 pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
     unmap(start, end);
-    insert(start, end, prot, file);
+    insert(start, end, prot, file, false);
 }
 
 /// The brk heap starts at `end`, after the program.
@@ -403,7 +440,7 @@ pub fn brk(addr: u64) -> Result<u64> {
     let (old, new) = (mm.brk.next_multiple_of(PAGE), addr.next_multiple_of(PAGE));
     if addr >= mm.brk_start && (new <= old || is_free(old, new)) {
         if new > old {
-            insert(old, new, RW, None);
+            insert(old, new, RW, None, false);
         } else {
             unmap(new, old);
         }

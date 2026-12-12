@@ -10,6 +10,7 @@ use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX};
+use linux_raw_sys::net::{AF_UNIX, SOCK_STREAM};
 
 pub struct OpenFile {
     pub node: NodeRef,
@@ -30,14 +31,18 @@ pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
 /// Closing a pipe's last read or write end may unblock a process.
 impl Drop for OpenFile {
     fn drop(&mut self) {
-        if let Kind::Pipe(pipe) = &self.node.borrow().kind {
-            let mut pipe = pipe.borrow_mut();
-            match self.flags & O_ACCMODE {
-                O_RDONLY => pipe.readers -= 1,
-                _ => pipe.writers -= 1,
+        match &self.node.borrow().kind {
+            Kind::Pipe(pipe) => match self.flags & O_ACCMODE {
+                O_RDONLY => pipe.borrow_mut().readers -= 1,
+                _ => pipe.borrow_mut().writers -= 1,
+            },
+            Kind::Socket { rx, tx } => {
+                rx.borrow_mut().readers -= 1;
+                tx.borrow_mut().writers -= 1;
             }
-            crate::proc::event();
+            _ => return,
         }
+        crate::proc::event();
     }
 }
 
@@ -232,7 +237,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             out[..n].copy_from_slice(&data[..n]);
             n
         }
-        Kind::Pipe(pipe) => {
+        Kind::Pipe(pipe) | Kind::Socket { rx: pipe, .. } => {
             let mut pipe = pipe.borrow_mut();
             if pipe.buf.is_empty() {
                 return if pipe.writers > 0 { wait() } else { Ok(0) };
@@ -265,6 +270,15 @@ pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
     write_bytes(&file(fd)?, user_bytes(buf, len as usize))
 }
 
+/// A write at `off`, leaving the file position alone.
+pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
+    let f = file(fd)?;
+    let pos = core::mem::replace(&mut f.borrow_mut().pos, off);
+    let n = write_bytes(&f, user_bytes(buf, len as usize));
+    f.borrow_mut().pos = pos;
+    n
+}
+
 fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     let mut f = f.borrow_mut();
     if f.flags & O_ACCMODE == O_RDONLY {
@@ -286,7 +300,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
         }
-        Kind::Pipe(pipe) => {
+        Kind::Pipe(pipe) | Kind::Socket { tx: pipe, .. } => {
             let mut pipe = pipe.borrow_mut();
             if pipe.readers == 0 {
                 return Err(EPIPE); // no SIGPIPE yet
@@ -600,4 +614,43 @@ pub fn node(fd: u64) -> Result<NodeRef> {
         (Kind::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }
+}
+
+/// Two connected ends, each reading what the other writes (AF_UNIX
+/// SOCK_STREAM only; node uses them for its children's stdio).
+pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
+    let ty = ty as u32;
+    if domain as u32 != AF_UNIX || ty & 0xf != SOCK_STREAM {
+        return Err(EOPNOTSUPP);
+    }
+    let pipe = || {
+        Rc::new(RefCell::new(fs::Pipe {
+            buf: Default::default(),
+            readers: 1,
+            writers: 1,
+        }))
+    };
+    let (a, b) = (pipe(), pipe());
+    // SOCK_CLOEXEC and SOCK_NONBLOCK are O_CLOEXEC and O_NONBLOCK.
+    let (cloexec, nonblock) = (ty & O_CLOEXEC != 0, ty & O_NONBLOCK);
+    let mut fds = [0u32; 2];
+    for (fd, (rx, tx)) in fds.iter_mut().zip([(a.clone(), b.clone()), (b, a)]) {
+        let node = fs::new_node(S_IFSOCK | 0o777, Kind::Socket { rx, tx });
+        *fd = install(open_file(node, O_RDWR | nonblock), 0, cloexec)? as u32;
+    }
+    user_bytes_mut(sv, 4).copy_from_slice(&fds[0].to_le_bytes());
+    user_bytes_mut(sv + 4, 4).copy_from_slice(&fds[1].to_le_bytes());
+    Ok(0)
+}
+
+/// File system statistics: a tmpfs-like answer, the same everywhere.
+pub fn statfs(buf: u64) -> Result<u64> {
+    let mut st: statfs = unsafe { core::mem::zeroed() };
+    (st.f_type, st.f_bsize, st.f_namelen, st.f_frsize) = (TMPFS_MAGIC as _, 4096, 255, 4096);
+    (st.f_blocks, st.f_bfree, st.f_bavail) = (1 << 20, 1 << 19, 1 << 19);
+    let bytes = unsafe {
+        core::slice::from_raw_parts(&st as *const statfs as *const u8, size_of::<statfs>())
+    };
+    user_bytes_mut(buf, bytes.len()).copy_from_slice(bytes);
+    Ok(0)
 }

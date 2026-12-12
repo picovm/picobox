@@ -40,6 +40,11 @@ pub enum Kind {
     },
     Dev(Dev),
     Pipe(Rc<RefCell<Pipe>>),
+    /// One end of a socketpair: it reads one pipe and writes the other.
+    Socket {
+        rx: Rc<RefCell<Pipe>>,
+        tx: Rc<RefCell<Pipe>>,
+    },
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,
     /// eventfd: a counter (and EFD_SEMAPHORE).

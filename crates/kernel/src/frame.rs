@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 
 pub const PAGE: u64 = 4096;
 pub const HEAP_START: u64 = 2 << 20;
-pub const HEAP_SIZE: u64 = 64 << 20;
+pub const HEAP_SIZE: u64 = 256 << 20;
 const FRAMES: u64 = HEAP_START + HEAP_SIZE;
 const RAM_PAGES: usize = (worldline_abi::RAM_SIZE / PAGE) as usize;
 

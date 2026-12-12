@@ -18,6 +18,10 @@ fn ready(f: &OpenFile) -> u32 {
             let pipe = pipe.borrow();
             (!pipe.buf.is_empty() || pipe.writers == 0, pipe.readers > 0)
         }
+        Kind::Socket { rx, tx } => {
+            let (rx, tx) = (rx.borrow(), tx.borrow());
+            (!rx.buf.is_empty() || rx.writers == 0, tx.readers > 0)
+        }
         Kind::EventFd(count, _) => (*count > 0, true),
         _ => (true, true),
     };
