@@ -72,7 +72,8 @@ for ignored ones), with their `sa_mask`, `SA_NODEFER`, and
 `SA_RESETHAND` as Linux's, and `rt_sigprocmask` each thread's mask;
 SIGKILL and SIGSTOP can't be caught or blocked, and a signal the process
 ignores is dropped when sent. A child's exit makes SIGCHLD pending on its
-parent if it has a handler. On the way back from any syscall, a signal
+parent if it has a handler (its siginfo: `CLD_EXITED` and the exit code,
+or `CLD_KILLED` and the signal). On the way back from any syscall, a signal
 the thread doesn't block runs its handler: the kernel puts Linux's
 x86-64 frame on the program's stack (the restorer to return to, a
 ucontext with the registers and the old mask, a siginfo), or on the

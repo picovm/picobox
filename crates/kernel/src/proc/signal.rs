@@ -152,8 +152,12 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     let i = (info - sp) as usize / 8;
     words[i] = sig as u64; // si_signo, si_errno
     words[i + 1..][..3].copy_from_slice(&match sig {
-        // si_code, then si_pid and si_uid, si_status
-        SIGCHLD => [CLD_EXITED as u64, t.child.0 as u64, t.child.1 as u64 >> 8],
+        // si_code, then si_pid and si_uid, si_status: the exit code, or
+        // the signal that killed it.
+        SIGCHLD => match t.child.1 & 0x7f {
+            0 => [CLD_EXITED as u64, t.child.0 as u64, t.child.1 as u64 >> 8],
+            sig => [CLD_KILLED as u64, t.child.0 as u64, sig as u64],
+        },
         _ => [t.fault.0 as u64, t.fault.1, 0], // si_code, si_addr
     });
     crate::write_u64s(sp, &words);

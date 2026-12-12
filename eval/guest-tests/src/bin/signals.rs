@@ -18,14 +18,16 @@ use guest::{println, syscall6};
 guest::entry!(main);
 
 static mut GOT: [i64; 4] = [0; 4];
+static mut CODE: i32 = 0;
 static mut ALT: [u8; 16384] = [0; 16384];
 
 extern "C" fn handler(sig: i32, info: *const i32, _uc: *const u8) {
     let here = &raw const sig as usize;
     let alt = &raw const ALT as usize;
     let on_alt = (alt..alt + 16384).contains(&here) as i64;
-    // siginfo: si_signo at 0, si_pid at 16, si_status at 24 (bytes).
+    // siginfo: si_signo at 0, si_code at 8, si_pid at 16, si_status at 24.
     unsafe { GOT = [sig as i64, *info.add(4) as i64, *info.add(6) as i64, on_alt] };
+    unsafe { CODE = *info.add(2) };
 }
 
 static mut PIPE: [u32; 2] = [0; 2];
@@ -269,5 +271,14 @@ fn main() -> u64 {
         core::arch::asm!("xor ecx, ecx", "div ecx", out("eax") _, out("ecx") _, out("edx") _)
     };
     println!("crashed: signals {} {}", crash(null), crash(divide));
+
+    // A child killed: SIGCHLD's siginfo says so, with the signal.
+    let act = [handler as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    let pid = child(false);
+    syscall6(__NR_kill, pid, SIGTERM as u64, 0, 0, 0, 0);
+    while syscall6(__NR_wait4, pid, 0, 0, 0, 0, 0) < 0 {}
+    let [_, _, status, _] = unsafe { GOT };
+    println!("SIGCHLD of a killed child: code {}, status {status}", unsafe { CODE });
     0
 }
