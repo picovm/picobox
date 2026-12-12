@@ -484,7 +484,7 @@ mod tests {
         let mut records = parse(&journal).unwrap().1;
         let mut tags = Vec::new();
         while let Ok(&[tag]) = take(&mut records, 1) {
-            if tag == b'R' {
+            if tag != b'C' {
                 field(&mut records).unwrap();
             }
             tags.push(tag);
