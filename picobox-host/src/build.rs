@@ -25,7 +25,6 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
 /// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
@@ -468,12 +467,11 @@ impl Building<'_> {
             unreachable!("an entrypoint is a command")
         };
         let hex = header.image.clone();
-        one_thread()?;
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
-        let ran = env.exec("", user, argv, vars, 0, Box::new(io::empty()), out, err);
+        let ran = env.exec("", user, argv, vars, 0, None, out, err);
         let at = match ran {
             Ok((0, at, _)) => at,
             failed => {
@@ -776,7 +774,6 @@ fn replay_run(
     put_back(data, journal)?;
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-    one_thread()?;
     let snapshot = env::replay(data, journal, at, None, false)?;
     let env = snapshot.branch();
     let stopped = snapshot.stop();
@@ -829,16 +826,6 @@ fn remember(cached: &Path, entry: &str, journal: Option<&Path>) -> Result<(), Bo
     fs::write(aside.join("entry"), entry)?;
     if fs::rename(&aside, cached).is_err() {
         let _ = fs::remove_dir_all(&aside);
-    }
-    Ok(())
-}
-
-/// `env::start` and `env::replay` fork, so this process must have one
-/// thread: an exec's stdin thread (`Env::exec`'s) ends just after its
-/// command, so wait for it.
-fn one_thread() -> io::Result<()> {
-    while fs::read_dir("/proc/self/task")?.count() > 1 {
-        std::thread::sleep(Duration::from_millis(1));
     }
     Ok(())
 }

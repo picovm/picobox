@@ -44,8 +44,7 @@ fn commands() {
     let mut out_half = Both(&both);
     let mut err_half = Both(&both);
     let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
-    env.exec("", "", &interleaved, &[], 0, Box::new(io::empty()), &mut out_half, &mut err_half)
-        .unwrap();
+    env.exec("", "", &interleaved, &[], 0, None, &mut out_half, &mut err_half).unwrap();
     assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
     // Stdin, read or not (the next command still starts where it should),
     // and in a directory that isn't there.
@@ -187,6 +186,37 @@ fn a_malformed_exec_fails_alone() {
     served.stop();
 }
 
+/// An exec with no input makes no thread: in a child that may make none
+/// (RLIMIT_NPROC at 1, below this user's count), it runs and answers,
+/// where a thread for its stdin would fail to start.
+#[test]
+fn an_exec_without_input_makes_no_thread() {
+    let served = Served::start("nothread");
+    // The server ignores SIGCHLD (its copies are reaped so), so the child
+    // says how it went on a pipe, not by its status.
+    let (mut said, mut says) = std::io::pipe().unwrap();
+    // SAFETY: FORKING is held, so this test's thread is the only one but
+    // the server's, which the child doesn't touch; the child ends by
+    // _exit, never back in the harness.
+    if unsafe { libc::fork() } == 0 {
+        drop(said);
+        let one = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+        unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &one) };
+        let argv = ["true".to_string()];
+        let ran = std::panic::catch_unwind(|| {
+            served.env.exec("", "", &argv, &[], 0, None, &mut io::sink(), &mut io::sink())
+        });
+        let answered = matches!(ran, Ok(Ok((0, ..))));
+        let _ = says.write_all(if answered { b"answered" } else { b"failed" });
+        unsafe { libc::_exit(0) }
+    }
+    drop(says);
+    let mut answer = String::new();
+    said.read_to_string(&mut answer).unwrap();
+    assert_eq!(answer, "answered", "an exec in a child that can make no thread");
+    served.stop();
+}
+
 /// A client's stdin streams: each STDIN message reaches the command as it
 /// comes, so a command can answer a line before the next is sent; a
 /// client that shuts its writing without an empty STDIN ends the input as
@@ -252,8 +282,7 @@ fn exec_variables_add_to_the_images() {
         let argv = ["/bin/env".to_owned()];
         let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
         let mut out = Vec::new();
-        let empty = Box::new(io::empty());
-        served.env.exec("", "", &argv, &vars, 0, empty, &mut out, &mut io::sink()).unwrap();
+        served.env.exec("", "", &argv, &vars, 0, None, &mut out, &mut io::sink()).unwrap();
         let out = String::from_utf8(out).unwrap();
         let mut got: Vec<String> = out.lines().map(String::from).collect();
         got.retain(|v| !v.starts_with("SHLVL="));
@@ -506,8 +535,7 @@ fn a_batch_of_branches() {
     let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
     let index_after_true = |env: &Env| {
         let argv = ["true".to_string()];
-        let none = Box::new(io::empty());
-        env.exec("", "", &argv, &[], 0, none, &mut io::sink(), &mut io::sink()).unwrap().1
+        env.exec("", "", &argv, &[], 0, None, &mut io::sink(), &mut io::sink()).unwrap().1
     };
     let at = index_after_true(env);
     for (i, copy) in copies.iter().enumerate() {
@@ -948,7 +976,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
+    let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
     let (code, ..) = env.exec(cwd, "", &argv, &[], 0, stdin, &mut out, &mut err).unwrap();
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
 }
@@ -966,7 +994,7 @@ fn out(s: &str, code: i32) -> (String, i32) {
 /// A command's exit code, its stdin `stdin`, its output dropped.
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
+    let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
     env.exec(cwd, "", &argv, &[], 0, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
 }
 
@@ -974,7 +1002,7 @@ fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
 fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
-    env.exec("", "", &argv, &[], 0, Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
+    env.exec("", "", &argv, &[], 0, None, &mut out, &mut io::sink()).unwrap();
     out
 }
 
@@ -1112,8 +1140,7 @@ fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
     let mut argv = vec!["/pbox-init".to_owned(), "dump".to_owned()];
     argv.extend(args.iter().map(|a| a.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (code, ..) =
-        env.exec("", "", &argv, &[], 0, Box::new(io::empty()), &mut out, &mut err).unwrap();
+    let (code, ..) = env.exec("", "", &argv, &[], 0, None, &mut out, &mut err).unwrap();
     (out, err, code)
 }
 

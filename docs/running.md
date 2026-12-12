@@ -411,7 +411,10 @@ init as they are (`Server::take_from_client`): the `EXEC` first, then each
 of the rest once it has come whole (a STDIN once init has taken the one
 before, above), so the client streams its stdin
 (`pbox exec -i` sends it as it reads it, a thread of its own writing
-while the replies come) and no exec's stdin is held whole. A message
+while the replies come) and no exec's stdin is held whole; an exec with
+no input (`Env::exec`'s none: `pbox exec` without `-i`, the binding's
+with no stdin) sends the empty STDIN with its EXEC, and makes no
+thread (one cost a warm exec of `true` a third: 196 to 133 µs). A message
 past `MOST_STDIN` ends the command as a hangup does. The server watches
 the client while its command runs (`Command`'s epoll, `watch`): for
 more while the client writes and init has taken its last STDIN, else
@@ -955,7 +958,8 @@ strips tabs, is refused: none of them uses it). In order:
   next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), its
   files' times the build's own, as docker's. The environment stops; its
   journal, `<line>.journal`, is the build's record. (`env::start` forks,
-  so the build first waits for the last exec's stdin thread to end.)
+  so no thread of the build's is left running: its execs have no
+  input, and `Env::exec` makes a thread only for input.)
   A RUN is cached by BuildKit's rule: its key is the image so far (its
   manifest's digest: every layer before it, a COPY's files among them,
   and the config, so ENV, USER and WORKDIR), the command and its

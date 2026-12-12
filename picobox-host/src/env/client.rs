@@ -48,12 +48,13 @@ impl Env {
 
     /// Run `argv` in directory `cwd`, as `user` (docker's `--user`; each
     /// empty: the environment's), with `env` added to the environment's
-    /// variables, `stdin` its input, sent as it is read, writing its output
-    /// to `out` and its errors to `err` as they come; returns its exit code,
-    /// the journal index after it (`Server::at`), and with `COUNTED` among
-    /// `flags` (`pbox exec --stat`) its guest instructions (else none). With
-    /// `TERMINAL`, it runs on a terminal (`pbox exec -t`): `stdin` is typed
-    /// there, and what it shows, its output and errors, is `out`'s.
+    /// variables, `stdin` its input (none: no input), sent as it is read,
+    /// writing its output to `out` and its errors to `err` as they come;
+    /// returns its exit code, the journal index after it (`Server::at`),
+    /// and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
+    /// instructions (else none). With `TERMINAL`, it runs on a terminal
+    /// (`pbox exec -t`): `stdin` is typed there, and what it shows, its
+    /// output and errors, is `out`'s.
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
@@ -62,32 +63,41 @@ impl Env {
         argv: &[String],
         env: &[String],
         flags: u8,
-        mut stdin: Box<dyn Read + Send>,
+        stdin: Option<Box<dyn Read + Send>>,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
         let mut s = connect(&self.socket)?;
-        s.write_all(&protocol::exec(cwd, user, argv, env, flags)?)?;
+        let mut request = protocol::exec(cwd, user, argv, env, flags)?;
+        // No input: its end, an empty STDIN, goes with the request, and the
+        // command runs on this thread alone (a thread cost a warm exec of
+        // `true` a third, on one core).
+        if stdin.is_none() {
+            request.extend_from_slice(&head(STDIN, 0));
+        }
+        s.write_all(&request)?;
         // Its stdin, on a thread of its own, so its output never waits for
         // it, in STDIN messages, an empty one last; it ends early once the
         // connection does (the command ended without reading it all).
-        let mut to = s.try_clone()?;
-        std::thread::spawn(move || {
-            let mut buf = vec![0; HEAD + MOST_STDIN];
-            loop {
-                // A read that fails ends the input, as its end does.
-                let n = loop {
-                    match stdin.read(&mut buf[HEAD..]) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        read => break read.unwrap_or(0),
+        if let Some(mut stdin) = stdin {
+            let mut to = s.try_clone()?;
+            std::thread::spawn(move || {
+                let mut buf = vec![0; HEAD + MOST_STDIN];
+                loop {
+                    // A read that fails ends the input, as its end does.
+                    let n = loop {
+                        match stdin.read(&mut buf[HEAD..]) {
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            read => break read.unwrap_or(0),
+                        }
+                    };
+                    buf[..HEAD].copy_from_slice(&head(STDIN, n));
+                    if to.write_all(&buf[..HEAD + n]).is_err() || n == 0 {
+                        break;
                     }
-                };
-                buf[..HEAD].copy_from_slice(&head(STDIN, n));
-                if to.write_all(&buf[..HEAD + n]).is_err() || n == 0 {
-                    break;
                 }
-            }
-        });
+            });
+        }
         let ran = replies(&mut s, out, err);
         let _ = s.shutdown(std::net::Shutdown::Both);
         ran

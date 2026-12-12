@@ -483,7 +483,9 @@ fn exec(
     flags: u8,
 ) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let stdin = Box::new(std::io::Cursor::new(stdin.to_vec()));
+    // None for no input: no thread to send it.
+    let input = || Box::new(std::io::Cursor::new(stdin.to_vec())) as Box<dyn std::io::Read + Send>;
+    let stdin = (!stdin.is_empty()).then(input);
     let ran = env.exec(cwd, user, argv, vars, flags, stdin, &mut out, &mut err);
     (ran, out, err)
 }
