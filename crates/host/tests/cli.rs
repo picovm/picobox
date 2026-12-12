@@ -114,6 +114,30 @@ fn commands_bring_the_time() {
     assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
 }
 
+/// `nook exec`'s options, as mini-swe-agent passes them: `-w` the
+/// command's directory, each `-e K=V` a variable of its environment, and
+/// `-i` its stdin.
+#[test]
+fn exec_options() {
+    let id = format!("exec-{}", std::process::id());
+    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let script = "pwd; echo \"$A,$B\"";
+    let options = ["exec", "-w", "/tmp", "-e", "A=1", "-e", "B=two words", &id, "sh", "-c"];
+    let set = nook(&[&options[..], &[script]].concat());
+    let unset = nook(&["exec", &id, "sh", "-c", script]);
+    let mut cat = nook_command()
+        .args(["exec", "-i", &id, "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    cat.stdin.take().unwrap().write_all(b"in\n").unwrap();
+    let cat = cat.wait_with_output().unwrap();
+    nook(&["stop", &id]);
+    assert_eq!((set.as_str(), unset.as_str()), ("/tmp\n1,two words\n", "/\n,\n"));
+    assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
+}
+
 /// Once `nook run` has exited, its output is at its end: the VM's teardown,
 /// which goes on after it, holds no copy of it (a harness reads output
 /// until it closes, and would wait out the teardown).
