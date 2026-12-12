@@ -133,8 +133,12 @@ else;
 `SO_PASSCRED` on a Unix socket also gives its reads the sender's
 credentials, set before connecting or after (a receive reads it from the
 socket's options).
-A connect to `AF_UNSPEC` dissolves the association (getaddrinfo reuses
-its socket so); a connected stream socket is `EISCONN`.
+A connect to `AF_UNSPEC` dissolves a host socket's association and
+hangs up its channel (getaddrinfo reuses its socket so), the next
+connect (a datagram socket's send too) dialing a new one, as Linux's
+disconnect resets a stream and drops a datagram socket's port; a Unix
+socket's is `EINVAL`, a stream connected inside the guest `EISCONN`
+(a known gap).
 
 Loopback stays in the guest, as a container's own localhost does:
 binding is to a loopback address or any address (others

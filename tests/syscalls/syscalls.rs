@@ -285,7 +285,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix inet badptr ignored bitset spin procpid waitmask);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask);
 
 /// epoll.rs, given a host server's port: each connection answered once
 /// the program has written 8 bytes to it, after the epoll_ctl that adds
@@ -302,6 +302,17 @@ fn epoll() {
         }
     });
     let program = program("epoll");
+    let (vm, host) = (run_in_vm_with(&program, &[&port]), run_natively_with(&program, &[&port]));
+    assert_eq!(vm, host, "{program}: VM vs. host");
+}
+
+/// inet.rs, given a host server's port: a listener that never accepts
+/// (its backlog takes the connections).
+#[test]
+fn inet() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port().to_string();
+    let program = program("inet");
     let (vm, host) = (run_in_vm_with(&program, &[&port]), run_natively_with(&program, &[&port]));
     assert_eq!(vm, host, "{program}: VM vs. host");
 }

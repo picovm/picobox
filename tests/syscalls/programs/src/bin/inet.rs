@@ -7,7 +7,8 @@
 //! ENOTCONN, blocking or not,
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
 //! hangup or an error unasked (but a one-shot entry once), select as
-//! readable.
+//! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
+//! (the argument is a host server's port).
 
 #![no_std]
 #![no_main]
@@ -98,5 +99,24 @@ fn main() -> u64 {
     let send = syscall6(__NR_sendto, s, x, 1, MSG_NOSIGNAL as u64, 0, 0);
     println!("unconnected: recv ENOTCONN {}, send EPIPE {}", enotconn(recv), -send == EPIPE as i64);
     println!("unconnected: blocking read ENOTCONN {}", enotconn(guest::read(s, &mut buf)));
+
+    // A host server's (the argument: its port, at 127.0.0.1).
+    let port: u16 = guest::args().nth(1).unwrap().to_str().unwrap().parse().unwrap();
+    at[2..4].copy_from_slice(&port.to_be_bytes());
+    // Connected to it, then dissolved (connect to AF_UNSPEC): nothing goes
+    // to it or comes from it (Linux's first call is ECONNRESET, ours EPIPE:
+    // a known gap), and a connect after makes a new connection.
+    let s = inet();
+    let connected = syscall4(__NR_connect, s, addr, 16, 0);
+    let unspec = [0u8; 16];
+    let dissolved = syscall4(__NR_connect, s, unspec.as_ptr() as u64, 16, 0);
+    let send = syscall6(__NR_sendto, s, x, 1, MSG_NOSIGNAL as u64, 0, 0);
+    let recv = syscall6(__NR_recvfrom, s, b, 8, MSG_DONTWAIT as u64, 0, 0);
+    let again = syscall4(__NR_connect, s, addr, 16, 0);
+    println!(
+        "connected {connected}, dissolved {dissolved}: send fails {}, recv ENOTCONN {}; again {again}",
+        send < 0,
+        enotconn(recv)
+    );
     0
 }

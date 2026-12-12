@@ -185,6 +185,13 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
+    let addr = user_sockaddr(addr, len)?;
+    if is_family(addr, AF_UNSPEC) && matches!(s.state, State::Host(_)) {
+        // Dissolving the association (glibc's getaddrinfo does, to reuse a
+        // socket), its channel hung up; the next connect makes a new one.
+        s.state = State::Host(Outbound::new(s.family, s.ty));
+        return Ok(0);
+    }
     match &s.state {
         State::Connected { .. } => return Err(EISCONN),
         // A stream connects once, where a datagram socket may connect
@@ -194,16 +201,6 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         }
         State::Listening(_) => return Err(EINVAL),
         _ => {}
-    }
-    let addr = user_sockaddr(addr, len)?;
-    if is_family(addr, AF_UNSPEC) {
-        // Dissolving the association (glibc's getaddrinfo does, to reuse a
-        // socket); the next connect makes a new one.
-        if let State::Host(host) = &mut s.state {
-            host.peer = None;
-            host.connecting = false;
-        }
-        return Ok(0);
     }
     if s.family == AF_UNIX {
         let listener = unix_listener(&socket, addr)?;
@@ -834,7 +831,7 @@ const SUN_PATH: usize = offset_of!(sockaddr_un, sun_path);
 /// which there are none of: a bind fails (EINVAL), a connect is refused.
 /// Logged as missing.
 fn is_abstract_unix(addr: &[u8]) -> bool {
-    let named = addr.len() > SUN_PATH + 1 && addr[SUN_PATH] == 0;
+    let named = is_family(addr, AF_UNIX) && addr.len() > SUN_PATH + 1 && addr[SUN_PATH] == 0;
     if named {
         crate::missing!("abstract Unix socket names");
     }

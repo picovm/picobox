@@ -180,6 +180,10 @@ fn main() -> u64 {
     let s = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
     let r = guest::syscall3(__NR_connect, s, abs.as_ptr() as u64, abs.len() as u64);
     guest::println!("abstract, unbound: ECONNREFUSED {}", -r == ECONNREFUSED as i64);
+    // An AF_UNSPEC address (zeroed) is no Unix one: EINVAL.
+    let unspec = [0u8; 16];
+    let r = guest::syscall3(__NR_connect, s, unspec.as_ptr() as u64, 16);
+    guest::println!("AF_UNSPEC: EINVAL {}", -r == EINVAL as i64);
 
     // A read goes through a message passing files and stops after it, a
     // peek as far.
