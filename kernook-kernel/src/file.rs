@@ -6,14 +6,14 @@
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its `Target`, and what each does is with its
 //! type: an object's, a VMM channel's (fd 0 to 2) in vmm.rs, a pipe's
-//! `Ends` in pipe.rs, a socket's in socket.rs, a terminal's in pty.rs, an
+//! `PipeEnd` in pipe.rs, a socket's in socket.rs, a terminal's in pty.rs, an
 //! eventfd's and an epoll's in poll.rs; a tree file's then on its inode's
 //! `Kind`: a regular file's `Inode` methods over its `Pages` in fs.rs, a
 //! device's `dev_read` in pseudo.rs.
 
 use crate::fd::{self, install};
 use crate::fs::{self, Found, InodeRef, Kind, Pages, Walk, path_at};
-use crate::pipe::Ends;
+use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
@@ -42,7 +42,7 @@ pub struct OpenFile {
 const _: () = assert!(size_of::<OpenFile>() <= 48);
 
 /// What an open file is of: a file of the tree, or an object no path
-/// names, which has no inode, no record, and no inode number. Which, a
+/// names, which has no inode, no dinode, and no inode number. Which, a
 /// file or a directory, is fixed at the open.
 pub enum Target {
     /// A file of the tree that isn't a directory, at its position `pos`.
@@ -60,9 +60,9 @@ pub enum Target {
         last_name: Option<Box<[u8]>>,
     },
     /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
-    Channel(u32),
+    Stdio(u32),
     /// A pipe's end (pipe2's, or a named pipe's opened).
-    Pipe(Ends),
+    Pipe(PipeEnd),
     /// An internet socket, or a Unix one (a socketpair's end too).
     Socket(socket::SocketRef),
     /// A pseudo-terminal's end: its master, or its terminal.
@@ -105,22 +105,22 @@ impl OpenFile {
         match &self.target {
             Target::File { inode, .. } | Target::Dir { inode, .. } => stat_of(inode),
             _ => {
-                let (ino, record) = self.object_record();
-                stat(ino, &record)
+                let (ino, dinode) = self.object_dinode();
+                stat(ino, &dinode)
             }
         }
     }
 
-    /// An object's number and record, as its fstat says them, made from its
+    /// An object's number and dinode, as its fstat says them, made from its
     /// target: a channel a pipe of its own, as stdio's pipes are under
     /// docker; a pipe's end its pipe's; a socket its own; a terminal's end a
     /// character device's; an eventfd or an epoll Linux's anonymous inode,
     /// one number for them all. One name, no size, time 0. The numbers are
     /// `object_ino`'s, or near `u64::MAX`, so none meets a tree file's.
-    pub fn object_record(&self) -> (u64, Dinode) {
+    pub fn object_dinode(&self) -> (u64, Dinode) {
         // A device's number (`off`, as a node's) is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
-            Target::Channel(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
+            Target::Stdio(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
             // Its pipe's, which both its ends have, as Linux's.
             Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
             // Its own, as Linux's sockfs gives each socket an inode.
@@ -128,7 +128,7 @@ impl OpenFile {
             // A terminal's its /dev/pts/N's (ttyname compares them); a
             // master's the pipe it reads.
             Target::Pty(end) => {
-                let ino = end.ino().unwrap_or_else(|| end.ends.pipe().borrow().ino);
+                let ino = end.ino().unwrap_or_else(|| end.pipes.pipe().borrow().ino);
                 (ino, S_IFCHR | 0o620, end.rdev)
             }
             Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
@@ -161,9 +161,9 @@ impl OpenFile {
             Target::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input (nor, for stdin, a RECV journaled).
-            Target::Channel(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
-            Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
-            Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
+            Target::Stdio(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
+            Target::Stdio(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
+            Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
             Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
             Target::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
@@ -201,12 +201,12 @@ impl OpenFile {
             Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EINVAL), // not opened to write
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
-            Target::Channel(STDIN) => return Ok((bytes.len() as u64, 0)),
-            Target::Channel(channel) => {
+            Target::Stdio(STDIN) => return Ok((bytes.len() as u64, 0)),
+            Target::Stdio(channel) => {
                 // A SEND at a time, none after one that absorbed a fault:
                 // a huge buffer over a gap would go out as zeros without end.
                 for chunk in bytes.chunks(vmm::MAX_SEND).take_while(|_| !mm::absorbed()) {
-                    vmm::out(*channel, chunk);
+                    vmm::output(*channel, chunk);
                 }
                 return Ok((bytes.len() as u64, 0));
             }
@@ -246,7 +246,7 @@ impl OpenFile {
     /// always ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => self.ends_ready(ends),
+            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => self.ends_ready(ends),
             Target::Socket(socket) => socket::ready(socket),
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
             _ => ((true, true), 0),
@@ -258,7 +258,7 @@ impl OpenFile {
 
     /// What a pipe's ends are ready for, and POLLERR for a write end with no
     /// reader left.
-    fn ends_ready(&self, ends: &Ends) -> ((bool, bool), u32) {
+    fn ends_ready(&self, ends: &PipeEnd) -> ((bool, bool), u32) {
         let broken = ends.broken() && self.writable();
         // A read end with no writer left polls POLLHUP, and POLLIN only
         // while bytes are left (Linux's pipe_poll): subprocess and asyncio
@@ -273,9 +273,9 @@ impl OpenFile {
     /// entry reports when moved; none for a file always ready.
     pub fn events(&self) -> u64 {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => ends.events(),
+            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => ends.events(),
             Target::Socket(socket) => socket::events(socket),
-            Target::EventFd(eventfd) => eventfd.1.get(),
+            Target::EventFd(eventfd) => eventfd.writes.get(),
             _ => 0,
         }
     }
@@ -294,7 +294,7 @@ impl OpenFile {
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => Ok(ends.unread()),
+            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => Ok(ends.unread()),
             Target::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -304,7 +304,7 @@ impl OpenFile {
     /// no limit for anything else.
     fn room(&self) -> usize {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => ends.room(),
+            Target::Pipe(ends) | Target::Pty(End { pipes: ends, .. }) => ends.room(),
             Target::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
@@ -323,15 +323,15 @@ impl OpenFile {
 /// closes it unread).
 fn make_maps(file: &InodeRef) -> Result<()> {
     let Kind::Proc(ProcFile::Maps) = file.borrow().kind else { return Ok(()) };
-    file.borrow_mut().kind = Kind::File(Pages::Frames(Vec::new()));
+    file.borrow_mut().kind = Kind::File(Pages::Upper(Vec::new()));
     // RAM full (no frame taken): the next read tries again, not an EOF.
     let undo = |_: &_| file.borrow_mut().kind = Kind::Proc(ProcFile::Maps);
     fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
 }
 
-pub type FileRef = Rc<RefCell<OpenFile>>;
+pub type OpenFileRef = Rc<RefCell<OpenFile>>;
 
-pub fn open_file(target: Target, flags: u32) -> FileRef {
+pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
     Rc::new(RefCell::new(OpenFile { target, flags }))
 }
 
@@ -363,7 +363,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         // write end's to read too, as Linux's), a terminal's its terminal;
         // a socket's, an eventfd's, or an epoll's doesn't, as Linux's.
         Kind::Object(file) => Some(match &file.borrow().target {
-            Target::Channel(c) => Target::Channel(*c),
+            Target::Stdio(c) => Target::Stdio(*c),
             Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Target::Pty(end) => Target::Pty(end.reopen()?),
             Target::Socket(_) => return Err(ENXIO), // as Linux's
@@ -410,7 +410,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
         Some(found) if flags & O_EXCL == 0 && found.is_dir() => Err(EISDIR),
         Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
-        _ => fs::create(&w, mode, Kind::File(Pages::Frames(Vec::new()))),
+        _ => fs::create(&w, mode, Kind::File(Pages::Upper(Vec::new()))),
     })
 }
 
@@ -583,13 +583,13 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
-    let at = |file: &FileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
+    let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { mm::read_struct(in_off)? };
     let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
     let bytes = &buf[..n as usize];
     let to = if out_off == 0 { at(&out) } else { mm::read_struct(out_off)? };
     let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
-    let moved = |file: &FileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
+    let moved = |file: &OpenFileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
     match out_off {
         0 => drop(moved(&out, to + written)),
         _ => mm::write_struct(out_off, &(to + written))?,
@@ -668,27 +668,27 @@ fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
 }
 
 /// What stat says of what a walk found: an inode (`stat_of`), or an image
-/// file none holds, from its record.
+/// file none holds, from its dinode.
 fn stat_found(found: &Found) -> stat {
     match *found {
         Found::Inode(ref inode) => stat_of(inode),
-        Found::Image { dinode, .. } => stat(found.ino(), fs::record(dinode)),
+        Found::Lower { dino, .. } => stat(found.ino(), fs::dinode(dino)),
     }
 }
 
 /// The file whose mode, ids, or time a call changes: the file at `path`
 /// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path, as by its
-/// fd (`record_of`).
-fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
+/// fd (`changeable_of`).
+fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return record_of(dirfd);
+        return changeable_of(dirfd);
     }
     changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
 }
 
-/// `inode`, if its record may change: an object's, walked to through
+/// `inode`, if its dinode may change: an object's, walked to through
 /// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
 /// answer; not a pipe's, a socket's, or a terminal's: a known gap).
 fn changeable(inode: InodeRef) -> Result<InodeRef> {
@@ -704,7 +704,7 @@ fn changeable(inode: InodeRef) -> Result<InodeRef> {
 /// here: the call changes an inode made for it alone, logged (GNU `touch
 /// -` sets stdout's time). An eventfd's or an epoll's is EOPNOTSUPP, as
 /// Linux's anonymous inode.
-fn record_of(fd: u64) -> Result<InodeRef> {
+fn changeable_of(fd: u64) -> Result<InodeRef> {
     let file = fd::file(fd)?;
     if let Target::EventFd(_) | Target::Epoll(_) = file.borrow().target {
         return Err(EOPNOTSUPP);
@@ -878,7 +878,7 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
 /// ENOTDIR for a name to change that a trailing slash asks a directory of
 /// but names something else (a link to one too, not followed), as
 /// Linux's: `unlink("file/")` would remove the file. Asked only with a
-/// slash: is_dir reads an image file's record.
+/// slash: is_dir reads an image file's dinode.
 fn no_dir(w: &Walk) -> Result<()> {
     let other = w.found.as_ref().is_some_and(|f| !f.is_dir());
     if other { Err(ENOTDIR) } else { Ok(()) }
@@ -903,11 +903,11 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
 }
 
 pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&record_at(dirfd, path, flags)?, mode)
+    chmod(&changeable_at(dirfd, path, flags)?, mode)
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
-    chmod(&record_of(fd)?, mode)
+    chmod(&changeable_of(fd)?, mode)
 }
 
 /// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
@@ -929,8 +929,8 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
 /// with AT_EMPTY_PATH is.
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let inode = match path {
-        0 => record_of(dirfd)?,
-        _ => record_at(dirfd, path, flags)?,
+        0 => changeable_of(dirfd)?,
+        _ => changeable_at(dirfd, path, flags)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
@@ -967,11 +967,11 @@ pub fn utimes(path: u64, times: u64) -> Result<u64> {
 }
 
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    chown(&record_at(dirfd, path, flags)?, uid, gid)
+    chown(&changeable_at(dirfd, path, flags)?, uid, gid)
 }
 
 pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
-    chown(&record_of(fd)?, uid, gid)
+    chown(&changeable_of(fd)?, uid, gid)
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
@@ -994,7 +994,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // os.mknod(path) asks so).
     let (ty, kind) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
-        0 | S_IFREG => (S_IFREG, Kind::File(fs::Pages::Frames(Vec::new()))),
+        0 | S_IFREG => (S_IFREG, Kind::File(fs::Pages::Upper(Vec::new()))),
         _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
     };
     let mode = ty | mode & 0o7777 & !files().umask;

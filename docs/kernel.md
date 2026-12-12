@@ -9,7 +9,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | File | Job | Document |
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subject, I/O first, each group naming its file; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
-| `vmm.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Channel`), the end, the log | here, `vmm.md` |
+| `vmm.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
 | `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`) | `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
@@ -94,7 +94,7 @@ as the run goes:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `waits`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `keys`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
 | The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |

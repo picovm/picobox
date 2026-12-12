@@ -1,7 +1,7 @@
 //! Host channels: internet sockets' connections, which the VMM dials
 //! (kernook-abi), a socket of the host's each, so the host's TCP/IP does
 //! the protocol and its buffers hold the bytes both ways. A socket call is
-//! a call on its channel, answered at once.
+//! a call on its channel, responded to at once.
 //!
 //! What a syscall found not ready (a poll, or a receive, send, or connect
 //! that would block) is kept for its thread while it blocks, and when no
@@ -27,7 +27,7 @@ use linux_raw_sys::net::*;
 /// about in this order, each once, however many threads (or a poll's fds)
 /// await it, so it never outgrows HYPERCALL_BUF_ADDR. One WAIT for all a poll's
 /// channels (or all the blocked threads'), each socket's `ready` taking
-/// its answer: a WAIT is a VM exit, and one per socket was most of what
+/// its response: a WAIT is a VM exit, and one per socket was most of what
 /// idle Chromes' VM did (their epoll_waits retried over ten sockets each:
 /// the measurements, "An idle Chrome").
 static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
@@ -46,8 +46,8 @@ struct Known {
     /// change of what it is ready for shows.
     edge: u64,
     /// The VMM no longer knows it (a branch's copy of one): its reset's
-    /// EDGE was its last edge. The VMM answers EDGE for it at every WAIT
-    /// after, which leave `edge` as it is, so an EPOLLET entry sees the
+    /// EDGE was its last edge. Every WAIT's response after says EDGE for it,
+    /// which leaves `edge` as it is, so an EPOLLET entry sees the
     /// reset once; `wait` leaves it out.
     gone: bool,
     /// The events the next WAIT awaits of it (0: it isn't listed).
@@ -107,12 +107,12 @@ pub enum Outbound {
 
 /// A channel dialed, hung up and let go when dropped.
 pub struct Channel {
-    pub(crate) id: u32,
+    pub(crate) number: u32,
 }
 
 impl Channel {
     fn known(&self) -> &'static mut Known {
-        CHANNELS.get()[self.id as usize].as_mut().unwrap()
+        CHANNELS.get()[self.number as usize].as_mut().unwrap()
     }
 
     /// A connection the host's listener on this channel accepted, on a new
@@ -123,9 +123,9 @@ impl Channel {
     /// server's poll loop spin.
     pub fn accept(&self) -> Result<(Channel, SocketAddr)> {
         let take = |id| {
-            let (accepted, from) = vmm::call(RECV, self.id, id, 0, &[]);
+            let (accepted, from) = vmm::call(RECV, self.number, id, 0, &[]);
             if accepted == Err(EAGAIN) {
-                awaits(self.id, POLLIN);
+                awaits(self.number, POLLIN);
             }
             accepted.map(|_| socket::inet_addr(from).unwrap())
         };
@@ -139,12 +139,12 @@ impl Channel {
         }
     }
 
-    /// Whether a connection waits on this listening channel (its answer to
+    /// Whether a connection waits on this listening channel (its response to
     /// the poll's `ask`), awaited if not.
     pub fn acceptable(&self) -> bool {
         let waits = self.known().response & POLLIN != 0;
         if !waits {
-            awaits(self.id, POLLIN);
+            awaits(self.number, POLLIN);
         }
         waits
     }
@@ -152,8 +152,8 @@ impl Channel {
 
 impl Drop for Channel {
     fn drop(&mut self) {
-        let _ = vmm::call(HANGUP, self.id, 0, HANGUP_CLOSE, &[]);
-        CHANNELS.get()[self.id as usize] = None;
+        let _ = vmm::call(HANGUP, self.number, 0, HANGUP_CLOSE, &[]);
+        CHANNELS.get()[self.number as usize] = None;
     }
 }
 
@@ -183,7 +183,7 @@ fn new_channel<T>(open: impl FnOnce(u32) -> Result<T>) -> Result<(Channel, T)> {
     let opened = open(id)?;
     channels.resize_with(channels.len().max(id as usize + 1), || None);
     channels[id as usize] = Some(Known::default());
-    Ok((Channel { id }, opened))
+    Ok((Channel { number: id }, opened))
 }
 
 /// A guest's TCP listener on the host's loopback too, at `at`: its
@@ -214,7 +214,7 @@ fn datagram_channel(
         *channel = Some(dial(kind, &(family as u16).to_le_bytes())?);
         sched::wake(unsent);
     }
-    Ok(channel.as_ref().unwrap().id)
+    Ok(channel.as_ref().unwrap().number)
 }
 
 impl Outbound {
@@ -274,7 +274,7 @@ impl Outbound {
             _ => {
                 *self = Outbound::Unconnected;
                 let channel = dial(DIAL_STREAM, &socket::sockaddr(addr))?;
-                awaits(channel.id, POLLOUT);
+                awaits(channel.number, POLLOUT);
                 *self = Outbound::Connecting(channel, addr);
                 Err(if nonblock { EINPROGRESS } else { crate::BLOCK })
             }
@@ -288,9 +288,9 @@ impl Outbound {
         let phase = core::mem::replace(self, Outbound::Unconnected);
         let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
         let to = socket::sockaddr(peer);
-        let (phase, result) = match vmm::call(DIAL, channel.id, 0, DIAL_AGAIN, &[&to]).0 {
+        let (phase, result) = match vmm::call(DIAL, channel.number, 0, DIAL_AGAIN, &[&to]).0 {
             Err(EALREADY) => {
-                awaits(channel.id, POLLOUT);
+                awaits(channel.number, POLLOUT);
                 (Outbound::Connecting(channel, peer), Ok(false))
             }
             Ok(_) | Err(EISCONN) => (Outbound::Connected(channel, peer), Ok(true)),
@@ -326,7 +326,7 @@ impl Outbound {
         let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
         loop {
             let max = (out.len() - got).min(MAX_RECV);
-            let n = match vmm::call(RECV, channel.id, max as u32, flags, &[]) {
+            let n = match vmm::call(RECV, channel.number, max as u32, flags, &[]) {
                 (Ok(n), data) => {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
@@ -343,7 +343,7 @@ impl Outbound {
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 => {
-                    awaits(channel.id, POLLIN);
+                    awaits(channel.number, POLLIN);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) => break,
@@ -383,7 +383,7 @@ impl Outbound {
                 Outbound::Datagram { channel, unsent, ping, .. } => {
                     datagram_channel(family, *ping, channel, *unsent)?
                 }
-                _ => self.channel().ok_or(EPIPE)?.id,
+                _ => self.channel().ok_or(EPIPE)?.number,
             };
             match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
                 // Dialed again, datagrams having no connection to lose, so
@@ -399,11 +399,11 @@ impl Outbound {
     }
 
     pub fn shutdown(&mut self, how: u32) -> Result<()> {
-        let id = self.channel().ok_or(ENOTCONN)?.id;
+        let id = self.channel().ok_or(ENOTCONN)?.number;
         vmm::call(HANGUP, id, 0, how, &[]).0.map(drop)
     }
 
-    /// Whether it can be read, and written, now (its channel's answer to
+    /// Whether it can be read, and written, now (its channel's response to
     /// the poll's `ask`), and its error or hangup; what it can't be is
     /// kept, for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> ((bool, bool), u32) {
@@ -413,7 +413,7 @@ impl Outbound {
             return ((false, true), 0);
         };
         let events = channel.known().response;
-        awaits(channel.id, (POLLIN | POLLOUT) & !events);
+        awaits(channel.number, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
 }
@@ -429,7 +429,7 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
 /// pass, waking the ready ones' waiters: whether any was, or the host
-/// answered early for memory back, given back (look again); None if no
+/// responded early for memory back, given back (look again); None if no
 /// channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<bool> {
     for Await { channel: id, events } in awaited {
@@ -443,7 +443,7 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
 }
 
 /// One WAIT for the channels asked about, each for the events asked; their
-/// answers kept, and the ready ones' waiters woken if `wake` (those of an
+/// responses kept, and the ready ones' waiters woken if `wake` (those of an
 /// edge whatever it is). Whether any was ready, or memory went back; None
 /// if none was asked about (no WAIT made).
 fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
@@ -456,7 +456,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         let events = u32::from_le_bytes(*response);
         (channel.asked, channel.response) = (0, events);
         // A thread may wait for an edge (an EPOLLET entry, poll.rs), which
-        // the VMM won't answer again: the edge is taken.
+        // the VMM won't respond to again: the edge is taken.
         let edge = events & EDGE != 0;
         if edge || (wake && events != 0) {
             sched::wake(Key::Channel(id));
@@ -471,7 +471,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         ready |= events != 0;
     }
     // Nothing came, and the host cut the wait short: it wants memory back
-    // (docs/memory.md). Only now, the answers read: RELEASE writes where
+    // (docs/memory.md). Only now, the responses read: RELEASE writes where
     // they are.
     let cut_short = !ready && waited < timeout;
     if cut_short {

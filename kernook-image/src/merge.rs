@@ -14,7 +14,7 @@ use std::vec::Vec;
 pub type At = (usize, u32);
 
 /// A name in a directory of several layers: its inode in the newest layer
-/// that has it, the inode whose metadata shows (a lower layer's if that
+/// that has it, the inode whose metadata shows (an older layer's if that
 /// one is only implied), and, for a directory, its inode in each layer
 /// whose entries under it show, newest first (`merge` reads them).
 pub struct Merged {
@@ -23,14 +23,14 @@ pub struct Merged {
     pub sources: Vec<At>,
     /// `at`'s mode, flags and all.
     mode: u32,
-    /// Lower layers' entries under it don't show (an opaque directory).
+    /// Older layers' entries under it don't show (an opaque directory).
     opaque: bool,
-    /// Nothing lower shows: it, or a lower layer's entry, isn't a directory.
+    /// Nothing older shows: it, or an older layer's entry, isn't a directory.
     closed: bool,
 }
 
 fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
-    &layers[layer].inodes[ino as usize]
+    &layers[layer].dinodes[ino as usize]
 }
 
 /// The mode of inode `at`, flags and all.
@@ -53,15 +53,15 @@ impl Merged {
         self.mode & S_IFMT == 0
     }
 
-    /// Its metadata is still to come from a lower layer.
+    /// Its metadata is still to come from an older layer.
     fn implied(&self) -> bool {
         self.shown == self.at && self.mode & IMPLIED != 0
     }
 
-    /// The same name in a lower layer: under a directory, its entries show
+    /// The same name in an older layer: under a directory, its entries show
     /// too, unless one above hid them, and it gives an implied directory
     /// its metadata.
-    fn lower(&mut self, at: At, mode: u32) {
+    fn under(&mut self, at: At, mode: u32) {
         if self.closed || mode & S_IFMT != S_IFDIR {
             self.closed = true;
             return;
@@ -75,7 +75,7 @@ impl Merged {
         }
     }
 
-    /// Whether lower layers can add nothing: no entries, nor metadata.
+    /// Whether older layers can add nothing: no entries, nor metadata.
     fn done(&self) -> bool {
         self.closed || self.opaque && !self.implied()
     }
@@ -90,7 +90,7 @@ pub fn root(layers: &[Meta]) -> Merged {
     while !m.done()
         && let Some((at, mode)) = found.next()
     {
-        m.lower(at, mode);
+        m.under(at, mode);
     }
     m
 }
@@ -103,9 +103,9 @@ pub fn root(layers: &[Meta]) -> Merged {
 pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
     let dentries = |(layer, dir): At| {
         let meta = layers[layer];
-        let dentries = meta.children(&meta.inodes[dir as usize]).iter();
+        let dentries = meta.children(&meta.dinodes[dir as usize]).iter();
         dentries.map(move |e| {
-            let at = (layer, e.ino());
+            let at = (layer, e.dino());
             (meta.name(e), Merged::new(at, mode(layers, at)))
         })
     };
@@ -120,23 +120,23 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
     // first, whiteouts kept until the end to hide names below them.
     let mut merged: Vec<(&[u8], Merged)> = Vec::new();
     for &dir in sources {
-        let mut lower = dentries(dir).peekable();
-        let mut upper = core::mem::take(&mut merged).into_iter().peekable();
-        merged.reserve(upper.len() + lower.len());
+        let mut older = dentries(dir).peekable();
+        let mut newer = core::mem::take(&mut merged).into_iter().peekable();
+        merged.reserve(newer.len() + older.len());
         loop {
-            match (upper.peek(), lower.peek()) {
+            match (newer.peek(), older.peek()) {
                 (Some((above, _)), Some((name, _))) if above == name => {
                     // A whiteout above is closed: it hides this.
-                    let (name, mut m) = upper.next().unwrap();
-                    let (_, e) = lower.next().unwrap();
-                    m.lower(e.at, e.mode);
+                    let (name, mut m) = newer.next().unwrap();
+                    let (_, e) = older.next().unwrap();
+                    m.under(e.at, e.mode);
                     merged.push((name, m));
                 }
                 (Some((above, _)), Some((name, _))) if above < name => {
-                    merged.push(upper.next().unwrap());
+                    merged.push(newer.next().unwrap());
                 }
-                (_, Some(_)) => merged.push(lower.next().unwrap()),
-                (Some(_), None) => merged.push(upper.next().unwrap()),
+                (_, Some(_)) => merged.push(older.next().unwrap()),
+                (Some(_), None) => merged.push(newer.next().unwrap()),
                 (None, None) => break,
             }
         }
@@ -179,12 +179,12 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
     let mut parents = vec![0; tree.len()];
     for (i, &(name, ref m)) in tree.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
-            t.inodes[ino as usize].nlink += 1;
+            t.dinodes[ino as usize].nlink += 1;
             t.dentry(name, ino);
             continue;
         }
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
-        let ino = fits(t.inodes.len());
+        let ino = fits(t.dinodes.len());
         let perm = layers[m.shown.0].perm(shown);
         let (nlink, off, size) = match perm.mode & S_IFMT {
             // A device: its number, the kernel's.

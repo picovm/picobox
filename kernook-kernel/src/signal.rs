@@ -397,7 +397,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
 /// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
 pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
     let p = crate::proc::find(parent).unwrap();
-    p.child_exit = (child, status);
+    p.child_exit = crate::proc::ChildExit { pid: child, status };
     let action = *p.actions.get(SIGCHLD);
     send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0

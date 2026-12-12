@@ -19,7 +19,7 @@ use core::slice;
 #[repr(C)]
 pub struct Header {
     pub dentries: u32,
-    pub inodes: u32,
+    pub dinodes: u32,
     pub names: u32,
     pub perms: u32,
 }
@@ -58,7 +58,7 @@ impl Dentry {
         (self.name >> NAME_BITS) as usize
     }
 
-    pub fn ino(&self) -> u32 {
+    pub fn dino(&self) -> u32 {
         self.ino_ty & ((1 << INO_BITS) - 1)
     }
 
@@ -107,7 +107,7 @@ const _: () = assert!(size_of::<Dentry>() == 16 && size_of::<Dinode>() == 32);
 #[derive(Clone, Copy)]
 pub struct Meta<'a> {
     pub dentries: &'a [Dentry],
-    pub inodes: &'a [Dinode],
+    pub dinodes: &'a [Dinode],
     pub perms: &'a [Perm],
     names: &'a [u8],
     /// Its length in bytes.
@@ -119,7 +119,7 @@ impl Header {
     fn len(&self) -> usize {
         size_of::<Header>()
             + self.dentries as usize * size_of::<Dentry>()
-            + self.inodes as usize * size_of::<Dinode>()
+            + self.dinodes as usize * size_of::<Dinode>()
             + self.perms as usize * size_of::<Perm>()
             + self.names as usize
     }
@@ -133,7 +133,7 @@ impl Dinode {
 
 impl Meta<'static> {
     pub const EMPTY: Meta<'static> =
-        Meta { dentries: &[], inodes: &[], perms: &[], names: &[], len: 0 };
+        Meta { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
 
     /// The metadata at `at`.
     ///
@@ -151,10 +151,10 @@ impl<'a> Meta<'a> {
         let mut rest = bytes;
         let h = &table::<Header>(&mut rest, 1)[0];
         let dentries = table(&mut rest, h.dentries);
-        let inodes = table(&mut rest, h.inodes);
+        let dinodes = table(&mut rest, h.dinodes);
         let perms = table(&mut rest, h.perms);
         let names = table(&mut rest, h.names);
-        Meta { dentries, inodes, perms, names, len: h.len() }
+        Meta { dentries, dinodes, perms, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -163,7 +163,7 @@ impl<'a> Meta<'a> {
     }
 
     pub fn inode(&self, e: &Dentry) -> &'a Dinode {
-        &self.inodes[e.ino() as usize]
+        &self.dinodes[e.dino() as usize]
     }
 
     pub fn perm(&self, i: &Dinode) -> &'a Perm {
@@ -237,7 +237,7 @@ pub fn key(name: &[u8]) -> u64 {
 #[derive(Default)]
 pub(crate) struct Tables<'a> {
     pub dentries: std::vec::Vec<Dentry>,
-    pub inodes: std::vec::Vec<Dinode>,
+    pub dinodes: std::vec::Vec<Dinode>,
     pub perms: std::vec::Vec<Perm>,
     perm_of: std::collections::HashMap<Perm, u32>,
     names: std::vec::Vec<u8>,
@@ -258,7 +258,7 @@ impl<'a> Tables<'a> {
     /// comes from it.
     pub fn dentry(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
-        let ty = self.perms[self.inodes[ino as usize].perm as usize].mode & crate::S_IFMT;
+        let ty = self.perms[self.dinodes[ino as usize].perm as usize].mode & crate::S_IFMT;
         self.dentries.push(Dentry::new(key(name), at, name.len(), ino, ty));
     }
 
@@ -272,20 +272,20 @@ impl<'a> Tables<'a> {
 
     /// Add `inode`: where it is.
     pub fn inode(&mut self, inode: Dinode) -> u32 {
-        self.inodes.push(inode);
-        fits(self.inodes.len() - 1)
+        self.dinodes.push(inode);
+        fits(self.dinodes.len() - 1)
     }
 
     pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         let header = Header {
             dentries: fits(self.dentries.len()),
-            inodes: fits(self.inodes.len()),
+            dinodes: fits(self.dinodes.len()),
             names: fits(self.names.len()),
             perms: fits(self.perms.len()),
         };
         out.write_all(as_bytes(slice::from_ref(&header)))?;
         out.write_all(as_bytes(&self.dentries))?;
-        out.write_all(as_bytes(&self.inodes))?;
+        out.write_all(as_bytes(&self.dinodes))?;
         out.write_all(as_bytes(&self.perms))?;
         out.write_all(&self.names)
     }

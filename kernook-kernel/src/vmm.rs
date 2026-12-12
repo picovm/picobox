@@ -54,9 +54,9 @@ fn end(how: u32) -> ! {
     }
 }
 
-/// A call (see kernook-abi): one VM exit. The result, and the answer's
+/// A call (see kernook-abi): one VM exit. The result, and the response's
 /// data, in HYPERCALL_BUF_ADDR until the next call; the wall clock catches up
-/// to the host's time the answer brings.
+/// to the host's time the response brings.
 pub fn call(
     op: u32,
     channel: u32,
@@ -87,13 +87,13 @@ fn call_with(
     };
     kernook_abi::write_head(buf, Request { op, channel, arg, flags });
     let at = REQUEST_HEAD + write(&mut buf[REQUEST_HEAD..]);
-    // Not `nomem`: the VMM reads the request and writes the answer.
+    // Not `nomem`: the VMM reads the request and writes the response.
     unsafe {
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") at as u32,
             options(nostack, preserves_flags));
     }
     let Response { op: answered, channel: on, result, time: now } = kernook_abi::read_head(buf);
-    debug_assert_eq!((answered, on), (op, channel), "an answer to another call");
+    debug_assert_eq!((answered, on), (op, channel), "a response to another call");
     if op == WAIT {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.
@@ -115,7 +115,7 @@ pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
 /// error or a hangup counts as what it awaits, for whoever reads or writes
-/// to find), in their order: little-endian u32s, the answer in place (a
+/// to find), in their order: little-endian u32s, the response in place (a
 /// slice, so the caller may write to what `channels` borrowed); and the ns
 /// that passed, short of `timeout` with none ready if the host wants memory
 /// back (its policy weighs the `arg`, `frame::freed`).
@@ -137,7 +137,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
 /// HYPERCALL_BUF_ADDR full.
-pub fn out(channel: u32, bytes: &[u8]) {
+pub fn output(channel: u32, bytes: &[u8]) {
     for chunk in bytes.chunks(MAX_SEND) {
         let _ = call(SEND, channel, 0, 0, &[chunk]);
     }
@@ -191,7 +191,7 @@ pub struct LogWriter;
 
 impl Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        out(LOG, s.as_bytes());
+        output(LOG, s.as_bytes());
         Ok(())
     }
 }

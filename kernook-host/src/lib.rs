@@ -118,7 +118,7 @@ impl std::ops::Deref for Layer {
 pub fn image(layers: &[Layer]) -> Image {
     let meta = unsafe { kernook_image::meta::Meta::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
-    Image { files, inodes: meta.inodes.len() as u64 }
+    Image { files, dinodes: meta.dinodes.len() as u64 }
 }
 
 /// The word of guest `memory` (`Vm::guest_memory`) at the kernel address

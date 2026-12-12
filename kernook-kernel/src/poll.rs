@@ -24,19 +24,15 @@ use linux_raw_sys::general::*;
 /// The fds a select's set holds: glibc's fd_set.
 const FD_SETSIZE: usize = __FD_SETSIZE as usize;
 
-/// How a poll, select, or epoll_wait that finds nothing ready waits:
-/// `Wait(timeout, sigmask)`, at most `timeout` ns (none: no limit; 0: not
-/// at all), and with the sigset at `sigmask` (ppoll's, pselect6's,
-/// epoll_pwait's; 0 for none) as rt_sigsuspend, so a signal it lets in ends
-/// the wait with EINTR and the old mask is back after the handler.
-pub struct Wait(pub Option<u64>, pub u64);
-
 /// `found` things ready, or with none, block until something happens or
-/// `wait`'s timeout passes (with its mask), then look again. Every poll,
+/// `timeout` ns pass (none: no limit; 0: not at all), then look again,
+/// with the sigset at `sigmask` (ppoll's, pselect6's, epoll_pwait's; 0
+/// for none) as rt_sigsuspend's, so a signal it lets in ends the wait
+/// with EINTR and the old mask is back after the handler. Every poll,
 /// select, and epoll_wait reads the clock, as one with a timeout must for
 /// its deadline: a read's 1 µs, so a loop of zero-timeout ones lets time
 /// pass, and a sleeper beside it wakes (tox's readers: spin.rs).
-fn found_or_wait(found: u64, Wait(timeout, sigmask): Wait) -> Result<u64> {
+fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     time::read_clock();
     if found == 0 {
         let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
@@ -62,7 +58,7 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
 
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
 /// RLIMIT_NOFILE's soft limit, as Linux's.
-pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
+pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     if count > crate::proc::process().nofile as u64 {
         return Err(EINVAL);
     }
@@ -92,14 +88,14 @@ pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
             found += 1;
         }
     }
-    found_or_wait(found, wait)
+    found_or_wait(found, timeout, sigmask)
 }
 
 /// select and pselect6: three fd sets (bitmaps of `n` bits: to read, to
 /// write, exceptional conditions, which never come) are what to wait for,
 /// and come back holding what is ready. Bits past the fd table's end are
 /// neither read nor written, as on Linux.
-pub fn select(n: u64, sets: [u64; 3], wait: Wait) -> Result<u64> {
+pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     // Linux reads the sets up to its table's end, past FD_SETSIZE too.
     let past = |(fd, _): (usize, _)| fd >= FD_SETSIZE;
     if n as usize > FD_SETSIZE && fd::open_fds().any(past) {
@@ -130,7 +126,7 @@ pub fn select(n: u64, sets: [u64; 3], wait: Wait) -> Result<u64> {
             }
         }
     }
-    found_or_wait(found, wait)?;
+    found_or_wait(found, timeout, sigmask)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
             mm::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
@@ -145,9 +141,13 @@ const EVENT_SIZE: usize = size_of::<epoll_event>();
 /// The most events an epoll_wait asks for, Linux's.
 const EP_MAX_EVENTS: i32 = i32::MAX / EVENT_SIZE as i32;
 
-/// An epoll instance: what it watches, by fd, and its waiters' key, by
-/// its number (`Key::Epoll`).
-pub struct Epoll(Interests, Key);
+/// An epoll instance.
+pub struct Epoll {
+    /// What it watches, by fd.
+    interests: Interests,
+    /// Its waiters' key, by its number (`Key::Epoll`).
+    key: Key,
+}
 
 type Interests = Rc<RefCell<BTreeMap<i32, Interest>>>;
 
@@ -162,14 +162,15 @@ struct Interest {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let epoll = Target::Epoll(Epoll(Default::default(), Key::Epoll(file::object_ino())));
+    let epoll =
+        Target::Epoll(Epoll { interests: Default::default(), key: Key::Epoll(file::object_ino()) });
     fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 /// An epoll's set and key.
 fn interests(epfd: u64) -> Result<(Interests, Key)> {
     match &fd::get(epfd)?.borrow().target {
-        Target::Epoll(Epoll(map, key)) => Ok((map.clone(), *key)),
+        Target::Epoll(Epoll { interests, key }) => Ok((interests.clone(), *key)),
         _ => Err(EINVAL),
     }
 }
@@ -204,7 +205,13 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> {
+pub fn epoll_pwait(
+    epfd: u64,
+    events: u64,
+    max: u64,
+    timeout: Option<u64>,
+    sigmask: u64,
+) -> Result<u64> {
     let max = max as i32; // an int, which glibc widens with its sign
     if !(1..=EP_MAX_EVENTS).contains(&max) {
         return Err(EINVAL);
@@ -243,7 +250,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
             net::awaits(id, EDGE); // nothing new: until the next edge
         }
     }
-    found_or_wait(n as u64, wait)
+    found_or_wait(n as u64, timeout, sigmask)
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
@@ -253,25 +260,31 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     }
     let key = Key::Object(file::object_ino());
     fd::install_target(
-        Target::EventFd(EventFd(Cell::new(initval), Cell::new(0), key)),
+        Target::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), key }),
         O_RDWR,
         flags,
     )
 }
 
-/// An eventfd: a counter, which a write adds to and a read takes whole;
-/// how many writes ever came; and its waiters' key, by its number.
-pub struct EventFd(Cell<u64>, pub Cell<u64>, Key);
+/// An eventfd.
+pub struct EventFd {
+    /// A counter, which a write adds to and a read takes whole.
+    count: Cell<u64>,
+    /// How many writes ever came.
+    pub writes: Cell<u64>,
+    /// Its waiters' key, by its number.
+    key: Key,
+}
 
 impl EventFd {
     /// Take the count: none yet waits, or fails if `nonblock`.
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
-        if self.0.get() == 0 {
-            sched::wait_on(self.2);
+        if self.count.get() == 0 {
+            sched::wait_on(self.key);
             return Err(would_block(nonblock));
         }
-        *out = self.0.take().to_le_bytes();
+        *out = self.count.take().to_le_bytes();
         Ok(8)
     }
 
@@ -282,9 +295,9 @@ impl EventFd {
         if add == u64::MAX {
             return Err(EINVAL);
         }
-        self.0.set(self.0.get().checked_add(add).ok_or(EAGAIN)?);
-        self.1.set(self.1.get() + 1);
-        sched::wake(self.2);
+        self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
+        self.writes.set(self.writes.get() + 1);
+        sched::wake(self.key);
         Ok(bytes.len())
     }
 
@@ -292,7 +305,7 @@ impl EventFd {
     /// readable, as an EPOLLET entry that reported it waits for its next
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        sched::wait_on(self.2);
-        (self.0.get() > 0, true)
+        sched::wait_on(self.key);
+        (self.count.get() > 0, true)
     }
 }

@@ -31,8 +31,8 @@ pub(crate) struct Process {
     /// Its real-time timer (setitimer's ITIMER_REAL, alarm): when it fires,
     /// in virtual time, once. A fork's child has none; exec keeps it.
     pub(crate) alarm: Option<u64>,
-    /// For a SIGCHLD waiting: the child that exited last, and its wait status.
-    pub(crate) child_exit: (u32, u32),
+    /// For a SIGCHLD waiting: the child that exited last.
+    pub(crate) child_exit: ChildExit,
     pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
@@ -80,13 +80,13 @@ pub(crate) struct Thread {
     /// What its syscall's try looked at (`sched::wait_on`) but host
     /// channels, whose keys `awaits` gives; cleared with it: while it is
     /// blocked, what else it waits on.
-    pub(crate) waits: Vec<sched::Key>,
-    /// Its last wait's number (`sched::listen`; 0: none yet): its entries
+    pub(crate) keys: Vec<sched::Key>,
+    /// Its last wait's number (`sched::enlist`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
     /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an
     /// older entry look live, which costs a retry, never a wrong wake, as
     /// `unpark` checks the key the thread is parked on.
-    pub(crate) wait: u32,
+    pub(crate) wait_id: u32,
     /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
     /// Its name (comm), NUL-padded, its NUL left to its readers: its creator's, then the basename of
@@ -116,7 +116,7 @@ impl Thread {
     /// anew), not while it waits.
     pub(crate) fn reset_waits(&mut self) {
         self.awaits.clear();
-        self.waits.clear();
+        self.keys.clear();
     }
 
     fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
@@ -132,8 +132,8 @@ impl Thread {
             shared: 0,
             saved_sigmask: None,
             awaits: Vec::new(),
-            waits: Vec::new(),
-            wait: 0,
+            keys: Vec::new(),
+            wait_id: 0,
             queued: false,
             comm,
             arch: Context::default(),
@@ -177,7 +177,7 @@ pub fn init(files: fd::Files) {
         pgid: 1,
         actions,
         alarm: None,
-        child_exit: (0, 0),
+        child_exit: ChildExit::default(),
         state,
         cred,
         nofile: fd::SOFT_FDS,
@@ -299,7 +299,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             pgid: p.pgid,
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
             alarm: None,
-            child_exit: (0, 0),
+            child_exit: ChildExit::default(),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
             nofile: p.nofile,
@@ -465,11 +465,11 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
 }
 
 pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
-    let Some((child, code)) = wait_child(pid as i32, options as u32)? else {
+    let Some(child) = wait_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
-    mm::write_unless_null(status, &code)?;
-    Ok(child as u64)
+    mm::write_unless_null(status, &child.status)?;
+    Ok(child.pid as u64)
 }
 
 /// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED: no
@@ -491,9 +491,16 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A child that has ended (`pid`, or any if it is 0 or less) and its wait
-/// status, reaped unless WNOWAIT; None if WNOHANG finds none.
-fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
+/// A child that ended, and its wait status.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChildExit {
+    pub(crate) pid: u32,
+    pub(crate) status: u32,
+}
+
+/// A child that has ended (`pid`, or any if it is 0 or less), reaped
+/// unless WNOWAIT; None if WNOHANG finds none.
+fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let me = process().pid;
     let table = &mut TASKS.get().processes;
     let wanted = |p: &ProcessRef| {
@@ -513,7 +520,7 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
     };
     let child = table[i].get();
     let State::Zombie(status) = child.state else { unreachable!() };
-    let found = (child.pid, status);
+    let found = ChildExit { pid: child.pid, status };
     if options & WNOWAIT == 0 {
         table.remove(i);
     }
@@ -523,7 +530,7 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
 /// A child's end as SIGCHLD's siginfo words after si_signo (and waitid's):
 /// si_code, then si_pid and si_uid, si_status: the exit code, or the signal
 /// that killed it.
-pub(crate) fn child_info((pid, status): (u32, u32)) -> [u64; 3] {
+pub(crate) fn child_info(ChildExit { pid, status }: ChildExit) -> [u64; 3] {
     match status & TERMSIG {
         0 => [CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
         sig => [CLD_KILLED as u64, pid as u64, sig as u64],

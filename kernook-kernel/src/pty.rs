@@ -13,7 +13,7 @@
 //! sets the foreground group; numbers are not reused.
 
 use crate::fs::{self, Kind};
-use crate::pipe::{Ends, Pipe, PipeRef};
+use crate::pipe::{Pipe, PipeEnd, PipeRef};
 use crate::{Global, Result, mm};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -56,7 +56,7 @@ pub struct Pty {
 /// An open end of a pseudo-terminal: its pipes' ends, read and polled as a
 /// pipe's (the master reads `output` and writes `input`).
 pub struct End {
-    pub ends: Ends,
+    pub pipes: PipeEnd,
     pty: Rc<RefCell<Pty>>,
     /// The device number its fstat gives, as it was opened: /dev/ptmx's
     /// for the master (so it says which end it is), else /dev/pts/N's or
@@ -113,7 +113,7 @@ pub fn open_tty() -> Result<End> {
 fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> End {
     let p = pty.borrow();
     let (rx, tx) = if rdev == DEV_PTMX { (&p.output, &p.input) } else { (&p.input, &p.output) };
-    End { ends: Ends::open(rx, tx), pty: pty.clone(), rdev }
+    End { pipes: PipeEnd::open(rx, tx), pty: pty.clone(), rdev }
 }
 
 /// Both ends closed: /dev/pts/N goes, if it is still ours (a program may
@@ -156,7 +156,7 @@ impl End {
     /// A read, as a pipe's; but the terminal closed, the master's is EIO,
     /// as Linux's (Python's pty and pexpect take it for the end).
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
-        let n = self.ends.recv(out, nonblock, 0, false)?.0;
+        let n = self.pipes.recv(out, nonblock, 0, false)?.0;
         if n == 0 && self.is_master() && !out.is_empty() { Err(EIO) } else { Ok(n) }
     }
 
@@ -165,11 +165,11 @@ impl End {
     /// write; with the other end closed, EIO (Linux's, not EPIPE).
     pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<usize> {
         let eio = |e| if e == EPIPE { EIO } else { e };
-        let room = self.ends.room();
+        let room = self.pipes.room();
         // No room, it waits as a pipe's write; no reader (room's
         // usize::MAX), the send fails, EPIPE, given as EIO.
         if room == 0 || room == usize::MAX {
-            return self.ends.send(bytes, Vec::new(), nonblock).map_err(eio);
+            return self.pipes.send(bytes, Vec::new(), nonblock).map_err(eio);
         }
         // A byte goes in as at most two (ONLCR's), so what is taken fits
         // whole (or, two bytes at a room of one, waits as a pipe's would).
@@ -195,7 +195,7 @@ impl End {
             }
         }
         crate::pipe::put(&p.output, &echo);
-        self.ends.send(&sent, Vec::new(), nonblock).map_err(eio)?;
+        self.pipes.send(&sent, Vec::new(), nonblock).map_err(eio)?;
         if interrupt && let Some(pgrp) = p.pgrp {
             let pgrp = pgrp as i64;
             // kill's negative pid names a process group.

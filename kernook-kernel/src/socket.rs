@@ -11,10 +11,10 @@
 //! `State`; then sockets as files, connections inside the guest, the calls
 //! that take a struct msghdr, and the addresses' reading and writing.
 
-use crate::file::{FileRef, Target};
+use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Kind};
 use crate::net::{self, Channel, Outbound};
-use crate::pipe::{self, Ends, Pipe};
+use crate::pipe::{self, Pipe, PipeEnd};
 use crate::{Global, Result, fd, mm, proc, sched, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -52,15 +52,15 @@ enum State {
     /// (none: the host's port taken, or a branch's copy lost it).
     Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<Channel> },
     /// A stream connected inside the guest (below), to `peer`.
-    Connected { ends: Ends, peer: Addr },
+    Connected { ends: PipeEnd, peer: Addr },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
     /// send puts in the one bound at its address (`unix_datagram`), or at
     /// the `peer` it connected to; its write half only says whether it may
     /// send.
-    Datagram { ends: Ends, peer: Option<Addr> },
+    Datagram { ends: PipeEnd, peer: Option<Addr> },
     /// A route netlink socket: its answers (`route`) wait in a pipe of its
     /// own, each request's one message.
-    Netlink(Ends),
+    Netlink(PipeEnd),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -75,7 +75,7 @@ enum Local {
     /// holds (`fs::Kind::Socket`).
     Named(Addr),
     /// Bound, found in `BOUND` by its key until it drops.
-    Bound(Addr, Key),
+    Bound(Addr, Port),
 }
 
 impl Local {
@@ -129,7 +129,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
         (AF_UNIX, SOCK_DGRAM) => {
             let pipe = Pipe::datagram();
-            State::Datagram { ends: Ends { rx: Some(pipe.clone()), tx: Some(pipe) }, peer: None }
+            State::Datagram { ends: PipeEnd { rx: Some(pipe.clone()), tx: Some(pipe) }, peer: None }
         }
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
@@ -138,7 +138,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
-            State::Netlink(Ends { rx: Some(pipe.clone()), tx: Some(pipe) })
+            State::Netlink(PipeEnd { rx: Some(pipe.clone()), tx: Some(pipe) })
         }
         // Raw sockets, other internet protocols, netlink, other families.
         _ => {
@@ -350,11 +350,11 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
     }
     match &mut socket.borrow_mut().state {
         // Closing a direction is dropping that half of the connection: as
-        // `Ends` of its own, whose drop counts that end closed.
+        // `PipeEnd` of its own, whose drop counts that end closed.
         State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
             let rx = ends.rx.take_if(|_| how != SHUT_WR);
             let tx = ends.tx.take_if(|_| how != SHUT_RD);
-            drop(Ends { rx, tx });
+            drop(PipeEnd { rx, tx });
         }
         State::Host(host) => host.shutdown(how)?,
         _ => return Err(ENOTCONN),
@@ -442,7 +442,7 @@ pub fn send(
     nonblock: bool,
     bytes: &[u8],
     to: &[u8],
-    files: Vec<FileRef>,
+    files: Vec<OpenFileRef>,
     flags: u64,
 ) -> Result<u64> {
     let s = &mut *socket.borrow_mut();
@@ -483,7 +483,7 @@ pub fn send(
 /// (MSG_PEEK in `flags`) leaves the bytes for the next: wget reads a
 /// response's head so, and Chromium and chromedriver peek over loopback.
 /// A datagram's in the guest with MSG_TRUNC says its whole length
-/// (`pipe::Ends::recv`).
+/// (`pipe::PipeEnd::recv`).
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> Result<Received> {
     let s = &mut *socket.borrow_mut();
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
@@ -576,8 +576,8 @@ pub fn events(socket: &SocketRef) -> u64 {
 /// The host channel a poll of `socket` asks about (`net::ask`), if any.
 pub fn channel(socket: &SocketRef) -> Option<u32> {
     match &socket.borrow().state {
-        State::Host(host) => host.channel().map(|c| c.id),
-        State::Listening { host, .. } => host.as_ref().map(|c| c.id),
+        State::Host(host) => host.channel().map(|c| c.number),
+        State::Listening { host, .. } => host.as_ref().map(|c| c.number),
         _ => None,
     }
 }
@@ -602,14 +602,14 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
 // listening takes stream connections to that port at 127.0.0.1, ::1, or
 // any address; a Unix stream socket is found by its socket file's path;
 // and a socketpair is connected at once. Each connection is a pair of
-// pipes (`Ends`), one each way.
+// pipes (`PipeEnd`), one each way.
 
 /// The guest's sockets bound to a port, each until it drops; a Unix
 /// socket's name holds it instead (`bind_path`).
-static BOUND: Global<BTreeMap<Key, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+static BOUND: Global<BTreeMap<Port, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
-/// A bound socket's place in `BOUND`: its family and port.
-type Key = (u32, u16);
+/// A bound socket's key in `BOUND`: its family and port.
+type Port = (u32, u16);
 
 impl Drop for Socket {
     fn drop(&mut self) {
@@ -747,7 +747,7 @@ fn connect_inside(
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
-    let server_ends = Ends { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
+    let server_ends = PipeEnd { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
     let client_address = s.local.addr().cloned().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
@@ -755,7 +755,7 @@ fn connect_inside(
     let State::Listening { queue, connections, .. } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
-    let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };
+    let client_ends = PipeEnd { rx: Some(to_client), tx: Some(to_server) };
     s.state = State::Connected { ends: client_ends, peer };
     sched::wake(sched::Key::Object(l.ino));
     Ok(())
@@ -767,7 +767,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     let seqpacket = ty == SOCK_SEQPACKET;
     let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
     [(a.clone(), b.clone()), (b, a)].map(|(rx, tx)| {
-        let ends = Ends { rx: Some(rx), tx: Some(tx) };
+        let ends = PipeEnd { rx: Some(rx), tx: Some(tx) };
         Socket::new(ty, AF_UNIX, State::Connected { ends, peer: Addr::Unix(Vec::new()) })
     })
 }

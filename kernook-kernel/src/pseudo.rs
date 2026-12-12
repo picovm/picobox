@@ -1,7 +1,7 @@
 //! The kernel's files with no storage behind them, Linux's pseudo file
 //! systems: the devices, then /proc.
 
-use crate::file::{FileRef, Target};
+use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, fd, mm, proc};
 use kernook_image::meta::Meta;
@@ -9,7 +9,7 @@ use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// A read of device `number` (its record's `off`), one of /dev's, which our
+/// A read of device `number` (its dinode's `off`), one of /dev's, which our
 /// layer over every image names (`import::ours`; an image's own devices
 /// aren't imported): zeros, random bytes, or the end.
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
@@ -67,10 +67,10 @@ static PROC: Global<[u64; 2]> = Global::new([0; 2]);
 /// inode's is its place there, plus one): boot makes nothing for /proc.
 pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
-        let dir = &meta.inodes[dir as usize];
-        meta.children(dir)[meta.search(dir, name).unwrap()].ino()
+        let dir = &meta.dinodes[dir as usize];
+        meta.children(dir)[meta.search(dir, name).unwrap()].dino()
     };
-    let proc = child(meta.dentries[0].ino(), b"proc");
+    let proc = child(meta.dentries[0].dino(), b"proc");
     *PROC.get() = [proc as u64 + 1, child(proc, b"self") as u64 + 1];
 }
 
@@ -167,7 +167,7 @@ fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<In
         .into_bytes(),
         _ => return Err(ENOENT),
     };
-    let inode = new_inode(S_IFREG | 0o444, Kind::File(Pages::Frames(alloc::vec::Vec::new())));
+    let inode = new_inode(S_IFREG | 0o444, Kind::File(Pages::Upper(alloc::vec::Vec::new())));
     fs::write(&inode, 0, &text)?;
     Ok(inode)
 }
@@ -195,13 +195,13 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
 /// The inode a walk ends at for `file`: its file of the tree, or for an
 /// object one made for the walk (`fs::object_inode`), whose stat is its
 /// fstat.
-pub fn as_inode(file: &FileRef) -> InodeRef {
+pub fn as_inode(file: &OpenFileRef) -> InodeRef {
     let f = file.borrow();
     if let Some(inode) = f.inode() {
         return inode.clone();
     }
-    let (ino, record) = f.object_record();
-    fs::object_inode(ino, record, file.clone())
+    let (ino, dinode) = f.object_dinode();
+    fs::object_inode(ino, dinode, file.clone())
 }
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
@@ -216,7 +216,7 @@ pub fn fd_entries() -> Dir {
 /// "kind:[inode]" for a nameless file (an object's number its fstat's).
 /// Followed, it is the file itself (a pipe's end the same end), not its
 /// path walked.
-fn fd_link(file: &FileRef) -> InodeRef {
+fn fd_link(file: &OpenFileRef) -> InodeRef {
     let f = file.borrow();
     let nameless = |kind| alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
     let target = match &f.target {
@@ -225,7 +225,7 @@ fn fd_link(file: &FileRef) -> InodeRef {
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
         Target::Pty(end) if let Some(path) = end.path() => path,
-        Target::Channel(_) | Target::Pipe(_) => nameless("pipe"),
+        Target::Stdio(_) | Target::Pipe(_) => nameless("pipe"),
         Target::Socket(_) => nameless("socket"),
         _ => nameless("anon_inode"),
     };

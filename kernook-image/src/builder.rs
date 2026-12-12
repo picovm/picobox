@@ -31,7 +31,7 @@ pub enum Kind {
     Symlink(Vec<u8>),
     /// A device the kernel answers, by its number (`DEV_NULL`, ...).
     Device(u32),
-    /// The name is gone from lower layers.
+    /// The name is gone from older layers.
     Whiteout,
 }
 
@@ -106,7 +106,7 @@ impl<W: Write + Seek> Builder<W> {
 
     /// Add or replace `path`, implying missing parent directories. A
     /// directory replacing a directory keeps its children, and one
-    /// replacing anything else (a whiteout, a file) hides what lower layers
+    /// replacing anything else (a whiteout, a file) hides what older layers
     /// have under it.
     pub fn insert(&mut self, path: &str, mut node: Node) {
         let path = normalize(path);
@@ -116,7 +116,7 @@ impl<W: Write + Seek> Builder<W> {
         for p in ancestors {
             if !self.nodes.get(p).is_some_and(Node::is_dir) {
                 // In place of what isn't a directory (a whiteout, a file),
-                // lower layers' entries stay hidden.
+                // older layers' entries stay hidden.
                 let replaced = self.nodes.contains_key(p);
                 let flags = if replaced { IMPLIED | OPAQUE } else { IMPLIED };
                 self.nodes.insert(p.into(), Node { flags, ..Node::dir(0o755) });
@@ -133,8 +133,8 @@ impl<W: Write + Seek> Builder<W> {
         self.nodes.insert(path, node);
     }
 
-    /// A whiteout: `path` goes from lower layers. What this layer has there
-    /// stays (OCI image spec), and a directory's entries from lower layers
+    /// A whiteout: `path` goes from older layers. What this layer has there
+    /// stays (OCI image spec), and a directory's entries from older layers
     /// stay hidden.
     pub fn whiteout(&mut self, path: &str) {
         match self.nodes.get_mut(&normalize(path)) {
@@ -144,7 +144,7 @@ impl<W: Write + Seek> Builder<W> {
         }
     }
 
-    /// An opaque directory: what lower layers have under `path` is hidden.
+    /// An opaque directory: what older layers have under `path` is hidden.
     pub fn opaque(&mut self, path: &str) {
         let path = normalize(path);
         if !self.nodes.get(&path).is_some_and(Node::is_dir) {
@@ -205,7 +205,7 @@ impl<W: Write + Seek> Builder<W> {
             if let Kind::File(b) = node.kind
                 && let Some(&ino) = inodes.get(&b.id)
             {
-                t.inodes[ino as usize].nlink += 1;
+                t.dinodes[ino as usize].nlink += 1;
                 t.dentry(name, ino);
                 continue;
             }

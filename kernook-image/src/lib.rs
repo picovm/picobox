@@ -29,10 +29,10 @@
 //!
 //! A layer's metadata is an image's (meta.rs), but for what only layers
 //! have: a file's `off` is its first page in the layer; a whiteout (an
-//! inode of no type, mode 0) hides its name in lower layers; a
-//! directory's mode says whether it hides what lower layers have under it
+//! inode of no type, mode 0) hides its name in older layers; a
+//! directory's mode says whether it hides what older layers have under it
 //! (`OPAQUE`), and whether the layer only implies it, holding entries
-//! under it, so its metadata is a lower layer's (`IMPLIED`); a
+//! under it, so its metadata is an older layer's (`IMPLIED`); a
 //! directory's link count is 1; and no inode has its `parent` (0).
 //!
 //! An image's metadata is the image as the guest sees it, its layers merged
@@ -76,7 +76,7 @@ pub const DEV_URANDOM: u32 = 0x109;
 pub const DEV_TTY: u32 = 0x500;
 pub const DEV_PTMX: u32 = 0x502;
 
-/// A layer's directory's mode bits above a mode's: it hides lower layers'
+/// A layer's directory's mode bits above a mode's: it hides older layers'
 /// entries under it, and the layer has it only as the parent of its
 /// entries.
 pub const OPAQUE: u32 = 1 << 16;

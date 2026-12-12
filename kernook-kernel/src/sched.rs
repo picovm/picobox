@@ -27,8 +27,8 @@ struct Sched {
     /// queues, and its futex hash table. A list keeps its room, so waiting
     /// allocates nothing once warm.
     waiters: [VecDeque<Waiter>; BUCKETS],
-    /// The last wait's number (`Thread.wait`).
-    waits: u32,
+    /// The last wait's number (`Thread.wait_id`).
+    last_wait: u32,
     /// Bumped by anything that may unblock a thread (`wake`).
     wakes: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
@@ -46,7 +46,7 @@ static SCHED: Global<Sched> = Global::new(Sched {
     queue: VecDeque::new(),
     soonest: None,
     waiters: [const { VecDeque::new() }; BUCKETS],
-    waits: 0,
+    last_wait: 0,
     wakes: 0,
     yielded: false,
     syscalls: 0,
@@ -111,11 +111,11 @@ pub(crate) enum Key {
 }
 
 /// A thread in a list of `Sched.waiters`, while it waits (blocked or
-/// parked) the wait it began then (`Thread.wait`); else it is stale, and
+/// parked) the wait it began then (`Thread.wait_id`); else it is stale, and
 /// goes at the list's next walk (`live`).
 struct Waiter {
     slot: usize,
-    wait: u32,
+    wait_id: u32,
     on: Key,
 }
 
@@ -201,7 +201,7 @@ fn walk(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
 /// syscall done, an unpark, an exit) is told by the thread's `Run`.
 fn live(w: &Waiter) -> bool {
     let t = &TASKS.get().threads[w.slot];
-    t.wait == w.wait && matches!(t.run, Run::Blocked { .. } | Run::Parked { .. })
+    t.wait_id == w.wait_id && matches!(t.run, Run::Blocked { .. } | Run::Parked { .. })
 }
 
 /// Thread `i` may run now: it joins the run queue's end, unless it is
@@ -242,25 +242,25 @@ fn bucket(key: Key) -> usize {
 /// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
 /// it blocks, waits for a `wake` of it.
 pub fn wait_on(key: Key) {
-    current().waits.push(key);
+    current().keys.push(key);
 }
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// a list's stale waiters gone first if it would grow. Out of line: inlined
 /// in `syscall_done`, its registers cost every syscall's exit.
 #[inline(never)]
-fn listen(slot: usize, t: &mut Thread) {
+fn enlist(slot: usize, t: &mut Thread) {
     let sched = SCHED.get();
-    sched.waits = sched.waits.wrapping_add(1);
-    t.wait = sched.waits;
+    sched.last_wait = sched.last_wait.wrapping_add(1);
+    t.wait_id = sched.last_wait;
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
     let channels = t.awaits.iter().map(|a| Key::Channel(a.channel));
-    for on in t.waits.iter().copied().chain(channels).chain(parked) {
+    for on in t.keys.iter().copied().chain(channels).chain(parked) {
         let list = &mut sched.waiters[bucket(on)];
         if list.len() == list.capacity() {
             list.retain(live);
         }
-        list.push_back(Waiter { slot, wait: t.wait, on });
+        list.push_back(Waiter { slot, wait_id: t.wait_id, on });
     }
 }
 
@@ -306,7 +306,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
                 Run::Parked { .. } => {} // until unparked
                 run => *run = Run::Blocked { woken: false, deadline: None, restartable: true },
             }
-            listen(TASKS.get().current, t);
+            enlist(TASKS.get().current, t);
         }
         _ => {
             // A retry that ended, or one about to wait whose fault was
@@ -404,7 +404,7 @@ const YIELD_WAIT: u64 = 1_000_000;
 
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the earliest timeout or timer (time passes as long as that
-/// took), or else jump to it; then None, to look again (the host may answer
+/// took), or else jump to it; then None, to look again (the host may respond
 /// early for memory back, `net::wait`). A yielding thread lets `YIELD_WAIT`
 /// pass at most (or less, to the soonest deadline), waiting on the channels
 /// if any are awaited, and goes on: a jump to the deadline would time out
@@ -563,7 +563,7 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
 pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
     walk(what, n, |i| {
         let t = &mut TASKS.get().threads[i];
-        // An entry whose number matches after `Thread.wait` wrapped may be
+        // An entry whose number matches after `Thread.wait_id` wrapped may be
         // an older wait's: only a thread parked on `what` is its waiter.
         if !matches!(t.run, Run::Parked { on, .. } if on == what) {
             return false;

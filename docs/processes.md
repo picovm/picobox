@@ -19,7 +19,7 @@ returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from Linux's
 wait queues: a syscall's try names the keys (`sched::Key`) of what it
-looks at (`sched::wait_on`, onto `Thread.waits`), a pipe's side, an
+looks at (`sched::wait_on`, onto `Thread.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
 key from the channel awaited, `Thread.awaits`, one record of it) (a
 file's readiness names its keys whatever it finds: `kernel.md`,
@@ -29,7 +29,7 @@ live) would otherwise be woken by a new object the heap put in its place
 (`reused` in the syscalls tier), and which objects share a place depends
 on the heap's layout. If it blocks, `syscall_done` puts the thread in each key's
 list of 64, by a hash of the key (`Sched.waiters`), under a number for
-this wait (`Thread.wait`). A change of the object wakes its key
+this wait (`Thread.wait_id`). A change of the object wakes its key
 (`sched::wake`: a pipe or an eventfd written, a pipe read where a
 writer may lack room, a pipe's end closed, a socket ready, an epoll's
 set changed), which walks the one list and wakes the waiters on that

@@ -2,7 +2,7 @@
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
 
-use crate::file::{FileRef, OpenFile, Target, open_file};
+use crate::file::{OpenFile, OpenFileRef, Target, open_file};
 use crate::fs::{self, InodeRef};
 use crate::proc::{self, files};
 use crate::sched::{self, Key};
@@ -24,7 +24,7 @@ const SOCK_IOC_TYPE: u32 = 0x89;
 
 #[derive(Clone)]
 struct Fd {
-    file: FileRef,
+    file: OpenFileRef,
     cloexec: bool,
 }
 
@@ -65,7 +65,7 @@ fn fds() -> &'static mut Vec<Option<Fd>> {
 }
 
 /// Each open fd and its file, in order (/proc/self/fd's entries).
-pub fn open_fds() -> impl Iterator<Item = (usize, &'static FileRef)> {
+pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> {
     fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
 }
 
@@ -82,7 +82,7 @@ pub fn root_dir() -> InodeRef {
 /// `docker run -i` without `-t`), stdin at its end at once for a run with
 /// none.
 pub fn init() -> Files {
-    let fd = |c, flags| Some(Fd { file: open_file(Target::Channel(c), flags), cloexec: false });
+    let fd = |c, flags| Some(Fd { file: open_file(Target::Stdio(c), flags), cloexec: false });
     Files {
         fds: alloc::vec![fd(STDIN, O_RDONLY), fd(STDOUT, O_WRONLY), fd(STDERR, O_WRONLY)],
         cwd: fs::tree_root(),
@@ -113,12 +113,12 @@ fn slot(fd: u64) -> Result<&'static mut Fd> {
     fds().get_mut(fd as u32 as usize).and_then(Option::as_mut).ok_or(EBADF)
 }
 
-pub fn get(fd: u64) -> Result<FileRef> {
+pub fn get(fd: u64) -> Result<OpenFileRef> {
     Ok(slot(fd)?.file.clone())
 }
 
 /// fd's file, not held: for a call done with it before anything can close it.
-pub fn file(fd: u64) -> Result<&'static FileRef> {
+pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
     Ok(&slot(fd)?.file)
 }
 
@@ -129,7 +129,7 @@ pub fn dir_inode(fd: u64) -> Result<InodeRef> {
 }
 
 /// Put `file` at the lowest free fd >= `min`.
-pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
+pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
     if fd >= proc::process().nofile {
@@ -148,7 +148,7 @@ pub fn install_target(target: Target, access: u32, flags: u32) -> Result<u64> {
 }
 
 /// Put `file` at `fd`, growing the table.
-fn install_at(fd: usize, file: FileRef, cloexec: bool) {
+fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
     if fd >= fds.len() {
         fds.resize(fd + 1, None);

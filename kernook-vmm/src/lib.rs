@@ -84,7 +84,7 @@ pub struct Mmap {
 /// inode count, which sizes the kernel's inode table (`small_pages_end`).
 pub struct Image {
     pub files: Vec<(RawFd, usize)>,
-    pub inodes: u64,
+    pub dinodes: u64,
 }
 
 // A layer is mapped read-only, so VMs on several threads can share it.
@@ -119,7 +119,7 @@ impl Mmap {
         let mut m = Self::new(len.next_multiple_of(2 << 20), prot, flags, -1)?;
         unsafe { libc::munmap(m.ptr.add(len).cast(), m.len - len) };
         m.len = len;
-        let low = kernook_abi::small_pages_end(len as u64, image.inodes) as usize;
+        let low = kernook_abi::small_pages_end(len as u64, image.dinodes) as usize;
         let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         // Flags of its own, too: the next VM's memory, placed just below

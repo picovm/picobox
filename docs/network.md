@@ -21,10 +21,10 @@ call matches on it:
   EINVAL first, as Linux's), and an internet socket's listening channel
   on the host (below), if the host could listen.
 - `Connected`: a stream connected inside the guest (loopback,
-  Unix, a socketpair), its `Ends` and the peer's address.
-- `Datagram`: a Unix datagram socket, its `Ends` (below) and the peer it
+  Unix, a socketpair), its `PipeEnd` and the peer's address.
+- `Datagram`: a Unix datagram socket, its `PipeEnd` (below) and the peer it
   connected to, if any (none: its getpeername is `ENOTCONN`).
-- `Netlink`: a route netlink socket, its `Ends` holding the answers.
+- `Netlink`: a route netlink socket, its `PipeEnd` holding the answers.
 - `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
@@ -131,7 +131,7 @@ A stream never connected (no channel) receives `ENOTCONN` and sends
 `EPIPE`, as Linux's, and polls hung up and writable (`socket::ready`),
 so a poller wakes to find it, not waits on nothing.
 On loopback or a Unix socket or a socketpair a peek copies what a read
-would take and leaves it (`pipe::Ends::recv`; Chromium and
+would take and leaves it (`pipe::PipeEnd::recv`; Chromium and
 chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
@@ -190,7 +190,7 @@ table (`BOUND`: each socket held weakly, by family and port, until its
 path is held by its name there, `fs::Kind::Socket`), `listen` makes a queue, and a stream's connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
-way (`Ends`), the same as a socketpair. A client bound to any address
+way (`PipeEnd`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). A socket's own address (`Local`) is unbound, bound
 with its key in the table, or named, not in the table (an accepted one's,
@@ -276,7 +276,7 @@ The abstract name Linux binds an unbound socket to at `listen` isn't
 there either.
 
 A Unix datagram socket (Postfix's master and its postlogd, syslog's
-`/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::Ends`
+`/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::PipeEnd`
 whose two ends are the same pipe, `Pipe::datagram`): a read takes one
 datagram, dropping what doesn't fit (with `MSG_TRUNC` it says the
 datagram's whole length, a peek too, as Linux's: so does a seqpacket

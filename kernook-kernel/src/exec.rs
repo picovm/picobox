@@ -32,7 +32,7 @@ pub fn exec(
     // script's path as an argument.
     let mut depth = 0;
     loop {
-        let head = head(&program.0);
+        let head = head(&program.file);
         let Some(line) = head.strip_prefix(b"#!") else { break };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
@@ -50,7 +50,7 @@ pub fn exec(
         argv = new;
         (program, found) = find_program(interp, &envp, false)?;
     }
-    let elf = parse(program.0.clone()).ok_or(ENOEXEC)?;
+    let elf = parse(program.file.clone()).ok_or(ENOEXEC)?;
     let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
     // Placed before the old space goes: Linux maps past its point of no
@@ -91,7 +91,7 @@ fn head(inode: &InodeRef) -> &'static [u8] {
 fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(Program, Vec<u8>)> {
     let is_program = |path: &[u8]| {
         let program = fs::program_at(path)?;
-        let mode = program.0.borrow().mode();
+        let mode = program.file.borrow().mode();
         let ok = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
         ok.then(|| (program, path.to_vec())).ok_or(EACCES)
     };

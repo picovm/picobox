@@ -3,7 +3,7 @@
 //! what a Unix socket's write passes besides (files, credentials).
 
 use crate::fd::install_target;
-use crate::file::{FileRef, Target};
+use crate::file::{OpenFileRef, Target};
 use crate::sched::{self, Key};
 use crate::{Result, copy_front, mm, proc, would_block};
 use alloc::collections::VecDeque;
@@ -64,7 +64,7 @@ enum Shape {
 struct Message {
     /// Its bytes not yet read.
     len: usize,
-    files: Vec<FileRef>,
+    files: Vec<OpenFileRef>,
     cred: ucred,
 }
 
@@ -73,7 +73,7 @@ struct Message {
 /// its socket's SO_PASSCRED).
 #[derive(Default)]
 pub struct Passed {
-    pub files: Vec<FileRef>,
+    pub files: Vec<OpenFileRef>,
     pub cred: Option<ucred>,
 }
 
@@ -156,7 +156,7 @@ impl Pipe {
 /// and the end, for the reader, as Linux's waiting open would. Opening
 /// unblocks no one: a read waits for bytes or the last writer gone, a
 /// write for room, and a pipe made anew has no one in it.
-pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Ends {
+pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> PipeEnd {
     if pipe.borrow().no_reader() && pipe.borrow().no_writer() {
         *pipe = Pipe::fifo();
     }
@@ -165,11 +165,11 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Ends {
 
 /// A new end of `pipe`, as `access` (an open's flags) asks: a named pipe's
 /// open, or a pipe end's through /proc/self/fd/N.
-pub fn open_end(pipe: &PipeRef, access: u32) -> Ends {
+pub fn open_end(pipe: &PipeRef, access: u32) -> PipeEnd {
     let access = access & O_ACCMODE;
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
     pipe.borrow_mut().open(read, write);
-    Ends { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) }
+    PipeEnd { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) }
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
@@ -177,7 +177,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let pipe = Pipe::new();
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let fd = install_target(Target::Pipe(Ends { rx, tx }), access, flags)?;
+        let fd = install_target(Target::Pipe(PipeEnd { rx, tx }), access, flags)?;
         mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
@@ -186,22 +186,22 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
 /// A file's pipe ends in the guest (`rx`, `tx`): a pipe's end reads or
 /// writes its buffer; a connected socket's (a socketpair's, a loopback
 /// or Unix connection's) reads one and writes the other.
-pub struct Ends {
+pub struct PipeEnd {
     pub rx: Option<PipeRef>,
     pub tx: Option<PipeRef>,
 }
 
-impl Ends {
+impl PipeEnd {
     /// The pipe it reads or writes (a pipe's end has one).
     pub fn pipe(&self) -> &PipeRef {
         self.rx.as_ref().or(self.tx.as_ref()).unwrap()
     }
 
-    /// Ends reading `rx` and writing `tx` (a pseudo-terminal's).
-    pub fn open(rx: &PipeRef, tx: &PipeRef) -> Ends {
+    /// PipeEnd reading `rx` and writing `tx` (a pseudo-terminal's).
+    pub fn open(rx: &PipeRef, tx: &PipeRef) -> PipeEnd {
         rx.borrow_mut().open(true, false);
         tx.borrow_mut().open(false, true);
-        Ends { rx: Some(rx.clone()), tx: Some(tx.clone()) }
+        PipeEnd { rx: Some(rx.clone()), tx: Some(tx.clone()) }
     }
 
     /// Read into `out`, with what was passed with the bytes (a plain read
@@ -292,7 +292,7 @@ impl Ends {
     /// ones take what fits if `nonblock` or past `WHOLE_WRITE`, so poll's
     /// writable (`PIPE_BUF` free) means any write makes progress, and all
     /// of it if not.
-    pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
+    pub fn send(&self, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool) -> Result<usize> {
         // No write half: a socket shut for writing (a pipe's read end
         // fails EBADF before here, by its mode).
         write(self.tx.as_ref().ok_or(EPIPE)?, bytes, files, nonblock)
@@ -350,9 +350,9 @@ impl Ends {
     }
 }
 
-/// `Ends::send`'s write into `tx`, which a Unix datagram socket's send
+/// `PipeEnd::send`'s write into `tx`, which a Unix datagram socket's send
 /// makes into the receiver's queue.
-pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
+pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool) -> Result<usize> {
     let mut pipe = tx.borrow_mut();
     let packets = matches!(pipe.shape, Shape::Packets(_));
     // Nothing to write is no event, and no reader is missed: Linux's
@@ -399,7 +399,7 @@ pub fn put(pipe: &PipeRef, bytes: &[u8]) {
 }
 
 /// Closing an end may unblock a reader or writer on the other.
-impl Drop for Ends {
+impl Drop for PipeEnd {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             *rx.borrow_mut().readers.as_mut().unwrap() -= 1;

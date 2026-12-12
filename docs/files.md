@@ -39,7 +39,7 @@ page of a mapping of the same file not touched yet, whose fault borrows
 the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
 image's on-disk record. Its kind (`fs::Kind`) holds what its type needs
 (a file's pages, a symlink's target, a directory's names, a FIFO's pipe,
-a terminal); the mode holds the type (`from_image` takes the kind from
+a terminal); the mode holds the type (`from_lower` takes the kind from
 it). A Unix socket's name (bind's) is `Kind::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
@@ -61,9 +61,9 @@ an image has few (13 to 27 the benchmark images': metadata -10 to
 -11%). One table for the lower and the upper (`fs::PERMS`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new inode makes that isn't there, appended (`fs::perm_at`, a scan;
-`Inode::perm`, `set_perm`), so a lower record and an upper one are one
+`Inode::perm`, `set_perm`), so a lower dinode and an upper one are one
 type. A walk takes an unheld lower name's type from its dentry
-(`Found::Image`'s `ty`; a parent's is a directory), not through its
+(`Found::Lower`'s `ty`; a parent's is a directory), not through its
 record and the table: that read cost startup +0.86% and rm conda
 +1.80%. A
 64-byte one, with the runtime fields it needs (holders, a delta's
@@ -91,16 +91,16 @@ or removed, or the added names, where a new one goes), and what it names,
 if anything (`fs::Found`): an inode, or an image file none holds, by its
 dinode, its inode made only for a call that wants one. The walk passes
 through directories the same way: a directory none holds is
-searched from its record, as the image has it, and nothing is made for
+searched from its dinode, as the image has it, and nothing is made for
 it; its inode is made by a call that wants the directory (an open or a
 chdir of it, through `Walk::inode`; a name made or removed in it,
-through `Walk::dir`), its parent's from its record, as one none holds
+through `Walk::dir`), its parent's from its dinode, as one none holds
 was never moved. No name is made in a removed directory (`ENOENT`, as
 Linux's: rmdir counts its names 0), as a name there, holding it as its
 parent while it held the name, would never be freed. A lookup takes the
 inode (`fs::path_at`); stat, statx, access, and readlink of a path take
-what it names (`fs::found_at`) and read an unheld image file's record in
-place (`fs::record`), making no inode for it (`find / -xdev -ls` in ubuntu: 8,759
+what it names (`fs::found_at`) and read an unheld image file's dinode in
+place (`fs::dinode`), making no inode for it (`find / -xdev -ls` in ubuntu: 8,759
 kernel allocations to 2,548), and the removal of such a file's last
 name only unnames it (`fs::remove`: none of it but the name changes); a call that makes or
 changes a name takes the place too (`fs::create`, `link`, `remove`,
@@ -160,9 +160,9 @@ file at its first change from the image, and a directory at its (a name
 added or removed, its time: `name_it` and `unname` go through
 `change`), is held by its slot too (`Inode::keep`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_up` for its
-data and `fs::change` for its record (mode, ids, time, count of names),
+data and `fs::change` for its dinode (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
-(its record, pages copied up, or a directory's changed names) panics, so
+(its dinode, pages copied up, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
@@ -180,7 +180,7 @@ hint for those, git status was +1.8%), comparing each dentry's first eight name 
 kept in the dentry, bbtree's inline keys) before the name, and goes from
 the dentry's dinode to its inode in the table, if one lives (made there
 by the call that wants it, if not; an image symlink's target borrowed
-from the metadata, not copied, and one on the way read from its record,
+from the metadata, not copied, and one on the way read from its dinode,
 its inode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map, giving inode and type from the metadata's
@@ -203,7 +203,7 @@ in them as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
 mounts hide them: boot names nothing. A device is an inode of type
-`S_IFCHR`, its number in `off` (stat's `st_rdev`), which `from_image`
+`S_IFCHR`, its number in `off` (stat's `st_rdev`), which `from_lower`
 makes a device inode whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). The devices
@@ -226,10 +226,10 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory
 (its inode, position, and listing's last name, `Target::Dir`; the kind
 fixed at the open), or an object no path names, which has no inode, no
-record, and no inode number of the tree's: a VMM channel's end (fd 0 to
+dinode, and no inode number of the tree's: a VMM channel's end (fd 0 to
 2's), a pipe's end, a socket, a pseudo-terminal's end, an eventfd, or an
 epoll, each kind's state its own. An object's fstat is made from its kind, as
-Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
+Linux's anonymous inode answers (`OpenFile::object_dinode`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
 from a counter of its own as the pipe is made, `file::object_ino`, from
@@ -249,7 +249,7 @@ reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
 device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
-`Target::Channel`) in `vmm.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
+`Target::Stdio`) in `vmm.rs`, a pipe's `PipeEnd` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
@@ -349,7 +349,7 @@ as missing.
 
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each
-way: an end (its `Ends`) reads one buffer and writes the other, where a
+way: an end (its `PipeEnd`) reads one buffer and writes the other, where a
 pipe's read end has only the first and its write end only the second. A
 Unix socket's pipe also keeps each write as a message, its shape
 (`pipe::Shape`) saying how a read takes them: a pipe's, a FIFO's, a
@@ -435,7 +435,7 @@ match on the name (`pseudo::lookup_proc` for /proc's processes,
 for the running process, and /proc/self's listing adds to our layer's
 names there the kernel's list of its own (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
 where exec found it (`Mm::exe`, a `fs::Program`: the program's inode, and
-the directory its walk ended in with the name there, `fs::At`), its path
+the directory its walk ended in with the name there, `fs::ExecName`), its path
 made only when read (`fs::program_path`): the directory's path by the
 tree's names and the name, symlinks resolved, as Linux's `d_path`
 ($ORIGIN in a venv's python's RPATH is the real python's directory), so a
@@ -547,7 +547,7 @@ past 1,024 with an fd past it open, `EINVAL`, logged, where Linux reads
 on), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
 time) when nothing is ready: the dispatch turns each one's timeout (ms,
-timespec, or timeval) and its mask's address into a `poll::Wait`, and
+timespec, or timeval) into ns and passes its mask's address, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,
 1,024 at first) and epoll_wait's maxevents outside 1 to INT_MAX / 12 (an int;
@@ -640,7 +640,7 @@ An in-memory inode must exist when its file has upper state or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, its dentry then 0, and `from_image`),
+into (`fs::name_it`, which gives every name, its dentry then 0, and `from_lower`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A

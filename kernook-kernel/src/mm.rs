@@ -58,7 +58,7 @@ pub enum Map {
 
 impl Map {
     pub fn private(inode: InodeRef, offset: u64) -> Map {
-        let extent = inode.borrow().image_extent();
+        let extent = inode.borrow().lower_extent();
         Map::Private { inode, offset, extent }
     }
 
@@ -549,7 +549,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => Some((new_inode(S_IFREG | 0o600, Kind::File(Pages::Frames(vec![]))), true)),
+        _ if shared => Some((new_inode(S_IFREG | 0o600, Kind::File(Pages::Upper(vec![]))), true)),
         _ => None,
     };
     let map = match file {

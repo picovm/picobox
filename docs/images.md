@@ -114,9 +114,9 @@ spec's (`kernook_image::merge`): a name is the newest layer's, a
 whiteout hides it in the layers below, and a directory's entries are
 those of every layer down to one that hides what is below (an opaque
 directory, or one made again after a whiteout). A directory a layer only
-implies, holding entries of its own under it, keeps a lower layer's
-metadata, so a layer adding to /tmp leaves it 1777. A hard link to a
-lower layer's file fails the conversion (docker writes none: its layers'
+implies, holding entries of its own under it, keeps an older layer's
+metadata, so a layer adding to /tmp leaves it 1777. A hard link to
+an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer). The metadata is the merged tree, breadth
 first, with no whiteouts or flags, in the format
 `kernook-image/src/meta.rs` describes, which the kernel reads where it
@@ -128,7 +128,7 @@ one word of the name's place in the names (24 bits: no image's names
 table has come near 16 MiB, the store's largest 1.71 MB) and its length
 (8 bits, so a search reads no name of up to eight bytes), then one of
 its inode's place in the inodes (28 bits) and its type (the top 4, so a
-listing reads no inode; `Dentry::ino`, `ty`, `name_len` unpack them),
+listing reads no inode; `Dentry::dino`, `ty`, `name_len` unpack them),
 and an
 inode (32 bytes) its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
@@ -138,7 +138,7 @@ number, `st_rdev`), and its directory (`parent`: a directory's one
 parent, anything else's first name's; for one variant, which kept
 no node to hold it); so a hard
 link is two dentries of one inode, its link count the names that show of
-it (one an upper layer whites out is gone from it); an image past the
+it (one a newer layer whites out is gone from it); an image past the
 metadata's `u32` counts and offsets fails its import (none has come near);
 and the names (and symlinks' targets) each stored once. A directory's
 children are contiguous and in order of name (each dentry holds its
