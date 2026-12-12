@@ -229,7 +229,8 @@ pub fn sched_yield() -> Result<u64> {
 
 /// A thread that never blocks lets the others run after this many
 /// syscalls, as Linux would preempt it (tox's output readers spin on a
-/// `select` that returns at once).
+/// `select` that returns at once). Counted as each ends, so one that
+/// yielded at its slice's end and ran on is past it, not at it.
 const SLICE: u32 = 1000;
 
 /// After a syscall: its result, or it waits (`Err(BLOCK)`) and runs again
@@ -259,15 +260,15 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             }
             regs.set_result(ret);
             t.reset_waits();
+            sched.syscalls += 1;
         }
     }
     let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
     let signal = t.pending & !t.sigmask != 0;
-    if t.run != Run::Ready || alarm || signal || sched.yielded || sched.syscalls + 1 == SLICE {
+    if t.run != Run::Ready || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
         reschedule(regs);
-        return signal::deliver(regs);
+        signal::deliver(regs);
     }
-    sched.syscalls += 1;
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
@@ -282,7 +283,6 @@ pub fn reschedule(regs: &mut Regs) {
     let wakes_before = sched.wakes;
     let yielded = core::mem::take(&mut sched.yielded);
     if current().runnable() && !yielded {
-        sched.syscalls += 1;
         if sched.syscalls < SLICE {
             return;
         }
