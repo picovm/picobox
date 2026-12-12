@@ -306,9 +306,6 @@ fn an_ancestor_s_name_is_not_searched_for() {
 /// mapped as `a_mapped_file_s_path_is_not_searched_for` says: the same
 /// lines, at a cost within 1%.
 fn maps_cost_alike(path: &str) {
-    if !picobox_tests::has_pmu() {
-        return;
-    }
     use picobox_tests::{Content::File, layer_of, vm_instructions};
     let (_, mut layers) =
         picobox_host::store::image(&picobox_host::store::data_dir(), &reference("python")).unwrap();
@@ -330,7 +327,8 @@ for _ in range(4):
 print(lines)";
     let run =
         |path: &str| vm_instructions(&layers, &["python3", "-c", script, &format!("/{path}")]);
-    let ((big, big_n), (small, small_n)) = (run(&big), run(&small));
+    let (big, small) = (run(&big), run(&small));
+    let Some(((big, big_n), (small, small_n))) = big.zip(small) else { return };
     assert_eq!((&big.output[..], &big.exit), ("250\n", &Exit::Code(0)));
     assert_eq!((&small.output, &small.exit), (&big.output, &big.exit));
     let more = big_n as f64 / small_n as f64 - 1.0;
@@ -370,9 +368,6 @@ link()";
 /// Chrome; read after 10 more mappings, it has them.
 #[test]
 fn an_unread_listing_is_never_made() {
-    if !picobox_tests::has_pmu() {
-        return;
-    }
     use picobox_tests::vm_instructions;
     let script = "import mmap, sys
 maps = [mmap.mmap(-1, 4096) for _ in range(500)]
@@ -382,7 +377,8 @@ f = open(sys.argv[1])
 maps += [mmap.mmap(-1, 4096) for _ in range(10)]
 print(f.read().count('/dev/zero (deleted)'))";
     let run = |path| vm_instructions(image(&reference("python")), &["python3", "-c", script, path]);
-    let ((maps, maps_n), (version, version_n)) = (run("/proc/self/maps"), run("/proc/version"));
+    let (maps, version) = (run("/proc/self/maps"), run("/proc/version"));
+    let Some(((maps, maps_n), (version, version_n))) = maps.zip(version) else { return };
     assert_eq!((&maps.output[..], &maps.exit), ("510\n", &Exit::Code(0)));
     assert_eq!((&version.output[..], &version.exit), ("0\n", &Exit::Code(0)));
     let more = maps_n as f64 / version_n as f64 - 1.0;

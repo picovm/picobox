@@ -198,26 +198,34 @@ pub fn vm_console(
 }
 
 /// Run `cmd` on `image` once, with the host's trace (`picobox_host::run_with`'s): a line per
-/// syscall after the kernel's console: the outcome, and the console.
-pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> (Outcome, String) {
+/// syscall after the kernel's console: the outcome, and the console; None
+/// without a PMU (`has_pmu`).
+pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> {
+    if !has_pmu() {
+        return None;
+    }
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
     let trace_to = Some(&mut trace as &mut dyn io::Write);
     let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to).unwrap().0);
     let (outcome, log) = outcome(&host.source, exit);
-    (outcome, log + &String::from_utf8_lossy(&trace))
+    Some((outcome, log + &String::from_utf8_lossy(&trace)))
 }
 
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its
-/// guest instructions (perf's `instructions:G`), the same every run.
-pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> (Outcome, u64) {
+/// guest instructions (perf's `instructions:G`), the same every run; None
+/// without a PMU.
+pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u64)> {
+    if !has_pmu() {
+        return None;
+    }
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
     let counter = picobox_host::trace::counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    (outcome(&host.source, exit).0, picobox_host::trace::count(&counter).unwrap())
+    Some((outcome(&host.source, exit).0, picobox_host::trace::count(&counter).unwrap()))
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal

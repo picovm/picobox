@@ -272,10 +272,10 @@ fn reaped() {
 /// first checked against the host; none in release or without a PMU.
 fn marked(name: &str) -> Option<Vec<String>> {
     assert_same_as_host(&program(name));
-    if !cfg!(debug_assertions) || !has_pmu() {
+    if !cfg!(debug_assertions) {
         return None;
     }
-    let (out, log) = vm_trace(image(&program(name)), &["/prog"]);
+    let (out, log) = vm_trace(image(&program(name)), &["/prog"])?;
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     let marker = |l: &str| l.split(' ').nth(3) == Some("getppid");
     let lines: Vec<&str> = log.lines().filter(|l| l.contains(" = ")).collect();
@@ -345,10 +345,7 @@ fn a_report_names_where_the_kernel_is() {
 /// and writes 5 to 6). This needs the probe on `sched::reschedule`.
 #[test]
 fn a_trace_follows_thread_switches() {
-    if !has_pmu() {
-        return;
-    }
-    let (out, trace) = vm_trace(image(&program("pingpong")), &["/prog"]);
+    let Some((out, trace)) = vm_trace(image(&program("pingpong")), &["/prog"]) else { return };
     assert_eq!(out.exit, Exit::Code(0), "{trace}");
     // Lines: position, time, thread, name, three arguments, "=", the result.
     let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -395,10 +392,10 @@ fn deadlines_wake_in_order_and_once() {
     let out = run_in_vm(&program("deadlineorder"));
     let expected = "woke 0123, polls [1, 0]\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-    if !cfg!(debug_assertions) || !has_pmu() {
+    if !cfg!(debug_assertions) {
         return;
     }
-    let (_, trace) = vm_trace(image(&program("deadlineorder")), &["/prog"]);
+    let Some((_, trace)) = vm_trace(image(&program("deadlineorder")), &["/prog"]) else { return };
     // A line: position, time, tid, name, three arguments, "=", the result.
     let tries = |name: &str| -> Vec<String> {
         let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -598,13 +595,10 @@ fn an_object_walk_takes_no_inode_number() {
 /// once, not a fault per page (counted in guest instructions, not timed).
 #[test]
 fn mincore_over_a_huge_range_is_quick() {
-    if !has_pmu() {
-        return;
-    }
     // An image of its own: mmap's test makes one of that name at once.
     let bytes = fs::read(program("mmap")).unwrap();
     let image = image_of("mmap-mincore", &[("prog", Content::File(&bytes, 0o755))]);
-    let (out, instructions) = vm_instructions(&image, &["/prog", "mincore"]);
+    let Some((out, instructions)) = vm_instructions(&image, &["/prog", "mincore"]) else { return };
     assert_eq!(out.output, "mincore over 96 TiB into a page: EFAULT true\n", "{out:?}");
     assert!(instructions < 10_000_000, "{instructions} guest instructions");
 }
