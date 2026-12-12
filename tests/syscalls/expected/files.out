@@ -66,10 +66,10 @@ stdout a FIFO true, its link a pipe's true
 /proc/self/fd/N links to its file: true, a pipe's: true
 an eventfd's number: its dup's true, through /dev/fd true, another's true, a file's false
 its link anon_inode: true; its /dev/fd opens -13
-its fchmod -95, fchown -95
-an epoll's number the eventfd's true, its link anon_inode: true, its /dev/fd opens -13, fchmod -95
+an epoll's number the eventfd's true, its link anon_inode: true, its /dev/fd opens -13
 a pipe's number: its ends' one true, its dup's true, another pipe's false; a FIFO true; its write end read 1
 a pipe's fchmodat2 0, fchownat 0, utimensat 0 by AT_EMPTY_PATH
+a pipe's chmod 0, utimensat 0 by /proc/self/fd/N
 a socket's number: its dup's true, its peer's false, its link's true; a socket true; its /dev/fd opens -6; fchmod 0
 from the fd directory: links to its file true, its "." EINVAL true
 a dir's fd in /proc/self/fd: lstat Ok("symlink"), stat Ok("dir")

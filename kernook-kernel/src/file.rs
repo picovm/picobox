@@ -968,7 +968,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let inode = path_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    let inode = changeable(path_at(AT_FDCWD as u64, user::path(path)?, true)?);
     let mtime = match times {
         0 => crate::sched::realtime_ns(),
         // The second timeval: modification. Past the address space's top
@@ -1016,32 +1016,20 @@ fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         return changeable_of(dirfd);
     }
-    changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
+    Ok(changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?))
 }
 
-/// `inode`, if its stat may change: an object's, walked to through
-/// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
-/// answer; not a pipe's, a socket's, or a terminal's: a known gap).
-fn changeable(inode: InodeRef) -> Result<InodeRef> {
+/// `inode`, whose stat a call changes. An object's, by its fd or walked to
+/// through /proc/self/fd/N, isn't kept: the call changes an inode made
+/// for it alone, logged (a known difference from Linux: GNU `touch -` sets stdout's time).
+fn changeable(inode: InodeRef) -> InodeRef {
     if let Body::Object(_) = inode.borrow().body {
-        return Err(EOPNOTSUPP);
-    }
-    Ok(inode)
-}
-
-/// The file whose mode, ids, or time a call on `fd` changes. An object's
-/// mode, ids, and time change on Linux (a pipe's pipefs inode's, a
-/// socket's sockfs one's, a terminal's /dev/pts/N's), and aren't kept
-/// here: the call changes an inode made for it alone, logged (GNU `touch
-/// -` sets stdout's time). An eventfd's or an epoll's is EOPNOTSUPP, as
-/// Linux's anonymous inode.
-fn changeable_of(fd: u64) -> Result<InodeRef> {
-    let file = fd::file(fd)?;
-    if let Target::EventFd(_) | Target::Epoll(_) = file.borrow().target {
-        return Err(EOPNOTSUPP);
-    }
-    if file.borrow().inode().is_none() {
         crate::missing!("an object's mode, ids, or time (not kept)");
     }
-    Ok(as_inode(file))
+    inode
+}
+
+/// The file whose mode, ids, or time a call on `fd` changes (`changeable`).
+fn changeable_of(fd: u64) -> Result<InodeRef> {
+    Ok(changeable(as_inode(fd::file(fd)?)))
 }

@@ -543,7 +543,8 @@ fn main() -> u64 {
     // An eventfd's number (st_dev and st_ino) is its dup's, its stat's
     // through /dev/fd, and another eventfd's (Linux's one anonymous inode),
     // not a file's; its link is an anonymous inode's; its /dev/fd doesn't
-    // open (EACCES), and its mode, ids, and time don't change (EOPNOTSUPP).
+    // open (EACCES). (Its fchmod and fchown, Linux's EOPNOTSUPP, are 0
+    // here, as a pipe's.)
     let id = |fd: u64| {
         let mut st: stat = unsafe { core::mem::zeroed() };
         guest::syscall3(__NR_fstat, fd, &raw mut st as u64, 0);
@@ -562,18 +563,13 @@ fn main() -> u64 {
     );
     let anon = fd_link(eventfd as i64, &mut target).starts_with(b"anon_inode:");
     let opened = guest::open(path.cstr(), O_RDONLY);
-    let fchmod = guest::syscall3(__NR_fchmod, eventfd, 0o644, 0);
-    let fchown = guest::syscall3(__NR_fchown, eventfd, 0, 0);
-    // (futimens isn't asked: the host's, not root, fails EACCES first.)
     println!("its link anon_inode: {anon}; its /dev/fd opens {opened}");
-    println!("its fchmod {fchmod}, fchown {fchown}");
     // An epoll's is the same anonymous inode's, as Linux's.
     let epoll = guest::syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let link = fd_link(epoll as i64, &mut target).starts_with(b"anon_inode:");
     let opened = guest::open(guest::path!("/dev/fd/{epoll}").cstr(), O_RDONLY);
-    let fchmod = guest::syscall3(__NR_fchmod, epoll, 0o644, 0);
     println!(
-        "an epoll's number the eventfd's {}, its link anon_inode: {link}, its /dev/fd opens {opened}, fchmod {fchmod}",
+        "an epoll's number the eventfd's {}, its link anon_inode: {link}, its /dev/fd opens {opened}",
         id(epoll) == id(eventfd)
     );
     // A pipe's number is its two ends' and its dup's, not another pipe's;
@@ -599,6 +595,12 @@ fn main() -> u64 {
     let chown = guest::syscall6(__NR_fchownat, r2, empty, none, none, AT_EMPTY_PATH as u64, 0);
     let utime = guest::syscall4(__NR_utimensat, r2, empty, 0, AT_EMPTY_PATH as u64);
     println!("a pipe's fchmodat2 {chmod}, fchownat {chown}, utimensat {utime} by AT_EMPTY_PATH");
+    // And by its /proc/self/fd/N, walked through to the pipe.
+    let path = guest::path!("/proc/self/fd/{r2}");
+    let chmod =
+        guest::syscall4(__NR_fchmodat, AT_FDCWD as u64, path.cstr().as_ptr() as u64, 0o600, 0);
+    let utime = guest::syscall4(__NR_utimensat, AT_FDCWD as u64, path.cstr().as_ptr() as u64, 0, 0);
+    println!("a pipe's chmod {chmod}, utimensat {utime} by /proc/self/fd/N");
     // A socket's number is its own, its dup's and its link's; its fstat a
     // socket's; its /dev/fd doesn't open (ENXIO), as Linux's.
     let mut pair = [0u32; 2];
