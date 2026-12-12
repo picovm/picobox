@@ -99,14 +99,16 @@ fn docs_name_what_exists() {
             }
         }
     }
-    // And every source file is some doc's business.
+    // And every source file (not a test) is some doc's business.
     let text: String = docs().into_iter().map(|(_, t)| t).collect();
     for f in all
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == "rs"))
     {
         let rel = f.strip_prefix(&root).unwrap();
+        let in_src = rel.components().any(|c| c.as_os_str() == "src");
         if !rel.starts_with("crates")
+            || !in_src
             || ["lib.rs", "main.rs", "mod.rs", "build.rs"]
                 .contains(&&*f.file_name().unwrap().to_string_lossy())
         {
