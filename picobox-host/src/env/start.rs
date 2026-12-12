@@ -9,7 +9,7 @@ use super::server::{Held, Served, Server, exit, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header, Parent};
 use crate::oci;
-use crate::record::Record;
+use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::store;
 use crate::{Frozen, ImageFile};
@@ -205,7 +205,7 @@ pub fn start(
         env.net.listen_at = addr;
         env.source.held = held;
         let vm = crate::boot(image, &header.run, opts.console)?;
-        Ok((vm, Record::new(env, out, &header, journal.clone())?))
+        Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
     // A journal begun for a start that failed goes with it.
     let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
@@ -367,7 +367,7 @@ fn resume(
         // Its branches' recordings go on from what its VM was given.
         let journal = Some(Parent { name: file.to_owned(), end });
         let header = header.clone();
-        Ok((frozen, Record { host: kept, out: self::journal(None)?, header, journal }))
+        Ok((frozen, Recorder { host: kept, out: self::journal(None)?, header, journal }))
     };
     forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host)) })?;
     Ok(Snapshot { socket: path })

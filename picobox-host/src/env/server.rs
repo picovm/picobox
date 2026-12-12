@@ -7,7 +7,7 @@ use super::start::{free_address, random_hex};
 use super::{doing_of, name_of, private_file, readable};
 use crate::checkpoint;
 use crate::profile;
-use crate::record::Record;
+use crate::record::Recorder;
 use crate::stat::Count;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
@@ -440,7 +440,7 @@ impl Drop for Server {
     }
 }
 
-pub(super) type Served = Record<Live<Server>, Box<dyn Write>>;
+pub(super) type Served = Recorder<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)

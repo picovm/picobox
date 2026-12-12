@@ -9,7 +9,7 @@ use std::io::{self, IoSlice, Write};
 
 /// Records a run to `out` while `host` serves it, an event per write, so
 /// a journal is whole up to the last event even if the run dies.
-pub struct Record<H, W: Write> {
+pub struct Recorder<H, W: Write> {
     pub(crate) host: H,
     pub(crate) out: W,
     pub(crate) header: Header,
@@ -21,13 +21,13 @@ pub struct Record<H, W: Write> {
     pub(crate) journal: Option<Parent>,
 }
 
-impl<H: Responder, W: Write> Record<H, W> {
+impl<H: Responder, W: Write> Recorder<H, W> {
     /// A recording to `out`, the file `journal` names, if any.
     pub fn new(host: H, mut out: W, header: &Header, journal: Option<String>) -> io::Result<Self> {
         let frame = header_frame(header, None);
         out.write_all(&frame)?;
         let journal = journal.map(|name| Parent { name, end: frame.len() as u64 });
-        Ok(Record { host, out, header: header.clone(), journal })
+        Ok(Recorder { host, out, header: header.clone(), journal })
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -57,7 +57,7 @@ impl<H: Responder, W: Write> Record<H, W> {
     }
 }
 
-impl<H: Responder, W: Write> Responder for Record<H, W> {
+impl<H: Responder, W: Write> Responder for Recorder<H, W> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }

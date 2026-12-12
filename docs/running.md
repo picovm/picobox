@@ -547,7 +547,7 @@ between commands, not inside a download.
 The journal (with `--journal`) isn't copied: the copy journals to
 `<file>.<name>`, a branch of the original's (`journals.md`), whose
 header points at `<file>` and at how far it had come at the stop (the
-`Record`'s length then, which the forked copy holds), then only the
+`Recorder`'s length then, which the forked copy holds), then only the
 copy's own responses (and a branch of the copy points at the copy's), so
 each branch's journal, read through its parents, replays from the start;
 a journal is written an event at a time, so its parent has all of what
@@ -616,7 +616,7 @@ A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--journal`). A snapshot has none: it keeps the environment's journal's
 (a restore's, the checkpoint's journal's; a replay's, the one replayed)
-name and its length at the snapshot (in its forked `Record`), and each
+name and its length at the snapshot (in its forked `Recorder`), and each
 copy's journal is a branch of it there (as a branch's is, `own`), in
 `<file>.<name>`; so a branch of a snapshot replays from the start, without
 the commands the environment ran after the snapshot, and the snapshot

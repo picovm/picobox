@@ -9,7 +9,7 @@ pub mod cases;
 use picobox_abi::*;
 use picobox_host::journal::{self, Header};
 use picobox_host::oci::EARLIEST;
-use picobox_host::record::Record;
+use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
 use picobox_host::{Exit, ImageFile, Input, Live, Ran, Responder, Run, Source, Vm};
 use picobox_image::{Changeset, Kind, LayerBuilder, Node};
@@ -264,8 +264,8 @@ pub fn record(
     let mut journal = Vec::new();
     let mut live = Live::new(host);
     live.net.listen_at = Some(LISTEN_AT);
-    let record = Record::new(live, &mut journal, header, None).unwrap();
-    let finish = |record: Record<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
+    let record = Recorder::new(live, &mut journal, header, None).unwrap();
+    let finish = |record: Recorder<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
     (run_on(image, &header.run, console, record, finish), journal)
 }
 

@@ -202,7 +202,7 @@ fn main() -> u64 {
         -link(c"data/sub", c"data/link") == EEXIST as i64
     );
 
-    // Record locks (dpkg's): granted, and F_GETLK (SQLite's, of a WAL's
+    // Recorder locks (dpkg's): granted, and F_GETLK (SQLite's, of a WAL's
     // -shm) finds nothing in the way. struct flock: l_type, l_whence
     // (i16), l_start, l_len (i64), l_pid (i32).
     let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;

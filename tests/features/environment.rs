@@ -8,7 +8,7 @@ use picobox_host::checkpoint;
 use picobox_host::env::{Entry, Env, Server, Snapshot, read_entry};
 use picobox_host::journal::{self, Header};
 use picobox_host::oci::DEFAULT_PATH;
-use picobox_host::record::Record;
+use picobox_host::record::Recorder;
 use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -930,7 +930,7 @@ impl Served {
                     env.net.listen_at = Some(LISTEN_AT);
                 }
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
-                let host = Record::new(env, journal, &header, Some(record)).unwrap();
+                let host = Recorder::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
                     None => picobox_host::boot(image(&header.image), &header.run, true).unwrap(),

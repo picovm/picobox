@@ -373,7 +373,7 @@ a buffer of `MAX_RECV` that `Live` keeps and copied
 into the response, with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,
 the VM's sockets, with the host's clock. A journal wrapping a live responder
-records each response, its head and then its data (`Record`), and a replay gives the recorded one in its place
+records each response, its head and then its data (`Recorder`), and a replay gives the recorded one in its place
 (`Replay`: the recorded op and channel must be the call's, and the response pass `check_response`),
 with no sockets; so only the journals know of journals, and only a live
 host holds sockets (a branch's copy drops the original's: `env/server.rs`'s
