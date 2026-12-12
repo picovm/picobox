@@ -1,4 +1,4 @@
-//! Kani's proofs (`cargo kani -p picobox-abi`): what
+//! Kani's proofs (`cargo kani -p picobox-abi -Z stubbing`): what
 //! fuzz/decode.rs samples, proved for every request up to a length.
 
 use super::*;
