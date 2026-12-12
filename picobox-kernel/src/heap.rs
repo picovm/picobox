@@ -3,10 +3,10 @@
 
 use crate::OneCpu;
 use crate::arch::phys;
-use crate::frame::{PAGE, out_of_memory};
+use crate::frame::out_of_memory;
 use core::alloc::{GlobalAlloc, Layout};
 use core::{cell::Cell, ptr};
-use picobox_abi::{HEAP as ROOM, MEMORY_MAX};
+use picobox_abi::{HEAP as ROOM, MEMORY_MAX, PAGE_SIZE};
 
 /// Each allocation comes from the free list for its size class
 /// (`CLASSES`), or else is a new block. A new block of up to a page is cut
@@ -33,7 +33,7 @@ struct KernelHeap {
 /// Every block is aligned to its size.
 const SMALLEST: usize = 16;
 const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
-const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
+const SMALL: usize = (PAGE_SIZE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 
 #[global_allocator]
 static HEAP: OneCpu<KernelHeap> = OneCpu(KernelHeap { .. });
@@ -69,8 +69,8 @@ unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
             return self.fresh(size);
         }
         let next = &self.cutting[class];
-        if next.get().addr().is_multiple_of(PAGE as usize) {
-            next.set(self.fresh(PAGE));
+        if next.get().addr().is_multiple_of(PAGE_SIZE as usize) {
+            next.set(self.fresh(PAGE_SIZE));
         }
         let block = next.get();
         next.set(block.wrapping_add(size as usize));

@@ -15,6 +15,7 @@
 //! - Waiting: what blocked threads await, and the POLL that asks for it.
 
 use crate::pipe::{Received, copy_front};
+use crate::socket::{FAMILY_LEN, is_own_addr};
 use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Errno, OneCpu, Result, Unchecked, hypercall};
 use alloc::collections::VecDeque;
@@ -26,7 +27,6 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
 use picobox_abi::{DialKind, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
-use picobox_abi::{FAMILY_LEN, is_own_addr};
 
 // ## Channels
 

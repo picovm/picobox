@@ -15,6 +15,7 @@
 //! - The direct map: `phys`.
 //! - Copying and filling memory: `memcpy`, `memset`.
 
+use crate::BREAKPOINT;
 use core::arch::{asm, naked_asm};
 use core::ffi::c_void;
 use core::mem::offset_of;
@@ -89,7 +90,6 @@ static mut IDT: [u64; 2 * EXCEPTIONS] = [0; 2 * EXCEPTIONS];
 const INTERRUPT_GATE: u64 = 0x8e;
 /// The same at DPL 3, for `int3` (a breakpoint), which a program may raise.
 const USER_INTERRUPT_GATE: u64 = 0xee;
-pub const BREAKPOINT: u64 = 3;
 
 /// The operand of lgdt and lidt: the table's size less one, and where.
 #[repr(C, packed)]
@@ -183,7 +183,10 @@ macro_rules! saved {
 /// The VMM starts the vCPU here, with no stack (build.rs places the .boot
 /// section first, at KERNEL_SLOT's start). The kernel's one stack is the
 /// RAM below its image, down to the second page of the first GiB, so rsp
-/// starts at the image's first byte; stacks grow down.
+/// starts at the image's first byte; stacks grow down. All that room, as
+/// the kernel recurses (a vnode's parents let go, a path's walk): 20,000
+/// nested directories once overflowed a smaller one (tests/syscalls'
+/// deepdirs.rs).
 ///
 /// The naked functions here (`#[unsafe(naked)]`) are asm alone, with no
 /// prologue: each relies on the CPU's state at its entry (said above
@@ -465,7 +468,7 @@ pub struct Context {
 /// XSTATE_BV (the register sets the area holds) and XCOMP_BV (0 for the
 /// standard form), then a reserved word.
 const MXCSR: usize = 24;
-const XSTATE_BV: usize = 512;
+pub(crate) const XSTATE_BV: usize = 512;
 const XCOMP_BV: usize = 520;
 /// MXCSR's reset value: every float exception masked, round to nearest.
 const MXCSR_DEFAULT: u32 = 0x1f80;

@@ -406,9 +406,10 @@ pub const RESPONSE_HEAD: usize = size_of::<Response>();
 
 /// A POLL pair of a channel and its events: `unpair` reads it back.
 pub fn pair((id, events): (u32, u32)) -> [u8; PAIR_SIZE] {
-    let mut pair = [0; 8];
-    pair[..4].copy_from_slice(&id.to_le_bytes());
-    pair[4..].copy_from_slice(&events.to_le_bytes());
+    let mut pair = [0; PAIR_SIZE];
+    let (channel, rest) = pair.split_at_mut(size_of::<u32>());
+    channel.copy_from_slice(&id.to_le_bytes());
+    rest.copy_from_slice(&events.to_le_bytes());
     pair
 }
 

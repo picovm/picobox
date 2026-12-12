@@ -71,16 +71,10 @@ pub const USER32_CS: u64 = 0x23;
 /// rflags' bit 1, always set: the VMM starts the vCPU with it, the kernel
 /// a program.
 pub const RFLAGS_RESERVED: u64 = 1 << 1;
-/// rflags bits: TF single-steps (a trap after each instruction); IF lets
-/// interrupts in; DF makes string instructions run backwards; IOPL is a
-/// program's I/O privilege; NT a 32-bit task switch's leftover; AC turns
-/// on alignment checks. `syscall` clears them all (SFMASK, the VMM's).
-pub const RFLAGS_TF: u64 = 1 << 8;
+/// rflags bits: IF lets interrupts in; DF makes string instructions run
+/// backwards. `syscall` clears both (SFMASK, the VMM's).
 pub const RFLAGS_IF: u64 = 1 << 9;
 pub const RFLAGS_DF: u64 = 1 << 10;
-pub const RFLAGS_IOPL: u64 = 3 << 12;
-pub const RFLAGS_NT: u64 = 1 << 14;
-pub const RFLAGS_AC: u64 = 1 << 18;
 
 /// The extended state the VMM enables (XCR0: x87, SSE, and AVX), all
 /// the guest's CPU has (the VMM's CPUID), and the size of its xsave area:
@@ -88,14 +82,8 @@ pub const RFLAGS_AC: u64 = 1 << 18;
 pub const XCR0: u64 = 0b111;
 pub const XSAVE_SIZE: usize = 832;
 
-/// The MSRs that syscall uses: the VMM sets STAR and SFMASK, the kernel
-/// LSTAR (where it enters).
-pub const MSR_STAR: u32 = 0xc000_0081;
+/// Where `syscall` enters, which the kernel sets.
 pub const MSR_LSTAR: u32 = 0xc000_0082;
-pub const MSR_SFMASK: u32 = 0xc000_0084;
-/// The syscall MSRs, which a copy of the vCPU must keep (EFER and the FS
-/// and GS bases are in KVM's special registers).
-pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
 /// All the MSRs the guest may read or write, those the kernel writes (the
 /// VMM's filter refuses any other): LSTAR, and the FS and GS bases.
 pub const MSR_FS_BASE: u32 = 0xc000_0100;

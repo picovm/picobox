@@ -13,7 +13,7 @@
 //!   `madvise`, `mincore`.
 //! - Page faults.
 
-use crate::frame::{self, PAGE};
+use crate::frame;
 use crate::fs::{Body, VnodeRef, new_vnode};
 use crate::{Result, Unchecked, paging, user};
 use alloc::rc::Rc;
@@ -22,16 +22,18 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use picobox_abi::PAGE_SIZE;
 
 // ## Address spaces and VMAs
 
 /// Where Linux puts it without address randomization.
 pub const PIE_BASE: u64 = 0x5555_5555_4000;
-pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
+/// Linux's highest user address plus one, less a guard page.
+pub const TASK_SIZE_MAX: u64 = (1 << 47) - PAGE_SIZE;
+/// The stack's top is the end of user space, as Linux's x86-64 STACK_TOP.
+pub const STACK_TOP: u64 = TASK_SIZE_MAX;
 pub const STACK_SIZE: u64 = 8 << 20;
 pub const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
-/// Linux's highest user address plus one, less a guard page.
-pub const TASK_SIZE_MAX: u64 = (1 << 47) - PAGE;
 const RW: u32 = PROT_READ | PROT_WRITE;
 
 #[derive(Clone)]
@@ -256,7 +258,7 @@ fn covered(addr: u64, len: u64, prot: u32) -> bool {
 
 pub fn brk(addr: u64) -> u64 {
     let mm = mm();
-    let old = mm.brk.next_multiple_of(PAGE);
+    let old = mm.brk.next_multiple_of(PAGE_SIZE);
     if let Ok(new) = page_end(0, addr)
         && addr >= mm.start_brk
         && (new <= old || mm.is_free(old, new))
@@ -273,7 +275,7 @@ pub fn brk(addr: u64) -> u64 {
 
 pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Result<u64> {
     let flags = flags as u32;
-    if len == 0 || !addr.is_multiple_of(PAGE) || !off.is_multiple_of(PAGE) {
+    if len == 0 || !addr.is_multiple_of(PAGE_SIZE) || !off.is_multiple_of(PAGE_SIZE) {
         return Err(EINVAL);
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
@@ -415,12 +417,12 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     // Check that the vector is writable throughout before writing a byte,
     // because a fault part way would be absorbed, and the loop would go on
     // over every page.
-    let n = (end - addr) / PAGE;
+    let n = (end - addr) / PAGE_SIZE;
     if !covered(vec, n, PROT_WRITE) {
         return Err(EFAULT);
     }
     let out = user::bytes_mut(vec, n as usize)?;
-    let pages = (addr..end).step_by(PAGE as usize);
+    let pages = (addr..end).step_by(PAGE_SIZE as usize);
     for (b, page) in out.iter_mut().zip(pages) {
         // The space isn't held across the write, because a fault there takes
         // it.
@@ -440,15 +442,15 @@ pub fn map_fixed(start: u64, end: u64, prot: u32, map: Map) {
 /// The brk heap starts at `end`, after the program.
 pub fn set_brk(end: u64) {
     let mm = mm();
-    mm.start_brk = end.next_multiple_of(PAGE);
+    mm.start_brk = end.next_multiple_of(PAGE_SIZE);
     mm.brk = mm.start_brk;
 }
 
 /// The end of [addr, addr + len) in whole pages; `addr` must start one,
 /// and the end be in the program's half.
 fn page_end(addr: u64, len: u64) -> Result<u64> {
-    let end = len.checked_next_multiple_of(PAGE).and_then(|l| addr.checked_add(l));
-    end.filter(|&e| addr.is_multiple_of(PAGE) && e <= TASK_SIZE_MAX).ok_or(EINVAL)
+    let end = len.checked_next_multiple_of(PAGE_SIZE).and_then(|l| addr.checked_add(l));
+    end.filter(|&e| addr.is_multiple_of(PAGE_SIZE) && e <= TASK_SIZE_MAX).ok_or(EINVAL)
 }
 
 /// The protection for a mapped frame. A frame mapped more than once stays
@@ -515,7 +517,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = vma.map {
         let image =
             |index| (index < image_pages as u64).then(|| frame::image_page(first_page, index));
-        match image((offset + page - vma.start) / PAGE) {
+        match image((offset + page - vma.start) / PAGE_SIZE) {
             Some(_) if !write => map_around(leaf, page, vma, offset, image),
             src => {
                 let frame = page_frame(src.is_none())?;
@@ -530,7 +532,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     if let Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } = &vma.map {
         let mut vnode = vnode.borrow_mut();
         let at = offset + page - vma.start;
-        let index = at / PAGE;
+        let index = at / PAGE_SIZE;
         let held = vnode.page(index);
         let in_image = held.is_some_and(frame::in_image);
         // A shared mapping maps the file's own pages, but a read of a page in
@@ -580,13 +582,13 @@ fn page_frame(zero: bool) -> core::result::Result<u64, Fault> {
 /// A read fault in a file mapping maps the file's pages in this aligned
 /// window around it, as Linux's fault-around does (Linux's 16 pages took
 /// no fewer guest cycles here, and more instructions).
-const FAULT_AROUND: u64 = 8 * PAGE;
+const FAULT_AROUND: u64 = 8 * PAGE_SIZE;
 
 /// Map a read fault's page read-only, with the pages of the aligned window
 /// around it that the file has and that aren't mapped yet. `page_of` finds
 /// a page by its index in the file, where the mapping starts at `offset`.
 fn map_around(
-    leaf: &mut [u64; picobox_abi::TABLE_ENTRIES],
+    leaf: &mut [u64; paging::ENTRIES],
     page: u64,
     vma: &Vma,
     offset: u64,
@@ -594,10 +596,10 @@ fn map_around(
 ) {
     let around = page & !(FAULT_AROUND - 1);
     let pages = around.max(vma.start)..(around + FAULT_AROUND).min(vma.end);
-    for p in pages.step_by(PAGE as usize) {
+    for p in pages.step_by(PAGE_SIZE as usize) {
         let e = paging::entry_in(leaf, p);
         if paging::entry_frame(*e).is_none()
-            && let Some(frame) = page_of((offset + p - vma.start) / PAGE)
+            && let Some(frame) = page_of((offset + p - vma.start) / PAGE_SIZE)
         {
             paging::set_entry(e, p, frame, vma.prot & !PROT_WRITE);
             frame::hold(frame);
@@ -610,5 +612,5 @@ fn map_around(
 pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
     vma_at(&mm.vmas, addr).filter(|vma| vma.map.is_shared())?;
-    paging::translate(mm.pml4, frame::page_start(addr)).map(|frame| frame + addr % PAGE)
+    paging::translate(mm.pml4, frame::page_start(addr)).map(|frame| frame + addr % PAGE_SIZE)
 }

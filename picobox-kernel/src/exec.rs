@@ -10,6 +10,7 @@ use linux_raw_sys::auxvec::*;
 use linux_raw_sys::elf_uapi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use picobox_abi::PAGE_SIZE;
 
 // ## execve
 
@@ -24,7 +25,7 @@ const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
 
 /// Linux's limit on one of those strings: an agent's command can be a
 /// whole file.
-const MAX_ARG_STRLEN: usize = 32 * frame::PAGE as usize;
+const MAX_ARG_STRLEN: usize = 32 * PAGE_SIZE as usize;
 
 pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = ARG_ROOM;
@@ -145,7 +146,7 @@ fn program_file(path: &[u8]) -> Result<Program> {
 fn head(vnode: &VnodeRef) -> &'static [u8] {
     let vnode = vnode.borrow();
     let Body::File(_) = vnode.body else { return &[] };
-    let len = vnode.stat.size.min(frame::PAGE) as usize;
+    let len = vnode.stat.size.min(PAGE_SIZE) as usize;
     vnode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
 
@@ -224,7 +225,7 @@ fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
 fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
     let (mut lo, mut hi) = (u64::MAX, 0);
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
-        let aligned = ph.p_filesz == 0 || ph.p_offset % frame::PAGE == ph.p_vaddr % frame::PAGE;
+        let aligned = ph.p_filesz == 0 || ph.p_offset % PAGE_SIZE == ph.p_vaddr % PAGE_SIZE;
         let end = ph.p_vaddr.saturating_add(ph.p_memsz);
         // Its file part must not pass the largest file (i64::MAX), which
         // Linux's mmap refuses, because a fault adds to its offset.
@@ -235,7 +236,7 @@ fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64
         }
         (lo, hi) = (lo.min(ph.p_vaddr), hi.max(end));
     }
-    let (lo, hi) = (lo & !(frame::PAGE - 1), hi.next_multiple_of(frame::PAGE));
+    let (lo, hi) = (lo & !(PAGE_SIZE - 1), hi.next_multiple_of(PAGE_SIZE));
     let base = match elf.header.e_type as u32 {
         ET_DYN => dyn_at(hi - lo)?.wrapping_sub(lo),
         _ => 0, // ET_EXEC (`parse`)
@@ -256,15 +257,15 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
         let bit = |pf, prot| if ph.p_flags & pf != 0 { prot } else { 0 };
         let prot = bit(PF_R, PROT_READ) | bit(PF_W, PROT_WRITE) | bit(PF_X, PROT_EXEC);
         let addr = base.wrapping_add(ph.p_vaddr);
-        let start = addr & !(frame::PAGE - 1);
+        let start = addr & !(PAGE_SIZE - 1);
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
         let mut file_end = start;
         if ph.p_filesz > 0 {
-            file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
+            file_end = (addr + ph.p_filesz).next_multiple_of(PAGE_SIZE);
             let offset = ph.p_offset - (addr - start);
             mm::map_fixed(start, file_end, prot, mm::Map::private(elf.vnode.clone(), offset));
         }
-        let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
+        let end = (addr + ph.p_memsz).next_multiple_of(PAGE_SIZE);
         if end > file_end {
             mm::map_fixed(file_end, end, prot, mm::Map::Anon);
         }
@@ -319,7 +320,7 @@ fn build_stack(
         (AT_PHDR, phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
         (AT_PHNUM, elf.header.e_phnum as u64),
-        (AT_PAGESZ, frame::PAGE),
+        (AT_PAGESZ, PAGE_SIZE),
         (AT_BASE, interp_base),
         (AT_ENTRY, entry),
         (AT_UID, cred.ruid as u64),

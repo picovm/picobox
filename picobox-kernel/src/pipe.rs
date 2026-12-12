@@ -27,7 +27,7 @@ pub const CAPACITY: usize = 64 << 10;
 
 /// The largest write that goes in whole (POSIX's), and the room poll calls
 /// writable.
-const PIPE_BUF: usize = 4096;
+const PIPE_BUF: usize = linux_raw_sys::general::PIPE_BUF as usize;
 
 /// The largest blocking write that goes in whole, past CAPACITY if need
 /// be (`write`); a larger one takes what fits, so a pipe holds at most

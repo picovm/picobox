@@ -332,6 +332,12 @@ pub struct Cpu {
     xcrs: kvm_xcrs,
     msrs: [kvm_msr_entry; KERNEL_MSRS.len()],
 }
+/// The MSRs `syscall` uses, which a copy of the vCPU must keep (EFER and
+/// the FS and GS bases are in KVM's special registers): the VMM sets STAR
+/// and SFMASK, the kernel LSTAR.
+const MSR_STAR: u32 = 0xc000_0081;
+const MSR_SFMASK: u32 = 0xc000_0084;
+const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
 // Its fields' sizes add up to its own: no padding between or after them.
 const REGISTERS: usize = size_of::<kvm_regs>() + size_of::<kvm_sregs>() + size_of::<kvm_xsave>();
 const MSRS: usize = size_of::<kvm_msr_entry>() * KERNEL_MSRS.len();
@@ -783,6 +789,10 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     const EFER_SCE: u64 = 1 << 0;
     const EFER_LME: u64 = 1 << 8;
     const EFER_LMA: u64 = 1 << 10;
+    const RFLAGS_TF: u64 = 1 << 8;
+    const RFLAGS_IOPL: u64 = 3 << 12;
+    const RFLAGS_NT: u64 = 1 << 14;
+    const RFLAGS_AC: u64 = 1 << 18;
     // KVM sets a segment register's hidden descriptor directly, so these
     // needn't be in a GDT until the kernel loads its own, at the same
     // selectors (the kernel's arch.rs), which then needn't load any again:
@@ -831,9 +841,11 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     vcpu.set_xcrs(&xcrs)?;
     // `syscall`: STAR's bits 32-47 the kernel's cs (ss is it + 8), bits
     // 48-63 the base of the user selectors sysret sets; SFMASK the rflags
-    // bits it clears on entry, as in Linux: among them TF, as the kernel
-    // must not trap after each instruction, and DF, as compiled code
-    // assumes string instructions run forwards. Where it enters, LSTAR, is
+    // bits it clears on entry, as in Linux: TF (single-step), IF, DF,
+    // IOPL (a program's I/O privilege), NT (a 32-bit task switch's
+    // leftover), and AC (alignment checks); TF as the kernel must not trap
+    // after each instruction, DF as compiled code assumes string
+    // instructions run forwards. Where it enters, LSTAR, is
     // the kernel's to set (its arch.rs's `init`).
     let star = USER32_CS << 48 | KERNEL_CS << 32;
     let mask = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
@@ -1058,7 +1070,8 @@ mod tests {
         let map = Mmap::new(RAM_START as usize + PAGES * HUGE_PAGE_SIZE as usize, RW, flags, -1);
         let mut memory =
             Memory::from_map(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64, no_image());
-        let head = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize + 2;
+        let top_record = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize;
+        let head = top_record + mem::offset_of!(HugePage, head);
         // The top page's places given back by a list of `links` (place to
         // place, each plus one), its head the first's.
         let walk = |memory: &mut Memory, links: &[(u32, u32)]| {

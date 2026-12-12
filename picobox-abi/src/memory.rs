@@ -23,18 +23,17 @@ use crate::CallArea;
 
 /// The kernel's part, (start, end) of each piece in the order they lie,
 /// each ending at or before the next begins (asserted below). In the first
-/// 2 MiB: the kernel's one stack, down from the kernel; the kernel, a flat
-/// binary linked at its slot's start (picobox-kernel/build.rs), all of it
-/// and its bss within the slot (the host asserts it), the boot page
-/// tables among it (a PML4 and two PDPTs in its file, which the kernel
-/// extends); and the call area, `CallArea`, which holds the boot
-/// block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
+/// 2 MiB, above the kernel's one stack (picobox-kernel's `_start`): the
+/// kernel, a flat binary linked at its slot's start
+/// (picobox-kernel/build.rs), all of it and its bss within the slot (the
+/// host asserts it), the boot page tables among it (a PML4 and two PDPTs
+/// in its file, which the kernel extends); and the call area, `CallArea`,
+/// which holds the boot block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
 /// reached through the direct map, so boot maps nothing for them; each
 /// has room for the limits, from the page after the last's end (no two
 /// share a page), and the host backs only the pages written. Then the
 /// kernel heap up to RAM's start, so the two things that grow are at the
 /// ends: the stack down toward page 0, the heap up.
-pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 /// Inside the kernel's slot, past `_start`'s page: the kernel's file
 /// holds them (picobox-kernel's paging.rs).
@@ -79,12 +78,8 @@ pub const IMAGE_VNODES: (u64, u64) = table(FRAMES.1, INODES_MAX, IMAGE_VNODES_BY
 /// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
 /// part, outside RAM, so `-m` doesn't bound it.
 pub const HEAP: (u64, u64) = (IMAGE_VNODES.1, RAM_START);
-/// All the room below the kernel: the kernel recurses (a vnode's parents
-/// let go, a path's walk), and 20,000 nested directories once overflowed
-/// a smaller one (tests/syscalls' deepdirs.rs).
-const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
-const LAYOUT: [(u64, u64); 7] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_PAGES, FRAMES, IMAGE_VNODES, HEAP];
+const LAYOUT: [(u64, u64); 6] =
+    [KERNEL_SLOT, HYPERCALL_AREA, HUGE_PAGES, FRAMES, IMAGE_VNODES, HEAP];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -135,14 +130,6 @@ pub const HUGE_PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
 pub const HUGE_PAGE_BYTES: u64 = size_of::<HugePage>() as u64;
 pub const FRAME_BYTES: u64 = 4;
 pub const IMAGE_VNODES_BYTES: u64 = 8;
-
-/// A page-table entry's bits, and the entries in a table.
-pub const PRESENT: u64 = 1 << 0;
-pub const WRITABLE: u64 = 1 << 1;
-/// Kept in the TLB across CR3 switches (with CR4.PGE): the kernel's half,
-/// the same in every address space.
-pub const GLOBAL: u64 = 1 << 8;
-pub const TABLE_ENTRIES: usize = 512;
 
 /// All of guest memory: the 512 GiB the kernel's direct map covers.
 pub const MEMORY_MAX: u64 = 512 << 30;

@@ -82,7 +82,7 @@ pub(crate) struct Thread {
 
 /// The room for a thread's name: Linux's TASK_COMM_LEN, 16, less the NUL,
 /// which its readers (/proc, PR_GET_NAME) add as they copy it out.
-pub(crate) const COMM_LEN: usize = 15;
+const COMM_LEN: usize = 15;
 
 // A thread's slot in `Tasks.threads`, copied as the table grows.
 const _: () = assert!(size_of::<Thread>() <= 1216);

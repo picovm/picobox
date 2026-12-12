@@ -871,7 +871,9 @@ fn a_request_the_kernel_never_makes_is_refused() {
 #[test]
 fn kernel_pages_are_global() {
     use picobox_abi::*;
+    const PRESENT: u64 = 1 << 0;
     const GLOBAL: u64 = 1 << 8;
+    const TABLE_ENTRIES: usize = 512;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
     let ram = place(&vm).start;

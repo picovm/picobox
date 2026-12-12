@@ -466,7 +466,7 @@ eth0 up, broadcast, running, multicast: netlink's flags, but
 `IFF_LOWER_UP`, past the short), `SIOCGIFINDEX` (1 and 2),
 `SIOCGIFNETMASK` (/8 and /16), and `SIOCGIFBRDADDR` (eth0's
 172.17.255.255, lo's 0.0.0.0, as Linux's); eth0's two follow from
-abi's `GUEST_IP` and `GUEST_PREFIX` (netlink's captured answers hold
+socket.rs's `GUEST_IP` and `GUEST_PREFIX` (netlink's captured answers hold
 the /16 too, apart). They are answered on a socket of any family,
 where Linux answers an IPv6 or Unix socket's netmask or broadcast
 address with `ENOTTY`; the rest (a MAC, an MTU: Wine's `ipconfig`) are

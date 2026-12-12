@@ -3,12 +3,13 @@
 
 use core::arch::asm;
 use linux_raw_sys::general::*;
-use picobox_abi::TABLE_ENTRIES as ENTRIES;
 use picobox_abi::*;
 
 // ## Entries and tables
 
-/// A page-table entry's bit (with picobox-abi's).
+/// A page-table entry's bits.
+const PRESENT: u64 = 1 << 0;
+const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
 /// Set in every entry made, because the kernel never reads the bit, and
 /// the CPU setting it on a first access takes a microcode assist (a machine
@@ -16,6 +17,11 @@ const USER: u64 = 1 << 2;
 /// lat_pagefault 61% fewer guest cycles.
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
+/// Kept in the TLB across CR3 switches (with CR4.PGE): the kernel's half,
+/// the same in every address space.
+const GLOBAL: u64 = 1 << 8;
+/// The entries in a table.
+pub const ENTRIES: usize = 512;
 /// The frame or table an entry points to.
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 

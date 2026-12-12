@@ -21,7 +21,6 @@
 //! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
 
 use crate::fd::{self, install};
-use crate::frame::PAGE;
 use crate::fs::{self, Body, VnodeRef, lookup_at};
 use crate::pipe::PipeEnds;
 use crate::poll::{Epoll, EventFd};
@@ -38,6 +37,7 @@ use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::MSG_PEEK;
+use picobox_abi::PAGE_SIZE;
 use picobox_image::meta::{Perm, Stat};
 use picobox_image::{DEV_PTMX, DEV_TTY};
 
@@ -574,9 +574,9 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     // anything else, copy one page.
     let regular =
         input.borrow().vnode().is_some_and(|vnode| matches!(vnode.borrow().body, Body::File(_)));
-    let most = if regular { MAX_RW_COUNT } else { PAGE };
+    let most = if regular { MAX_RW_COUNT } else { PAGE_SIZE };
     let limit = count.min(room as u64).min(most);
-    let mut buf = [0u8; PAGE as usize];
+    let mut buf = [0u8; PAGE_SIZE as usize];
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
     let mut end = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
@@ -585,7 +585,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let may_cut = out.borrow().is_stream();
     let mut written = 0;
     while written < limit {
-        let len = (limit - written).min(PAGE) as usize;
+        let len = (limit - written).min(PAGE_SIZE) as usize;
         let peeked = if may_cut { input.borrow().peek(&mut buf[..len]) } else { None };
         let peeks = peeked.is_some();
         let read = match peeked {
@@ -800,7 +800,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
 
 /// The block stat reports, ext4's: st_blksize, a directory's size, and
 /// what st_blocks counts in.
-const BLOCK: u64 = 4096;
+const STAT_BLOCK: u64 = 4096;
 
 /// What stat says of the file numbered `ino`, a device's number `rdev`.
 fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
@@ -814,7 +814,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     st.st_mode = perm.mode as _;
     st.st_uid = perm.uid as _;
     st.st_gid = perm.gid as _;
-    st.st_blksize = BLOCK as _;
+    st.st_blksize = STAT_BLOCK as _;
     if ty == S_IFCHR {
         st.st_rdev = rdev as _;
     }
@@ -824,11 +824,11 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its vnode's `size` is
     // its image inode's count of children, which nothing reads).
-    st.st_size = if ty == S_IFDIR { BLOCK as _ } else { of.size as _ };
+    st.st_size = if ty == S_IFDIR { STAT_BLOCK as _ } else { of.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its vnode): ls -l's total counts them.
     if ty != S_IFLNK {
-        st.st_blocks = ((st.st_size as u64).div_ceil(BLOCK) * (BLOCK / 512)) as _;
+        st.st_blocks = ((st.st_size as u64).div_ceil(STAT_BLOCK) * (STAT_BLOCK / 512)) as _;
     }
     st
 }

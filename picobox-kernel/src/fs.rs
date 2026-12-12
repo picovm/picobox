@@ -21,7 +21,7 @@
 //! - Changing metadata: `chmod`, `chown`, and the times.
 //! - Paths from vnodes: `path_of`, and a program's path.
 use crate::file::as_vnode;
-use crate::frame::{self, PAGE};
+use crate::frame;
 use crate::pseudo::{self, ProcNode};
 use crate::time::SEC;
 use crate::{Result, Unchecked, fd, user};
@@ -36,6 +36,7 @@ use core::num::NonZeroU64;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use picobox_abi::PAGE_SIZE;
 use picobox_image::meta::{self, Dirent, MAX_SYMLINKS, Meta, Perm, Stat, key};
 
 // ## The tree's types
@@ -541,7 +542,7 @@ impl Vnode {
     fn copy_to_ram(&mut self, len: u64) -> Option<&mut Vec<Option<NonZeroU64>>> {
         self.pin();
         if let Pages::Image(first) = *self.data() {
-            let pages = self.stat.size.min(len).div_ceil(PAGE);
+            let pages = self.stat.size.min(len).div_ceil(PAGE_SIZE);
             let mut frames: Vec<Option<NonZeroU64>> = Vec::with_capacity(pages as usize);
             for index in 0..pages {
                 let Some(frame) = frame::try_alloc(frame::Pool::Lasting, false) else {
@@ -565,12 +566,12 @@ impl Vnode {
     pub fn truncate(&mut self, len: u64) -> Result<()> {
         let len = crate::file::offset(len)?;
         let frames = self.copy_to_ram(len).ok_or(ENOSPC)?;
-        if let Some(Some(frame)) = frames.get((len / PAGE) as usize) {
-            frame::bytes(frame.get())[(len % PAGE) as usize..].fill(0);
+        if let Some(Some(frame)) = frames.get((len / PAGE_SIZE) as usize) {
+            frame::bytes(frame.get())[(len % PAGE_SIZE) as usize..].fill(0);
         }
         // A frame past the end that a mapping still maps stays, zeroed, so
         // that the mapping goes on seeing the file if it grows again.
-        for slot in frames.iter_mut().skip(len.div_ceil(PAGE) as usize) {
+        for slot in frames.iter_mut().skip(len.div_ceil(PAGE_SIZE) as usize) {
             let Some(frame) = slot.map(NonZeroU64::get) else { continue };
             if frame::has_other_holders(frame) {
                 frame::bytes(frame).fill(0);
@@ -612,7 +613,7 @@ impl Vnode {
     /// none for a file changed or new.
     pub fn image_extent(&self) -> Option<(u32, u32)> {
         let Pages::Image(first) = *self.data() else { return None };
-        Some((first, self.stat.size.div_ceil(PAGE) as u32))
+        Some((first, self.stat.size.div_ceil(PAGE_SIZE) as u32))
     }
 
     /// Page `index`, if the file has it: in the image, or a frame.
@@ -624,7 +625,9 @@ impl Vnode {
     pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
         let (data, size) = (self.data(), self.stat.size);
         move |index| match *data {
-            Pages::Image(first) => (index * PAGE < size).then(|| frame::image_page(first, index)),
+            Pages::Image(first) => {
+                (index * PAGE_SIZE < size).then(|| frame::image_page(first, index))
+            }
             Pages::Ram(ref frames) => {
                 frames.get(index as usize).copied().flatten().map(NonZeroU64::get)
             }
@@ -689,9 +692,9 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
     let mut done = 0;
     core::iter::from_fn(move || {
         let at = off + done as u64;
-        let in_page = (at % PAGE) as usize;
-        let n = (PAGE as usize - in_page).min(len - done);
-        let piece = (at / PAGE, in_page, done..done + n);
+        let in_page = (at % PAGE_SIZE) as usize;
+        let n = (PAGE_SIZE as usize - in_page).min(len - done);
+        let piece = (at / PAGE_SIZE, in_page, done..done + n);
         done += n;
         (n > 0).then_some(piece)
     })

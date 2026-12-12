@@ -15,6 +15,7 @@ use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
+use picobox_abi::PAGE_SIZE;
 use picobox_image::meta::Dirent;
 use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 
@@ -42,7 +43,7 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> usize {
         return bytes.len();
     }
     // A page at a time, stopping at a fault absorbed, as `pages`.
-    let chunks = bytes.chunks(frame::PAGE as usize);
+    let chunks = bytes.chunks(PAGE_SIZE as usize);
     for &b in chunks.take_while(|_| !user::absorbed()).flatten() {
         RANDOM.update(|s| (s ^ b as u64).wrapping_mul(GOLDEN));
     }
@@ -79,7 +80,7 @@ pub fn random(out: &mut [u8]) {
 /// fault, so a buffer running into a gap stops there rather than after a
 /// length the program may make huge.
 fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
-    out.chunks_mut(frame::PAGE as usize).take_while(|_| !user::absorbed())
+    out.chunks_mut(PAGE_SIZE as usize).take_while(|_| !user::absorbed())
 }
 
 // ## /proc

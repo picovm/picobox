@@ -8,7 +8,7 @@
 //! - Sending: `kill`, `tkill`, a child's exit, a broken pipe.
 //! - Running a handler: its frame on the program's stack, and the return.
 
-use crate::arch::{Context, Regs};
+use crate::arch::{Context, Regs, XSTATE_BV};
 use crate::sched::reschedule;
 use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
@@ -383,7 +383,7 @@ const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT_SIZE: u64 = (UC_SIGMASK as u64 + 1) * 8;
 /// The handler's return address (the restorer), as a call would push it.
 const RETURN_ADDRESS: u64 = 8;
-const SIGINFO_SIZE: u64 = 128;
+const SIGINFO_SIZE: u64 = size_of::<siginfo_t>() as u64;
 /// The signal frame: the return address, the ucontext, a siginfo.
 const SIGFRAME_SIZE: u64 = RETURN_ADDRESS + UCONTEXT_SIZE + SIGINFO_SIZE;
 /// Above the frame, 64-byte aligned, goes the FPU state (the fpstate the
@@ -406,7 +406,6 @@ const STACK_ALIGN: u64 = 16;
 /// it (the x86-64 ABI's red zone), which a signal frame must skip.
 const RED_ZONE: u64 = 128;
 const SW_BYTES: usize = 464;
-const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
@@ -602,7 +601,7 @@ fn kill_current(regs: &mut Regs, sig: u32) -> Acted {
 fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {
     let mut area = [0; FPSTATE_SIZE];
     area[..XSAVE_SIZE].copy_from_slice(arch.area());
-    let sw = &mut area[SW_BYTES..XSAVE_HEADER];
+    let sw = &mut area[SW_BYTES..XSTATE_BV];
     sw.fill(0); // xsave leaves these bytes; the program may have written them
     sw[..4].copy_from_slice(&FP_XSTATE_MAGIC1.to_le_bytes());
     sw[4..8].copy_from_slice(&(FPSTATE_SIZE as u32).to_le_bytes());

@@ -30,11 +30,9 @@ use core::ops::Range;
 use core::{mem, slice};
 use picobox_abi::*;
 
-pub const PAGE: u64 = picobox_abi::PAGE_SIZE;
-
 /// The start of the page `addr` is in.
 pub fn page_start(addr: u64) -> u64 {
-    addr & !(PAGE - 1)
+    addr & !(PAGE_SIZE - 1)
 }
 
 /// What a frame is for, which says its end of RAM; its value is the
@@ -121,7 +119,7 @@ impl Frames {
         if next == 0 {
             self.unlink(page);
         }
-        let frame = RAM_START + index as u64 * PAGE;
+        let frame = RAM_START + index as u64 * PAGE_SIZE;
         if zero {
             bytes(frame).fill(0);
         }
@@ -221,7 +219,7 @@ pub fn init(ram: u64) {
 
 /// RAM's size.
 pub fn ram() -> u64 {
-    RAM.get().frames.len() as u64 * PAGE
+    RAM.get().frames.len() as u64 * PAGE_SIZE
 }
 
 /// Whether `frame` is the image's, which is never written (I1:
@@ -232,7 +230,7 @@ pub fn in_image(frame: u64) -> bool {
 
 /// Page `index` of a file still the image's, whose pages start at `first`.
 pub fn image_page(first: u32, index: u64) -> u64 {
-    LAYERS + (first as u64 + index) * PAGE
+    LAYERS + (first as u64 + index) * PAGE_SIZE
 }
 
 /// A frame's bytes, for its owner (the entry or table that holds it, the
@@ -240,7 +238,7 @@ pub fn image_page(first: u32, index: u64) -> u64 {
 pub fn bytes(frame: u64) -> &'static mut [u8] {
     // SAFETY: a frame is a page of RAM in the direct map; its owner
     // doesn't keep two of these at once.
-    unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
+    unsafe { slice::from_raw_parts_mut(phys(frame), PAGE_SIZE as usize) }
 }
 
 /// The RAM a file or program can still have: untouched frames and freed
@@ -250,7 +248,7 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 pub fn free_bytes() -> u64 {
     let Frames { pages, frames, .. } = RAM.get();
     let allocated: usize = pages.iter().map(|page| page.allocated as usize).sum();
-    (frames.len() - allocated) as u64 * PAGE
+    (frames.len() - allocated) as u64 * PAGE_SIZE
 }
 
 /// A frame for `pool`, zeroed if `zero`; a caller that writes it whole
@@ -283,7 +281,7 @@ fn fresh(pool: Pool, zero: bool) -> Option<u64> {
         Pool::Lasting => (frames.untouched.next(), Pool::Program),
     };
     let Some(index) = index else { return frames.pop(other_end, zero) };
-    Some(RAM_START + index as u64 * PAGE)
+    Some(RAM_START + index as u64 * PAGE_SIZE)
 }
 
 /// One more mapping of `frame`. The image's frames are never freed, so
@@ -329,7 +327,7 @@ fn refs(frame: u64) -> &'static mut u32 {
 
 /// `frame`'s place in `Frames.frames`.
 fn ref_index(frame: u64) -> usize {
-    ((frame - RAM_START) / PAGE) as usize
+    ((frame - RAM_START) / PAGE_SIZE) as usize
 }
 
 /// RAM is all used, either by the kernel (page tables made outside a

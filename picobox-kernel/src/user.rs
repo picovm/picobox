@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::{alloc::Layout, cell::Cell, slice};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use picobox_abi::PAGE_SIZE;
 
 // ## The program's memory
 //
@@ -218,7 +219,7 @@ pub fn absorb(addr: u64) -> bool {
 /// A page of the heap's, zeroed and never freed, as a frame to map: its
 /// physical address (the heap is in the direct map).
 fn scratch_frame() -> u64 {
-    let page = Layout::from_size_align(frame::PAGE as usize, frame::PAGE as usize).unwrap();
+    let page = Layout::from_size_align(PAGE_SIZE as usize, PAGE_SIZE as usize).unwrap();
     // SAFETY: the layout's size isn't 0.
     let block = unsafe { alloc::alloc::alloc_zeroed(page) };
     block as u64 - picobox_abi::DIRECT_MAP

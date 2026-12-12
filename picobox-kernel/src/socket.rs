@@ -1267,6 +1267,30 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 // Socket addresses as programs give and get them: their family, any
 // address of one, an internet one's port and IP, a Unix one's path.
 
+/// Every sockaddr starts with its family, in this many bytes.
+pub const FAMILY_LEN: usize = 2;
+
+/// Whether `addr` is of `family` (AF_*).
+fn is_family(addr: &[u8], family: u32) -> bool {
+    addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
+}
+
+/// Whether `at` is the guest's own address: a loopback address, any
+/// address, or its address on Docker's network (`GUEST_IP`).
+pub fn is_own_addr(at: SocketAddr) -> bool {
+    let ip = at.ip().to_canonical();
+    ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
+}
+
+/// The guest's own address beside loopback: a container's on Docker's
+/// network, its eth0's. The same address is written in
+/// picobox-host/src/oci/import.rs (/etc/hosts, /proc/net/route) and in
+/// the netlink answers in data/*.bin, which change with it.
+const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
+/// Its network's prefix length, Docker's /16, from which eth0's netmask
+/// and broadcast address follow.
+const GUEST_PREFIX: u32 = 16;
+
 /// A socket's own address, or its peer's, read once from the program's
 /// sockaddr: a Unix socket's path or none, or an internet address (a
 /// sockaddr_in6's flow and scope read as 0, because the guest's own

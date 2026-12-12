@@ -28,7 +28,7 @@ use picobox_abi::*;
 /// Firefox). The table grows as fds are opened.
 pub const MAX_FDS: usize = 524_288;
 /// Docker's soft RLIMIT_NOFILE, a process's at boot (`Files.nofile`).
-pub const SOFT_FDS: usize = 1024;
+const SOFT_FDS: usize = 1024;
 
 #[derive(Clone)]
 struct Fd {

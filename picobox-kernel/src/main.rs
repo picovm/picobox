@@ -415,6 +415,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
 
 const DIVIDE_ERROR: u64 = 0;
 const DEBUG: u64 = 1;
+pub const BREAKPOINT: u64 = 3;
 const INVALID_OPCODE: u64 = 6;
 const STACK_SEGMENT: u64 = 12;
 const GENERAL_PROTECTION: u64 = 13;
@@ -491,7 +492,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             // for a program that unmasked one.
             X87_FPU | SIMD_FP => Some((SIGFPE, FPE_FLTUNK, regs.rip)),
             DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
-            arch::BREAKPOINT => Some((SIGTRAP, SI_KERNEL, 0)), // int3: Linux's code and address
+            BREAKPOINT => Some((SIGTRAP, SI_KERNEL, 0)),    // int3: Linux's code and address
             INVALID_OPCODE => {
                 // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.
                 missing!("an undefined instruction (SIGILL)");

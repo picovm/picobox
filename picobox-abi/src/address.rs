@@ -1,9 +1,10 @@
 //! Internet addresses, as sockaddrs.
 
-use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::net::{IpAddr, SocketAddr};
 
 /// A sockaddr's family (its first two bytes), and where an internet one's
 /// port (big-endian, the same in both) and address are.
+const FAMILY_LEN: usize = 2;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 const SIN_PORT: usize = 2;
@@ -53,25 +54,3 @@ pub fn sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
     sa[..FAMILY_LEN].copy_from_slice(&family.to_le_bytes());
     (sa, len)
 }
-
-/// Every sockaddr starts with its family, in this many bytes.
-pub const FAMILY_LEN: usize = 2;
-
-/// Whether `addr` is of `family` (AF_*).
-pub fn is_family(addr: &[u8], family: u32) -> bool {
-    addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
-}
-
-/// Whether `at` is the guest's own address: a loopback address, any
-/// address, or its address on Docker's network (`GUEST_IP`).
-pub fn is_own_addr(at: SocketAddr) -> bool {
-    let ip = at.ip().to_canonical();
-    ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
-}
-
-/// The guest's own address beside loopback: a container's on Docker's
-/// network, its eth0's.
-pub const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
-/// Its network's prefix length, Docker's /16, from which eth0's netmask
-/// and broadcast address follow.
-pub const GUEST_PREFIX: u32 = 16;
