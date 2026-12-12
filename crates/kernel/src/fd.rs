@@ -223,6 +223,12 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
                 _ => Ok(0),
             }
         }
+        // Nothing is in the way: l_type (flock's first field) becomes
+        // F_UNLCK. SQLite asks it of a WAL database's -shm at each open.
+        F_GETLK => {
+            mm::write_struct(arg, &(F_UNLCK as i16))?;
+            Ok(0)
+        }
         _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
     }
 }

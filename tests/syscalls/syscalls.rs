@@ -103,7 +103,6 @@ fn enosys() {
         "missing futex op 99",
         "missing lseek's whence 99",
         "missing fcntl 9999",
-        "missing fcntl 5",  // F_GETLK
         "missing fcntl 36", // F_OFD_GETLK
         "missing getpgid of a pid not a process (or a thread)",
         "missing prctl 47",

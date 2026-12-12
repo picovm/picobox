@@ -233,8 +233,9 @@ its self-pipe's ends) is as for any socket.
 
 Some answers are fixed: `flock` and `fcntl`'s record locks (and open
 file descriptions', `F_OFD_*`) always succeed (one environment, few
-contenders; the queries, `F_GETLK` and `F_OFD_GETLK`, which no traced
-program asks, are unsupported), but a write lock on a file open only to read, or a read lock on
+contenders; `F_GETLK`, which SQLite asks of a WAL database's `-shm`,
+finds nothing in the way; `F_OFD_GETLK`, which no traced program asks,
+is unsupported), but a write lock on a file open only to read, or a read lock on
 one open only to write, is `EBADF`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs, `fallocate` is unsupported (callers fall back), and
