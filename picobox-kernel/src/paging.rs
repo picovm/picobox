@@ -202,7 +202,7 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
             if !create {
                 return None;
             }
-            let frame = crate::frame::take(crate::frame::Pool::Program, true)?;
+            let frame = crate::frame::try_alloc(crate::frame::Pool::Program, true)?;
             *e = frame | PRESENT | WRITABLE | USER | ACCESSED;
         }
         t = *e & ADDR_MASK;

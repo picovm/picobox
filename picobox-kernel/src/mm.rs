@@ -551,7 +551,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
 /// faulter ends, as SIGKILL ends it: no victim is looked for, so
 /// a hog asleep lives and a newcomer touching a page dies.
 fn page_frame(zero: bool) -> Result<u64> {
-    frame::take(frame::Pool::Program, zero).ok_or(SIGKILL)
+    frame::try_alloc(frame::Pool::Program, zero).ok_or(SIGKILL)
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned

@@ -71,7 +71,7 @@ static FRAMES: Unchecked<Frames> =
 const _: () = assert!(size_of::<u32>() == FRAME_REF_BYTES as usize);
 const _: () = assert!(size_of::<u16>() == HUGE_USED_BYTES as usize);
 
-/// The frames `take` handed out so far, counted
+/// The frames `try_alloc` handed out so far, counted
 /// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
 /// whose lines the copyup test counts: a truncate of a file from the
 /// image copies only what it keeps (files.md).
@@ -179,13 +179,13 @@ pub fn free_bytes() -> u64 {
 /// A frame for `pool`, zeroed if `zero`; a caller that writes it whole
 /// (copy-on-write's copy) passes false, so one reused isn't zeroed first.
 pub fn alloc(pool: Pool, zero: bool) -> u64 {
-    take(pool, zero).unwrap_or_else(|| out_of_memory())
+    try_alloc(pool, zero).unwrap_or_else(|| out_of_memory())
 }
 
 /// A frame from `pool`'s end, zeroed if `zero`: one freed there, else one
 /// never handed out, else (the ends met) one freed at the other end; none
 /// once RAM is all used.
-pub fn take(pool: Pool, zero: bool) -> Option<u64> {
+pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
     if cfg!(debug_assertions) {
         FRAMES_TAKEN.update(|n| n + 1);
     }
@@ -199,7 +199,7 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
 
 /// None freed at `end`: one never handed out, so still zero, as the host
 /// gave it, from `end`, else (the ends met) one freed at the other end.
-/// Apart from `take`, so that the common case stays small where it is
+/// Apart from `try_alloc`, so that the common case stays small where it is
 /// inlined.
 #[inline(never)]
 fn fresh(end: usize, zero: bool) -> Option<u64> {
