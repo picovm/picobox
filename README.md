@@ -15,17 +15,16 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 
 ## Numbers
 
-Seconds, and in parentheses how much slower than `wl`: medians from
-the benchmark harness.
+Milliseconds, medians (the benchmark harness); lower is better.
 
-| | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
-|---|---|---|---|---|---|---|
-| Start and exit (`busybox true`) | **0.004** | 0.011<br>(+175%) | 0.010<br>(+150%) | 0.068<br>(+1,600%) | 0.091<br>(+2,175%) | 0.54<br>(+13,400%) |
-| One command in a live environment (`exec true`) | **0.0025** | — | — | — | — | 0.77<br>(+30,700%) |
-| Copy a live environment (podman: `commit` + `run`, files only) | **0.0022** | — | — | — | — | 1.44<br>(+65,000%) |
-| `pip --version` | **1.17** | 1.20<br>(+2.6%) | 1.22<br>(+4.3%) | 1.39<br>(+19%) | 1.43<br>(+22%) | 2.0<br>(+71%) |
-| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13<br>(+83%) | 0.12<br>(+69%) | 0.73<br>(+928%) | 0.41<br>(+477%) | 0.62<br>(+773%) |
-| SWE-bench astropy-12907: its tests, gold patch applied | **94.6** | — | — | 116.5<br>(+23%) | — | 92.2<br>(−2.5%) |
+| | `wl` | native (chroot) | crun | gVisor | podman |
+|---|---|---|---|---|---|
+| Cold start (`busybox true`) | **4** | 11 | 10 | 68 | 540 |
+| Run a command in a live environment | **2.5** | — | — | — | 770 |
+| Fork a live environment | **2.2** | — | — | — | 1,440 (files only) |
+| 200 × `echo \| cat` (fork, exec, pipe) | **43** | 130 | 120 | 730 | 620 |
+| `pip --version` | **1,170** | 1,200 | 1,220 | 1,390 | 2,000 |
+| A SWE-bench task's tests (astropy-12907) | **94,600** | — | — | 116,500 | 92,200 |
 
 ## Quick start
 
