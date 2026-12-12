@@ -965,6 +965,9 @@ const IFR_NAME_SIZE: usize = IFNAMSIZ as usize;
 const IFREQ_SIZE: usize = IFR_NAME_SIZE + 24;
 
 const DEVICE_NAMES: [&[u8]; 2] = [b"lo", b"eth0"];
+/// eth0's netmask and broadcast address, of GUEST_IP and GUEST_PREFIX.
+const GUEST_MASK: u32 = !0 << (32 - GUEST_PREFIX);
+const GUEST_BROADCAST: u32 = GUEST_IP.to_bits() | !GUEST_MASK;
 
 /// SIOCGIFCONF's list: lo's and eth0's struct ifreq, each its name and
 /// its IPv4 address.
@@ -984,8 +987,8 @@ pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
         // lo up, loopback, running; eth0 up, broadcast, running, multicast.
         SIOCGIFFLAGS => [&0x49u16.to_le_bytes(), &0x1043u16.to_le_bytes()],
         SIOCGIFINDEX => [&1i32.to_le_bytes(), &2i32.to_le_bytes()],
-        SIOCGIFNETMASK => [&sockaddr_in([255, 0, 0, 0]), &sockaddr_in([255, 255, 0, 0])],
-        SIOCGIFBRDADDR => [&sockaddr_in([0, 0, 0, 0]), &sockaddr_in([172, 17, 255, 255])],
+        SIOCGIFNETMASK => [&sockaddr_in([255, 0, 0, 0]), &sockaddr_in(GUEST_MASK.to_be_bytes())],
+        SIOCGIFBRDADDR => [&sockaddr_in([0, 0, 0, 0]), &sockaddr_in(GUEST_BROADCAST.to_be_bytes())],
         _ => return Err(missing!(ENOTTY, "ioctl {req:#x} on a socket")),
     };
     let mut ifreq = user::read_struct::<[u8; IFREQ_SIZE]>(arg)?;

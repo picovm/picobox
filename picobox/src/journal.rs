@@ -9,11 +9,12 @@
 //! `time.md`), as written into the hypercall buffer, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
 //! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
-//! replay makes its response again. A branch's file holds only its own events: its journal is its
-//! parent's up to the end, then them (`read`). The guest is
-//! deterministic, so the same image, command, seed, and inputs give the
-//! same output and calls: replay responds from the journal, and checks only that
-//! the run asks for exactly the responses recorded, then exits by itself.
+//! replay makes its response again. A branch's file holds only its own
+//! events: its journal is its parent's up to the end, then them (`read`).
+//! The guest is deterministic, so the same image, command, seed, and
+//! inputs give the same output and calls: replay responds from the
+//! journal, and checks only that the run asks for exactly the responses
+//! recorded, then exits by itself.
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
@@ -153,15 +154,17 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         let (head, n, then) = self.host.respond(call, data)?;
         let mut head_bytes = [0; RESPONSE_HEAD];
         head.write(&mut head_bytes);
-        let channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
+        let channels;
         let (written_head, written_data) = if timed_out(&call, head.result, &data[..n]) {
+            channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
             (&channels[..], &[][..])
         } else {
             (&head_bytes[..], &data[..n])
         };
-        let len = ((written_head.len() + written_data.len()) as u32).to_le_bytes();
-        // `framed`'s bytes in one writev, the data not copied (a RECV's
-        // is up to 64 KiB): a response is in the file whole or not at all.
+        let event_len = written_head.len() + written_data.len();
+        let len = (event_len as u32).to_le_bytes();
+        // `framed`'s bytes in one writev, the data not copied (a RECV's is
+        // up to MAX_RECV): a response is in the file whole or not at all.
         let mut event =
             [IoSlice::new(&len), IoSlice::new(written_head), IoSlice::new(written_data)];
         let mut parts = &mut event[..];
@@ -175,7 +178,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
             }
             IoSlice::advance_slices(&mut parts, written);
         }
-        self.end += (len.len() + written_head.len() + written_data.len()) as u64;
+        self.end += (len.len() + event_len) as u64;
         Ok((head, n, then))
     }
 
@@ -270,17 +273,20 @@ pub fn events(mut events: &[u8]) -> usize {
 /// or a wait was), stdin's end, a DIAL's or LISTEN's result, and each run of reads on
 /// one dialed channel as one line (its bytes counting peeks and a
 /// datagram's sender too); POLLs and other responses with no data left
-/// out. `verbose`: every response instead, a POLL's own timeout (an empty
-/// event, `timed_out`) as "timeout".
+/// out. `verbose`: every response instead, a POLL's own timeout (its
+/// channel count, `timed_out`) as "timeout".
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, mut events) = parse(journal)?;
     let mut all = Vec::new();
     while let Ok(bytes) = field(&mut events) {
         all.push(bytes);
     }
-    let responses = all.iter().filter(|bytes| timeout_channels(bytes).is_none());
-    let times: Vec<u64> =
-        responses.map(|bytes| Response::read(bytes).time).filter(|&t| t > 0).collect();
+    let times: Vec<u64> = all
+        .iter()
+        .filter(|bytes| timeout_channels(bytes).is_none())
+        .map(|bytes| Response::read(bytes).time)
+        .filter(|&t| t > 0)
+        .collect();
     let first = times.first().copied().unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let mut out = String::new();
@@ -296,8 +302,10 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
         if let Some(channels) = timeout_channels(bytes) {
             if verbose {
                 let len = channels as usize * size_of::<u32>();
-                let (t, call) = ("-", "POLL on 0");
-                out += &format!("{at:>8} {t:>10} {call:<14} {:>8} {len:>6} \n", "timeout");
+                out += &format!(
+                    "{at:>8} {:>10} {:<14} {:>8} {len:>6} \n",
+                    "-", "POLL on 0", "timeout"
+                );
             }
             continue;
         }
@@ -910,8 +918,7 @@ mod tests {
     /// A POLL's own timeouts, a run of them before an input, each the
     /// guest's: answered with nothing ready and no host time, recorded as
     /// their channel count alone (8 bytes each, with the length), and made
-    /// again by the replay as the run had them, its words too; a
-    /// POLL awaiting another count at one, or another call, is caught.
+    /// again by the replay as the run had them, its words too.
     #[test]
     fn timeouts_record_as_their_channel_count() {
         // Stdin a pipe nothing is written to: CONTROL awaited, never ready.
@@ -945,6 +952,13 @@ mod tests {
         assert_eq!(replayed, ran);
         let Ran::Exited(_) = guest(&mut replay).unwrap() else { panic!("paused") };
         assert_eq!(replay.finish().unwrap().output, b"> x\n");
+    }
+
+    /// A timeout's event replayed where the run asks for another call, or
+    /// for a POLL awaiting another count of channels, is caught.
+    #[test]
+    fn a_timeout_replayed_for_another_call_is_caught() {
+        let journal = [header_frame(&header(), None), framed(&1u32.to_le_bytes())].concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, 64).unwrap_err();
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";
@@ -955,6 +969,49 @@ mod tests {
         let err = replay.respond(diverged, &mut [0; 8]).unwrap_err();
         let want = "event 0: a response to Poll";
         assert!(err.to_string().contains(want), "{err}");
+    }
+
+    /// A POLL that finds something ready brings it from outside: its
+    /// response keeps the host's time and is journaled whole, head and
+    /// words, as the replay gives it back.
+    #[test]
+    fn a_ready_poll_records_whole_with_host_time() {
+        let (stdin, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"x").unwrap();
+        let interests = [pair((CONTROL, 1))]; // POLLIN
+        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
+        let respond = |host: &mut dyn Host| {
+            let mut words = [9; 4];
+            let (head, n, _) = host.respond(wait, &mut words).unwrap();
+            (head, words[..n].to_vec())
+        };
+        let fake = Fake { stdin_fd: Some(stdin.as_raw_fd()), ..Fake::default() };
+        let mut journal = Vec::new();
+        let mut rec = Record::new(Live::new(fake), &mut journal, &header()).unwrap();
+        let (head, words) = respond(&mut rec);
+        rec.finish().unwrap();
+        assert!(head.time > 0, "{head:?}");
+        assert_eq!(words, 1u32.to_le_bytes());
+        let events = parse(&journal).unwrap().1;
+        assert_eq!(events.len(), size_of::<u32>() + RESPONSE_HEAD + words.len());
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        assert_eq!(respond(&mut replay), (head, words));
+    }
+
+    /// A journal from before a later change holds a timeout whole (a head and its
+    /// words, no host time): it still replays as the run had it.
+    #[test]
+    fn a_whole_timeout_from_before_still_replays() {
+        let whole = response(POLL, CONTROL, 1_000_000, 0, &[0; 4]);
+        let journal = [header_frame(&header(), None), whole].concat();
+        let interests = [pair((CONTROL, 1))];
+        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        let mut words = [9; 4];
+        let (head, n, _) = replay.respond(wait, &mut words).unwrap();
+        let timed_out = Response { op: POLL, channel: 0, result: 1_000_000, time: 0 };
+        assert_eq!((head, &words[..n]), (timed_out, &[0; 4][..]));
+        replay.finish().unwrap();
     }
 
     #[test]

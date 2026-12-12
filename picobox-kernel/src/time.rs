@@ -38,10 +38,10 @@ struct Clock {
     /// When the guest booted, since 1970: at first the boot block's (the
     /// image's creation), then moved on, never back, by the host's time in
     /// each response that brings something from outside (a POLL's that
-    /// found something ready, a RECV's of stdin or a connection; less time since boot), so that
-    /// what comes from outside (certificates, signed package lists) is not
-    /// from the future. Only those responses bring real time in, and they
-    /// are journaled: runs stay reproducible.
+    /// found something ready, a RECV's of stdin or a connection; less
+    /// time since boot), so that what comes from outside (certificates,
+    /// signed package lists) is not from the future. Only those responses
+    /// bring real time in, and they are journaled: runs stay reproducible.
     boot_time: u64 = 0,
     /// rdtsc's noise's state (`xorshift`'s), apart from the
     /// random generator's, so that how often a program reads rdtsc doesn't

@@ -58,3 +58,6 @@ pub fn is_own_addr(at: SocketAddr) -> bool {
 /// The guest's own address beside loopback: a container's on Docker's
 /// network, its eth0's.
 pub const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
+/// Its network's prefix length, Docker's /16, from which eth0's netmask
+/// and broadcast address follow.
+pub const GUEST_PREFIX: u32 = 16;

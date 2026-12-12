@@ -60,8 +60,8 @@ const POLLOUT: u32 = 0x4;
 pub const MAX_SEND: usize = 256 << 10;
 pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 pub const SOCKADDR_IN6_SIZE: usize = 28;
-/// The call area, request and response, is 2 MAX_SEND: within
-/// HYPERCALL_AREA's 512 KiB up to a MAX_SEND of 256 KiB.
+/// The call area, request and response, is 2 MAX_SEND: as much as
+/// HYPERCALL_AREA holds (memory.rs's assert).
 const RESPONSE_AREA: usize = MAX_SEND - REQUEST_HEAD;
 
 /// The fixed channels, there from boot; dialed ones are numbered from
@@ -74,9 +74,11 @@ pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const CONSOLE: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
-/// What a 64 KiB request held, as before the call grew: a guest's
-/// channels (net.rs's `PAST_DIALED`) don't grow with it.
-pub const POLL_ROOM: usize = ((64 << 10) - size_of::<u64>()) / PAIR_SIZE;
+/// A number of its own, not what a request holds: a guest's channels
+/// (net.rs's `PAST_DIALED`) and the syscalls tier's count of refusals
+/// (`manychannels`) follow from it, not from MAX_SEND.
+pub const POLL_ROOM: usize = 8191;
+const _: () = assert!(size_of::<u64>() + POLL_ROOM * PAIR_SIZE <= MAX_SEND);
 /// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
 
@@ -323,11 +325,11 @@ impl Hypercall<'_> {
         })
     }
 
-    /// The time rule, its one place: whether its response may bring input
-    /// from outside (stdin, the network), the only responses that may
-    /// carry the host's time, -errno or not (a live host gives an -errno
-    /// none: respond.rs). `Response::to` keeps a time by it, and `check_response`
-    /// tests one.
+    /// The time rule: whether its response may bring input from outside
+    /// (stdin, the network), the only responses that may carry the host's
+    /// time, -errno or not (a live host gives an -errno none, nor a POLL's
+    /// own timeout: respond.rs's `timed_out`). `Response::to` keeps a time
+    /// by it, and `check_response` tests one.
     pub fn brings_input(&self) -> bool {
         matches!(self, Recv { .. } | Accept { .. } | Poll { .. })
     }

@@ -13,9 +13,9 @@ use std::os::fd::AsRawFd;
 use std::thread;
 use std::time::Duration;
 
-/// The network brings the host's time into a run (each wait's and
-/// receive's answer carries it,
-/// and the wall clock moves to it), and with it which socket is ready
+/// The network brings the host's time into a run (a receive's answer
+/// carries it, and a wait's that found a socket ready, not a wait's own
+/// timeout; the wall clock moves to it), and with it which socket is ready
 /// first: two runs of a program that uses it can differ, as Chromium's
 /// dump-dom did (it asks Google's servers, and its threads read /proc in
 /// another order when the DNS answers came in another). What repeats is a
@@ -514,6 +514,29 @@ print(before - free())",
     assert_eq!((lines.len(), lines[0], got.exit), (2, "True", Exit::Code(0)), "{}", got.output);
     let lost: i64 = lines[1].parse().unwrap();
     assert!(lost < 8, "sending 64 MiB took {lost} MiB");
+}
+
+/// One sendmsg of 256 KiB to a server on the host is one SEND, sent
+/// whole (`MAX_SEND`): it returns all of it, not a 64 KiB call's part.
+#[test]
+fn a_sendmsg_of_256_kib_to_the_host_is_sent_whole() {
+    let host = host_address();
+    const SIZE: usize = 256 << 10;
+    let server = TcpListener::bind((host, 0)).unwrap();
+    let script = format!(
+        "import socket
+s = socket.create_connection(('{host}', {}))
+print(s.sendmsg([b'x' * {SIZE}]))",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || {
+        let mut all = Vec::new();
+        server.accept().unwrap().0.read_to_end(&mut all).unwrap();
+        all.len()
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    assert_eq!(got, Outcome { output: format!("{SIZE}\n"), exit: Exit::Code(0) });
+    assert_eq!(serving.join().unwrap(), SIZE);
 }
 
 /// The network: fetching from a server on the host (`host_address`), with

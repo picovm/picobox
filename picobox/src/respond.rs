@@ -33,8 +33,8 @@ fn host_time() -> u64 {
 /// nothing ready and the timeout passed (a zero one's look finding
 /// nothing too). The guest can predict it, so it carries no host time,
 /// and a journal holds it as its channel count alone, which a replay
-/// makes a response again (`journal::timeout_event`). The early answer after a branch (result
-/// 0, its timeout not passed) is not one.
+/// makes a response again (`journal::timeout_event`). The early
+/// answer after a branch (result 0, its timeout not passed) is not one.
 pub(crate) fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     let Hypercall::Poll { timeout, .. } = *call else { return false };
     let nothing_ready = data.iter().all(|&byte| byte == 0);
