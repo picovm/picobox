@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A forked child's answer to a client's ask of a paused VM (`copy`,
-/// `snapshot_child`) or of a snapshot (`copy`).
+/// A forked child's answer to a client's ask of a paused VM (`branch_child`,
+/// `snapshot_child`) or of a snapshot (`branch_child`).
 type Answer = fn(picobox_vmm::Frozen, Served, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
@@ -254,7 +254,7 @@ impl Server {
                 }
                 Some(Request::Branch) => {
                     let Some(copies) = protocol::copies(&payload) else { continue };
-                    (copy, copies)
+                    (branch_child, copies)
                 }
                 Some(Request::Snapshot) => (snapshot_child, 1),
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
@@ -443,7 +443,7 @@ impl Drop for Server {
 pub(super) type Served = Recorder<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
-/// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
+/// or keeping a snapshot of it when one asks. The copy (a branch, `branch_child`)
 /// or the snapshot (`snapshot_child`), in a new process, gets a new name and socket
 /// beside ours. A copy journals to a file of its own, a branch of
 /// `host`'s journal (if any, a full path) as far as it is; a snapshot
@@ -557,7 +557,7 @@ fn checkpoint_beside(
 /// when we end (until `own` gives us one of our own), nor its VM's
 /// sockets ours to use (our copies of them closed: in the copy, a call on
 /// a channel dialed before is ECONNRESET; its listeners, if the
-/// host's, are kept to listen on again in a copy, `copy`). Returns a new API socket's
+/// host's, are kept to listen on again in a copy, `branch_child`). Returns a new API socket's
 /// path beside the parent's, `<name>.<kind>` for a new name, and what the
 /// copy's record names as its source (`write_record`): the parent's name and
 /// index.
@@ -579,7 +579,7 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
 /// `<name>.sock`, until it is stopped. Its original's listeners, if the
 /// host's, are the host's again before it resumes, at an address of its
 /// own (`listen_again`).
-fn copy(
+fn branch_child(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
     client: UnixStream,
@@ -712,7 +712,7 @@ pub(super) fn serve_snapshot(
         let (answer, copies): (Answer, u32) = match Request::from_byte(kind) {
             Some(Request::Branch) => {
                 let Some(copies) = protocol::copies(&payload) else { continue };
-                (copy, copies)
+                (branch_child, copies)
             }
             Some(Request::Checkpoint) => {
                 if forked(1) {
