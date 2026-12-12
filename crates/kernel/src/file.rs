@@ -819,7 +819,9 @@ pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> R
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    walk(dirfd, path, |w| fs::remove(w, flags as u32 & AT_REMOVEDIR != 0))?;
+    // Its own copy of the walk (`fs::walk_to`): rm conda's 21,806 unlinks.
+    let remove = |w: Walk| fs::remove(&w, flags as u32 & AT_REMOVEDIR != 0);
+    fs::walk_at(dirfd, mm::path(path)?, false, remove)?;
     Ok(0)
 }
 
