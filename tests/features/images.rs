@@ -7,7 +7,7 @@
 use picobox_host::{Exit, Layer};
 use picobox_image::meta::{Meta, ROOT, Tables};
 use picobox_image::{layer, merge, root};
-use picobox_tests::{Outcome, changesets, image, reference, vm, vm_console, with_meta};
+use picobox_tests::{Outcome, changesets, image, reference, served, vm, vm_console, with_meta};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -583,7 +583,7 @@ fn an_environment_round_trips_through_an_image() {
     remove(&dir);
     let mut owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
     let busybox = reference("busybox");
-    let id = pbox(&["run", "-d", &busybox]).trim().to_owned();
+    let id = started(&busybox);
     owned.envs.push(id.clone());
     let change = "mkdir /new && echo made > /new/file && echo more >> /etc/group \
         && chmod 600 /etc/passwd && rm /etc/shadow && rm -r /var/spool \
@@ -604,7 +604,7 @@ fn an_environment_round_trips_through_an_image() {
     assert_eq!(pbox(&["exec", &id, "sh", "-c", check]), want, "the environment");
     assert_eq!(pbox(&["run", &image, "sh", "-c", check]), want, "the new image");
 
-    let copy = pbox(&["run", "-d", &image]).trim().to_owned();
+    let copy = started(&image);
     owned.envs.push(copy.clone());
     let [env, new] = [(&id, dir.join("env")), (&copy, dir.join("image"))].map(|(id, at)| {
         fs::create_dir_all(&at).unwrap();
@@ -858,7 +858,7 @@ fn a_named_user_has_its_home_and_group() {
     let (image, mut owned) = built("named-user", &steps);
     let alice = "1001\n1001\n1002\n1002\n/home/alice\n";
     assert_eq!(run(&["run", &image]), (0, alice.into(), String::new()));
-    let name = pbox(&["run", "-d", &image]).trim().to_owned();
+    let name = started(&image);
     owned.envs.push(name.clone());
     let exec = |user: &[&str], cmd: &str| {
         let args = [&["exec"], user, &[&name, "sh", "-c", cmd]].concat();
@@ -879,7 +879,7 @@ fn an_unknown_user_fails() {
     let said = "unable to find user nosuch: no matching entries in passwd file\n";
     assert_eq!(run(&["run", &image]), (125, String::new(), said.into()));
     let (fine, mut owned) = built("unknown-group", "ENTRYPOINT [\"true\"]\n");
-    let name = pbox(&["run", "-d", &fine]).trim().to_owned();
+    let name = started(&fine);
     owned.envs.push(name.clone());
     assert_eq!(run(&["exec", "-u", "nosuch", &name, "true"]), (1, String::new(), said.into()));
     let group = "unable to find group nosuch: no matching entries in group file\n";
@@ -896,7 +896,7 @@ fn an_image_s_home_is_every_user_s() {
     let steps = format!("USER 1000:1000\nENV HOME=/data\n{IDS}\n");
     let (image, mut owned) = built("image-home", &steps);
     assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/data\n".into(), String::new()));
-    let name = pbox(&["run", "-d", &image]).trim().to_owned();
+    let name = started(&image);
     owned.envs.push(name.clone());
     let home =
         |args: &[&str]| run(&[&["exec"], args, &[&name, "sh", "-c", "echo $HOME"]].concat()).1;
@@ -909,6 +909,14 @@ fn pbox(args: &[&str]) -> String {
     let (code, out, err) = run(args);
     assert_eq!(code, 0, "pbox {args:?}: {err}");
     out
+}
+
+/// The environment `pbox run -d` starts of `image`, ending with this
+/// process (`--end-with`), so a test run killed leaves none.
+fn started(image: &str) -> String {
+    let id = std::process::id().to_string();
+    let mut pbox = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
+    served(pbox.args(["run", "-d", "--end-with", &id, image]))
 }
 
 /// The environments a test started, the image it named, and its scratch

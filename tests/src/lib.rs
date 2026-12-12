@@ -14,8 +14,9 @@ use picobox_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 /// An image's pinned reference, by its name in commands.json or apps.json.
@@ -443,4 +444,18 @@ pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
     assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), addr, len) }, 0);
     assert_eq!(unsafe { libc::getsockname(socket.as_raw_fd(), addr, &mut len) }, 0);
     (socket, u16::from_be(at.sin_port))
+}
+
+/// The name `cmd`, a `pbox run -d --end-with` this process, prints once its
+/// environment is up; it must succeed (its errors shown). Its server, this
+/// process's child, serves the environment to the end, so isn't waited
+/// for; it ends with the thread that started it (PR_SET_PDEATHSIG), which
+/// must outlive its use.
+#[allow(clippy::zombie_processes)] // it serves on, not waited for
+pub fn served(cmd: &mut Command) -> String {
+    let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
+    let mut name = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut name).unwrap();
+    assert!(!name.is_empty(), "{cmd:?} failed");
+    name.trim().to_owned()
 }
