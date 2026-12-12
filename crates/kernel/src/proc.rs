@@ -149,14 +149,6 @@ pub fn init(files: fd::Files) {
     tasks.threads.push(Thread::new(1, first));
 }
 
-/// Whether pid 1 is there yet: the boot's lookups (fs's, dev's, and
-/// procfs's init) come before it, and an absolute symlink on their way
-/// (some images' /dev/shm) is followed from `fd::root_dir`, which then has
-/// no process to ask.
-pub fn started() -> bool {
-    !TASKS.get().threads.is_empty()
-}
-
 /// The current thread's `awaits`.
 pub fn awaits() -> &'static mut Vec<(u32, u32)> {
     &mut cur().awaits

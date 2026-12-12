@@ -47,7 +47,7 @@ pub fn cwd() -> NodeRef {
 
 /// Where the running process's paths start: `/` unless it chroot'ed.
 pub fn root_dir() -> NodeRef {
-    if crate::proc::started() { files().root.clone() } else { fs::tree_root() }
+    files().root.clone()
 }
 
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or /dev/null;

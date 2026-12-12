@@ -377,7 +377,7 @@ place of a table of 64-byte slots; a proposal, not built):
    `fs::init` records /proc's inode number, where step (4)'s one router
    for /proc takes over the walk. An image whose /dev is opaque
    hides ours (docker mounts over it): a known difference then. Boot names
-   nothing: `dev::init`, `procfs::init`, `name_all`, and `proc::started`
+   nothing: `dev::init`, `procfs::init`, and `name_all`
    go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
    about -35 lines, the host about +20.
 2. **`SLOT`**: one u32 per inode number at a fixed address, host-zeroed
@@ -411,7 +411,7 @@ across a copy to or from the program's memory (that copy can fault into
 the file system, 2026-11-11). What goes: `Rc`, `RefCell`, and `Weak` for
 inodes, `NODES`, `from_image`, Node's `Drop`, `has_name`, the eviction
 sweep and its notes, `name_all`, dev's and procfs's naming,
-`proc::started`, `fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
+`fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
 over 64-byte slots: 16 times denser, and an unchanged inode touches
 neither. The directory's hint, lost with the node, was measured
 (2026-11-12, measured, not adopted): gone, or one

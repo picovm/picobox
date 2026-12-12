@@ -122,9 +122,11 @@ extern "C" fn kmain() -> ! {
     let index = unsafe { kernook_image::index::Index::at(phys(boot.memory + boot.index)) };
     frame::init(boot.memory, boot.index + index.span() as u64);
     fs::init(index);
+    // pid 1 first: dev's and procfs's lookups may follow an absolute
+    // symlink (some images' /dev/shm), which starts at its root.
+    proc::init(fd::init(boot.stdin));
     dev::init();
     procfs::init();
-    proc::init(fd::init(boot.stdin));
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
