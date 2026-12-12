@@ -34,7 +34,10 @@ fn network_none() {
 #[test]
 fn stop_a_busy_environment() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let id = wl(&["run", "-d", &busybox()]).trim().to_owned();
+    let name = format!("busy-{}", std::process::id());
+    let id = wl(&["run", "-d", "--name", &name, &busybox()])
+        .trim()
+        .to_owned();
     let mut endless = Command::new(env!("CARGO_BIN_EXE_wl"))
         .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
         .current_dir(root)
@@ -58,4 +61,7 @@ fn stop_a_busy_environment() {
     }
     let socket = format!("{root}/data/run/{id}.sock");
     assert!(!std::path::Path::new(&socket).exists(), "{socket} is left");
+    let pattern = format!("--name {name} ");
+    let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();
+    assert!(!left.unwrap().success(), "its VM is left running");
 }

@@ -53,7 +53,8 @@ doesn't pass; a command a client gave up on (a harness's timeout) runs
 to its end, its output dropped, and the commands after it wait. One that
 never ends (a server, a loop) would hold the environment, so `wl stop`
 gives an environment a second to take its request and then kills its
-process (the socket's owner, from `SO_PEERCRED`): a harness that times
+process (the socket's owner, from `SO_PEERCRED`; the serving process
+binds it, not the `wl run -d` that exits once it is up): a harness that times
 out a step can always stop the environment and start another. Ending
 just the command needs signals in the guest.
 
