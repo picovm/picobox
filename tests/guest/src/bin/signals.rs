@@ -7,7 +7,9 @@
 //! address 0 is a SIGSEGV whose handler can skip it (the JVM's null
 //! checks), all registers kept, and a signal after it has its own
 //! si_code. kill: a child's handler runs, or by
-//! default it ends, killed.
+//! default it ends, killed. A process's threads share its handlers and
+//! its group, and a signal for it goes to the thread that doesn't block
+//! it, also once its first thread has gone.
 
 #![no_std]
 #![no_main]
@@ -114,6 +116,32 @@ extern "C" fn sleeper() {
 core::arch::global_asm!(".global restorer", "restorer:", "mov eax, 15", "syscall");
 unsafe extern "C" {
     fn restorer();
+}
+
+static mut READY: u32 = 0;
+/// The thread `by_thread` ran on.
+static mut BY: i64 = 0;
+
+extern "C" fn by_thread(_: i32) {
+    unsafe { (&raw mut BY).write_volatile(syscall6(__NR_gettid, 0, 0, 0, 0, 0, 0)) };
+}
+
+// The second thread of a process whose first blocks SIGUSR1: it sets the
+// handler and the group for both, lets SIGUSR1 in, and waits for it; then
+// ends the process, 3 if the handler ran here.
+extern "C" fn unblocker() {
+    let act = [by_thread as *const () as u64, SA_RESTORER as u64, restorer as *const () as u64, 0];
+    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    syscall6(__NR_setpgid, 0, 0, 0, 0, 0, 0);
+    mask(SIG_UNBLOCK, 1 << (SIGUSR1 - 1));
+    unsafe { (&raw mut READY).write_volatile(1) };
+    guest::futex(&raw const READY, FUTEX_WAKE, 1, 0);
+    while unsafe { (&raw const BY).read_volatile() } == 0 {
+        syscall6(__NR_pause, 0, 0, 0, 0, 0, 0);
+    }
+    let me = syscall6(__NR_gettid, 0, 0, 0, 0, 0, 0);
+    let code = if unsafe { BY } == me { 3 } else { 4 };
+    syscall6(__NR_exit_group, code, 0, 0, 0, 0, 0);
 }
 
 fn mask(how: u32, set: u64) -> u64 {
@@ -471,5 +499,30 @@ fn main() -> u64 {
     let w = &raw const winch as u64;
     let kept = syscall6(__NR_rt_sigtimedwait, w, inf, tmo, 8, 0, 0);
     println!("blocked SIGWINCH kept: {}", kept == SIGWINCH as i64);
+
+    // Threads: one's handler and group are the other's, and a signal for
+    // the process goes to the one that doesn't block it, its first gone.
+    let (r, w) = guest::pipe(0);
+    let pid = guest::fork();
+    if pid == 0 {
+        mask(SIG_BLOCK, 1 << (SIGUSR1 - 1));
+        guest::thread(&raw mut STACK, unblocker);
+        while unsafe { (&raw const READY).read_volatile() } == 0 {
+            guest::futex(&raw const READY, FUTEX_WAIT, 0, 0);
+        }
+        let mut act = [0u64; 4];
+        syscall6(__NR_rt_sigaction, SIGUSR1 as u64, 0, act.as_mut_ptr() as u64, 8, 0, 0);
+        let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0);
+        println!(
+            "threads: the handler shared {}, the group {}",
+            act[0] == by_thread as *const () as u64,
+            syscall6(__NR_getpgrp, 0, 0, 0, 0, 0, 0) == me
+        );
+        guest::write(w, b"r");
+        guest::exit(0); // this thread only
+    }
+    guest::read(r, &mut [0u8; 1]);
+    syscall6(__NR_kill, pid as u64, SIGUSR1 as u64, 0, 0, 0, 0);
+    println!("a signal for the process, to its other thread: status {:#x}", guest::wait(pid));
     0
 }
