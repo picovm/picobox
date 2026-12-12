@@ -289,7 +289,7 @@ the free frames: the drop is after the fork.
 A process's address space (`Mm`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and what it maps (`Map`):
 anonymous memory, or a file at an offset, privately or shared, one enum
-so that a mapping's flags can't disagree (a VMA is 56 bytes: the private
+so that a mapping's flags can't disagree (a VMA is at most 56 bytes: the private
 variant's fields leave the enum's tag no spare value). The address space is shared
 by its threads and by a vfork child; the last process to let go of it
 frees it, off its page tables first

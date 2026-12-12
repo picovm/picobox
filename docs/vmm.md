@@ -405,7 +405,7 @@ or AMD's since Zen 3, which have all of it; nothing checks: on an older
 host a program would fault on an instruction the guest was told exists.
 Left out: AVX-512, ADX, and the like, which current hosts vary in having
 (Haswell lacks them); RDRAND and RDSEED (KVM then makes them invalid
-instructions, SIGILL, but AMD's KVM can't trap RDRAND, so there it still works),
+instructions, SIGILL, but AMD's KVM can't trap RDRAND or RDSEED, so there they still work: a known gap),
 which are inputs a journal couldn't record; the hypervisor bit and KVM's
 paravirtual leaves (kvmclock reads host time); a brand string, which
 nothing has needed; and the TSC's frequency (leaves 0x15 and 0x16, zero:

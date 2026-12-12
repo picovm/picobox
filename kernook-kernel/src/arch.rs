@@ -578,6 +578,10 @@ const SIMD_FP: u64 = 19;
 /// the access was a write.
 const PF_PROT: u64 = 1 << 0;
 const PF_WRITE: u64 = 1 << 1;
+/// rdtsc and rdtscp, which fault in user mode (CR4.TSD) and are emulated;
+/// rdtscp also gives the CPU's number in ecx.
+const RDTSC: [u8; 2] = [0x0f, 0x31];
+const RDTSCP: [u8; 3] = [0x0f, 0x01, 0xf9];
 
 extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
@@ -596,22 +600,21 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
         // time instead. glibc's ld.so uses rdtsc at startup.
         if regs.vector == GENERAL_PROTECTION {
-            // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
-            // (which also gives the CPU's number in ecx). Either answers in
+            // The faulting instruction's bytes; both instructions answer in
             // edx:eax, and the program goes on after it.
             let code = crate::user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
-            let len = match code {
-                [0x0f, 0x31, _] => 2,
-                [0x0f, 0x01, 0xf9] => {
-                    regs.rcx = 0; // TSC_AUX: CPU 0
-                    3
-                }
-                _ => 0,
+            let len = if code.starts_with(&RDTSC) {
+                RDTSC.len()
+            } else if code == RDTSCP {
+                regs.rcx = 0; // TSC_AUX: CPU 0
+                RDTSCP.len()
+            } else {
+                0
             };
             if len > 0 {
                 let ns = crate::sched::tsc();
                 (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
-                regs.rip += len;
+                regs.rip += len as u64;
                 return;
             }
         }

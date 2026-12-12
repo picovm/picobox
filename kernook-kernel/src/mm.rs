@@ -71,9 +71,9 @@ impl Map {
     }
 }
 
-// A fork, a split, and an insert copy VMAs. 56 bytes, not 48: `Map::Private`'s
-// fields leave no spare value for the enum's tag, so it takes a byte of its own.
-const _: () = assert!(size_of::<Vma>() == 56);
+// A fork, a split, and an insert copy VMAs, so their size has a ceiling: 56 bytes,
+// not 48, as `Map::Private`'s fields leave the enum's tag no spare value.
+const _: () = assert!(size_of::<Vma>() <= 56);
 
 /// An address space, shared by a process's threads and by processes made
 /// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
