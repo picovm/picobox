@@ -502,6 +502,9 @@ once it is branched; with `--end-with <pid>`, as `pbox restore`'s and
 `pbox replay --at`'s, the branch ends with that process. A name is
 random hex, or `pbox run -d --name`'s.
 There is no restore in place (Snapshot's branch, below).
+Copies of one point draw the same random stream (time.md, Randomness);
+a write to each copy's `/dev/urandom` gives each its own:
+`pbox exec <copy> sh -c 'echo N >/dev/urandom'`.
 
 `pbox branch <name>` copies a live environment between commands: the copy is a
 new environment, with a new name and socket, in the state the original was
