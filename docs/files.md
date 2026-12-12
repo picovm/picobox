@@ -22,23 +22,28 @@ of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting 
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
 numbers are the index's inode indices plus one (a hard link's two
-names in the image are one inode there, and one node: the kernel keeps
-the nodes of the image's files with more than one name, by inode,
-until the last name goes: `LINKED`), then a counter from there, so an
+names in the image are one inode there, and one node), then a counter
+from there, so an
 image's are the same whatever a run did first, and small (git keeps 32 bits of them). A
 directory is an overlay (`fs::Dir`): its children in the index, sorted
-by name and read where they are mapped; the nodes lookups made of them,
-by position among those children; and, made on the first change, what
-the program changed (`Changes`: the image's names removed, by position,
-and a `BTreeMap` of the names it added, to their nodes); a directory the
-program made has only the added names. A lookup tries the added names,
-then binary-searches the index's children (the last position found
-first, `hint`), comparing each entry's first eight name bytes
-(`index::key`, kept in the entry, bbtree's inline keys) before the
-name, and keeps the node it made at that position. A directory lists in order of name, the same everywhere:
-`getdents64` merges the index's children with the map, an image name
-there replaced by what the map says, giving inode and type from the
-index for a name with no node (making none), and goes on after the last
+by name and read where they are mapped; and, made on the first change,
+what the program changed (`Changes`: the image's names removed, by
+position, and a `BTreeMap` of the names it added, to their nodes; an
+image name there is one removed and named again, to another node); a
+directory the program made has only the added names. The nodes made of
+the image's inodes are one table for the whole tree, by the inode's
+place in the index (`NODES`, a `Vec` as long as the index's inodes, 8
+bytes each), each kept until its last name goes (a directory, its one
+name): a name not looked up yet holds no node, so a node made twice
+would free its pages twice, and a hard link's names, one inode, find
+one node. A lookup tries the added names, then binary-searches the
+index's children (the last position found first, `hint`), comparing
+each entry's first eight name bytes (`index::key`, kept in the entry,
+bbtree's inline keys) before the name, and goes from the entry's inode
+to its node in the table, made there if it isn't. A directory lists in
+order of name, the same everywhere: `getdents64` merges the index's
+children with the map, giving inode and type from the index for an
+image name (making no node), and goes on after the last
 name it gave (`DirCursor`; from the start, counting, at a position sought
 to), so entries removed meanwhile (`rm -r` deleting as it reads) don't
 make it skip others, and a name added meanwhile is listed if it sorts

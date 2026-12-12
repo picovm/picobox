@@ -79,9 +79,9 @@ kernel's heap), so one may end the run: no task has needed such a step.
 A freed image frame is reused as any freed frame, zeroed (the host
 copies it then); given back, the host drops its copy
 (`MADV_DONTNEED`: `MADV_FREE` takes only anonymous memory) and it reads
-as the image again. An image file with hard links keeps one node until
-its last name goes (`LINKED`): a name not looked up yet holds none, and
-a second node would free its pages twice.
+as the image again. An image file keeps one node until its last name goes
+(`fs::NODES`, by inode): a name not looked up yet holds none, and a
+second node, a hard link's other name's, would free its pages twice.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
