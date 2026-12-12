@@ -221,7 +221,7 @@ the idle wait's POLL awaiting CONTROL (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
-in the background the VM sleeps in that one POLL, and 10 s into it
+in the background the VM sleeps in that one POLL, and 1 s into it
 with no command the host takes its free memory back (`memory.md`).
 `pbox run -i` waits for its stdin in the same POLL, so an
 interactive run left idle gives its memory back too. A busy job is no bar:

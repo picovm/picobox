@@ -541,7 +541,7 @@ impl Memory {
     /// of the guest's own top page.
     ///
     /// A frame at a time: about 450 madvise calls an idle wait, 600-760 us,
-    /// once, 10 s after the last command, while nothing waits on the VMM
+    /// once, 1 s after the last command, while nothing waits on the VMM
     /// (one a run of adjacent frames took 125-179 us, for 5 lines more).
     fn give_back_top(&mut self) {
         let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;

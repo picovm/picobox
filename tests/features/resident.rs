@@ -150,15 +150,15 @@ fn an_ended_programs_memory_goes_back() {
 }
 
 /// A live host's wait, in real time, gives back once the guest has waited
-/// idle 10 s (picobox-vmm's `GIVE_BACK_AFTER_MS`), and goes on waiting:
-/// the next command, 14 s on, runs as it would have; one that comes 1 s
+/// idle 1 s (picobox-vmm's `GIVE_BACK_AFTER_MS`), and goes on waiting:
+/// the next command, 3 s on, runs as it would have; one that comes 0.3 s
 /// on finds the ended program's 150 MiB still there.
 #[test]
 fn a_wait_gives_back_after_its_delay() {
-    let given = held_after_waiting(14);
-    assert!(given < 64, "the host holds {given} MiB after 14 s");
-    let kept = held_after_waiting(1);
-    assert!(kept > 150, "the host holds {kept} MiB after 1 s");
+    let given = held_after_waiting(3_000);
+    assert!(given < 64, "the host holds {given} MiB after 3 s");
+    let kept = held_after_waiting(300);
+    assert!(kept > 150, "the host holds {kept} MiB after 0.3 s");
 }
 
 /// A VM of the most RAM, 63 GiB, with little of it in use gives back as
@@ -305,9 +305,9 @@ impl HostIo for Piped {
     }
 }
 
-/// A shell runs a program of 150 MiB, and `secs` later its next command
+/// A shell runs a program of 150 MiB, and `ms` milliseconds later its next command
 /// and its stdin's end come: what the host holds then, in MiB.
-fn held_after_waiting(secs: u64) -> usize {
+fn held_after_waiting(ms: u64) -> usize {
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = picobox_host::boot(busybox, &run, true).unwrap();
@@ -316,7 +316,7 @@ fn held_after_waiting(secs: u64) -> usize {
     let [stdin, mut commands] = fds.map(|fd| unsafe { File::from_raw_fd(fd) });
     commands.write_all(format!("{}; echo $?\n", dd(150)).as_bytes()).unwrap();
     let later = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(secs));
+        std::thread::sleep(Duration::from_millis(ms));
         commands.write_all(b"echo $?\n").unwrap();
     });
     let mut host = Live::new(Piped { stdin, output: Vec::new() });

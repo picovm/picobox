@@ -29,10 +29,10 @@ fn host_time() -> u64 {
     now.map_or(0, |d| d.as_nanos() as u64)
 }
 
-/// How long a guest waits idle before its free memory goes back: past a
-/// model's turn, so the next command finds its memory as it left it
-/// (docs/memory.md).
-const GIVE_BACK_AFTER_MS: i32 = 10_000;
+/// How long a guest waits idle before its free memory goes back: soon
+/// enough that an agent's pause between commands holds none of it, long
+/// enough that a command's own short waits don't give back (docs/memory.md).
+const GIVE_BACK_AFTER_MS: i32 = 1_000;
 
 /// Whether a response (its result and data) is a POLL's own timeout: no
 /// error and nothing ready, which a POLL answers only once its timeout
@@ -584,12 +584,12 @@ mod tests {
 
     /// A wait gives back once, `GIVE_BACK_AFTER_MS` into it with nothing
     /// ready, and goes on to its end: a POLL on stdin with no timeout,
-    /// its input 10.5 s on, gives back once and ends ready then; one of
-    /// 10.4 s gives back once and times out at 10.4 s; one of 9.9 s never
+    /// its input 1.5 s on, gives back once and ends ready then; one of
+    /// 1.4 s gives back once and times out at 1.4 s; one of 0.9 s never
     /// gives back. The three wait side by side.
     #[test]
     fn a_wait_gives_back_once_past_its_delay() {
-        let waits = [(FOREVER, true), (10_400_000_000, false), (9_900_000_000, false)];
+        let waits = [(FOREVER, true), (1_400_000_000, false), (900_000_000, false)];
         let waits = waits.map(|(timeout, input)| {
             std::thread::spawn(move || {
                 let (reader, mut writer) = io::pipe().unwrap();
@@ -598,7 +598,7 @@ mod tests {
                 let mut given_back = 0;
                 let start = Instant::now();
                 let writing = std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(10_500));
+                    std::thread::sleep(std::time::Duration::from_millis(1_500));
                     if input {
                         io::Write::write_all(&mut writer, b"x").unwrap();
                     }
@@ -613,11 +613,8 @@ mod tests {
             })
         });
         let [forever, past, before] = waits.map(|wait| wait.join().unwrap());
-        assert!(
-            forever.0 == 1 && !forever.1 && (10_500..11_500).contains(&forever.2),
-            "{forever:?}"
-        );
-        assert!(past.0 == 1 && past.1 && (10_400..10_500).contains(&past.2), "{past:?}");
-        assert!(before.0 == 0 && before.1 && (9_900..10_000).contains(&before.2), "{before:?}");
+        assert!(forever.0 == 1 && !forever.1 && (1_500..2_500).contains(&forever.2), "{forever:?}");
+        assert!(past.0 == 1 && past.1 && (1_400..1_500).contains(&past.2), "{past:?}");
+        assert!(before.0 == 0 && before.1 && (900..1_000).contains(&before.2), "{before:?}");
     }
 }

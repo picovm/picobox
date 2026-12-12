@@ -315,7 +315,7 @@ page that the top end reached only in part (the frames below
 reads 0, as the host gave it. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
 among them, until its soonest timer (`inet::poll_host`); a live responder's wait
-(`Net::poll`) that passes 10 s of the host's time (`GIVE_BACK_AFTER_MS`; the guest's time plays no part) with nothing
+(`Net::poll`) that passes 1 s of the host's time (`GIVE_BACK_AFTER_MS`; the guest's time plays no part) with nothing
 ready gives back every page counted free, once, and waits on for the
 time left. So a timer sooner, or a yielding thread's 1 ms, never gives
 back. The host reads the counts only with the vCPU stopped at that
@@ -324,9 +324,15 @@ an allocation, so the counts are a finished state (the VMM's
 `Memory::give_back` takes `&mut`, which only the run loop, through
 `Responder::respond`'s `give_back`, and a host holding a stopped VM have). The counts are the guest's words: the
 host makes each address from a count's index, within RAM, never the
-kernel's part (the call area's among it). Ten seconds outlasts an agent's
-wait between commands, a model's turn being seconds, so the next command
-finds its pages whole, and memory still goes back soonest.
+kernel's part (the call area's among it). One second is
+shorter than an agent's wait between commands, a model's turn being
+seconds, so an idle environment holds only what its guest uses. A
+command that touches again much of what was given back pays its faults
+(300 MiB touched after a give-back, 275 ms against 147 without), but
+agents' commands mostly don't: replaying real agents' episodes, their
+commands took the same time as with a longer delay (within 0.5%). A
+command's own wait under a second never gives back; one longer (a
+`sleep 2` within it) does, partway through.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it; a
 page given back whole costs one.
@@ -358,7 +364,7 @@ an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
 host can't take back: resident less `LazyFree`; their host gives back at
 an idle POLL at once, and `a_wait_gives_back_after_its_delay` waits the
-10 s). Files' pages are at the
+1 s). Files' pages are at the
 other end from programs', so a long-lived file keeps no program's 2 MiB
 page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its_memory`;
 pip's did). Asking for memory needs no request: the host gives a

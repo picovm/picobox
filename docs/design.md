@@ -229,7 +229,7 @@ way decides whether a journal holds it:
 | A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot | only what the guest can observe |
 
 So the guest owns its state and keeps it where the host reads it, and the host owns policy:
-when to release memory (after 10 s with the guest waiting, and at once
+when to release memory (after 1 s with the guest waiting, and at once
 in a branch's pause), when to keep a snapshot. A release and a fork
 leave nothing the guest can see (a frame is zeroed before reuse), so
 they leave nothing in the journal. The host reads the guest's tables as it
