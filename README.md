@@ -196,6 +196,7 @@ numbers, in the measurements.
 | `nook load <image>` | Take what `docker save --platform linux/amd64` writes, on stdin, into the store as `<image>`, as `docker load` does. |
 | `nook --version` | Print the commit it was built from (the benchmark harness checks it against the tree's before measuring). |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
+| `nook gc [--dry-run]` | Remove older format versions' files and all no name reaches (`docs/images.md`), each printed with its size; `--dry-run` only prints them. |
 
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
