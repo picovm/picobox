@@ -16,7 +16,7 @@
 //! packet status is always TIOCPKT_DATA (no flushes or flow control).
 
 use crate::fs::{self, Body};
-use crate::pipe::{Pipe, PipeEnd, PipeRef};
+use crate::pipe::{Pipe, PipeEnds, PipeRef};
 use crate::{OneCpu, Result, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -63,7 +63,7 @@ pub struct Pty {
 /// An open end of a pseudo-terminal: its pipes' ends, read and polled as a
 /// pipe's (the master reads `output` and writes `input`).
 pub struct PtyEnd {
-    pub pipes: PipeEnd,
+    pub pipes: PipeEnds,
     pty: Rc<RefCell<Pty>>,
     /// The device number its fstat gives, as it was opened: /dev/ptmx's
     /// for the master (so it says which end it is), else /dev/pts/N's or
@@ -118,7 +118,7 @@ pub fn open_tty() -> Result<PtyEnd> {
 fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> PtyEnd {
     let p = pty.borrow();
     let (rx, tx) = if rdev == DEV_PTMX { (&p.output, &p.input) } else { (&p.input, &p.output) };
-    PtyEnd { pipes: PipeEnd::open(Some(rx), Some(tx)), pty: pty.clone(), rdev }
+    PtyEnd { pipes: PipeEnds::open(Some(rx), Some(tx)), pty: pty.clone(), rdev }
 }
 
 /// Both ends closed: /dev/pts/N goes, if it is still ours (a program may

@@ -21,7 +21,7 @@
 use crate::file::{Backing, OpenFileRef};
 use crate::fs::{self, Body};
 use crate::net::{self, Dialed, HostChannel};
-use crate::pipe::{self, Pipe, PipeEnd, PipeRef};
+use crate::pipe::{self, Pipe, PipeEnds, PipeRef};
 use crate::sched::would_block;
 use crate::{OneCpu, Result, Unchecked, fd, sched, user};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -80,12 +80,12 @@ enum State {
     /// (SO_PEERCRED); or a route netlink socket (`peer` `Addr::Netlink`),
     /// whose answers (`route`) wait in a pipe of its own, each request's
     /// one message.
-    Connected { ends: PipeEnd, peer: Addr, cred: ucred },
+    Connected { ends: PipeEnds, peer: Addr, cred: ucred },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
     /// send puts in the one bound at its address (`unix_datagram`), or at
     /// the `peer` it connected to; its write half only says whether it may
     /// send.
-    Datagram { ends: PipeEnd, peer: Option<Addr> },
+    Datagram { ends: PipeEnds, peer: Option<Addr> },
     /// A fixed VMM channel (`boot_channel`), written as output is, all
     /// taken: CONTROL, our init's fd 0 (a run's program's stdin), also read
     /// as a host socket is, its first message the boot's
@@ -143,7 +143,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
         (AF_UNIX, SOCK_DGRAM) => {
             let pipe = Pipe::datagram();
-            State::Datagram { ends: PipeEnd::open(Some(&pipe), Some(&pipe)), peer: None }
+            State::Datagram { ends: PipeEnds::open(Some(&pipe), Some(&pipe)), peer: None }
         }
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
@@ -152,7 +152,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::packets();
-            let ends = PipeEnd::open(Some(&pipe), Some(&pipe));
+            let ends = PipeEnds::open(Some(&pipe), Some(&pipe));
             State::Connected { ends, peer: Addr::Netlink, cred: crate::process::ucred() }
         }
         // Raw sockets, other internet protocols, netlink, other families.
@@ -372,11 +372,11 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
     }
     match &mut socket.borrow_mut().state {
         // Closing a direction is dropping that half of the connection: as
-        // `PipeEnd` of its own, whose drop counts that end closed.
+        // `PipeEnds` of its own, whose drop counts that end closed.
         State::Connected { ends, .. } | State::Datagram { ends, .. } => {
             let rx = ends.rx.take_if(|_| how != SHUT_WR);
             let tx = ends.tx.take_if(|_| how != SHUT_RD);
-            drop(PipeEnd { rx, tx });
+            drop(PipeEnds { rx, tx });
         }
         State::Host(host) => host.shutdown(how)?,
         _ => return Err(ENOTCONN),
@@ -575,7 +575,7 @@ fn output(channel: Channel, bytes: &[u8]) -> Result<u64> {
 /// (MSG_PEEK in `flags`) leaves the bytes for the next: wget reads a
 /// response's head so, and Chromium and chromedriver peek over loopback.
 /// A datagram's in the guest with MSG_TRUNC says its whole length
-/// (`pipe::PipeEnd::recv`).
+/// (`pipe::PipeEnds::recv`).
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> Result<Received> {
     if flags & (MSG_WAITALL | MSG_OOB | MSG_ERRQUEUE) != 0 {
         missing!("recv's flags {flags:#x} (MSG_WAITALL, MSG_OOB, MSG_ERRQUEUE ignored)");
@@ -683,7 +683,7 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
 // listening takes stream connections to that port at 127.0.0.1, ::1, or
 // any address; a Unix stream socket is found by its socket file's path;
 // and a socketpair is connected at once. Each connection is a pair of
-// pipes (`PipeEnd`), one each way.
+// pipes (`PipeEnds`), one each way.
 
 /// The guest's sockets bound to a port, each until it drops; a Unix
 /// socket's name holds it instead (`bind_path`).
@@ -789,7 +789,7 @@ fn can_accept(socket: &SocketRef, listener: &SocketRef) -> bool {
 /// The queue of the Unix datagram socket bound at a path (None: shut for
 /// reading), as connect finds a listener: `EPROTOTYPE` if a stream's;
 /// `own`'s if it is `socket` itself, whose state the caller holds.
-fn unix_datagram(socket: &SocketRef, own: &PipeEnd, addr: &[u8]) -> Result<Option<PipeRef>> {
+fn unix_datagram(socket: &SocketRef, own: &PipeEnds, addr: &[u8]) -> Result<Option<PipeRef>> {
     let bound = unix_bound(addr)?.ok_or(ECONNREFUSED)?;
     if Rc::ptr_eq(&bound, socket) {
         return Ok(own.rx.clone());
@@ -865,7 +865,7 @@ fn connect_inside(
     }
     let pipe = || if s.family == AF_UNIX { Pipe::stream() } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
-    let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
+    let server_ends = PipeEnds::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
     let client = crate::process::ucred();
     let server_state = State::Connected { ends: server_ends, peer: client_address, cred: client };
@@ -873,7 +873,7 @@ fn connect_inside(
     server.local = l.local.clone();
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
-    let client_ends = PipeEnd::open(Some(&to_client), Some(&to_server));
+    let client_ends = PipeEnds::open(Some(&to_client), Some(&to_server));
     s.state = State::Connected { ends: client_ends, peer, cred: *cred };
     sched::wake(sched::Key::Object(l.ino));
     Ok(())
@@ -885,7 +885,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     let pipe = if ty == SOCK_SEQPACKET { Pipe::packets } else { Pipe::stream };
     let (a, b) = (pipe(), pipe());
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
-        let ends = PipeEnd::open(Some(rx), Some(tx));
+        let ends = PipeEnds::open(Some(rx), Some(tx));
         let state = State::Connected { ends, peer: Addr::Unnamed, cred: crate::process::ucred() };
         Socket::new(ty, AF_UNIX, state, crate::fs::new_ino())
     })

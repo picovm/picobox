@@ -23,10 +23,10 @@ call matches on it:
   EINVAL first, as Linux's), and an internet socket's listening channel
   on the host (below), if the host could listen.
 - `Connected`: a stream connected inside the guest (loopback,
-  Unix, a socketpair), its `PipeEnd` and the peer's address; or a route
-  netlink socket (its peer `Addr::Netlink`), its `PipeEnd` holding the
+  Unix, a socketpair), its `PipeEnds` and the peer's address; or a route
+  netlink socket (its peer `Addr::Netlink`), its `PipeEnds` holding the
   answers.
-- `Datagram`: a Unix datagram socket, its `PipeEnd` (below) and the peer it
+- `Datagram`: a Unix datagram socket, its `PipeEnds` (below) and the peer it
   connected to, if any (none: its getpeername is `ENOTCONN`).
 - `Fixed`: one of the VMM's fixed channels (`boot_channel`): `CONTROL`,
   our init's fd 0, or `STDOUT` or `STDERR`.
@@ -159,7 +159,7 @@ A stream never connected (no channel) receives `ENOTCONN` and sends
 `EPIPE`, as Linux's, and polls hung up and writable (`socket::ready`),
 so a poller wakes to find it, not waits on nothing.
 On loopback or a Unix socket or a socketpair a peek copies what a read
-would take and leaves it (`pipe::PipeEnd::recv`; Chromium and
+would take and leaves it (`pipe::PipeEnds::recv`; Chromium and
 chromedriver peek so).
 
 A send can name an address and a receive reports the sender, so UDP
@@ -247,7 +247,7 @@ path is held by its name there, `fs::Body::Socket`), `listen` makes a queue, and
 127.0.0.1, ::1, or any address (reaching loopback, as Linux's: the
 peer and the source accept sees are 127.0.0.1 or ::1) puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
-way (`PipeEnd`), the same as a socketpair. A client bound to any address
+way (`PipeEnds`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). A socket's own address (`Socket::local`) is none
 until bound or accepted: a port, a Unix socket's path, or an accepted
@@ -374,7 +374,7 @@ The abstract name Linux binds an unbound socket to at `listen` isn't
 there either.
 
 A Unix datagram socket (Postfix's master and its postlogd, syslog's
-`/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::PipeEnd`
+`/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::PipeEnds`
 whose two ends are the same pipe, `Pipe::datagram`): a read takes one
 datagram, dropping what doesn't fit (with `MSG_TRUNC` it says the
 datagram's whole length, a peek too, as Linux's: so does a seqpacket

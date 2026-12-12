@@ -272,7 +272,7 @@ An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its backing, then a tree file's on its vnode's kind, and call that kind's own code, beside its
 type: a regular file's `Vnode` methods over its `Pages` in `fs.rs`, a
-device's `dev_read` in `pseudo.rs`, a pipe's `PipeEnd` in `pipe.rs`, a
+device's `dev_read` in `pseudo.rs`, a pipe's `PipeEnds` in `pipe.rs`, a
 socket's (a VMM channel's too) in `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
@@ -412,7 +412,7 @@ asks) are `ENOTTY` too, logged as missing.
 
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each
-way: an end (its `PipeEnd`) reads one buffer and writes the other, where a
+way: an end (its `PipeEnds`) reads one buffer and writes the other, where a
 pipe's read end has only the first and its write end only the second. A
 Unix socket's pipe also keeps each write as a message, its shape
 (`pipe::Shape`) saying how a read takes them: a pipe's, a FIFO's, a

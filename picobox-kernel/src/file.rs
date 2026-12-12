@@ -5,7 +5,7 @@
 //!
 //! An open file's operations (`OpenFile`'s read_at, write_at, ready,
 //! unread, room) each match once on its `Backing`, and what each does is
-//! with its type: a pipe's `PipeEnd` in pipe.rs, a socket's (the VMM's
+//! with its type: a pipe's `PipeEnds` in pipe.rs, a socket's (the VMM's
 //! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's, an
 //! epoll's, and an inotify fd's in poll.rs; a tree file's then on its vnode's `Body`: a
 //! regular file's `Vnode` methods over its `Pages` in fs.rs, a device's
@@ -22,7 +22,7 @@
 use crate::fd::{self, install};
 use crate::frame::PAGE;
 use crate::fs::{self, Body, Found, VnodeRef, lookup_at};
-use crate::pipe::PipeEnd;
+use crate::pipe::PipeEnds;
 use crate::poll::{Epoll, EventFd};
 use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
@@ -70,7 +70,7 @@ pub enum Backing {
         last_name: Option<Box<[u8]>>,
     },
     /// A pipe's end (pipe2's, or a named pipe's opened).
-    Pipe(PipeEnd),
+    Pipe(PipeEnds),
     /// An internet socket, or a Unix one (a socketpair's end too).
     Socket(socket::SocketRef),
     /// A pseudo-terminal's end: its master, or its terminal.
@@ -256,7 +256,7 @@ impl OpenFile {
     /// reader left, by which asyncio learns a child's stdin closed
     /// (python-chess waits for that after its engine quits), watching it
     /// for EPOLLIN alone.
-    fn ends_ready(&self, ends: &PipeEnd) -> ((bool, bool), u32) {
+    fn ends_ready(&self, ends: &PipeEnds) -> ((bool, bool), u32) {
         let broken = self.writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
         // while bytes are left (Linux's pipe_poll): subprocess and asyncio
