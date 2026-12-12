@@ -12,7 +12,7 @@ container:
 - **Deterministic.** Time, randomness, and scheduling are the kernel's, so
   the same image and inputs give the same output, every run.
 - **Recordable.** A run's inputs (stdin, network answers) go in a journal
-  that replays offline and checks every output.
+  that replays offline and checks the output is the same.
 - **Forkable.** A live environment copies itself, copy-on-write, in under
   a millisecond.
 - **Small.** One vCPU, no emulated devices, and a VMM whose whole interface
@@ -20,6 +20,28 @@ container:
 
 It is a research prototype: x86-64 Linux with KVM, and only the syscalls
 real programs have needed so far.
+
+## Numbers
+
+Seconds, median of 5 runs (the benchmark harness, x86-64 with
+KVM, October 2026). Native and gVisor go through `sudo`, which adds about
+10 ms each.
+
+| | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
+|---|---|---|---|---|---|---|
+| Start and exit (`busybox true`) | **0.004** | 0.011 | 0.010 | 0.068 | 0.091 | 0.54 |
+| `python3 -c 'print(1)'` | **0.032** | 0.035 | 0.036 | 0.106 | 0.132 | 0.64 |
+| `pip --version` | **1.17** | 1.20 | 1.22 | 1.39 | 1.43 | 2.0 |
+| A 2-million-string list in Python | **0.59** | 0.59 | 0.58 | 0.71 | 0.74 | 1.1 |
+| 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13 | 0.12 | 0.73 | 0.41 | 0.62 |
+
+- **Fork a live environment:** 0.3 ms, and the copy runs 0.8 ms later; each
+  side then pays only for the pages it writes (`docs/running.md`).
+- **A journal** of a run with no input is about 400 bytes, however much
+  it prints.
+- **SWE-bench Verified** (`eval/swebench`): astropy-12907's tests, with
+  the gold patch, take 95 s in `wl`, 92 s under podman, and 117 s under
+  gVisor, with the same results. One task per repository is being rerun.
 
 ## Quick start
 
