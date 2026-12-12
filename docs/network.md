@@ -70,7 +70,7 @@ connection, so the host's TCP/IP does the protocol, and there is no
 network stack in the guest and no network card. So an internet socket
 is TCP, UDP, or an ICMP datagram socket (Linux's ping socket, of
 ICMPv6 for IPv6: Wine's and iputils' `ping`), which is a UDP socket's
-twin: dialed (a DIAL of the ICMP `Kind`) at its first send, the host's own
+twin: dialed (a DIAL of the ICMP `DialKind`) at its first send, the host's own
 ping socket, its echoes and replies its datagrams, the host's kernel
 setting each echo's identifier and checksum. The host's
 `net.ipv4.ping_group_range` must take pbox's user, as for a `ping` run

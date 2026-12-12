@@ -26,8 +26,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
+use picobox_abi::{DialKind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 use picobox_abi::{FAMILY_LEN, is_own_addr};
-use picobox_abi::{Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 
 // ## Channels
 
@@ -291,7 +291,7 @@ impl Dialed {
         match self {
             Dialed::Datagram { channel, peer, ping, .. } => {
                 if !*ping && let Some(channel) = channel {
-                    let kind = Kind::Udp { v6: family == AF_INET6, to: Some(addr) };
+                    let kind = DialKind::Udp { v6: family == AF_INET6, to: Some(addr) };
                     hypercall::call(&Hypercall::Dial { channel: channel.id, kind }).0?;
                 }
                 *peer = Some(addr);
@@ -307,7 +307,7 @@ impl Dialed {
             // the failed one's channel hung up first.
             _ => {
                 *self = Dialed::Unconnected;
-                let kind = Kind::Tcp { to: addr };
+                let kind = DialKind::Tcp { to: addr };
                 let channel = dial(|channel| Hypercall::Dial { channel, kind })?;
                 await_channel(channel.id, POLLOUT);
                 *self = Dialed::Connecting(channel, addr);
@@ -324,7 +324,7 @@ impl Dialed {
     pub fn connected(&mut self) -> Result<bool> {
         let phase = core::mem::replace(self, Dialed::Unconnected);
         let Dialed::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
-        let again = Hypercall::Dial { channel: channel.id, kind: Kind::Tcp { to: peer } };
+        let again = Hypercall::Dial { channel: channel.id, kind: DialKind::Tcp { to: peer } };
         let events = readiness(channel.id).ready;
         let status = match events {
             events if established(events) => Ok(0),
@@ -438,8 +438,11 @@ impl Dialed {
                 Dialed::Datagram { channel, peer, ino, ping } => {
                     if channel.is_none() {
                         let v6 = family == AF_INET6;
-                        let kind =
-                            if *ping { Kind::Icmp { v6 } } else { Kind::Udp { v6, to: *peer } };
+                        let kind = if *ping {
+                            DialKind::Icmp { v6 }
+                        } else {
+                            DialKind::Udp { v6, to: *peer }
+                        };
                         *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
                         sched::wake(Key::Object(*ino));
                     }

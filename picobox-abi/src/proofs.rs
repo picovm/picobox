@@ -80,12 +80,12 @@ fn hypercalls_round_trip() {
     let channel = any_dialed();
     let most = kani::any_where(|&most: &usize| most <= MAX_RECV);
     let call = match kani::any::<u8>() {
-        0 => Dial { channel, kind: Kind::Tcp { to: any_address() } },
+        0 => Dial { channel, kind: DialKind::Tcp { to: any_address() } },
         1 => {
             let to = if kani::any() { Some(any_address()) } else { None };
-            Dial { channel, kind: Kind::Udp { v6: kani::any(), to } }
+            Dial { channel, kind: DialKind::Udp { v6: kani::any(), to } }
         }
-        2 => Dial { channel, kind: Kind::Icmp { v6: kani::any() } },
+        2 => Dial { channel, kind: DialKind::Icmp { v6: kani::any() } },
         3 => Listen { channel, port: kani::any() },
         4 => Accept { listener: channel, into: any_dialed() },
         5 => Recv { channel: Channel::CONTROL, most, peek: false },

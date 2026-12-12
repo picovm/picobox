@@ -115,7 +115,7 @@ impl Channel {
 /// of the family `v6` says, connected to `to` if there is one; or the
 /// family's ICMP datagram socket (Linux's ping socket), never connected.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind {
+pub enum DialKind {
     Tcp { to: SocketAddr },
     Udp { v6: bool, to: Option<SocketAddr> },
     Icmp { v6: bool },
@@ -150,7 +150,7 @@ enum Fixed {
 }
 
 /// A request, as `decode` reads it: each operation, its fields in range.
-/// `Dial` dials a channel of its `Kind` (a stream's connect going on in the
+/// `Dial` dials a channel of its `DialKind` (a stream's connect going on in the
 /// background); on a channel dialed already it is the host's connect
 /// again (a stream's says how its connect goes, as the repeated
 /// connect(2)); `Listen` makes a listener at
@@ -165,7 +165,7 @@ enum Fixed {
 /// is `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
-    Dial { channel: Channel, kind: Kind },
+    Dial { channel: Channel, kind: DialKind },
     Listen { channel: Channel, port: u16 },
     Accept { listener: Channel, into: Channel },
     Recv { channel: Channel, most: usize, peek: bool },
@@ -209,9 +209,9 @@ impl Hypercall<'_> {
             Dial { channel, kind } => {
                 let family = |v6| if v6 { IPV6 } else { 0 };
                 let (flags, to) = match kind {
-                    Kind::Tcp { to } => (TCP, Some(to)),
-                    Kind::Udp { v6, to } => (UDP | family(v6), to),
-                    Kind::Icmp { v6 } => (ICMP | family(v6), None),
+                    DialKind::Tcp { to } => (TCP, Some(to)),
+                    DialKind::Udp { v6, to } => (UDP | family(v6), to),
+                    DialKind::Icmp { v6 } => (ICMP | family(v6), None),
                 };
                 (DIAL, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), none)
             }
@@ -253,10 +253,10 @@ impl Hypercall<'_> {
                 DIAL => {
                     let v6 = flags & IPV6 != 0;
                     let kind = match (flags & !IPV6, data) {
-                        (TCP, to) if !v6 => Kind::Tcp { to: inet_addr_exactly(to)? },
-                        (UDP, []) => Kind::Udp { v6, to: None },
-                        (UDP, to) => Kind::Udp { v6, to: Some(inet_addr_exactly(to)?) },
-                        (ICMP, _) => Kind::Icmp { v6 },
+                        (TCP, to) if !v6 => DialKind::Tcp { to: inet_addr_exactly(to)? },
+                        (UDP, []) => DialKind::Udp { v6, to: None },
+                        (UDP, to) => DialKind::Udp { v6, to: Some(inet_addr_exactly(to)?) },
+                        (ICMP, _) => DialKind::Icmp { v6 },
                         _ => return None,
                     };
                     Dial { channel: dialed(number)?, kind }
@@ -431,11 +431,11 @@ mod tests {
         let v6: SocketAddr = "[::1]:443".parse().unwrap();
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [5, 0, 0, 0, 4, 0, 1, 0]];
         let calls = [
-            Dial { channel, kind: Kind::Tcp { to } },
-            Dial { channel: last, kind: Kind::Tcp { to: v6 } },
-            Dial { channel, kind: Kind::Icmp { v6: true } },
-            Dial { channel, kind: Kind::Udp { v6: false, to: None } },
-            Dial { channel, kind: Kind::Udp { v6: true, to: Some(v6) } },
+            Dial { channel, kind: DialKind::Tcp { to } },
+            Dial { channel: last, kind: DialKind::Tcp { to: v6 } },
+            Dial { channel, kind: DialKind::Icmp { v6: true } },
+            Dial { channel, kind: DialKind::Udp { v6: false, to: None } },
+            Dial { channel, kind: DialKind::Udp { v6: true, to: Some(v6) } },
             Listen { channel, port: 8080 },
             Accept { listener: channel, into: last },
             Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false },

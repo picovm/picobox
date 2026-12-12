@@ -247,7 +247,10 @@ fn a_channel_unknown_is_reset() {
     assert_eq!(call(&mut host, all).0, 0);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let to = listener.local_addr().unwrap();
-    assert_eq!(call(&mut host, Hypercall::Dial { channel: ch(5), kind: Kind::Tcp { to } }).0, 0);
+    assert_eq!(
+        call(&mut host, Hypercall::Dial { channel: ch(5), kind: DialKind::Tcp { to } }).0,
+        0
+    );
     listener.accept().unwrap();
 }
 
@@ -263,10 +266,13 @@ fn a_stream() {
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
     let recv = |peek| Hypercall::Recv { channel: ch(5), most: 16, peek };
-    assert_eq!(call(Hypercall::Dial { channel: ch(5), kind: Kind::Tcp { to } }), (0, 0, vec![]));
+    assert_eq!(
+        call(Hypercall::Dial { channel: ch(5), kind: DialKind::Tcp { to } }),
+        (0, 0, vec![])
+    );
     let (mut peer, _) = listener.accept().unwrap();
     assert_ne!(call(wait(5, libc::POLLOUT)).1, 0);
-    let status = |n| Hypercall::Dial { channel: ch(n), kind: Kind::Tcp { to } };
+    let status = |n| Hypercall::Dial { channel: ch(n), kind: DialKind::Tcp { to } };
     assert_eq!(call(status(5)).0, 0);
     assert_eq!(call(status(5)).0, -libc::EISCONN as i64);
     assert_eq!(call(recv(false)), (-libc::EAGAIN as i64, 0, vec![]));
@@ -291,7 +297,7 @@ fn a_stream() {
     assert_eq!(call(Hypercall::Hangup { channel: ch(5), how: How::All }), (0, 0, vec![]));
     assert_eq!(call(recv(false)).0, -libc::ECONNRESET as i64);
     drop(listener);
-    assert_eq!(call(Hypercall::Dial { channel: ch(6), kind: Kind::Tcp { to } }).0, 0);
+    assert_eq!(call(Hypercall::Dial { channel: ch(6), kind: DialKind::Tcp { to } }).0, 0);
     call(wait(6, libc::POLLOUT));
     assert_eq!(call(status(6)).0, -libc::ECONNREFUSED as i64);
 }
@@ -302,7 +308,7 @@ fn a_stream() {
 fn a_failed_dial_makes_no_channel() {
     let mut host = Live::new(Input(vec![], 0));
     let to = addr("255.255.255.255:9");
-    assert!(call(&mut host, Hypercall::Dial { channel: ch(5), kind: Kind::Tcp { to } }).0 < 0);
+    assert!(call(&mut host, Hypercall::Dial { channel: ch(5), kind: DialKind::Tcp { to } }).0 < 0);
     let recv = Hypercall::Recv { channel: ch(5), most: 16, peek: false };
     assert_eq!(call(&mut host, recv).0, -libc::ECONNRESET as i64);
 }
@@ -322,14 +328,14 @@ fn only_internet_addresses() {
     assert!(Hypercall::decode(&write_to).is_err_and(|e| e.contains("never makes")));
 }
 
-/// A ping socket (a DIAL of the ICMP `Kind`) is the host's ICMP datagram socket of
+/// A ping socket (a DIAL of the ICMP `DialKind`) is the host's ICMP datagram socket of
 /// the family, never a raw one: its echo to the host brings a reply,
 /// after the sender's sockaddr.
 #[test]
 fn a_ping_socket_is_icmp_only() {
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
-    let dial = Hypercall::Dial { channel: ch(5), kind: Kind::Icmp { v6: false } };
+    let dial = Hypercall::Dial { channel: ch(5), kind: DialKind::Icmp { v6: false } };
     assert_eq!(call(dial).0, 0);
     let echo = [8, 0, 0, 0, 0, 0, 0, 1];
     let to = addr("127.0.0.1:0");
@@ -350,7 +356,7 @@ fn a_connected_udp_socket_is_connected_on_the_host() {
     let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
-    let dial = |to| Hypercall::Dial { channel: ch(5), kind: Kind::Udp { v6: false, to } };
+    let dial = |to| Hypercall::Dial { channel: ch(5), kind: DialKind::Udp { v6: false, to } };
     assert_eq!(call(dial(Some(closed))).0, 0);
     assert_eq!(call(Hypercall::Send { channel: ch(5), to: None, bytes: b"x" }).0, 1);
     call(wait(5, libc::POLLIN));
@@ -419,7 +425,7 @@ fn an_ipv4_peer_is_answered_the_same_over_any_bytes() {
     }
     let datagrams = UdpSocket::bind("127.0.0.1:0").unwrap();
     let to = datagrams.local_addr().unwrap();
-    let dial = Hypercall::Dial { channel: ch(8), kind: Kind::Udp { v6: false, to: Some(to) } };
+    let dial = Hypercall::Dial { channel: ch(8), kind: DialKind::Udp { v6: false, to: Some(to) } };
     over(dial, 0);
     over(Hypercall::Send { channel: ch(8), to: None, bytes: b"x" }, 0);
     let (_, from) = datagrams.recv_from(&mut [0; 1]).unwrap();
@@ -463,7 +469,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let to = listener.local_addr().unwrap();
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
-    let first = call(Hypercall::Dial { channel: ch(5), kind: Kind::Tcp { to } }).0;
+    let first = call(Hypercall::Dial { channel: ch(5), kind: DialKind::Tcp { to } }).0;
     assert!(first == 0 || first == -libc::EINPROGRESS as i64, "{first}");
     let (mut conn, _) = listener.accept().unwrap();
     conn.write_all(b"bytes").unwrap();
@@ -478,7 +484,11 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     drop(conn);
     // The reset in: a POLL for a hangup alone, which the bytes don't end.
     call(wait(5, libc::POLLRDHUP));
-    assert_eq!(call(Hypercall::Dial { channel: ch(5), kind: Kind::Tcp { to } }).0, 0, "connected");
+    assert_eq!(
+        call(Hypercall::Dial { channel: ch(5), kind: DialKind::Tcp { to } }).0,
+        0,
+        "connected"
+    );
     let recv = Hypercall::Recv { channel: ch(5), most: 64, peek: false };
     let (n, _, bytes) = call(recv);
     assert_eq!((n, bytes), (5, b"bytes".to_vec()));

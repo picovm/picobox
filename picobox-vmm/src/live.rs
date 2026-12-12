@@ -183,12 +183,12 @@ impl Net {
     /// datagram socket, connected if `kind` has an address (else its sends
     /// name where to, and the host binds it at its first). Nothing raw: a
     /// ping socket is its family's ICMP datagram socket.
-    fn dial(&mut self, channel: u32, kind: Kind) -> Result<(), i64> {
+    fn dial(&mut self, channel: u32, kind: DialKind) -> Result<(), i64> {
         let (v6, ty, protocol, to) = match kind {
-            Kind::Tcp { to } => (to.is_ipv6(), libc::SOCK_STREAM, 0, Some(to)),
-            Kind::Udp { v6, to } => (v6, libc::SOCK_DGRAM, 0, to),
-            Kind::Icmp { v6: false } => (false, libc::SOCK_DGRAM, libc::IPPROTO_ICMP, None),
-            Kind::Icmp { v6: true } => (true, libc::SOCK_DGRAM, libc::IPPROTO_ICMPV6, None),
+            DialKind::Tcp { to } => (to.is_ipv6(), libc::SOCK_STREAM, 0, Some(to)),
+            DialKind::Udp { v6, to } => (v6, libc::SOCK_DGRAM, 0, to),
+            DialKind::Icmp { v6: false } => (false, libc::SOCK_DGRAM, libc::IPPROTO_ICMP, None),
+            DialKind::Icmp { v6: true } => (true, libc::SOCK_DGRAM, libc::IPPROTO_ICMPV6, None),
         };
         let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
         let socket = socket(family, ty, protocol)?;
@@ -282,7 +282,7 @@ impl Net {
             // On a channel dialed already, the host's connect again.
             Hypercall::Dial { channel, kind } => match (self.dialed(channel), kind) {
                 (None, _) => ok(self.dial(channel.number(), kind)),
-                (Some((fd, _)), Kind::Tcp { to } | Kind::Udp { to: Some(to), .. }) => {
+                (Some((fd, _)), DialKind::Tcp { to } | DialKind::Udp { to: Some(to), .. }) => {
                     (connect_again(fd, to), 0)
                 }
                 (Some(_), _) => (-libc::EISCONN as i64, 0),
@@ -548,7 +548,7 @@ mod tests {
         let mut net = Net { listen_at: Some(Ipv4Addr::LOCALHOST), ..Default::default() };
         net.listen(1, 0).unwrap();
         let listener = TcpListener::from(net.channels[&1].socket.try_clone().unwrap());
-        net.dial(2, Kind::Tcp { to: listener.local_addr().unwrap() }).unwrap();
+        net.dial(2, DialKind::Tcp { to: listener.local_addr().unwrap() }).unwrap();
         let mut out = [0; SOCKADDR_IN6_SIZE];
         while net.accept(listener.as_raw_fd(), 3, &mut out).0 == -libc::EAGAIN as i64 {
             std::thread::sleep(std::time::Duration::from_millis(1));
