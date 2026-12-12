@@ -282,7 +282,7 @@ dropping.
 
 pid 1's (our init's) fds are the VMM's channels from boot, each a Unix
 stream socket (`socket::boot_channel`, `S_IFSOCK`; a known difference from Linux): 0 is
-CONTROL, read as a host socket's stream is (`net::read_control`), its
+CONTROL, read as a host socket's stream is (`inet::read_control`), its
 first message the boot block's, then what a RECV on CONTROL brings (up
 to `MAX_RECV`), kept ahead of the reader: a shell's `read` takes a byte
 a call, and a RECV each cost 17 us a byte; with none yet

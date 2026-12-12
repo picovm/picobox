@@ -1,6 +1,6 @@
 //! Sockets. The guest has no network stack: an internet socket is a host
 //! socket the VMM holds, and the host's TCP/IP does the protocol
-//! (`net.rs`). A stream's connection to a listener at the guest's own
+//! (`inet.rs`). A stream's connection to a listener at the guest's own
 //! address stays inside it, as a container's localhost does, and so do
 //! Unix sockets and socketpairs (below): each such connection is a pair
 //! of pipes.
@@ -15,15 +15,14 @@
 //! - The socket syscalls.
 //! - Sockets as files: send, receive, readiness.
 //! - Connections inside the guest: loopback, Unix sockets, socketpairs.
-//! - Route netlink: a container's answers, canned.
 //! - Messages: `sendmsg`, `sendmmsg`, `recvmsg`, and control messages.
 //! - Addresses: socket addresses read and written back.
 use crate::file::{Backing, OpenFileRef};
 use crate::fs::{self, Body};
-use crate::net::{self, HostChannel, Inet};
+use crate::inet::{self, HostChannel, Inet};
 use crate::pipe::{self, Pipe, PipeEnds, PipeRef, Received};
 use crate::wait::{self, would_block};
-use crate::{OneCpu, Result, Unchecked, fd, user};
+use crate::{OneCpu, Result, Unchecked, fd, netlink, user};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -91,7 +90,7 @@ enum State {
     /// A fixed VMM channel (`boot_channel`), written as output is, with all
     /// bytes taken. It is CONTROL, our init's fd 0 (a run's program's
     /// stdin), which is also read as a host socket is, its first message
-    /// coming from the boot (`net::read_control`); or STDOUT or STDERR.
+    /// coming from the boot (`inet::read_control`); or STDOUT or STDERR.
     Fixed(Channel),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
@@ -235,7 +234,7 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     }
     // Replacing a host socket closes it.
     let host = match &s.local {
-        Some(Addr::Inet(at)) => net::listen(at.port())?,
+        Some(Addr::Inet(at)) => inet::listen(at.port())?,
         _ => None,
     };
     let cred = crate::task::ucred();
@@ -538,7 +537,7 @@ pub fn send(
                 return Err(EMSGSIZE);
             }
             // An answer with no room is the pipe's EAGAIN (Linux's ENOBUFS).
-            let answer = route(bytes);
+            let answer = netlink::route(bytes);
             ends.send(&answer, Vec::new(), true).map(|_| bytes.len() as u64)
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
@@ -578,7 +577,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         State::Datagram { ends, .. } => (ends, Vec::new()),
         State::Host(host) => return host.recv(out, nonblock, flags, 0, s.ino),
         State::Fixed(Channel::CONTROL) => {
-            let len = net::read_control(out, nonblock)? as u64;
+            let len = inet::read_control(out, nonblock)? as u64;
             return Ok(Received { len, ..Default::default() });
         }
         _ => return Err(ENOTCONN),
@@ -638,7 +637,7 @@ pub fn ready(socket: &SocketRef) -> u32 {
         }
         State::Unconnected | State::Host(Inet::Unconnected) => POLLOUT | POLLHUP,
         State::Host(host) => host.ready(s.ino),
-        State::Fixed(Channel::CONTROL) if net::control_ready() => POLLIN | POLLOUT,
+        State::Fixed(Channel::CONTROL) if inet::control_ready() => POLLIN | POLLOUT,
         State::Fixed(_) => POLLOUT,
     }
 }
@@ -652,10 +651,10 @@ pub fn events(socket: &SocketRef) -> u64 {
         State::Listening { connections, .. } => *connections,
         _ => 0,
     };
-    connections + channel(socket).map_or(0, net::edges)
+    connections + channel(socket).map_or(0, inet::edges)
 }
 
-/// The host channel a poll of `socket` asks about (`net::poll_ready`), if any.
+/// The host channel a poll of `socket` asks about (`inet::poll_ready`), if any.
 pub fn channel(socket: &SocketRef) -> Option<Channel> {
     match &socket.borrow().state {
         State::Host(host) => host.channel().map(|c| c.id),
@@ -881,106 +880,6 @@ fn pair(ty: u32) -> [Socket; 2] {
         let state = State::Connected { ends, peer: Addr::Unnamed, cred: crate::task::ucred() };
         Socket::new(ty, AF_UNIX, state, crate::fs::new_ino())
     })
-}
-
-// ## Route netlink
-//
-// A route netlink socket's answers, which a send puts in the socket's own
-// pipe: a container's, canned in data/.
-
-/// A route netlink socket's dumps, as a container on Docker's network has
-/// them (Docker 29, Linux 7.0,): lo (127.0.0.1/8, index 1) and
-/// eth0 (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE:
-/// RTM_GETLINK's, and RTM_GETADDR's and RTM_GETROUTE's of IPv4 alone (the
-/// guest has no IPv6). Made by data/make.sh.
-const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
-/// The dump's two links, lo's and eth0's, each alone: NLM_F_MULTI cleared,
-/// as `link` answers. Made by data/make.sh, from the dump.
-const LINK_1: &[u8] = include_bytes!("../data/rtm_getlink_1.bin");
-const LINK_2: &[u8] = include_bytes!("../data/rtm_getlink_2.bin");
-const ADDRS: &[u8] = include_bytes!("../data/rtm_getaddr.bin");
-const ROUTES: &[u8] = include_bytes!("../data/rtm_getroute.bin");
-
-/// struct nlmsghdr's size.
-const NLMSG_HDRLEN: usize = 16;
-/// struct nlmsghdr's length, type, flags, sequence number, and port id.
-const NLMSG_LEN: Range<usize> = 0..4;
-const NLMSG_TYPE: Range<usize> = 4..6;
-const NLMSG_FLAGS: Range<usize> = 6..8;
-const NLMSG_SEQ: Range<usize> = 8..12;
-const NLMSG_PORT: Range<usize> = 12..16;
-/// NLMSG_DONE's message: a header and an error code, 0.
-const DONE_LEN: usize = NLMSG_HDRLEN + 4;
-
-/// A route netlink socket's answer to the request sent (a struct nlmsghdr,
-/// then its body): a dump of the interfaces (RTM_GETLINK), or of their
-/// IPv4 addresses (RTM_GETADDR) or routes (RTM_GETROUTE; none for IPv6), or
-/// one interface by its index (`link`). Any other request gets an error,
-/// EOPNOTSUPP, logged as missing. As on Linux, a message whose length is
-/// wrong or that lacks NLM_F_REQUEST gets nothing, and each message
-/// carries the request's sequence number and the socket's own port id, 0,
-/// whatever port id the request put. glibc sends one message at a time, so
-/// those after it are logged and dropped.
-pub fn route(sent: &[u8]) -> Vec<u8> {
-    let len = sent.get(NLMSG_LEN).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
-    if len < NLMSG_HDRLEN || len > sent.len() {
-        return Vec::new();
-    }
-    if sent.len() > len.next_multiple_of(4) {
-        missing!("netlink messages after a send's first");
-    }
-    let request = &sent[..len];
-    let ty = u16::from_le_bytes(request[NLMSG_TYPE].try_into().unwrap()) as u32;
-    let flags = u16::from_le_bytes(request[NLMSG_FLAGS].try_into().unwrap()) as u32;
-    if flags & NLM_F_REQUEST == 0 {
-        return Vec::new();
-    }
-    let dump = flags & NLM_F_DUMP == NLM_F_DUMP;
-    // rtgenmsg's family (rtmsg's too): IPv6 has no addresses or routes
-    // here, so NLMSG_DONE alone.
-    let ipv6 = request.get(NLMSG_HDRLEN) == Some(&(AF_INET6 as u8));
-    let of_family = |dump: &[u8]| {
-        let done = &dump[dump.len() - DONE_LEN..];
-        if ipv6 { done.to_vec() } else { dump.to_vec() }
-    };
-    let mut answer = if dump && ty == RTM_GETLINK as u32 {
-        LINKS.to_vec()
-    } else if dump && ty == RTM_GETADDR as u32 {
-        of_family(ADDRS)
-    } else if dump && ty == RTM_GETROUTE as u32 {
-        of_family(ROUTES)
-    } else if let Some(one) = link(request).filter(|_| !dump && ty == RTM_GETLINK as u32) {
-        one.to_vec()
-    } else {
-        missing!("netlink route request {ty}, flags {flags:#x}");
-        // struct nlmsghdr (no flags; the sequence and port set below), then
-        // struct nlmsgerr: the error and the request echoed.
-        let error = (-(EOPNOTSUPP as i32)).to_le_bytes();
-        let len = (NLMSG_HDRLEN + error.len() + len) as u32;
-        let ty = (NLMSG_ERROR as u16).to_le_bytes();
-        [&len.to_le_bytes()[..], &ty, &[0; 10], &error, request].concat()
-    };
-    let mut at = 0;
-    while at < answer.len() {
-        let message = &mut answer[at..];
-        message[NLMSG_SEQ].copy_from_slice(&request[NLMSG_SEQ]);
-        message[NLMSG_PORT].fill(0);
-        at += u32::from_le_bytes(message[NLMSG_LEN].try_into().unwrap()) as usize;
-    }
-    answer
-}
-
-/// struct ifinfomsg's index, after its family, padding, and type.
-const IFI_INDEX: Range<usize> = NLMSG_HDRLEN + 4..NLMSG_HDRLEN + 8;
-
-/// The interface a request's struct ifinfomsg names by its index, lo's
-/// 1 or eth0's 2: its message, or None if there is none.
-fn link(request: &[u8]) -> Option<&'static [u8]> {
-    match request.get(IFI_INDEX)? {
-        [1, 0, 0, 0] => Some(LINK_1),
-        [2, 0, 0, 0] => Some(LINK_2),
-        _ => None,
-    }
 }
 
 // ## Devices' ioctls

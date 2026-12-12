@@ -170,7 +170,7 @@ and the trace runs on past a probe's with its instruction run once (RF),
 so a probe's exit adds no guest instruction. `picobox-host/src/profile.rs`'s
 syscall trace is two or three of them (`debugging.md`). The guest numbers the channels it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, 8,190 of them (below
-`net::PAST_DIALED`; with CONTROL, the 8,191 pairs one POLL lists,
+`inet::PAST_DIALED`; with CONTROL, the 8,191 pairs one POLL lists,
 `MAX_CHANNELS`; abi's `Channel` takes up to `FIRST_DIALED` + `MAX_CHANNELS`), so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
 

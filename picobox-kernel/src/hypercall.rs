@@ -1,6 +1,6 @@
 //! The VMM, as the kernel sees it: its calls through the call area (`CallArea`)
 //! and HYPERCALL_PORT (see picobox-abi), output, the end of the run, and the
-//! kernel's own log and panics. The network's calls are net.rs's.
+//! kernel's own log and panics. The network's calls are inet.rs's.
 
 use crate::{OneCpu, Result, Unchecked, arch, time};
 use alloc::vec::Vec;

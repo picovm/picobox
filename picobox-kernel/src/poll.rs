@@ -6,12 +6,12 @@
 //! each new event is an edge, even on a file that is already ready (mio's
 //! waker, an eventfd it never reads, counts on it). Each file counts its
 //! own events (`OpenFile::events`): a host socket counts the edges the VMM
-//! saw (`net::edges`), and the other files count them where they wake
+//! saw (`inet::edges`), and the other files count them where they wake
 //! their readers.
 
 use crate::fd;
 use crate::file::{Backing, OpenFile, OpenFileRef};
-use crate::net::{self, Await};
+use crate::inet::{self, Await};
 use crate::sched;
 use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Result, signal, time, user};
@@ -47,7 +47,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
         let channel = fd::file(fd as u64).ok()?.borrow().channel()?;
         Some(Await { channel, events: events as u16 as u32 })
     };
-    net::poll_ready(fds.iter().filter_map(channel));
+    inet::poll_ready(fds.iter().filter_map(channel));
     let mut found = 0;
     for p in fds {
         // SAFETY: as above.
@@ -114,7 +114,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
             // The channels come from a walk of the open fds, not a lookup
             // of each.
             let open = fd::open_fds().take_while(below);
-            net::poll_ready(open.filter(wanted).filter_map(channel));
+            inet::poll_ready(open.filter(wanted).filter_map(channel));
             asked = true;
             f = file.borrow();
         }
@@ -212,7 +212,7 @@ struct Interest {
 }
 
 impl Interest {
-    /// Its file's host channel, if any, and the events it asks for (`net::poll_ready`).
+    /// Its file's host channel, if any, and the events it asks for (`inet::poll_ready`).
     fn channel(&self) -> Option<Await> {
         let channel = self.file.upgrade()?.borrow().channel()?;
         Some(Await { channel, events: self.events })
@@ -238,7 +238,7 @@ impl Epoll {
         // answers its channels again, and a narrower answer there would lose
         // what the outer one asked of a socket in both (its POLLOUT, say).
         let both = |a: Await| Await { events: POLLIN | POLLOUT, ..a };
-        net::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
+        inet::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
         let mut any = false;
         for interest in set.by_fd.values() {
             let Some(f) = interest.file.upgrade() else { continue };
@@ -312,7 +312,7 @@ pub fn epoll_pwait(
     // address past the program's half (at a bad address inside it, EFAULT
     // comes as it returns).
     user::bytes_mut(events, max * EVENT_SIZE)?;
-    net::poll_ready(set.by_fd.values().filter_map(Interest::channel));
+    inet::poll_ready(set.by_fd.values().filter_map(Interest::channel));
     let mut n = 0;
     let mut dead = false;
     let mut next = set.next;

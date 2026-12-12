@@ -38,8 +38,9 @@ mod file;
 mod frame;
 mod fs;
 mod heap;
+mod inet;
 mod mm;
-mod net;
+mod netlink;
 mod paging;
 mod pipe;
 mod poll;
@@ -135,7 +136,7 @@ extern "C" fn kmain() -> ! {
     // while the run lasts.
     let meta = unsafe { picobox_image::meta::Meta::at(arch::phys(picobox_abi::META)) };
     fs::init(meta);
-    net::init(control);
+    inet::init(control);
     // After fs::init: fd::init opens the root (`fs::tree_root`).
     task::init(fd::init());
 

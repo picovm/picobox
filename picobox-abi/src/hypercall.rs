@@ -72,7 +72,7 @@ pub const STDERR: u32 = 2;
 pub const CONSOLE: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
 /// A number of its own, not what a request holds: a guest's channels
-/// (net.rs's `PAST_DIALED`) and the syscalls tier's count of refusals
+/// (inet.rs's `PAST_DIALED`) and the syscalls tier's count of refusals
 /// (`manychannels`) follow from it, not from MAX_SEND.
 pub const MAX_CHANNELS: usize = 8191;
 const _: () = assert!(size_of::<u64>() + MAX_CHANNELS * PAIR_SIZE <= MAX_SEND);

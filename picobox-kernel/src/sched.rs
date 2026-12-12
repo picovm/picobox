@@ -20,7 +20,7 @@ use crate::arch::Regs;
 use crate::task::{State, TASKS, Thread, current};
 use crate::time;
 use crate::wait::{self, BLOCK, wait_until};
-use crate::{OneCpu, Result, Unchecked, hypercall, net, paging, signal, user};
+use crate::{OneCpu, Result, Unchecked, hypercall, inet, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -230,7 +230,7 @@ fn next_runnable() -> Option<usize> {
 /// (sockets, stdin) up to the earliest timeout or timer, and let as much
 /// time pass as the wait took; if no channel is ready, jump to that time.
 /// Returns whether the yielder goes on, or else the caller looks again (a
-/// channel is ready, or memory was given back: `net::poll_host`). A
+/// channel is ready, or memory was given back: `inet::poll_host`). A
 /// yielding thread lets at most `YIELD_WAIT` pass (or less, up to the
 /// soonest deadline), waiting on the channels if any are awaited, and goes
 /// on unless one is ready. A jump to the deadline would time out a read
@@ -246,14 +246,14 @@ fn idle_until_event(yielded: bool) -> bool {
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
-            net::Waited::Ready => return false,
-            net::Waited::TimedOut => {}
+            inet::Waited::Ready => return false,
+            inet::Waited::TimedOut => {}
             // Nothing is awaited, so the time passes here.
-            net::Waited::NothingAwaited => time::jump_to(time::now() + wait),
+            inet::Waited::NothingAwaited => time::jump_to(time::now() + wait),
         }
         return true;
     }
-    if let net::Waited::Ready = poll_blocked(left) {
+    if let inet::Waited::Ready = poll_blocked(left) {
         return false;
     }
     let Some(when) = soonest else {
@@ -267,10 +267,10 @@ fn idle_until_event(yielded: bool) -> bool {
 
 /// Wait up to `wait` (none means no limit) for the host channels that
 /// blocked threads await, and wake the threads whose channels are ready
-/// (`net::poll_host`).
-fn poll_blocked(wait: Option<u64>) -> net::Waited {
+/// (`inet::poll_host`).
+fn poll_blocked(wait: Option<u64>) -> inet::Waited {
     SCHED.slice_start.set(time::now());
-    net::poll_host(wait, wait::awaited())
+    inet::poll_host(wait, wait::awaited())
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and

@@ -313,7 +313,7 @@ page that the top end reached only in part (the frames below
 `untouched`'s end) is given back once its allocated frames are freed, and the boot writes no count: a page never touched
 reads 0, as the host gave it. When no thread can
 run, the scheduler POLLs for the host channels its threads await, stdin
-among them, until its soonest timer (`net::poll_host`); a live responder's wait
+among them, until its soonest timer (`inet::poll_host`); a live responder's wait
 (`Net::poll`) that passes 10 s of the host's time (`GIVE_BACK_AFTER_MS`; the guest's time plays no part) with nothing
 ready gives back every page counted free, once, and waits on for the
 time left. So a timer sooner, or a yielding thread's 1 ms, never gives

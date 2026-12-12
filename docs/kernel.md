@@ -14,7 +14,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames | `memory.md` |
 | `heap.rs` | the kernel heap, in the kernel's first GiB | `memory.md` |
-| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `net::read_control`) | here, `vmm.md` |
+| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
@@ -34,8 +34,9 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd`, `inotify` | `files.md` |
 | **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
-| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket with its canned answers (`route`, the dumps in `data/`); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
-| `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | `network.md` |
+| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
+| `inet.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | `network.md` |
+| `netlink.rs` | the route-netlink socket's canned answers (`route`, the dumps in `data/`) | `network.md` |
 
 The files are flat; a call into another file names it (`wait::wake`).
 Imports, across the kernel, the VMM, the abi, the image, the CLI, and
@@ -164,7 +165,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to a name (`NAMES`: a port, by family, type, and port, or an abstract name; a Unix one's path name holds it), the next ephemeral port | boot; a name's entry goes with its socket (`Drop`) |
-| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `net.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s); the edges so far, numbered across channels; what came on CONTROL and isn't read yet (stdin read ahead) | a channel at its hangup; its `asked` at each POLL; the edges only move on |
+| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s); the edges so far, numbered across channels; what came on CONTROL and isn't read yet (stdin read ahead) | a channel at its hangup; its `asked` at each POLL; the edges only move on |
 | Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot (first, `repr(C)`: the trace's time column, which `picobox-host/src/profile.rs` reads at the symbol build.rs finds), the boot time, rdtsc's noise's generator; each process's alarm by pid (`Clock.alarms`, an `Unchecked`) and the earliest | boot; the clocks only move on; an alarm at its process's exit |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
@@ -415,7 +416,7 @@ each written by abi's `encode`,
 one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's console,
 and waits (`hypercall::poll`); CONTROL's reads,
-kept ahead of the reader (`net::read_control`), and the network's calls are `net.rs`'s (`network.md`).
+kept ahead of the reader (`inet::read_control`), and the network's calls are `inet.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves
 unspecified (a zeroed struct's as well), so a program could read bytes

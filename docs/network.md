@@ -11,7 +11,7 @@ one on the host too, at its environment's own loopback address,
 as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 `--no-publish`, none.
 
-## How it works (`socket.rs`, `net.rs`; the VMM's `picobox-vmm/src/live.rs`)
+## How it works (`socket.rs`, `inet.rs`, `netlink.rs`; the VMM's `picobox-vmm/src/live.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -30,7 +30,7 @@ call matches on it:
   connected to, if any (none: its getpeername is `ENOTCONN`).
 - `Fixed`: one of the VMM's fixed channels (`boot_channel`): `CONTROL`,
   our init's fd 0, or `STDOUT` or `STDERR`.
-- `Host`: the VMM's (`net.rs`'s `Inet`), where an internet socket
+- `Host`: the VMM's (`inet.rs`'s `Inet`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
   not yet told to the program: by a poll finding it done, `SO_ERROR`, or
@@ -144,7 +144,7 @@ come to a socket readable already, so the VMM watches each host socket
 in an epoll of its own, edge-triggered, and a POLL responds with `EDGE` for a
 channel that had one (bytes, a datagram, room to send, an error) since
 a POLL last responded so for it. The kernel numbers every channel's
-edges in one count (`net::EDGES`), keeping each channel's last, and
+edges in one count (`inet::EDGES`), keeping each channel's last, and
 wakes its waiters at each (a thread may wait for that edge); an EPOLLET
 entry on a host socket reports it again once that number moved
 (`poll.rs`; other files count their own events), so a socket's next
@@ -193,7 +193,7 @@ for, and the run ended as every thread blocked for good. What a
 syscall found not ready (a poll, or a receive, send, or connect that
 would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
-threads wait on when no thread can run (`net::poll_host`: a POLL with the earliest
+threads wait on when no thread can run (`inet::poll_host`: a POLL with the earliest
 timeout, so time passes for real only while a program waits on a
 channel; each channel once, for all its threads' events). There are
 only as many channels as one POLL carries, 8,191, CONTROL among them (a
@@ -319,7 +319,7 @@ logged as missing, where Linux's stays queued: the listener isn't
 readable again at once, so a server's poll loop doesn't spin
 (a known difference from Linux). Out of host channels, it is dropped the same way,
 `ENFILE` (Linux's for a system out of files), logged as missing: taken
-onto the channel past those dialed (`net::PAST_DIALED`, never waited
+onto the channel past those dialed (`inet::PAST_DIALED`, never waited
 on) and hung up at once. Out of the host's own fds, the accept fails
 (`EMFILE`): with no fd for the connection, before taking it, which stays
 queued on the host, the listener readable, as Linux's at ENFILE; with
@@ -417,7 +417,7 @@ over could ask for one, which the VMM would dial (another environment's
 listener at its address too). A host that must hide more firewalls it, as for
 containers.
 
-Netlink is route sockets alone (`socket.rs`'s socket and its answers, `route`), enough for
+Netlink is route sockets alone (`socket.rs`'s socket, `netlink.rs`'s answers, `route`), enough for
 `getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
 pipe of its own, a message per send. The answers are canned: an

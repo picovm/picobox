@@ -5,7 +5,7 @@
 
 use crate::task::{TASKS, Thread, current, process};
 use crate::time::{self, GOLDEN};
-use crate::{Errno, OneCpu, Result, Unchecked, mm, net, sched, user};
+use crate::{Errno, OneCpu, Result, Unchecked, inet, mm, sched, user};
 use alloc::collections::VecDeque;
 use core::cell::Cell;
 use linux_raw_sys::errno::*;
@@ -124,10 +124,10 @@ pub(crate) enum Key {
 /// in here would pad it past 1,216 bytes.
 pub(crate) struct Waits {
     /// The host channels and POLL* events its syscall found not ready,
-    /// which, while it waits, are what it waits on (`net::poll_host`). It is
+    /// which, while it waits, are what it waits on (`inet::poll_host`). It is
     /// cleared (`reset_waits`) as the thread goes back to the program, so it
     /// keeps its capacity.
-    pub(crate) channels: alloc::vec::Vec<net::Await> = alloc::vec::Vec::new(),
+    pub(crate) channels: alloc::vec::Vec<inet::Await> = alloc::vec::Vec::new(),
     /// What its syscall's try looked at (`wait_on`) other than host
     /// channels, whose keys `channels` gives; it is cleared with `channels`.
     /// While the thread waits, this is what else it waits on.
@@ -157,7 +157,7 @@ pub(crate) enum FutexKey {
 impl Thread {
     /// Whether its wait looks at `key`, by its keys or its host channels.
     fn waits_on(&self, key: Key) -> bool {
-        let channel = |a: &net::Await| Key::Channel(a.channel.number()) == key;
+        let channel = |a: &inet::Await| Key::Channel(a.channel.number()) == key;
         self.waits.keys.contains(&key) || self.waits.channels.iter().any(channel)
     }
 
@@ -230,14 +230,14 @@ pub fn wait_on(key: Key) {
 
 /// The current syscall found host channel `channel` not ready for `events`
 /// (or awaits its next EDGE). If the thread blocks, it waits for the
-/// channel (`net::poll_host`), and so for a `wake` of its key (`enlist`).
+/// channel (`inet::poll_host`), and so for a `wake` of its key (`enlist`).
 pub fn await_channel(channel: picobox_abi::Channel, events: u32) {
-    current().waits.channels.push(net::Await { channel, events });
+    current().waits.channels.push(inet::Await { channel, events });
 }
 
 /// The host channels that the waiting threads await, all of theirs
-/// together (`net::poll_host`).
-pub(crate) fn awaited() -> impl Iterator<Item = net::Await> {
+/// together (`inet::poll_host`).
+pub(crate) fn awaited() -> impl Iterator<Item = inet::Await> {
     let waiting = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Waiting { .. }));
     waiting.flat_map(|t| t.waits.channels.iter().copied())
 }
