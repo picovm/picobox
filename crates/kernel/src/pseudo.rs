@@ -162,11 +162,11 @@ fn pid_dir(pid: u32) -> InodeRef {
 /// /proc/<pid>'s `name`, made from the process as it is now.
 fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     let p = proc::find(pid).ok_or(ENOENT)?;
-    let space = match &p.state {
-        proc::State::Live { mm: Some(space), .. } => Some(space.get()),
+    let mm = match &p.state {
+        proc::State::Live { mm: Some(mm), .. } => Some(mm.get()),
         _ => None, // a zombie's
     };
-    let (exe, argv) = space.map_or_else(Default::default, |s| (s.exe.clone(), s.argv.clone()));
+    let (exe, argv) = mm.map_or_else(Default::default, |s| (s.exe.clone(), s.argv.clone()));
     // Its program's file's name, at most 15 bytes (none once it exits).
     let comm = exe.rsplit(|&b| b == b'/').next().unwrap();
     let comm = core::str::from_utf8(&comm[..comm.len().min(15)]).unwrap_or("?");

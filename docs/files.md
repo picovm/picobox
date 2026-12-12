@@ -262,7 +262,7 @@ reused); a file is the text of its lookup, and the directory itself
 lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self`'s
 `stat`, `status`, and `cmdline` are the running process's (`ps` checks
 `/proc/self/stat` before it lists). A process's arguments are kept with
-its space (`mm::Space`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
+its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); each, opened, is a file made then of

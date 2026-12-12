@@ -39,7 +39,7 @@ pub(crate) struct Process {
 
 pub(crate) enum State {
     /// Its space (a vfork child shares its parent's; pid 1's is its exec's) and files.
-    Live { mm: Option<mm::SpaceRef>, files: fd::Files },
+    Live { mm: Option<mm::MmRef>, files: fd::Files },
     /// Its wait status, once it has exited: a zombie until waited for.
     Zombie(u32),
 }
@@ -183,8 +183,8 @@ pub(crate) fn find(pid: u32) -> Option<&'static mut Process> {
     processes().find(|p| p.pid == pid)
 }
 
-/// The running process's address space (`mm::space` is the space itself).
-pub fn space_slot() -> &'static mut Option<mm::SpaceRef> {
+/// The running process's address space (`mm::mm` is the space itself).
+pub fn mm_slot() -> &'static mut Option<mm::MmRef> {
     let State::Live { mm, .. } = &mut process().state else { unreachable!() };
     mm
 }
@@ -250,8 +250,8 @@ pub fn clone(
         crate::missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");
     }
     // Before any borrow of the task table: forking the space reaches it
-    // (`mm::space`).
-    let space = (!has(CLONE_THREAD) && !has(CLONE_VM)).then(mm::fork);
+    // (`mm::mm`).
+    let forked = (!has(CLONE_THREAD) && !has(CLONE_VM)).then(mm::fork);
     let tasks = TASKS.get();
     let tid = tasks.next_tid;
     tasks.next_tid += 1;
@@ -271,7 +271,7 @@ pub fn clone(
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
             alarm: None,
             child_exit: (0, 0),
-            state: State::Live { mm: space.or_else(|| mm.clone()), files: files.clone() },
+            state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             ids: p.ids,
         };
         let child = Rc::new(Global::new(child));

@@ -76,7 +76,7 @@ as the run goes:
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `waits`); each process's ids, handlers, alarm, space, and fds; the running thread and the scheduler's counts | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| Address spaces (`Space`, a process's `SpaceRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
+| Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`BOTTOM`, `NEXT`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
 | The file tree | `fs.rs` | the image's index, the root, its inodes looked up, the next inode | boot; an inode goes with its last name and holder |

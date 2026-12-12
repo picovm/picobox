@@ -56,9 +56,9 @@ impl Vma {
 }
 
 /// An address space, shared by a process's threads and by processes made
-/// with CLONE_VM (vfork, posix_spawn): each process holds a `SpaceRef`,
+/// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
 /// and the last to let go frees it.
-pub struct Space {
+pub struct Mm {
     pml4: u64,
     /// Its program's file (/proc/self/exe), as exec found it, and its
     /// arguments (/proc/<pid>/cmdline), shared by a fork's copy.
@@ -66,24 +66,24 @@ pub struct Space {
     pub(crate) argv: Rc<Vec<Vec<u8>>>,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
-    brk_start: u64,
+    start_brk: u64,
     brk: u64,
 }
 
-pub type SpaceRef = Rc<Global<Space>>;
+pub type MmRef = Rc<Global<Mm>>;
 
 /// The running process's space.
-fn space() -> &'static mut Space {
-    crate::proc::space_slot().as_ref().unwrap().get()
+fn mm() -> &'static mut Mm {
+    crate::proc::mm_slot().as_ref().unwrap().get()
 }
 
-impl Space {
+impl Mm {
     pub fn activate(&self) {
         paging::activate(self.pml4);
     }
 }
 
-impl Drop for Space {
+impl Drop for Mm {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
         paging::free_tables(self.pml4);
@@ -93,14 +93,14 @@ impl Drop for Space {
 
 /// A copy of the current space, for fork: both share its pages, read-only,
 /// until one of them writes; a shared mapping's stay writable in both.
-pub fn fork() -> SpaceRef {
-    let cur = space();
-    let new = Space {
+pub fn fork() -> MmRef {
+    let cur = mm();
+    let new = Mm {
         pml4: paging::new_page_table(),
         exe: cur.exe.clone(),
         argv: cur.argv.clone(),
         vmas: cur.vmas.clone(),
-        brk_start: cur.brk_start,
+        start_brk: cur.start_brk,
         brk: cur.brk,
     };
     for v in &cur.vmas {
@@ -115,17 +115,17 @@ pub fn fork() -> SpaceRef {
 pub fn new_space(exe: Vec<u8>, argv: Rc<Vec<Vec<u8>>>) {
     let stack = Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, prot: RW, file: None };
     let pml4 = paging::new_page_table();
-    let new = Space { pml4, exe, argv, vmas: vec![stack], brk_start: 0, brk: 0 };
+    let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     new.activate();
-    *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
+    *crate::proc::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
 pub fn exe() -> Vec<u8> {
-    space().exe.clone()
+    mm().exe.clone()
 }
 
 fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
-    let vmas = &mut space().vmas;
+    let vmas = &mut mm().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     // Merge with an adjacent anonymous VMA of the same protection, as Linux
     // does, so the list (walked by find_gap on every mmap) doesn't grow with
@@ -145,7 +145,7 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
 
 /// Make `start` and `end` VMA boundaries.
 fn split(start: u64, end: u64) {
-    let vmas = &mut space().vmas;
+    let vmas = &mut mm().vmas;
     for addr in [start, end] {
         let i = vmas.partition_point(|v| v.end <= addr);
         if vmas.get(i).is_some_and(|v| v.start < addr) {
@@ -161,10 +161,10 @@ fn split(start: u64, end: u64) {
 /// Unmap [start, end) and free its pages.
 fn unmap(start: u64, end: u64) {
     split(start, end);
-    let space = space();
-    let gone = overlapping(&space.vmas, start, end);
-    for v in space.vmas.drain(gone) {
-        paging::unmap(space.pml4, v.start, v.end, &mut |_, frame| frame::release(frame));
+    let mm = mm();
+    let gone = overlapping(&mm.vmas, start, end);
+    for v in mm.vmas.drain(gone) {
+        paging::unmap(mm.pml4, v.start, v.end, &mut |_, frame| frame::release(frame));
     }
 }
 
@@ -189,7 +189,7 @@ fn permits(write: bool) -> u32 {
 /// no gap: where a page fault would map the pages, so the kernel may touch
 /// them (the helpers below check every pointer a program passes).
 pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
-    let vmas = &space().vmas;
+    let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
     while at < end {
@@ -290,21 +290,21 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// Where `addr` is for every process, if it is in a shared mapping and
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn futex_key(addr: u64) -> Option<u64> {
-    let space = space();
-    vma_at(&space.vmas, addr).filter(|v| v.shared())?;
-    paging::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
+    let mm = mm();
+    vma_at(&mm.vmas, addr).filter(|v| v.shared())?;
+    paging::translate(mm.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
 }
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
-    let space = space();
-    let Some(v) = vma_at(&space.vmas, addr) else { return false };
+    let mm = mm();
+    let Some(v) = vma_at(&mm.vmas, addr) else { return false };
     let page = addr & !(PAGE - 1);
     if v.prot & permits(write) == 0 {
         return false;
     }
-    let leaf = paging::leaf_entries(space.pml4, page);
+    let leaf = paging::leaf_entries(mm.pml4, page);
     let e = paging::entry_in(leaf, page);
     if let Some(frame) = paging::mapped(*e) {
         // Already mapped, so a write to a read-only page: copy-on-write
@@ -401,7 +401,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
 
 /// The highest free range of `len` bytes below the stack.
 pub fn find_gap(len: u64) -> Result<u64> {
-    let mm = space();
+    let mm = mm();
     let mut top = MMAP_TOP;
     for v in mm.vmas.iter().rev() {
         if v.start >= top {
@@ -424,10 +424,10 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
         return Ok(0);
     }
-    let space = space();
-    for v in space.vmas[overlapping(&space.vmas, addr, end)].iter().filter(|v| !v.shared()) {
+    let mm = mm();
+    for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.shared()) {
         let (start, end) = (v.start.max(addr), v.end.min(end));
-        paging::unmap(space.pml4, start, end, &mut |_, frame| frame::release(frame));
+        paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::release(frame));
     }
     Ok(0)
 }
@@ -435,7 +435,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 /// /proc/self/maps's lines: each mapping, its permissions, and its file.
 pub fn maps() -> Vec<u8> {
     let mut out = Vec::new();
-    for v in &space().vmas {
+    for v in &mm().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path) = match &v.file {
@@ -461,13 +461,13 @@ pub fn maps() -> Vec<u8> {
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     let pages = || (addr..end).step_by(PAGE as usize);
-    if !pages().all(|p| vma_at(&space().vmas, p).is_some()) {
+    if !pages().all(|p| vma_at(&mm().vmas, p).is_some()) {
         return Err(ENOMEM);
     }
     let out = bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
         // The space not held across the write: a fault there takes it.
-        let present = paging::translate(space().pml4, page).is_some();
+        let present = paging::translate(mm().pml4, page).is_some();
         *b = present as u8;
     }
     Ok(0)
@@ -494,15 +494,15 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let old_len = old_end - old;
-    let space = space();
-    let i = space.vmas.partition_point(|v| v.end <= old);
-    let v = space.vmas.get(i).filter(|v| v.start <= old && old_end <= v.end).ok_or(EFAULT)?;
+    let mm = mm();
+    let i = mm.vmas.partition_point(|v| v.end <= old);
+    let v = mm.vmas.get(i).filter(|v| v.start <= old && old_end <= v.end).ok_or(EFAULT)?;
     if new_len <= old_len {
         unmap(old + new_len, old_end);
         return Ok(old);
     }
     if v.end == old_end && is_free(old_end, old + new_len) {
-        space.vmas[i].end = old + new_len;
+        mm.vmas[i].end = old + new_len;
         return Ok(old);
     }
     if flags as u32 & MREMAP_MAYMOVE == 0 {
@@ -510,9 +510,9 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     }
     let new = find_gap(new_len)?;
     split(old, old_end);
-    let i = space.vmas.partition_point(|v| v.start < old);
-    let mut v = space.vmas.remove(i);
-    paging::move_pages(space.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
+    let i = mm.vmas.partition_point(|v| v.start < old);
+    let mut v = mm.vmas.remove(i);
+    paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
     (v.start, v.end) = (new, new + new_len);
     insert(v.start, v.end, v.prot, v.file);
     Ok(new)
@@ -521,11 +521,11 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     split(addr, end);
-    let space = space();
-    let range = overlapping(&space.vmas, addr, end);
-    for v in &mut space.vmas[range] {
+    let mm = mm();
+    let range = overlapping(&mm.vmas, addr, end);
+    for v in &mut mm.vmas[range] {
         v.prot = prot as u32;
-        paging::protect_range(space.pml4, v.start, v.end, &|frame| page_prot(v, frame));
+        paging::protect_range(mm.pml4, v.start, v.end, &|frame| page_prot(v, frame));
     }
     Ok(0)
 }
@@ -540,7 +540,7 @@ fn page_prot(v: &Vma, frame: u64) -> u32 {
 
 /// Nothing is mapped in [start, end), and it is below the mmap area's top.
 fn is_free(start: u64, end: u64) -> bool {
-    let vmas = &space().vmas;
+    let vmas = &mm().vmas;
     end <= MMAP_TOP && overlapping(vmas, start, end).is_empty()
 }
 
@@ -552,16 +552,16 @@ pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
 
 /// The brk heap starts at `end`, after the program.
 pub fn set_brk(end: u64) {
-    let mm = space();
-    mm.brk_start = end.next_multiple_of(PAGE);
-    mm.brk = mm.brk_start;
+    let mm = mm();
+    mm.start_brk = end.next_multiple_of(PAGE);
+    mm.brk = mm.start_brk;
 }
 
 pub fn brk(addr: u64) -> Result<u64> {
-    let mm = space();
+    let mm = mm();
     let old = mm.brk.next_multiple_of(PAGE);
     if let Ok(new) = page_end(0, addr)
-        && addr >= mm.brk_start
+        && addr >= mm.start_brk
         && (new <= old || is_free(old, new))
     {
         if new > old {
