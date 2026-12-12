@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
-use worldline_vmm::{BOOT_STDIN, Exit, Host, Mmap, Vm};
+use worldline_vmm::{BOOT_STDIN, Exit, Host, Mmap, Net, Vm};
 
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
@@ -11,12 +11,13 @@ pub struct Outcome {
 }
 
 /// A VM's host for tests: stdin from a buffer, the output and the
-/// kernel's messages kept.
+/// kernel's messages kept, and the network.
 #[derive(Default)]
 pub struct Captured<'a> {
     pub stdin: &'a [u8],
     pub output: Vec<u8>,
     pub log: Vec<u8>,
+    pub net: Net,
 }
 
 impl Host for Captured<'_> {
@@ -33,6 +34,9 @@ impl Host for Captured<'_> {
         buf[..n].copy_from_slice(&self.stdin[..n]);
         self.stdin = &self.stdin[n..];
         Ok(n)
+    }
+    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        Ok(self.net.call(request, answer))
     }
 }
 

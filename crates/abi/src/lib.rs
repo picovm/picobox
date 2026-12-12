@@ -17,6 +17,8 @@
 //! 0x40_0000_0018  READ: read stdin, at most the u64 written; the VMM puts
 //!                 how much it read (u64, 0 at the end) and then the bytes
 //!                 in IO_BUF
+//! 0x40_0000_0020  NET: a network request (see below) of the u64 written
+//!                 bytes in IO_BUF; the VMM puts the answer there
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
 //!
@@ -24,6 +26,22 @@
 //! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program. (arm64 runs with
 //! the MMU off: virtual == physical.)
+//!
+//! A network request is an op (u32, `NET_*`), a socket (u32), and the op's
+//! data; the answer is a result (i64: >= 0, or -errno) and the op's data:
+//!
+//! ```text
+//! NET_CONNECT   socket: the type (SOCK_*), data: a sockaddr; result: a socket
+//! NET_SEND      data: the bytes; result: how many were sent
+//! NET_RECV      data: the most to receive (u32); result: how many; data: them
+//! NET_SHUTDOWN  data: how (u32)
+//! NET_CLOSE
+//! NET_WAIT      data: a timeout (u64 ns, u64::MAX for none), then sockets and
+//!               the POLL* events awaited (u32 pairs); result: the ns that
+//!               passed; data: each socket's events that came (u32s)
+//! ```
+//!
+//! Sockets are the VMM's host sockets, non-blocking once connected.
 //!
 //! Boot information, little-endian: the image's length (u64), argc (u32),
 //! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 1 NUL-terminated
@@ -45,6 +63,8 @@ pub const BOOT: u64 = 0x18_0000;
 pub const BOOT_PROFILE: u32 = 1;
 /// Boot flag: fd 0 reads from READ; otherwise it is /dev/null.
 pub const BOOT_STDIN: u32 = 2;
+/// Boot flag: internet sockets go through NET; otherwise there are none.
+pub const BOOT_NET: u32 = 4;
 /// Data goes through memory: a VM exit per write or read, not per 8 bytes.
 pub const IO_BUF: u64 = 0x1c_0000;
 pub const IO_BUF_SIZE: usize = 64 << 10;
@@ -55,7 +75,15 @@ pub const CONSOLE: u64 = 0x40_0000_0000;
 pub const EXIT: u64 = 0x40_0000_0008;
 pub const LOG: u64 = 0x40_0000_0010;
 pub const READ: u64 = 0x40_0000_0018;
+pub const NET: u64 = 0x40_0000_0020;
 pub const EXIT_PANIC: u64 = 256;
+
+pub const NET_CONNECT: u32 = 1;
+pub const NET_SEND: u32 = 2;
+pub const NET_RECV: u32 = 3;
+pub const NET_SHUTDOWN: u32 = 4;
+pub const NET_CLOSE: u32 = 5;
+pub const NET_WAIT: u32 = 6;
 
 pub const IMAGE: u64 = 0x60_0000_0000;
 

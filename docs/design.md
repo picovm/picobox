@@ -17,10 +17,10 @@ block (argv, envp, cwd, flags), and the image. The image is the only host
 data the guest reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
-At run time the guest writes output, kernel messages, and its exit, and
-reads stdin (only with `wl run -i`); the network will come the same way.
-That is the VMM's whole interface: four MMIO registers (`crates/abi`), with
-data passed in `IO_BUF` (64 KiB of guest RAM), so a write or read is one
+At run time the guest writes output, kernel messages, and its exit, reads
+stdin (only with `wl run -i`), and uses the network (only with `--net`).
+That is the VMM's whole interface: five MMIO registers (`crates/abi`),
+with data passed in `IO_BUF` (64 KiB of guest RAM), so each request is one
 VM exit:
 
 | Register | Meaning |
@@ -28,14 +28,15 @@ VM exit:
 | `CONSOLE` | output: the u64 written is how much of `IO_BUF` to print |
 | `LOG` | kernel messages, the same way, to stderr |
 | `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
+| `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there |
 | `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why) |
 
 Any other exit (another address, port I/O, a read) ends the VM with an
 error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
 vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
 file tree, processes, time, even `IO_BUF`) is in guest RAM. `Vm::run`
-turns the exits into calls on a `Host` (console, log, read): the terminal
-for `wl run`, a buffer in tests, a journal wrapping either. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
+turns the exits into calls on a `Host` (console, log, read, net): the
+terminal for `wl run`, a buffer in tests, a journal wrapping either. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
 leaves (on AMD, RDRAND still works; see the README's risks).
 
 ## Memory map and boot
@@ -115,11 +116,13 @@ and marks the thread blocked; when the thread runs again, it simply
 retries (a thread woken from a futex or a timeout returns the result it
 was given instead). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
-count, bumped whenever a pipe is written or closed or a process exits.
-Waits with a timeout end when virtual time reaches it (a retried wait
-keeps its first deadline); when no thread can
-run, time jumps to the earliest timeout, and with none it is a deadlock
-and the kernel panics.
+count, bumped whenever a pipe is written or closed, a process exits, or
+a socket becomes ready. Waits with a timeout end when virtual time
+reaches it (a retried wait keeps its first deadline). When no thread can
+run and a program waits for a socket, the VMM waits for the network, up
+to the earliest timeout, and time moves as far as that took; otherwise
+time jumps to the earliest timeout, and with none it is a deadlock and the
+kernel panics.
 
 A process is a group of threads (its pid is its first thread's tid)
 sharing an address space and fd table. An address space has an id and a
@@ -239,17 +242,38 @@ a file tree whose directories' children are sorted (lookup is a binary
 search) and whose larger files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.
 
+## Network (`net.rs`, `crates/vmm/src/net.rs`)
+
+Internet sockets go to the VMM at the socket level, as gVisor's host
+network and libkrun's TSI do: the VMM makes the calls on host sockets, so
+the host's TCP/IP does the protocol, and there is no network stack in the
+guest and no network card. A guest socket gets a host socket when it
+connects; the VMM's connect blocks (the whole VM waits), and after that
+the host socket is non-blocking. The kernel keeps what programs see: the
+fd, the peer, and readiness for poll and epoll, which is what the VMM
+last said: it starts as ready, a receive or send that would block clears
+it, and the VMM's answer to a wait sets it again. Options are accepted and
+ignored; the local address reads as any address, port 0. Only connected
+sockets so far (TCP clients, and UDP that connects or sends to an
+address); no `bind`, `listen`, or `accept`, and no DNS configuration.
+Without `--net` there are no internet sockets (`EAFNOSUPPORT`).
+
+Open connections are host state, outside the VM: they won't survive a
+fork of the VM, and a replay never opens them (the journal answers).
+
 ## Journals (`crates/wl/src/journal.rs`)
 
 `wl run --record FILE` writes a run's transcript: a JSON header line with
 what ran (the image's manifest digest, the command, environment, and
-directory as resolved from its config, and whether it had stdin), then a
-record per read of stdin (`I`) and per write of output (`O`), each a tag,
-a u32 length, and the bytes, and at the end `E` and the exit (u16; 256 for
-a kernel panic). It wraps the `Host`, so it sees exactly what crosses the
-boundary. `wl replay FILE` boots the same image and command, answers reads
-from the `I` records instead of stdin, and checks every write against the
-next `O` record and the exit against `E`: the guest is deterministic, so
+directory as resolved from its config, and whether it had stdin and the
+network), then a record per read of stdin (`I`), per write of output
+(`O`), and per network request (`N`: the request, then its answer), each
+a tag and then a u32 length and bytes, and at the end `E` and the exit
+(u16; 256 for a kernel panic). It wraps the `Host`, so it sees exactly
+what crosses the boundary. `wl replay FILE` boots the same image and
+command, answers reads and network requests from the journal (so it runs
+offline), and checks every write and request against the journal and the
+exit against `E`: the guest is deterministic, so
 any difference (another kernel, a changed image, a bug) stops the replay
 at the first output that differs. Outputs are not needed to replay, but
 storing them makes the check exact and the journal readable on its own.

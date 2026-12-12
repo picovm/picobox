@@ -13,13 +13,17 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, RAM_SIZE, READ,
+    BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE,
+    READ,
 };
-pub use worldline_abi::{BOOT_PROFILE, BOOT_STDIN};
+pub use worldline_abi::{BOOT_NET, BOOT_PROFILE, BOOT_STDIN};
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
+mod net;
+
+pub use net::Net;
 
 /// The guest kernel, built by cargo as an artifact dependency for its own
 /// target. It is part of the VMM: a VMM version always runs the same kernel.
@@ -36,6 +40,9 @@ pub trait Host {
     fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin (asked only if the VM has it): 0 at its end.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    /// A network request (asked only if the VM has the network; `Net`
+    /// serves them): the answer goes in `answer`; returns its length.
+    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize>;
 }
 
 /// How the guest ended.
@@ -183,12 +190,16 @@ impl<'a> Vm<'a> {
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
         loop {
             match self.vcpu.run()? {
-                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ), data) => {
+                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ | NET), data) => {
                     let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
                     match reg {
                         CONSOLE => host.console(&buf[..len])?,
                         LOG => host.log(&buf[..len])?,
+                        NET => {
+                            let request = buf[..len].to_vec();
+                            host.net(&request, buf)?;
+                        }
                         _ => {
                             let (count, bytes) = buf.split_at_mut(8);
                             let n = host.read(&mut bytes[..len.min(IO_BUF_SIZE - 8)])?;

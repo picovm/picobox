@@ -37,6 +37,7 @@ mod file;
 mod frame;
 mod fs;
 mod mm;
+mod net;
 mod poll;
 mod proc;
 mod prof;
@@ -85,6 +86,7 @@ extern "C" fn kmain() -> ! {
     fs::init();
     fd::init(flags & worldline_abi::BOOT_STDIN != 0);
     proc::init();
+    net::init(flags & worldline_abi::BOOT_NET != 0);
     prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
@@ -190,8 +192,15 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_tgkill | __NR_tkill => Ok(0), // no signals are delivered yet
             __NR_getpgrp => Ok(1),
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
-            __NR_socket => Err(EAFNOSUPPORT),                // no network yet
-            __NR_getpeername => Err(ENOTSOCK),
+            __NR_socket => net::socket(a0, a1),
+            __NR_connect => net::connect(a0, a1, a2),
+            __NR_sendto => net::sendto(a0, a1, a2, a4, a5),
+            __NR_recvfrom => net::recvfrom(a0, a1, a2, a4, a5),
+            __NR_shutdown => net::shutdown(a0, a1),
+            __NR_getsockname => net::getsockname(a0, a1, a2),
+            __NR_getpeername => net::getpeername(a0, a1, a2),
+            __NR_setsockopt => net::setsockopt(a0),
+            __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
             __NR_rt_sigaction => sys::rt_sigaction(a2, a3),
             __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
             __NR_set_tid_address => proc::set_tid_address(a0),

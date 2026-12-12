@@ -10,7 +10,7 @@
 //! others, and the other processes' files wait in `files`.
 
 use crate::arch::{Cpu, TrapFrame};
-use crate::{BLOCK, Global, Result, exec, fd, mm, sys_exit, time};
+use crate::{BLOCK, Global, Result, exec, fd, mm, net, sys_exit, time};
 use crate::{user_bytes, user_bytes_mut, user_cstr};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -196,8 +196,10 @@ pub fn block(frame: &mut TrapFrame) {
 }
 
 /// After a syscall: if the current thread can't go on (or yielded), switch
-/// to the next one that can, round robin. With none, time jumps to the
-/// earliest timeout; with no timeout either, it is a deadlock.
+/// to the next one that can, round robin. With none, we wait for the
+/// sockets programs wait on, if any, up to the earliest timeout, and time
+/// passes as long as that took; otherwise time jumps to the earliest
+/// timeout; with no timeout either, it is a deadlock.
 pub fn reschedule(frame: &mut TrapFrame) {
     let procs = PROCS.get();
     for t in procs
@@ -214,17 +216,27 @@ pub fn reschedule(frame: &mut TrapFrame) {
     if stay {
         return;
     }
-    let others = (1..n).map(|i| (cur + i) % n).chain([cur]);
-    let mut next = others.into_iter().find(|&i| procs.list[i].runnable(events));
-    if next.is_none() {
+    let next = loop {
+        let events = procs.events;
+        let mut others = (1..n).map(|i| (cur + i) % n).chain([cur]);
+        if let Some(i) = others.find(|&i| procs.list[i].runnable(events)) {
+            break i;
+        }
         let waiting = procs.list.iter().enumerate();
         let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
+        let left = earliest.map(|(when, _)| when.saturating_sub(time::now()));
+        if let Some(passed) = net::wait(left) {
+            time::jump_to(time::now() + passed);
+            if earliest.is_none_or(|(when, _)| time::now() < when) {
+                continue; // a socket is ready
+            }
+        }
         let (when, i) = earliest.expect("deadlock: every thread is blocked");
         time::jump_to(when);
         time_out(&mut procs.list[i]);
-        next = Some(i);
-    }
-    switch(frame, next.unwrap());
+        break i;
+    };
+    switch(frame, next);
 }
 
 fn time_out(t: &mut Thread) {

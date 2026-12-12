@@ -45,6 +45,8 @@ pub enum Kind {
         rx: Option<Rc<RefCell<Pipe>>>,
         tx: Option<Rc<RefCell<Pipe>>>,
     },
+    /// An internet socket.
+    Inet(crate::net::SocketRef),
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,
     /// eventfd: a counter (and EFD_SEMAPHORE).
@@ -97,6 +99,8 @@ impl Data {
 #[derive(Clone, Copy)]
 pub enum Dev {
     Null,
+    /// /dev/random and /dev/urandom: getrandom's bytes.
+    Random,
     /// fd 0 with `wl run -i`: the VMM's stdin.
     Stdin,
     /// stdout and stderr; a pipe, as under `docker run` without `-t`.
@@ -122,11 +126,17 @@ pub fn init() {
     let img = image();
     *NEXT_INO.get() = img.entries() as u64; // image entries use 1..=entries
     *ROOT.get() = Some(from_image(&img, img.root(), Weak::new()));
-    let dev = match resolve(&root(), b"/dev", true) {
+    let dev_dir = match resolve(&root(), b"/dev", true) {
         Ok(dev) => dev,
         Err(_) => insert(&root(), b"dev", S_IFDIR | 0o755, empty_dir()).unwrap(),
     };
-    let _ = insert(&dev, b"null", S_IFCHR | 0o666, Kind::Dev(Dev::Null));
+    for (name, dev) in [
+        (&b"null"[..], Dev::Null),
+        (b"random", Dev::Random),
+        (b"urandom", Dev::Random),
+    ] {
+        let _ = insert(&dev_dir, name, S_IFCHR | 0o666, Kind::Dev(dev));
+    }
     let proc = match resolve(&root(), b"/proc", true) {
         Ok(proc) => proc,
         Err(_) => insert(&root(), b"proc", S_IFDIR | 0o555, empty_dir()).unwrap(),

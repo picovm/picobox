@@ -1,9 +1,11 @@
 //! Journals: a run's transcript, to replay it. A journal is a JSON header
-//! line (what ran: see `Header`), then a record per read of stdin (`I`) and
-//! per write of output (`O`), each the tag, a length (u32), and the bytes,
-//! and at the end `E` and the exit (u16: the code, or 256 for a kernel
-//! panic). The guest is deterministic, so the same image, command, and input
-//! give the same output; replay feeds it the input and checks that it did.
+//! line (what ran: see `Header`), then a record per read of stdin (`I`),
+//! per write of output (`O`), and per network request (`N`), each the tag
+//! and then a length (u32) and bytes: the input, the output, or the request
+//! and then (another length and bytes) its answer; at the end come `E` and
+//! the exit (u16: the code, or 256 for a kernel panic). The guest is
+//! deterministic, so the same image, command, and inputs give the same
+//! output and requests; replay answers from the journal and checks that.
 
 use serde_json::{Value, json};
 use std::error::Error;
@@ -19,13 +21,14 @@ pub struct Header {
     pub env: Vec<String>,
     pub cwd: String,
     pub stdin: bool,
+    pub net: bool,
 }
 
 impl Header {
     fn to_json(&self) -> Value {
         json!({
             "image": self.image, "cmd": self.cmd, "env": self.env,
-            "cwd": self.cwd, "stdin": self.stdin,
+            "cwd": self.cwd, "stdin": self.stdin, "net": self.net,
         })
     }
 
@@ -42,6 +45,7 @@ impl Header {
             env: strings(&v["env"])?,
             cwd: v["cwd"].as_str()?.into(),
             stdin: v["stdin"].as_bool()?,
+            net: v["net"].as_bool()?,
         })
     }
 }
@@ -67,14 +71,20 @@ impl<H: Host, W: Write> Record<H, W> {
 
     fn record(&mut self, tag: u8, bytes: &[u8]) -> io::Result<()> {
         self.out.write_all(&[tag])?;
+        self.bytes(bytes)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.out.write_all(&(bytes.len() as u32).to_le_bytes())?;
         self.out.write_all(bytes)
     }
 
-    pub fn finish(mut self, exit: &Exit) -> io::Result<()> {
+    /// The run ended with `exit`; returns the host.
+    pub fn finish(mut self, exit: &Exit) -> io::Result<H> {
         self.out.write_all(b"E")?;
         self.out.write_all(&exit_code(exit).to_le_bytes())?;
-        self.out.flush()
+        self.out.flush()?;
+        Ok(self.host)
     }
 }
 
@@ -91,6 +101,13 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.host.read(buf)?;
         self.record(b'I', &buf[..n])?;
+        Ok(n)
+    }
+
+    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        let n = self.host.net(request, answer)?;
+        self.record(b'N', request)?;
+        self.bytes(&answer[..n])?;
         Ok(n)
     }
 }
@@ -137,12 +154,26 @@ impl<'a, H: Host> Replay<'a, H> {
         if self.take(1)? != [tag] {
             return Err(diverged(what));
         }
+        self.bytes()
+    }
+
+    fn bytes(&mut self) -> io::Result<&'a [u8]> {
         let n = u32::from_le_bytes(self.take(4)?.try_into().unwrap());
         self.take(n as usize)
     }
 
-    /// The run ended with `exit`: it must be the recorded end.
-    pub fn finish(mut self, exit: &Exit) -> io::Result<()> {
+    /// Recorded bytes for a guest's buffer.
+    fn answer(bytes: &[u8], buf: &mut [u8]) -> io::Result<usize> {
+        let to = buf
+            .get_mut(..bytes.len())
+            .ok_or_else(|| diverged("a smaller buffer"))?;
+        to.copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    /// The run ended with `exit`, which must be the recorded end; returns
+    /// the host.
+    pub fn finish(mut self, exit: &Exit) -> io::Result<H> {
         if self.take(1)? != b"E" {
             return Err(diverged("the program exited early"));
         }
@@ -150,7 +181,7 @@ impl<'a, H: Host> Replay<'a, H> {
         if code != exit_code(exit) {
             return Err(diverged("another exit code"));
         }
-        Ok(())
+        Ok(self.host)
     }
 }
 
@@ -168,11 +199,15 @@ impl<H: Host> Host for Replay<'_, H> {
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let bytes = self.next(b'I', "the program read input")?;
-        if bytes.len() > buf.len() {
-            return Err(diverged("the program asked for less input"));
+        Self::answer(bytes, buf)
+    }
+
+    fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        if self.next(b'N', "the program used the network")? != request {
+            return Err(diverged("another network request"));
         }
-        buf[..bytes.len()].copy_from_slice(bytes);
-        Ok(bytes.len())
+        let bytes = self.bytes()?;
+        Self::answer(bytes, answer)
     }
 }
 
@@ -200,12 +235,21 @@ mod tests {
             buf[..input.len()].copy_from_slice(input);
             Ok(input.len())
         }
+        /// Answers with the request reversed.
+        fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+            for (a, r) in answer.iter_mut().zip(request.iter().rev()) {
+                *a = *r;
+            }
+            Ok(request.len())
+        }
     }
 
-    /// A guest that echoes each line it reads, prefixed, until EOF; `say`
-    /// changes what it prints, as a guest that diverged would.
+    /// A guest that echoes each line it reads, prefixed, and what the
+    /// network answers to it, until EOF; `say` changes what it prints, as a
+    /// guest that diverged would.
     fn guest(host: &mut dyn Host, say: &[u8]) -> io::Result<Exit> {
         let mut buf = [0u8; 16];
+        let mut answer = [0u8; 16];
         loop {
             let n = host.read(&mut buf)?;
             if n == 0 {
@@ -213,6 +257,8 @@ mod tests {
             }
             host.console(say)?;
             host.console(&buf[..n])?;
+            let m = host.net(&buf[..n], &mut answer)?;
+            host.console(&answer[..m])?;
         }
     }
 
@@ -223,6 +269,7 @@ mod tests {
             env: vec!["A=b".into()],
             cwd: "/".into(),
             stdin: true,
+            net: true,
         }
     }
 
@@ -243,14 +290,12 @@ mod tests {
         assert_eq!(h, header());
         let mut replay = Replay::new(Fake::default(), records);
         let exit = guest(&mut replay, say)?;
-        let output = replay.host.output.clone();
-        replay.finish(&exit)?;
-        Ok(output)
+        Ok(replay.finish(&exit)?.output)
     }
 
     #[test]
     fn replays_the_input() {
-        assert_eq!(replay(&record(), b"> ").unwrap(), b"> x\n> yz\n");
+        assert_eq!(replay(&record(), b"> ").unwrap(), b"> x\n\nx> yz\n\nzy");
     }
 
     #[test]
