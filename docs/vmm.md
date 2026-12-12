@@ -485,8 +485,9 @@ first anonymous, read-write and `MAP_NORESERVE`, the second the image's,
 reserved `PROT_NONE` from `META` to the layers' end with its files
 mapped private and read-only over it, each from a 2 MiB boundary (the
 rest, the metadata's room past it and the gaps between files, stays
-reserved: no other mapping lands there, and a guest's access ends its
-VM with KVM_RUN's error, `a_read_between_the_images_files_ends_the_run`) and with
+reserved: no other mapping lands there, and a guest's access, KVM_RUN's
+EFAULT, ends its VM refused, as one outside guest memory does,
+`a_read_between_the_images_files_ends_the_run`) and with
 `MADV_HUGEPAGE`: the host's page cache holds a file in pieces of up to
 2 MiB; the host maps such a piece with one 2 MiB entry, and KVM then
 maps it 2 MiB at a time, only where the file's offset and the guest's

@@ -207,6 +207,14 @@ impl Vm {
         loop {
             let exit = match self.vcpu.run() {
                 Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
+                // KVM can't fault in the image's room no file fills, kept
+                // unreadable (`map_image`): the guest's bad access, refused
+                // as one outside its memory is (or, rarely, the host out of
+                // memory under RAM, which ends the VM all the same).
+                Err(e) if e.errno() == libc::EFAULT => {
+                    let why = "a guest access to the image's unmapped room (KVM_RUN's EFAULT)";
+                    return Ok(Ran::Exited(Exit::Refused(why.into())));
+                }
                 exit => exit?,
             };
             match exit {
@@ -526,7 +534,7 @@ fn reserve(len: usize, prot: i32) -> io::Result<Mmap> {
 /// KVM map the page cache's 2 MiB pieces of each whole. The rest (the
 /// metadata's room past it, the gaps between files) stays reserved,
 /// `PROT_NONE`: no other mapping is placed there, and a guest's access
-/// ends its VM with KVM_RUN's error.
+/// ends its VM refused (`Vm::run`, on KVM_RUN's EFAULT).
 fn map_image(image: &Image) -> io::Result<Mmap> {
     let huge = HUGE_PAGE_SIZE as usize;
     let mut files = vec![(0, image.meta)];

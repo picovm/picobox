@@ -213,7 +213,7 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
 /// the VMM places them, each from a 2 MiB boundary, and its changeset) to
 /// `out`: the metadata `merge` gives, breadth first, so that each directory's
 /// children are contiguous, in order of name (`merge`'s).
-pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Result<()> {
+pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
     // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
@@ -270,20 +270,21 @@ pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Resu
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }
-    inodes_fit(t.dinodes.len())?;
-    t.write(&mut out)?;
-    out.flush()
+    write_tables(&t, out)
 }
 
-/// Whether an image of `inodes` inodes fits the kernel's table of them
-/// (abi's INODES_MAX): one past it is refused as it is made, not at a
-/// run's boot.
-fn inodes_fit(inodes: usize) -> io::Result<()> {
-    if inodes as u64 <= picobox_abi::INODES_MAX {
-        return Ok(());
+/// The metadata `t` to `out`, unless it has more inodes than the kernel's
+/// table of them holds (abi's INODES_MAX): one past it is refused as it is
+/// made, not at a run's boot.
+fn write_tables(t: &Tables, mut out: impl Write) -> io::Result<()> {
+    let inodes = t.dinodes.len();
+    if inodes as u64 > picobox_abi::INODES_MAX {
+        let most = picobox_abi::INODES_MAX;
+        let why = std::format!("{inodes} files: an image holds {most} at most");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, why));
     }
-    let why = std::format!("{inodes} files: an image holds {} at most", picobox_abi::INODES_MAX);
-    Err(io::Error::new(io::ErrorKind::InvalidData, why))
+    t.write(&mut out)?;
+    out.flush()
 }
 
 #[cfg(test)]
@@ -291,12 +292,17 @@ mod tests {
     use super::*;
     use std::string::ToString;
 
-    /// The most inodes fit; one more is refused, saying why.
+    /// An image's metadata of the most inodes is written; one of one
+    /// more is refused, saying why.
     #[test]
     fn an_image_past_the_inodes_the_kernel_holds_is_refused() {
         let most = picobox_abi::INODES_MAX as usize;
-        assert!(inodes_fit(most).is_ok());
-        let why = inodes_fit(most + 1).unwrap_err().to_string();
+        let mut t = Tables::new();
+        t.dinodes.reserve_exact(most + 1);
+        t.dinodes.resize(most, Dinode::default());
+        assert!(write_tables(&t, io::sink()).is_ok());
+        t.dinodes.push(Dinode::default());
+        let why = write_tables(&t, io::sink()).unwrap_err().to_string();
         assert!(why.contains("an image holds 4194304 at most"), "{why}");
     }
 }

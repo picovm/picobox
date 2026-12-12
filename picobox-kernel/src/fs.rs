@@ -317,9 +317,9 @@ const _: () = assert!(size_of::<Slot>() == picobox_abi::INODE_SLOT_BYTES as usiz
 pub fn init(lower: Meta<'static>) {
     let table = crate::paging::phys(picobox_abi::INODE_SLOTS.0).cast();
     // SAFETY: the table's room in abi's layout, the kernel's alone, has a
-    // slot for each of the most dinodes the host boots with, made only
-    // here; zeros are values: a `Slot` is a word, aligned as one
-    // (asserted above), and zero is `None`.
+    // slot for each of the most dinodes an image has (picobox-image's
+    // `write_meta` refuses more), made only here; zeros are values: a
+    // `Slot` is a word, aligned as one (asserted above), and zero is `None`.
     let inodes = unsafe { core::slice::from_raw_parts_mut(table, lower.dinodes.len()) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;

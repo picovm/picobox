@@ -156,7 +156,7 @@ fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
 }
 
 /// Where an image's `files` end in its disk, each from a 2 MiB boundary (the
-/// VMM's `Memory::new`).
+/// VMM's `map_image`).
 fn files_end(files: &[Layer]) -> u64 {
     files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
 }

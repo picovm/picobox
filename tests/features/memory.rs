@@ -664,14 +664,6 @@ print(mapped, same, free() - before)";
 /// How a "kernel" of `code` (instructions the VMM starts at, which read no
 /// boot block) ends: refused, why.
 fn refused(code: &[u8]) -> String {
-    match ran(code) {
-        Ok(Ran::Exited(Exit::Refused(why))) => why,
-        ran => panic!("{ran:?}"),
-    }
-}
-
-/// How a "kernel" of `code` ends: `refused`'s, or the run's error.
-fn ran(code: &[u8]) -> Result<Ran, String> {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
     let boot = run.boot_block(false);
@@ -691,26 +683,28 @@ fn ran(code: &[u8]) -> Result<Ran, String> {
     let mut image = picobox_host::image(image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    let mut host = picobox_host::Live::new(Captured::default());
-    picobox_host::run(&mut vm, &mut host).map_err(|e| e.to_string())
+    match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
+        Ran::Exited(Exit::Refused(why)) => why,
+        ran => panic!("{ran:?}"),
+    }
 }
 
 /// A guest read of the image's slot where no file is (here the room past
-/// the metadata, just below the layers) ends the run with KVM_RUN's
-/// EFAULT: the host keeps it reserved and unreadable, so nothing else of
-/// the host's is there.
+/// the metadata, just below the layers) ends the run, refused, as one
+/// outside guest memory does: the host keeps it reserved and unreadable,
+/// so nothing else of the host's is there, and KVM_RUN fails EFAULT.
 #[test]
 fn a_read_between_the_images_files_ends_the_run() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the page below the layers
     code.extend((picobox_abi::DIRECT_MAP + picobox_abi::LAYERS - 4096).to_le_bytes());
     code.extend([0x8a, 0x00, 0xf4]); // mov al, [rax]; hlt
-    let ran = ran(&code);
-    assert!(ran.as_ref().is_err_and(|e| e.contains("Bad address")), "{ran:?}");
+    let why = refused(&code);
+    assert!(why.contains("a guest access to the image's unmapped room"), "{why}");
 }
 
 /// A guest write to the image ends the run, refused, a VM exit, where the
 /// host would have copied the page unseen: the metadata and the layers are
-/// each in a read-only memory slot, mapped read-only. The guest is a
+/// in the image's read-only memory slot, mapped read-only. The guest is a
 /// "kernel" of three instructions that writes the first byte of one,
 /// through the boot page tables' direct map, then halts (an exit too, but
 /// only once the write went in).
@@ -786,6 +780,7 @@ fn kernel_pages_are_global() {
 fn ram_is_aligned_for_2_mib_pages() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
     assert_eq!(place(&vm).start % (2 << 20), 0);
+    assert_eq!(vm.image_place().start as usize % picobox_abi::HUGE_PAGE_SIZE as usize, 0);
 }
 
 /// A VM's memory is mappings of its own, so smaps (`resident`) counts its
