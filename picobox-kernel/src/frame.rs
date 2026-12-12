@@ -179,15 +179,10 @@ pub fn free_bytes() -> u64 {
     unused.end - unused.start + listed as u64 * PAGE
 }
 
-/// A zeroed frame for `pool`.
-pub fn alloc(pool: Pool) -> u64 {
-    take(pool, true).unwrap_or_else(|| out_of_memory())
-}
-
-/// A frame its caller writes whole (copy-on-write's copy), so one reused
-/// isn't zeroed first.
-pub fn alloc_to_overwrite(pool: Pool) -> u64 {
-    take(pool, false).unwrap_or_else(|| out_of_memory())
+/// A frame for `pool`, zeroed if `zero`; a caller that writes it whole
+/// (copy-on-write's copy) passes false, so one reused isn't zeroed first.
+pub fn alloc(pool: Pool, zero: bool) -> u64 {
+    take(pool, zero).unwrap_or_else(|| out_of_memory())
 }
 
 /// A frame from `pool`'s end, zeroed if `zero`: one freed there, else one
@@ -372,7 +367,7 @@ impl KernelHeap {
 
 /// A frame for the heap, which needn't be zeroed.
 fn heap_frame() -> u64 {
-    alloc_to_overwrite(Pool::Kept)
+    alloc(Pool::Kept, false)
 }
 
 // ## Giving frames back

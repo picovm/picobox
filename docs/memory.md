@@ -275,7 +275,7 @@ of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses (but copy-on-write's copy, which overwrites it whole:
-`frame::alloc_to_overwrite`), which keeps runs the same either way. So
+`frame::alloc`'s `zero` false), which keeps runs the same either way. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
 host can't take back: resident less `LazyFree`; their host answers the

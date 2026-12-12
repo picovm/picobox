@@ -538,7 +538,7 @@ impl Inode {
                 return None;
             }
             let copy = |index| {
-                let frame = frame::alloc_to_overwrite(frame::Pool::Kept);
+                let frame = frame::alloc(frame::Pool::Kept, false);
                 frame::bytes(frame).copy_from_slice(frame::bytes(frame::image_page(first, index)));
                 NonZeroU64::new(frame)
             };
@@ -595,7 +595,7 @@ impl Inode {
             if frame::free_bytes() == 0 {
                 return None;
             }
-            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Kept));
+            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Kept, true));
         }
         frames[index].map(NonZeroU64::get)
     }

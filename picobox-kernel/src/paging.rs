@@ -77,7 +77,7 @@ fn pte_flags(prot: u32) -> u64 {
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
-    let pml4 = crate::frame::alloc(crate::frame::Pool::Programs);
+    let pml4 = crate::frame::alloc(crate::frame::Pool::Programs, true);
     let boot = table(BOOT_PAGE_TABLES.0);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
@@ -92,7 +92,7 @@ pub fn activate(pml4: u64) {
 /// Free the program's half of an inactive space: its pages and tables,
 /// in one walk. Its entries are left as they are: every table is freed
 /// (the top one by the caller), and no freed frame is read before it is
-/// zeroed (`frame::alloc`) or written whole (`alloc_to_overwrite`).
+/// zeroed or written whole (`frame::alloc`).
 pub fn free_user_half(pml4: u64) {
     fn free_level(entries: &[u64], level: u32) {
         // Most entries are empty (0): eight of them, a cache line, are
