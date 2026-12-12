@@ -31,8 +31,7 @@ program's files are the image plus what it writes, on the VM's own disk
 a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `wl run -i`, and in a live environment, where stdin carries
-the commands), uses the network, gives freed memory back, and grows its
-disk.
+the commands), uses the network, and gives freed memory back.
 
 That is the VMM's whole interface: one MMIO register, `CALL`
 (`crates/abi`). The guest puts a request in `IO_BUF` (64 KiB of guest
@@ -64,8 +63,7 @@ tree, processes, time, even `IO_BUF`) is in guest RAM, but for a run's
 host sockets (`Net`, which the `Host` holds). `Vm::run` turns the exits
 into calls on a `Host` (stdout, stderr, log, read, net): the terminal for
 `wl run`, a buffer in tests, a journal wrapping either. It answers
-`WRITE`, `READ`, `RELEASE`, `GROW`, and `EXIT` (`GROW` itself, the rest
-through the `Host`'s methods); a
+`WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s methods; a
 `NET_*` request goes whole to `Host::net`, which passes it to
 `Net::call`, so that a journal wrapping the `Host` records the answer. A
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
@@ -81,9 +79,7 @@ and read XCR0 with `xgetbv`, which numpy does at start-up.
 
 Guest physical memory (`crates/abi`) is RAM at 0, MMIO at 256 GiB, and
 the disk at 384 GiB, out of RAM's way. RAM is 2 GiB, of which the host
-allocates only what is touched; on kernels that track writes for every
-slot (Ubuntu 24.04's stock 6.8: `memory.md`), KVM's bookkeeping grows
-with it, 0.16 ms and 0.5 MiB of host memory a GiB, used or not. Files
+allocates only what is touched. Files
 aren't in RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kernel's frame lists
 take room for all of RAM, but the host backs only what they fill. Most
 of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
@@ -92,9 +88,14 @@ nothing, the image file mapped private over its start: its pages load on
 first touch, VMs share those they only read in the host's page cache,
 and the host copies one a VM writes, for it alone; a fork copies the
 disk as it does RAM; files' new pages are in 2 MiB host pages
-(`memory.md`). KVM has only what the kernel grew it to (`GROW`),
-a memory slot each time, which `Vm::fork`'s copy registers again
-(`memory.md`).
+(`memory.md`). RAM and the disk are a KVM memory slot each, mapped
+whole at boot, which `Vm::fork`'s copy registers again.
+
+The host needs a kernel where a memory slot's cost doesn't grow with its
+size: Linux 7.0, where a slot takes about 45 µs whatever its size. Not
+Ubuntu 24.04's stock 6.8: built with KVMGT (Intel GPU virtualization),
+it keeps two bytes for each page of every slot, used or not, so the
+disk alone would cost 20 ms a start and 70 MB a VM.
 
 The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)

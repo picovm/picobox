@@ -8,12 +8,12 @@ use std::time::Instant;
 use worldline_tests::{Captured, boot, image, reference};
 use worldline_vmm::Exit;
 
-/// A shell writes a line to a file, and 200 MiB (the disk grows past the
-/// image several times), and the VM forks while it waits for the next
-/// line: each copy then appends its own to that file and to one from the
-/// image (written in place), writes 300 MiB more (growing its own disk),
-/// and sees only its own, so guest memory, the disk, and the vCPU went
-/// over, and the copies are apart.
+/// A shell writes a line to a file, and 200 MiB (on the disk, past the
+/// image), and the VM forks while it waits for the next line: each copy
+/// then appends its own to that file and to one from the image (written
+/// in place), writes 300 MiB more (on its own disk), and sees only its
+/// own, so guest memory, the disk, and the vCPU went over, and the copies
+/// are apart.
 #[test]
 fn fork() {
     let busybox = image(&reference("busybox"));

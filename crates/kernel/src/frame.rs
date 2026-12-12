@@ -39,12 +39,8 @@ static FREE: Global<Pool> = Global::new(Pool::new());
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 const _: () = assert!(size_of::<u64>() + size_of::<u16>() == FRAME_LIST_BYTES as usize);
 
-/// The disk's first frame after the image, and the end of what the VMM
-/// has mapped of it.
+/// The disk's first frame after the image.
 static DISK_START: Global<u64> = Global::new(0);
-static DISK_END: Global<u64> = Global::new(0);
-/// The least the disk grows by; it doubles.
-const DISK_GROWTH: u64 = 64 << 20;
 static DISK_FREE: Global<Pool> = Global::new(Pool::new());
 /// As REFS, for the disk's frames from DISK_START up; a file's frame
 /// counts one more, the file's own (`fs::Data`).
@@ -127,7 +123,6 @@ pub fn init(ram: u64, image_len: u64) {
     *RAM.get() = ram;
     *NEXT.get() = ram;
     *DISK_START.get() = DISK + image_len.next_multiple_of(PAGE);
-    *DISK_END.get() = *DISK_START.get();
     unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
     // Room for every frame, reserved now, on the heap where the VMM's
     // small_pages expects it (FRAME_LIST_BYTES a frame): growing by
@@ -174,14 +169,8 @@ pub fn alloc_disk() -> Option<u64> {
         None => {
             let refs = DISK_REFS.get();
             let next = *DISK_START.get() + refs.len() as u64 * PAGE;
-            let end = DISK_END.get();
-            if next == *end {
-                // Each GiB the VMM maps costs the host, used or not.
-                if *end == DISK + DISK_SIZE {
-                    return None;
-                }
-                *end = (*end + (*end - DISK).max(DISK_GROWTH)).min(DISK + DISK_SIZE);
-                crate::host::out(worldline_abi::GROW, 0, &(*end - DISK).to_le_bytes());
+            if next == DISK + DISK_SIZE {
+                return None;
             }
             refs.push(0);
             next

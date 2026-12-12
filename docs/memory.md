@@ -67,14 +67,11 @@ ms); a small file a step writes lands below that boundary, in 4 KiB pages
 (an idle Python environment holds the same 14.5 MB). A full disk is
 `ENOSPC` to the write.
 
-The VMM maps only as much of the disk as files have needed. On host
-kernels built with KVMGT (Intel GPU virtualization, as Ubuntu's are)
-from before 2024's change, such as Ubuntu 24.04's stock 6.8, KVM keeps
-two bytes for each page of every memory slot, used or not: 0.16 ms and
-0.5 MiB of host memory a GiB, so a 128 GiB disk mapped at boot cost 20
-ms a start and 70 MB a VM. On 7.0 a slot takes 45 µs whatever its size. At boot it maps the image; when the
-kernel runs out of frames, it asks for more (`GROW`), doubling the disk
-(at least 64 MiB), and the VMM maps the new part as a slot of its own.
+The VMM maps the whole disk at boot, as one KVM memory slot, and the
+kernel may use all of it from the start: on the hosts we support (Linux
+7.0, `vmm.md`) a slot costs about 45 µs whatever its size, and the host
+backs only the pages the guest touches. KVM's own bookkeeping for the
+slot is 4 bytes a 2 MiB page, 0.25 MB of host kernel memory a VM.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the

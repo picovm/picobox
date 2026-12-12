@@ -36,8 +36,6 @@
 //!               at its end); data: the bytes
 //! RELEASE       data: free frames' addresses (u64s), which the host may
 //!               take back (they read as their old data or zero after)
-//! GROW          data: the disk's new end (u64, bytes from DISK, at most
-//!               DISK_SIZE), which the VMM maps from the old one on
 //! EXIT          handle: the program's exit code, or EXIT_PANIC if the
 //!               kernel panicked (after logging why); the VM is done
 //! NET_SOCKET    handle: the type (SOCK_STREAM or SOCK_DGRAM), data: the
@@ -120,7 +118,6 @@ pub const WRITE: u32 = 8;
 pub const READ: u32 = 9;
 pub const RELEASE: u32 = 10;
 pub const EXIT: u32 = 11;
-pub const GROW: u32 = 12;
 /// WRITE's streams: the program's fds 1 and 2, and kernel messages.
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;

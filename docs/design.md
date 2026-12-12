@@ -247,7 +247,9 @@ in virtual time, process groups); no preemption between syscalls, so a
 thread spinning without them is stopped only from outside; CPU time not
 counted; no permission checks inside (it's one user's sandbox); x86-64
 with KVM only (agents' images are amd64 first, SWE-bench's amd64 only; the
-arm64 port the prototype began on is in git history). The syscalls are the ones real images have needed: `wl
+arm64 port the prototype began on is in git history). The host runs Linux
+7.0, where a KVM memory slot's cost doesn't grow with its size (not Ubuntu
+24.04's stock 6.8: `vmm.md`). The syscalls are the ones real images have needed: `wl
 run --log` shows each missing one once (and each missing `/proc` or
 `/sys` path), and the parity runs against podman say
 which come next.

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install what's missing to build, run, test, and measure wl (Ubuntu host
-# with KVM); then `cargo install --locked --path crates/host` installs it.
+# with KVM and Linux 7.0, not 24.04's stock 6.8: docs/vmm.md); then
+# `cargo install --locked --path crates/host` installs it.
 # With --all, also the runtimes ./test.sh --all and the benchmark compare
 # against: podman and gVisor.
 set -e
