@@ -121,7 +121,8 @@ const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/syscalls/expected")
 
 /// The expected outputs are still the host's: each program, run natively
 /// now, gives its file's, but for the order of its listings (`by_name`:
-/// the host's file system's). `./test.sh host`, in test.sh's full run; a
+/// the host's file system's) and, on a 5-level host, the lines of the
+/// end of 4-level paging's user space (`comparable`). `./test.sh host`, in test.sh's full run; a
 /// binary of its own, so no VM's fds are beside the native runs
 /// (manychannels' 16,000 made select.rs's fd table that large). With
 /// PBOX_BLESS=1 it writes the files instead (a new program's: an empty
@@ -140,9 +141,25 @@ fn expected_is_the_hosts() {
             continue;
         }
         let kept = expected(&program);
-        let kept = (by_name(&kept.output), kept.exit);
-        assert_eq!(kept, (by_name(&now.output), now.exit), "{program}: expected vs. host");
+        let kept = (by_name(&comparable(&kept.output)), kept.exit);
+        let now = (by_name(&comparable(&now.output)), now.exit);
+        assert_eq!(kept, now, "{program}: expected vs. host");
     }
+}
+
+/// `output`, but on a host with 5-level paging without the lines of an
+/// address at or past 1 << 47 - 4096, the end of 4-level paging's user
+/// space, which 5-level's goes on past: mmap's MAP_FIXED page at
+/// 0x7ffffffff000 maps there, and tls's base at 1 << 47 is no EPERM. The
+/// kept files are 4-level Linux's, as the guest is (a known gap).
+fn comparable(output: &str) -> String {
+    let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap();
+    let flags = cpuinfo.lines().find(|l| l.starts_with("flags")).unwrap();
+    let la57 = flags.split_whitespace().any(|f| f == "la57");
+    let last_page = |l: &&str| l.starts_with("the last page: mapped ");
+    let tls_base = |l: &&str| l.starts_with("0x100") && l.contains(" outside: ");
+    let four_level_only = |l: &&str| la57 && (last_page(l) || tls_base(l));
+    output.lines().filter(|l| !four_level_only(l)).map(|l| format!("{l}\n")).collect()
 }
 
 /// The program must behave in the VM exactly as it does natively.

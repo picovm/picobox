@@ -32,8 +32,9 @@ pub fn root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap()
 }
 
-/// The config of `reference`, which must have been pulled.
+/// The config of `reference`, pulled first if it isn't (as `image`).
 pub fn config(reference: &str) -> picobox_host::oci::Config {
+    image(reference);
     let hex =
         picobox_host::oci::resolve(&picobox_host::store::data_dir(), reference).unwrap().unwrap();
     picobox_host::oci::config(&picobox_host::store::data_dir(), &hex).unwrap()

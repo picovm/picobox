@@ -49,6 +49,12 @@ fi
 # the instruction count: pbox's own counter, perf_event_open; until the next
 # reboot).
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
+# A guest's ping socket is the host's, made as pbox's user (its group in
+# net.ipv4.ping_group_range; some hosts have "1 0", none: docs/network.md),
+# until the next reboot.
+read -r low high < /proc/sys/net/ipv4/ping_group_range
+gid=$(id -g)
+{ [ "$low" -le "$gid" ] && [ "$gid" -le "$high" ]; } || sudo sysctl -q net.ipv4.ping_group_range="0 2147483647"
 # Images live in ~/.local/share/picobox; data/, where the benchmark keeps
 # its results, links to it.
 if [ "$place" ]; then
