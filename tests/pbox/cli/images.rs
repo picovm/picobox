@@ -12,7 +12,7 @@ fn remove_an_image() {
     let pbox = |args: &[&str]| on(&store, pbox_command()).args(args).output().unwrap();
     let ran = b"a read of 0 bytes of stdin: 0\n";
     assert!(load(&store, "localhost/built", &save).status.success());
-    assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
+    assert_eq!(pbox(&["run", "localhost/built", "/zeroread"]).stdout, ran);
     // A load of what isn't a docker save fails with its message, exit 1,
     // not a panic (oci.rs's tests check what a load refuses).
     let refused = load(&store, "localhost/none", b"");
@@ -23,11 +23,11 @@ fn remove_an_image() {
     // `docker rmi` leaves an image another tag names.
     assert!(load(&store, "localhost/other", &save).status.success());
     assert!(pbox(&["gc", "localhost/other"]).status.success());
-    assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
-    assert!(!pbox(&["run", "localhost/other", "/prog"]).status.success(), "a removed name ran");
+    assert_eq!(pbox(&["run", "localhost/built", "/zeroread"]).stdout, ran);
+    assert!(!pbox(&["run", "localhost/other", "/zeroread"]).status.success(), "a removed name ran");
     // A flag is refused (gc takes none), the image still running after.
     assert_eq!(pbox(&["gc", "--dry-run", "localhost/built"]).status.code(), Some(2));
-    assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
+    assert_eq!(pbox(&["run", "localhost/built", "/zeroread"]).stdout, ran);
     // An older version's directories are every image's, which only a bare
     // gc removes.
     let old = [store.join("layers/1"), store.join("meta/1.2")];
@@ -55,14 +55,17 @@ fn remove_an_image() {
     let ours = made.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(made, [ours.clone(), format!("{ours}.json")], "metadata is left");
     assert_eq!(left(picobox_host::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
-    assert!(!pbox(&["run", "localhost/built", "/prog"]).status.success(), "a removed image ran");
+    assert!(
+        !pbox(&["run", "localhost/built", "/zeroread"]).status.success(),
+        "a removed image ran"
+    );
     assert!(!pbox(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     assert!(pbox(&["gc"]).status.success());
     assert!(old.iter().all(|dir| !dir.exists()), "a bare gc left older versions'");
     std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 
-/// An image of a static test program (`/prog`, a layer of its own), then
+/// An image of a static test program (`/zeroread`, a layer of its own), then
 /// the layers `more`, as docker save writes it.
 fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     let program = std::fs::read(tests_common::guest("zeroread"));
@@ -74,7 +77,7 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     header.set_uid(0);
     header.set_gid(0);
     header.set_mtime(0);
-    layer.append_data(&mut header, "prog", &program[..]).unwrap();
+    layer.append_data(&mut header, "zeroread", &program[..]).unwrap();
     let layer = layer.into_inner().unwrap();
     let config = b"{}".to_vec();
     let layers: Vec<Vec<u8>> = [layer].into_iter().chain(more.iter().cloned()).collect();
@@ -107,7 +110,7 @@ fn a_loaded_layer_left_a_blob_converts_at_its_run() {
     assert!(load(&store, "localhost/empty-layer", &save).status.success());
     let mut run = on(&store, pbox_command());
     run.env("ALL_PROXY", "http://127.0.0.1:9");
-    let ran = run.args(["run", "localhost/empty-layer", "/prog"]).output().unwrap();
+    let ran = run.args(["run", "localhost/empty-layer", "/zeroread"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
     assert_eq!(ran.stdout, b"a read of 0 bytes of stdin: 0\n", "{err}");
     assert!(err.contains("converting a layer") && !err.contains("pulling"), "{err}");

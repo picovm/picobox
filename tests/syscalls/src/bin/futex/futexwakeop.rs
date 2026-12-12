@@ -2,14 +2,9 @@
 //! passing or failing test wakes, private wakes in a shared mapping, and
 //! unknown ops and tests.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
-
-guest::entry!(main);
 
 static mut STACKS: [[u64; 2048]; 4] = [[0; 2048]; 4];
 static WORDS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
@@ -54,7 +49,7 @@ fn settle() {
     syscall3(__NR_nanosleep, wait.as_ptr() as u64, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let word = 0b1100u32;
     let addr = (&raw const word) as u64;
     let ops = [

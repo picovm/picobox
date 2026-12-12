@@ -2,13 +2,8 @@
 //! interrupts runs again after it: a wake that comes later, the word
 //! unchanged, ends it with 0, and the wake counts it.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{futex, println, syscall3};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut WORD: u32 = 0;
@@ -32,7 +27,7 @@ fn nap() {
     syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGUSR1, count as *const () as u64, SA_RESTART);
     let tid = guest::thread(&raw mut STACK, waiter);
     nap();

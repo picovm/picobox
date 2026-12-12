@@ -2,14 +2,9 @@
 //! (EAGAIN) and is a waiter no more, so a later FUTEX_WAKE finds none.
 //! In the VM only: natively the waiter rarely waits before the change.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::EAGAIN;
 use guest::linux::*;
 use guest::{futex, println, syscall3};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut WORD: u32 = 0;
@@ -23,7 +18,7 @@ extern "C" fn waiter() {
     unsafe { (&raw mut AFTER).write_volatile((pid > 0) as u32) };
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let chld = 1u64 << (SIGCHLD - 1);
     guest::thread(&raw mut STACK, waiter);
     guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, (&raw const chld) as u64, 0, 8, 0, 0);

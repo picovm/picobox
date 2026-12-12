@@ -1,8 +1,8 @@
 //! Runs the test programs (tests/syscalls/src/bin/, built for their own
 //! target: `tests_common::guest`) in the VM, against what they give natively.
 //!
-//! In the VM, a program runs as /prog on an image that also holds FIXTURE
-//! under /; natively, it runs in a directory holding FIXTURE. Programs use
+//! In the VM, a program runs as /<case> on an image that also holds
+//! FIXTURE under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
 use picobox_host::journal::Header;
@@ -23,6 +23,18 @@ use tests_common::{PATH, Piped, boot, has_pmu, record, vm, vm_console, vm_instru
 /// Path of a test program, e.g. `program("files")`.
 fn program(name: &str) -> String {
     tests_common::guest(name).to_str().unwrap().to_owned()
+}
+
+/// The case `program` runs: its file's name, as the VM's image and
+/// build.rs's links name it, and argv[0]'s last component, which picks the
+/// case in its topic's binary.
+fn case(program: &str) -> &str {
+    program.rsplit('/').next().unwrap()
+}
+
+/// Where `program` is in the VM's image.
+fn in_vm(program: &str) -> String {
+    format!("/{}", case(program))
 }
 
 /// inner.txt comes first, so that the image has its two directories only
@@ -53,12 +65,12 @@ fn run_in_vm(program: &str) -> Outcome {
 }
 
 fn run_in_vm_with(program: &str, args: &[&str]) -> Outcome {
-    vm(image(program), &[&["/prog"], args].concat())
+    vm(image(program), &[&[&*in_vm(program)], args].concat())
 }
 
-/// An image with `program` as /prog and FIXTURE.
+/// An image with `program` at / under its case's name, and FIXTURE.
 fn image(program: &str) -> &'static [ImageFile] {
-    image_named(program, program.rsplit('/').next().unwrap())
+    image_named(program, case(program))
 }
 
 /// `image`, under `name`: built once a process, then shared, so one test
@@ -72,7 +84,7 @@ fn image_named(program: &str, name: &str) -> &'static [ImageFile] {
     };
     once.get_or_init(|| {
         let bytes = fs::read(program).unwrap();
-        let mut files = vec![("prog", Content::File(&bytes, 0o755))];
+        let mut files = vec![(case(program), Content::File(&bytes, 0o755))];
         files.extend(FIXTURE.iter().copied());
         image_of(name, &files)
     })
@@ -83,7 +95,7 @@ fn run_natively(program: &str) -> Outcome {
 }
 
 fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
-    let name = program.rsplit('/').next().unwrap();
+    let name = case(program);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fixture-{name}-{BUILD}"));
     let _ = fs::remove_dir_all(&dir); // left by a failed run
     for (path, f) in FIXTURE {
@@ -107,7 +119,7 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
 /// What `program` gives natively, as syscalls/expected/<name>.out keeps it
 /// (its exit line, then its output), so the tests run nothing natively.
 fn expected(program: &str) -> Outcome {
-    let name = program.rsplit('/').next().unwrap();
+    let name = case(program);
     let kept = fs::read_to_string(Path::new(EXPECTED).join(format!("{name}.out")));
     let kept = kept.unwrap_or_else(|e| panic!("{program}: {e} (see expected_is_the_hosts)"));
     let (exit, output) = kept.split_once('\n').unwrap();
@@ -171,7 +183,7 @@ fn comparable(output: &str) -> String {
 /// purpose: badptr, mmap's Chromium probe, and maskretry.
 fn assert_same_as_host(program: &str) {
     let env = [&PATH[..]];
-    let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
+    let (vm, log) = vm_console(image(program), &[&in_vm(program)], &env, "/", None);
     let vm = Outcome { output: kept_form(&vm.output), exit: vm.exit };
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
@@ -186,7 +198,7 @@ fn assert_same_as_host(program: &str) {
 fn enosys() {
     assert_same_as_host(&program("enosys"));
     // Called twice, logged once.
-    let (_, log) = vm_console(image(&program("enosys")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_console(image(&program("enosys")), &["/enosys"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // An option not taken, set twice: logged once; one programs work
@@ -259,7 +271,7 @@ fn elfbounds() {
 #[test]
 fn reaped() {
     assert_same_as_host(&program("autoreap"));
-    let (_, log) = vm_console(image(&program("autoreap")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_console(image(&program("autoreap")), &["/autoreap"], &[], "/", None);
     for sig in [19, 20, 21, 22] {
         let line = format!("missing signal {sig}'s stop (ignored)");
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
@@ -274,7 +286,7 @@ fn marked(name: &str) -> Option<Vec<String>> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    let (out, log) = vm_trace(image(&program(name)), &["/prog"])?;
+    let (out, log) = vm_trace(image(&program(name)), &[&format!("/{name}")])?;
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     let marker = |l: &str| l.split(' ').nth(3) == Some("getppid");
     let lines: Vec<&str> = log.lines().filter(|l| l.contains(" = ")).collect();
@@ -291,7 +303,7 @@ fn a_trace_changes_nothing() {
         return;
     }
     let image = image(&program("signals"));
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header = Header { image: String::new(), run: test_run(&["/signals"], &[], "/") };
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
@@ -325,7 +337,8 @@ fn a_trace_changes_nothing() {
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("syscallregs"));
-    let mut vm = picobox_host::boot(data(), image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    let mut vm =
+        picobox_host::boot(data(), image, &test_run(&["/syscallregs"], &[], "/"), false).unwrap();
     picobox_host::trace::probe(&vm, &[picobox_host::trace::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
     let at = picobox_host::trace::HANDLE_SYSCALL;
@@ -344,7 +357,7 @@ fn a_report_names_where_the_kernel_is() {
 /// and writes 5 to 6). This needs the probe on `sched::reschedule`.
 #[test]
 fn a_trace_follows_thread_switches() {
-    let Some((out, trace)) = vm_trace(image(&program("pingpong")), &["/prog"]) else { return };
+    let Some((out, trace)) = vm_trace(image(&program("pingpong")), &["/pingpong"]) else { return };
     assert_eq!(out.exit, Exit::Code(0), "{trace}");
     // Lines: position, time, thread, name, three arguments, "=", the result.
     let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -394,7 +407,9 @@ fn deadlines_wake_in_order_and_once() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let Some((_, trace)) = vm_trace(image(&program("deadlineorder")), &["/prog"]) else { return };
+    let Some((_, trace)) = vm_trace(image(&program("deadlineorder")), &["/deadlineorder"]) else {
+        return;
+    };
     // A line: position, time, tid, name, three arguments, "=", the result.
     let tries = |name: &str| -> Vec<String> {
         let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -532,7 +547,7 @@ fn the_scratch_page_holds_no_programs_page() {
     // Free 2 MiB pages after a run, what it wrote, and whether a fault was
     // absorbed.
     let all_free = |args: &[&str]| {
-        let run = test_run(&[&["/prog"], args].concat(), &[], "/");
+        let run = test_run(&[&["/freedfault"], args].concat(), &[], "/");
         let mut vm = boot(image(&program("freedfault")), &run);
         let mut host = Live::new(Captured::default());
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
@@ -558,8 +573,8 @@ fn the_scratch_page_holds_no_programs_page() {
 fn a_fault_absorbed_mid_copy_out() {
     // An image of its own: badptr's test makes one of that name at once.
     let bytes = fs::read(program("badptr")).unwrap();
-    let image = image_of("badptr-in-vm", &[("prog", Content::File(&bytes, 0o755))]);
-    let (out, log) = vm_console(&image, &["/prog", "in-vm"], &[], "/", None);
+    let image = image_of("badptr-in-vm", &[("badptr", Content::File(&bytes, 0o755))]);
+    let (out, log) = vm_console(&image, &["/badptr", "in-vm"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     assert!(out.output.len() < 1 << 20, "{} bytes out", out.output.len());
     let first = "stdout from a buffer into a gap: EFAULT true\n\
@@ -580,8 +595,8 @@ fn a_fault_absorbed_mid_copy_out() {
 fn an_object_walk_takes_no_inode_number() {
     // An image of its own: files's test makes one of that name at once.
     let bytes = fs::read(program("files")).unwrap();
-    let image = image_of("files-inodes", &[("prog", Content::File(&bytes, 0o755))]);
-    let out = vm(&image, &["/prog", "inodes"]);
+    let image = image_of("files-inodes", &[("files", Content::File(&bytes, 0o755))]);
+    let out = vm(&image, &["/files", "inodes"]);
     assert_eq!(
         out.output,
         "a pipe's /proc/self/fd/N takes 0 more; a new file's number its own: true\n\
@@ -596,8 +611,8 @@ fn an_object_walk_takes_no_inode_number() {
 fn mincore_over_a_huge_range_is_quick() {
     // An image of its own: mmap's test makes one of that name at once.
     let bytes = fs::read(program("mmap")).unwrap();
-    let image = image_of("mmap-mincore", &[("prog", Content::File(&bytes, 0o755))]);
-    let Some((out, instructions)) = vm_instructions(&image, &["/prog", "mincore"]) else { return };
+    let image = image_of("mmap-mincore", &[("mmap", Content::File(&bytes, 0o755))]);
+    let Some((out, instructions)) = vm_instructions(&image, &["/mmap", "mincore"]) else { return };
     assert_eq!(out.output, "mincore over 96 TiB into a page: EFAULT true\n", "{out:?}");
     assert!(instructions < 10_000_000, "{instructions} guest instructions");
 }
@@ -608,9 +623,9 @@ fn mincore_over_a_huge_range_is_quick() {
 fn an_objects_number_is_not_its_address() {
     // An image of its own: files's test makes one of that name at once.
     let bytes = fs::read(program("files")).unwrap();
-    let image = image_of("files-objects", &[("prog", Content::File(&bytes, 0o755))]);
-    let few = vm(&image, &["/prog", "objects", "0"]);
-    let many = vm(&image, &["/prog", "objects", "300"]);
+    let image = image_of("files-objects", &[("files", Content::File(&bytes, 0o755))]);
+    let few = vm(&image, &["/files", "objects", "0"]);
+    let many = vm(&image, &["/files", "objects", "300"]);
     assert_eq!(few, many);
 }
 
@@ -619,8 +634,8 @@ fn an_objects_number_is_not_its_address() {
 #[test]
 fn sync_answers_zero() {
     let bytes = fs::read(program("files")).unwrap();
-    let image = image_of("files-sync", &[("prog", Content::File(&bytes, 0o755))]);
-    let out = vm(&image, &["/prog", "sync"]);
+    let image = image_of("files-sync", &[("files", Content::File(&bytes, 0o755))]);
+    let out = vm(&image, &["/files", "sync"]);
     assert_eq!(out.output, "sync 0\n", "{out:?}");
 }
 
@@ -796,7 +811,7 @@ fn forty_symlinks_open_and_forty_one_are_eloop() {
 #[test]
 fn nofile() {
     assert_same_as_host(&program("nofile"));
-    let (out, log) = vm_console(image(&program("nofile")), &["/prog", "select"], &[], "/", None);
+    let (out, log) = vm_console(image(&program("nofile")), &["/nofile", "select"], &[], "/", None);
     assert!(out.output.ends_with("select past FD_SETSIZE: -22\n"), "{}", out.output);
     assert!(log.contains("missing select past fd 1024"), "{log}");
 }
@@ -818,7 +833,8 @@ fn cloneparent() {
 #[test]
 fn epollnest() {
     assert_same_as_host(&program("epollnest"));
-    let (out, log) = vm_console(image(&program("epollnest")), &["/prog", "past"], &[], "/", None);
+    let (out, log) =
+        vm_console(image(&program("epollnest")), &["/epollnest", "past"], &[], "/", None);
     let past = "edge: outer 1, inner 1, then outer 1\n\
         a loop: [0, 0], poll 0, waits (0, 0, 0) (0, 0, 0)\n\
         a loop, b's pipe written: poll 1, waits 1 1\n\
@@ -861,7 +877,7 @@ fn rdrand_is_sigill() {
     if !fs::read_to_string("/proc/cpuinfo").unwrap().contains("GenuineIntel") {
         return;
     }
-    let (out, log) = vm_console(image(&program("rdrand")), &["/prog"], &[], "/", None);
+    let (out, log) = vm_console(image(&program("rdrand")), &["/rdrand"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(132), "{log}");
     assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
 }
@@ -890,7 +906,7 @@ same_as_host!(sysvshm openat2 limits syscallslice sentsiginfo scmmax killmany ch
 /// (ENOSPC, logged), so callers fall back to polling.
 #[test]
 fn inotify() {
-    let (out, log) = vm_console(image(&program("inotify")), &["/prog"], &[], "/", None);
+    let (out, log) = vm_console(image(&program("inotify")), &["/inotify"], &[], "/", None);
     let expected = "init1: nonblock true, cloexec true\nwatch: -28\nread: -11\n\
         poll: 0 0x0\nepoll: added 0, ready 0\nrm_watch: -22\nclose: 0\ninit: nonblock false\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
@@ -941,7 +957,7 @@ fn inet() {
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header = Header { image: String::new(), run: test_run(&["/zeroread"], &[], "/") };
     let image = image(&program("zeroread"));
     let (host, _writer) = Piped::new();
     let ((vm, _), _) = record(image, &header, host, true);
@@ -954,7 +970,7 @@ fn zeroread() {
 /// the same.
 #[test]
 fn stdinpoll() {
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header = Header { image: String::new(), run: test_run(&["/stdinpoll"], &[], "/") };
     let image = image(&program("stdinpoll"));
     let (host, mut writer) = Piped::new();
     writer.write_all(b"ab").unwrap();
@@ -970,7 +986,7 @@ fn stdinpoll() {
 /// still fits. Logged once.
 #[test]
 fn manychannels() {
-    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let header = Header { image: String::new(), run: test_run(&["/manychannels"], &[], "/") };
     let image = image(&program("manychannels"));
     let (host, _writer) = Piped::new();
     let (first, journal) = record(image, &header, host, true);
@@ -1017,7 +1033,7 @@ fn copyup() {
 /// image's page isn't freed with it.
 #[test]
 fn a_copy_to_ram_that_fails_keeps_the_image() {
-    let out = vm(image_named(&program("copyup"), "copyup-full"), &["/prog", "full"]);
+    let out = vm(image_named(&program("copyup"), "copyup-full"), &["/copyup", "full"]);
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
     assert_eq!(out.output, "written with RAM full: status 0x7\nthen read: Ok(\"xxxx\")\n");
 }
@@ -1028,11 +1044,11 @@ fn a_copy_to_ram_that_fails_keeps_the_image() {
 fn boots_with_its_own_dev_shm() {
     let bytes = fs::read(program("syscallregs")).unwrap();
     let files = [
-        ("prog", Content::File(&bytes, 0o755)),
+        ("syscallregs", Content::File(&bytes, 0o755)),
         ("dev/shm", Content::Symlink("/tmp")),
         ("tmp/README", Content::File(b"tmp\n", 0o644)),
     ];
-    let out = vm(&image_of("dev-symlink", &files), &["/prog"]);
+    let out = vm(&image_of("dev-symlink", &files), &["/syscallregs"]);
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
 }
 

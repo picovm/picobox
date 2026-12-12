@@ -172,8 +172,8 @@ for _ in range(3):
 fn branch_keeps_the_pinned_cpuid() {
     let _one = one_at_a_time();
     let program = std::fs::read(guest("cpuid")).unwrap();
-    let image = image_of("cpuid-branch", &[("prog", Content::File(&program, 0o755))]);
-    let mut vm = boot(&image, &test_run(&["/prog"], &[], "/"));
+    let image = image_of("cpuid-branch", &[("cpuid", Content::File(&program, 0o755))]);
+    let mut vm = boot(&image, &test_run(&["/cpuid"], &[], "/"));
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 

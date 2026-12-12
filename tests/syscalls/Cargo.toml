@@ -103,11 +103,6 @@ path = "src/bin/cpuid.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "deadlinekept"
-path = "src/bin/deadlinekept.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "deadlineorder"
 path = "src/bin/deadlineorder.rs"
 required-features = ["programs"]
@@ -173,28 +168,8 @@ path = "src/bin/freedfault.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "futexbitset"
-path = "src/bin/futexbitset.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "futexrestart"
-path = "src/bin/futexrestart.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "futexshared"
-path = "src/bin/futexshared.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "futexsig"
-path = "src/bin/futexsig.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "futexwakeop"
-path = "src/bin/futexwakeop.rs"
+name = "futex"
+path = "src/bin/futex/main.rs"
 required-features = ["programs"]
 
 [[bin]]

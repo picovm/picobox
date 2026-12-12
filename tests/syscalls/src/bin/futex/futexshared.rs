@@ -2,15 +2,10 @@
 //! process though the waker never touched that page (its fork came before
 //! anyone did): Linux finds the page for the key, faulting it in.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{futex, println, syscall6};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
     let page = syscall6(__NR_mmap, 0, 4096, prot as u64, flags as u64, u64::MAX, 0);
     let word = page as *mut u32;

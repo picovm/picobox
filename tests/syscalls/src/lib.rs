@@ -216,6 +216,33 @@ macro_rules! println {
     }};
 }
 
+/// `cases!(a, b)`: a binary of several programs, its cases, each a module
+/// of its own (`a.rs`, whose `pub fn run() -> u64` is the program's
+/// `main`), the one run picked by argv[0]'s last component, which
+/// tests-common's build.rs links to the binary under each case's name.
+#[macro_export]
+macro_rules! cases {
+    ($($case:ident),+) => {
+        $(mod $case;)+
+
+        fn main() -> u64 {
+            let name = $crate::name();
+            $(if name == stringify!($case).as_bytes() {
+                return $case::run();
+            })+
+            panic!("no case {:?}", core::str::from_utf8(name))
+        }
+
+        $crate::entry!(main);
+    };
+}
+
+/// argv[0]'s last component: the name the program was run as.
+pub fn name() -> &'static [u8] {
+    let argv0 = args().next().unwrap().to_bytes();
+    argv0.rsplit(|&b| b == b'/').next().unwrap()
+}
+
 /// `entry!(main)` makes `fn main() -> u64` the program's entry point; its
 /// return value is the exit code.
 #[macro_export]

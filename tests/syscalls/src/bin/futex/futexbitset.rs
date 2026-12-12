@@ -2,14 +2,9 @@
 //! (FUTEX_CLOCK_REALTIME) wall clock, as glibc's pthread_cond_timedwait
 //! waits. A sleep first moves the clock past 0, so a duration would differ.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::ETIMEDOUT;
 use guest::linux::*;
 use guest::{monotonic, println, syscall3, syscall6};
-
-guest::entry!(main);
 
 const MS: u64 = 1_000_000;
 
@@ -36,7 +31,7 @@ fn wait_until(flag: u32, when: u64) -> bool {
     -got == ETIMEDOUT as i64
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let sleep = [0u64, 200 * MS];
     syscall3(__NR_nanosleep, sleep.as_ptr() as u64, 0, 0);
     for (name, clock, flag) in

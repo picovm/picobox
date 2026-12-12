@@ -55,7 +55,8 @@ fn main() -> u64 {
     let fd = master_at_its_number();
     syscall3(__NR_fcntl, fd, F_SETFD as u64, FD_CLOEXEC as u64);
     pts_through_fds(true);
-    let argv = [c"/prog".as_ptr() as u64, c"after".as_ptr() as u64, 0];
+    let me = guest::args().next().unwrap();
+    let argv = [me.as_ptr() as u64, c"after".as_ptr() as u64, 0];
     syscall4(__NR_execve, argv[0], argv.as_ptr() as u64, [0u64].as_ptr() as u64, 0);
     1
 }

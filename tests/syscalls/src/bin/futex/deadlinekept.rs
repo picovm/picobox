@@ -1,14 +1,9 @@
 //! A futex wait interrupted by ignored signals (SIGCHLD) times out at its
 //! original deadline, not later and not at a signal.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::ETIMEDOUT;
 use guest::linux::*;
 use guest::{futex, monotonic, println, syscall3};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut GOT: i64 = 1;
@@ -23,7 +18,7 @@ extern "C" fn waiter() {
     unsafe { (&raw mut GOT).write_volatile(got) };
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::thread(&raw mut STACK, waiter);
     let chld = 1u64 << (SIGCHLD - 1);
     guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, (&raw const chld) as u64, 0, 8, 0, 0);

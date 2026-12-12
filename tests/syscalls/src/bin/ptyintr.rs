@@ -1,5 +1,5 @@
 //! A ^C typed at a terminal's master interrupts its foreground group, its
-//! controlling process's here: in the VM that is /prog, pid 1, in group 1,
+//! controlling process's here: in the VM that is the program, pid 1, in group 1,
 //! whose ^C was kill(-1), every process (missing), so no one had it.
 
 #![no_std]
