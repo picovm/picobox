@@ -41,6 +41,9 @@ recorded, then exits by itself:
 - an exit while responses are left fails there, "the program exited
   early";
 - a response longer than the call's buffer fails, "a smaller buffer";
+- a RECV's response with more bytes than the run's RECV asks for fails
+  there, "position 9: the run asked for 2 bytes, the recording's response
+  has 3" (the kernel would copy them past its buffer);
 - a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
 

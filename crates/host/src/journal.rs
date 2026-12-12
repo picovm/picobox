@@ -320,6 +320,15 @@ impl<H: Source> Host for Replay<'_, H> {
                 "position {at}: the run asked {asked}, the recording's response was {got}"
             )));
         }
+        // A diverged run's RECV may ask for less than the recording's
+        // brought: the kernel copies `result` bytes into a buffer of `arg`.
+        let most = read_head::<Request>(response).arg;
+        if asked.op == RECV && got.result > most as i64 {
+            let (at, n) = (self.at, got.result);
+            return Err(diverged(&format!(
+                "position {at}: the run asked for {most} bytes, the recording's response has {n}"
+            )));
+        }
         self.at += 1;
         let to = response.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
@@ -474,6 +483,20 @@ mod tests {
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, RESPONSE_HEAD).unwrap_err();
         assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
+    }
+
+    /// A recorded RECV that brought more than the run's RECV asks for is a
+    /// divergence there, not more bytes than the kernel's buffer holds.
+    #[test]
+    fn a_longer_receive_is_caught() {
+        let journal = record();
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        ask(&mut replay, 64).unwrap();
+        let mut buf = [0; 64];
+        write_head(&mut buf, Request { op: RECV, channel: STDIN, arg: 2, flags: 0 });
+        let err = replay.respond(Call::Stdin(2), &mut buf).unwrap_err();
+        let want = "position 1: the run asked for 2 bytes, the recording's response has 3";
+        assert!(err.to_string().ends_with(want), "{err}");
     }
 
     /// A replay stops after its n-th response when asked (a branch there),
