@@ -37,7 +37,8 @@ the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 are the VMM's
 `STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like a
 pipe, as without `-t`.
-`sendfile` and `splice` copy between fds as a read and a write (GNU grep
+`sendfile`, `splice`, and `copy_file_range` (cp tries it first) copy
+between fds as a read and a write (GNU grep
 drains its input into `/dev/null` with `splice`): a file's position moves
 by what was written, and a read takes no more than a pipe or socket out
 has room for. `readv` and `writev`
@@ -76,7 +77,7 @@ nanoseconds because virtual time moves slowly (a session can sit within
 one second), and build tools compare to the nanosecond. A file's blocks are
 counted as a disk allocates them, in 4 KiB (a symlink, none), so
 `ls -l`'s total is as docker's. `statx` is `stat` in
-its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` change the
+its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` (and `fchmodat2`, which glibc tries first) change the
 node as for root, with no permission checks (none are made anywhere,
 but on changing ids, and `access(X_OK)`, which fails on a file with no
 execute bit). A thread has a user and a group id, each real,

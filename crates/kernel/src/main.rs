@@ -167,7 +167,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
             __NR_renameat => file::renameat2(a0, a1, a2, a3, 0),
             __NR_renameat2 => file::renameat2(a0, a1, a2, a3, a4),
-            __NR_fchmodat => file::fchmodat(a0, a1, a2),
+            __NR_fchmodat | __NR_fchmodat2 => file::fchmodat(a0, a1, a2),
             __NR_statx => file::statx(a0, a1, a2, a4),
             __NR_fchmod => file::fchmod(a0, a1),
             __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
@@ -178,7 +178,10 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_close_range => fd::close_range(a0, a1, a2),
             __NR_getcwd => fd::getcwd(a0, a1),
             __NR_sendfile => file::sendfile(a0, a1, a2, a3),
-            __NR_splice => file::splice(a0, a1, a2, a3, a4),
+            __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
+            __NR_prctl => sys::prctl(a0, a1),
+            __NR_capget => sys::capget(a1),
+            __NR_capset => Ok(0),
             __NR_ioctl => fd::ioctl(a0, a1, a2),
             __NR_ppoll => {
                 proc::masked(a3, poll::poll(a0, a1, (a2 != 0).then(|| time::timespec(a2))))

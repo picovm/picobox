@@ -175,5 +175,29 @@ fn main() -> u64 {
         "splice: {into}, back {back} {:?} to offset {off}, to /dev/null {drained}",
         core::str::from_utf8(&buf[..n.max(0) as usize])
     );
+    // copy_file_range (coreutils' cp tries it first), fchmodat2 (glibc's
+    // fchmodat tries it first), and settings that answer as Linux's do:
+    // prctl's, capget.
+    let to = guest::open(c"data/copied", O_RDWR | O_CREAT | O_TRUNC) as u64;
+    let mut from_off = 0u64;
+    let copied =
+        guest::syscall6(__NR_copy_file_range, file, &raw mut from_off as u64, to, 0, 64, 0);
+    let mut buf = [0u8; 8];
+    let got = guest::syscall4(__NR_pread64, to, buf.as_mut_ptr() as u64, 8, 0);
+    let at = AT_FDCWD as u64;
+    let chmod = guest::syscall6(__NR_fchmodat2, at, c"data/copied".as_ptr() as u64, 0o600, 0, 0, 0);
+    let mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);
+    const PR_SET_PDEATHSIG: u64 = 1;
+    const PR_SET_NAME: u64 = 15;
+    let named = guest::syscall3(__NR_prctl, PR_SET_NAME, c"worker".as_ptr() as u64, 0);
+    let deathsig = guest::syscall3(__NR_prctl, PR_SET_PDEATHSIG, SIGTERM as u64, 0);
+    let mut caps = [0u32; 6];
+    let header = [0x20080522u32, 0]; // _LINUX_CAPABILITY_VERSION_3, this process
+    let capget = guest::syscall3(__NR_capget, header.as_ptr() as u64, caps.as_mut_ptr() as u64, 0);
+    println!(
+        "copy_file_range {copied}: {:?}; fchmodat2 {chmod}: {mode:o}; prctl {named} {deathsig}; capget {capget}",
+        core::str::from_utf8(&buf[..got.max(0) as usize]),
+        mode = mode.unwrap_or(0)
+    );
     0
 }
