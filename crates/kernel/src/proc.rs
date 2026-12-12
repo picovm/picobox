@@ -298,6 +298,11 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     t.clear_child_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
+    // The alternate stack is the parent's, but a thread's (a new stack in
+    // the same memory) is its own to set, as Linux's.
+    if !has(CLONE_VM) || has(CLONE_VFORK) {
+        t.sigaltstack = me.sigaltstack.clone();
+    }
     if has(CLONE_VFORK) {
         me.run = Run::Parked { on: Key::Vfork { child: tid }, deadline: None };
     }

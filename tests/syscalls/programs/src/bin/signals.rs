@@ -695,5 +695,13 @@ fn main() -> u64 {
     }
     guest::wait(pid);
     println!("a stack past the end: the parent goes on");
+    // A forked child keeps it (Rust's and Go's stack-overflow handlers):
+    // its handler runs on it, so sigaltstack there is EPERM.
+    let pid = guest::fork();
+    if pid == 0 {
+        raise();
+        guest::exit(unsafe { ON_STACK[0] } as u64);
+    }
+    println!("a forked child's handler on the stack: {}", guest::wait(pid) >> 8 == 1);
     0
 }
