@@ -5,14 +5,12 @@
 //! position-independent one at PIE_BASE, with the brk heap after it; mmap
 //! grows down from below the stack.
 
-pub mod frame;
-
+use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
 use crate::{Global, Result, arch, phys, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
-use frame::PAGE;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 

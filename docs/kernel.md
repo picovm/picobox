@@ -16,8 +16,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `proc/exec.rs` | starting a program: its ELF file and first stack | here |
 | `proc/signal.rs` | signals and interval timers | `processes.md` |
 | `proc/cred.rs` | user and group ids | `processes.md` |
+| `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
-| `mm/frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
 | `fs/file.rs` | open files and the file syscalls | `files.md` |
 | `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
@@ -31,7 +31,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `arch/paging.rs` | page tables | `memory.md` |
 
 `main.rs` names the parts inside the directories crate-wide by their short
-names (`fd`, `file`, `poll`, `frame`, `cred`, `exec`, `signal`).
+names (`fd`, `file`, `poll`, `cred`, `exec`, `signal`).
 
 ## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
 

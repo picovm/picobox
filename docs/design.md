@@ -226,7 +226,7 @@ private networks, or cloud metadata.
 |---|---|---|
 | `vmm.md` | the boundary: one register, memory map, boot | `crates/vmm`, `crates/abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `proc/exec.rs` |
-| `memory.md` | frames, address spaces, page faults, copy-on-write | `mm/frame.rs`, `mm.rs` |
+| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking | `proc.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |

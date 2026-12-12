@@ -23,6 +23,7 @@ const fn phys(p: u64) -> *mut u8 {
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 mod arch;
+mod frame;
 mod fs;
 mod host;
 mod mm;
@@ -32,7 +33,6 @@ mod sys;
 mod time;
 mod user;
 use fs::{fd, file, poll};
-use mm::frame;
 use proc::{cred, exec, signal};
 
 use alloc::vec::Vec;

@@ -2,7 +2,7 @@
 //! worldline-abi), output, stdin, the end of the run, and the kernel's own
 //! log and panics.
 
-use crate::mm::frame;
+use crate::frame;
 use crate::{Global, Result, log, phys, time};
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
