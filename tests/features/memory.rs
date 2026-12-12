@@ -444,6 +444,22 @@ print(ctypes.string_at(p + 4096, 4096).count(b'x'))";
     assert_eq!(out.output, "0\n");
 }
 
+/// An image file's page mapped privately, read and then written, is copied:
+/// the image holds its frames for good, with no reference count, so a
+/// write to one always copies it (`frame::held_elsewhere`), and the file
+/// reads as before.
+#[test]
+fn a_private_write_to_an_image_page_read_first_copies_it() {
+    let script = "import mmap
+f = open('/usr/local/bin/python3', 'rb')
+m = mmap.mmap(f.fileno(), 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+print(m[0])
+m[0] = 1
+print(m[0], open('/usr/local/bin/python3', 'rb').read(1)[0])";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!((out.output.as_str(), out.exit), ("127\n1 127\n", Exit::Code(0)));
+}
+
 /// A write far past a file's data (a byte at 1 TiB, whose page map's slots
 /// up to it are 2 GiB) is ENOSPC, as a full tmpfs gives, and the program
 /// goes on: the run doesn't end.

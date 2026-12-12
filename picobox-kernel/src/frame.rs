@@ -53,13 +53,12 @@ struct Frames {
     unused: Range<u64> = 0..0,
     ram: u64 = 0,
     free: FreeLists,
-    /// How many hold each frame, less one, RAM's and then the image's
-    /// (`refs`): a file's frame counts the file (`fs::Pages`) and
-    /// each mapping. Less one, so that an image page, held by its file (or
-    /// the image, once its file is copied: never freed) until a mapping
-    /// shares it, needs no count written: the host gave them all zero. At
-    /// abi's FRAME_REFS, with room for every frame: none grows. A free
-    /// frame's is its link in its free list (`FreeLists`).
+    /// How many hold each of RAM's frames, less one (`refs`): a file's
+    /// frame counts the file (`fs::Pages`) and each mapping; a new one,
+    /// zero, as the host gave them. At abi's FRAME_REFS, with room for
+    /// every frame: none grows. A free frame's is its link in its free
+    /// list (`FreeLists`). The image's frames have none: never freed,
+    /// their counts were only ever written (`hold`).
     refs: &'static mut [u32],
 }
 
@@ -221,18 +220,25 @@ fn unused(end: usize) -> Option<u64> {
     Some(unused.start - PAGE)
 }
 
-/// One more mapping of `frame`.
+/// One more mapping of `frame`. The image's frames are never freed, so
+/// they need no count: the image holds each for good.
 pub fn hold(frame: u64) {
-    *refs(frame) += 1;
+    if !in_image(frame) {
+        *refs(frame) += 1;
+    }
 }
 
-/// Whether a write must copy `frame` first (a shared mapping's never is).
+/// Whether a write must copy `frame` first (a shared mapping's never is):
+/// an image frame always, the image holding it.
 pub fn held_elsewhere(frame: u64) -> bool {
-    *refs(frame) > 0
+    in_image(frame) || *refs(frame) > 0
 }
 
-/// One holder of `frame` fewer; the last frees it.
+/// One holder of `frame` fewer; the last frees it (never the image's).
 pub fn release(frame: u64) {
+    if in_image(frame) {
+        return;
+    }
     let count = refs(frame);
     // Subtract in place, then branch on the wrap (the free list's link
     // takes the count's place, set back to 0 as it is taken): testing for
@@ -245,9 +251,8 @@ pub fn release(frame: u64) {
     }
 }
 
-/// `frame`'s reference count, less one, RAM's or a layer's: by its place past RAM's
-/// start (abi's FRAME_REFS), no compare on the paths that take and free
-/// every frame (a compare cost fork 4% in guest instructions).
+/// RAM's `frame`'s reference count, less one: by its place past RAM's
+/// start (abi's FRAME_REFS).
 fn refs(frame: u64) -> &'static mut u32 {
     &mut FRAMES.get().refs[ref_index(frame)]
 }

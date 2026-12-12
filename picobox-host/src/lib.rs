@@ -155,8 +155,8 @@ pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Er
 }
 
 /// Whether `ram` bytes of RAM, and an image whose layers lie `layers` bytes
-/// long and whose metadata is `meta` bytes, are within the limits the
-/// kernel's tables have room for (abi's). Its inodes were counted as it was
+/// long and whose metadata is `meta` bytes, are within abi's limits (the
+/// kernel's tables' room for RAM, guest memory's for the image). Its inodes were counted as it was
 /// made (picobox-image's `write_meta` refuses past INODES_MAX): the
 /// metadata's length can't bound them, as 1 GiB holds 32 million.
 fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {

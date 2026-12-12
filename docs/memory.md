@@ -1,6 +1,6 @@
 # Memory
 
-- **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and of `FRAME_REFS`.
+- **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAME_REFS`.
 - **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
@@ -55,16 +55,17 @@ host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's
 frames, one after another, each from a page of its own (so none shares
-one) with room for the limits (RAM 63 GiB, the
-image's layers 128 GiB and its metadata 1 GiB, which the host checks
-before a boot, `picobox_host::boot`, and 4 million inodes, which an
+one) with room for the limits (RAM 63 GiB, which the host checks
+before a boot with the image's layers, 128 GiB, and its metadata, 1 GiB,
+the room the address space has for them, `picobox_host::boot`; and 4
+million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
 counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one
 (`FRAME_REFS`, through which the free lists are linked), and a
 pointer to the vnode of each image inode while one lives
-(`IMAGE_VNODES`, ending at 226 MiB). Then
+(`IMAGE_VNODES`, ending at 97 MiB). Then
 the kernel heap, to RAM's start (`HEAP`, its 2 MiB host pages from
-228 MiB, `HEAP_HUGE_PAGES`):
+98 MiB, `HEAP_HUGE_PAGES`):
 the two pieces that grow are at the ends, the stack down toward page 0
 and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
@@ -90,7 +91,7 @@ which give-back zeroes); a freed frame goes to its end's (one compare, with the 
 frame handed out from the top), and an end takes the other's freed
 frames only once the two ends meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). It is the first GiB's last piece
-(`HEAP`, from past the tables to RAM's start, 796 MiB), reached
+(`HEAP`, from past the tables to RAM's start, 926 MiB), reached
 through the direct map, so nothing is mapped for it, and
 outside RAM, so `-m` doesn't bound it: RAM is programs' and files'.
 Every allocation comes from a free list for its size class (powers of
@@ -158,11 +159,9 @@ the direct map, so boot maps nothing for them (on the heap, mapping the
 lists' pages, when they had a table of their own, cost startup 4% in
 guest instructions). Each has room for
 its limit at a fixed base (2 bytes for each 2 MiB page of RAM; 4, a
-reference count less one, for each frame from RAM's first to the layers' last, by
-its place past RAM's start, as the bases follow one another: one
-subtraction, no compare, on the paths that take and free every frame
-(a compare cost fork 4% in guest instructions), the metadata's never
-written, `frame::refs`, a free frame's the next free one's index), and the
+reference count less one, for each of RAM's frames, by its place past
+RAM's start, `frame::refs`, a free frame's the next free one's index;
+63 MiB at RAM's most), and the
 host backs only what they fill; the lists take no room of their own, so
 nothing grows when a process frees GBs at once (a doubling would need a
 new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
@@ -247,8 +246,8 @@ host's OOM killer, not the guest's, ends a run that grows.
 
 Never used frames need no zeroing, and each end's freed ones are reused
 first, so the same run gets the same addresses. They carry a reference count,
-since fork shares them (its holders less one: "The image's frames"
-says why): 32 bits, as one page mapped 65,536 times wrapped a
+since fork shares them (its holders less one, so a new frame's is the
+zero the host gave it): 32 bits, as one page mapped 65,536 times wrapped a
 16-bit one, which then freed it while mapped.
 
 ## The image's frames
@@ -268,16 +267,19 @@ memory and address space: one cold SWE-bench trial left
 and evictable as any clean page cache); and the gaps between files
 (under 2 MiB a file: 1.39 GiB over the 129 images in the old host's store,
 56 MiB at most for one) are guest address space the host never backs,
-reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`;
-their frames' reference counts, in the tables' fixed room, never written). The kernel never writes them (`files.md`'s I1):
+reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
 copies only what it keeps, so `> file` copies nothing), and they are
-never freed, so the free lists hold RAM's frames alone. They are counted
-as RAM's are, holders less one, the image one holder of each of its
-pages for good (its file's, until copied): so no count is written, at
-boot or when its vnode is made (the host gave every count zero). A write
+never freed, so the free lists hold RAM's frames alone. So they have no
+reference counts: the image holds each for good, a mapping's hold or
+release of one is nothing (`frame::hold`, `release`: an image frame is
+the one special case, a compare), and it always counts as held
+elsewhere (`held_elsewhere`). Counted as RAM's were, they were only ever
+written, the counts' pages for the layers' frames an environment maps
+(an idle python environment held 44 KB more, with their page tables,
+and fork took 2.4% more guest instructions, than with the compare). A write
 to one that is mapped copies the page (a private mapping's) or, in a
 shared mapping, copies its file to RAM if it isn't yet and maps the copy's
 page; `frame::in_image` tells which. A file's copy, its pages
@@ -305,9 +307,7 @@ RAM's top (whole 2 MiB pages there made it 6 MB), however many files the image h
 (`an_idle_shell_is_small` boots one with 300,000). The kernel's tables
 at fixed bases cost it about 12 KB of the serving process's memory at 2
 GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB
-pages of the guest's at 2 GiB): the tables no longer share pages, and
-RAM's top frames' reference counts end on a page's end, so the image's
-start the next.
+pages of the guest's at 2 GiB): the tables no longer share pages.
 
 Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's

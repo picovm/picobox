@@ -47,20 +47,17 @@ pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_FREE.0);
 /// reading the counts only while the vCPU is stopped at a call, never
 /// inside an allocation. Read as the guest's words, never trusted.
 pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_FREE_BYTES);
-/// How many hold each frame from RAM's first to the layers' last, less
-/// one (picobox-kernel's frame.rs), by its place past RAM's start: the
-/// bases follow one another, so one subtraction finds any frame's (the
-/// metadata's are never counted, as no program maps them). A free
-/// frame's holds the next on its free list.
-pub const FRAME_REFS: (u64, u64) =
-    table(HUGE_FREE.1, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
+/// How many hold each of RAM's frames, less one (picobox-kernel's
+/// frame.rs), by its place past RAM's start; the image's frames, never
+/// freed, have none. A free frame's holds the next on its free list.
+pub const FRAME_REFS: (u64, u64) = table(HUGE_FREE.1, RAM_MAX / PAGE_SIZE, FRAME_REF_BYTES);
 /// A slot for each of the metadata's inodes, by its number: a pointer to
 /// the vnode made of it while one lives (picobox-kernel's
 /// `fs::Fs.image_vnodes`), not the vnodes themselves, which are on the
 /// heap.
 pub const IMAGE_VNODES: (u64, u64) = table(FRAME_REFS.1, INODES_MAX, IMAGE_VNODES_BYTES);
 /// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
-/// part, 796 MiB, outside RAM, so `-m` doesn't bound it; its first
+/// part, 926 MiB, outside RAM, so `-m` doesn't bound it; its first
 /// `HEAP_SMALL_PAGES` bytes end on a 2 MiB boundary.
 pub const HEAP: (u64, u64) = (HEAP_HUGE_PAGES - HEAP_SMALL_PAGES, RAM_START);
 /// The heap's room the host backs by 4 KiB pages, an idle environment's
@@ -105,10 +102,11 @@ pub const RAM_START: u64 = 1 << 30;
 /// page number.
 pub const META: u64 = RAM_START + RAM_MAX;
 pub const LAYERS: u64 = META + META_MAX;
-/// The limits the kernel's tables have room for: RAM, the image's layers
-/// and its metadata (each as it lies in guest memory), which the host
-/// checks before a boot, and the metadata's inodes, which picobox-image
-/// counts as it makes the metadata.
+/// The limits: RAM and the metadata's inodes, which the kernel's tables
+/// have room for, and the image's layers and its metadata (each as it
+/// lies in guest memory), which the address space has room for; the host
+/// checks the first three before a boot, and picobox-image counts the
+/// inodes as it makes the metadata.
 pub const RAM_MAX: u64 = 63 << 30;
 pub const LAYERS_MAX: u64 = 128 << 30;
 pub const META_MAX: u64 = 1 << 30;
