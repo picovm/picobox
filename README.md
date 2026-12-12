@@ -9,19 +9,20 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 - **Deterministic.** The same image and inputs give the same output, every
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
-- **Forkable.** A live environment copies itself in under a millisecond.
+- **Forkable.** A live environment copies itself in 2 ms.
 - **Fast and small.** Starts in 4 ms. The kernel is ~5,000 lines, the VMM
   ~800, and their whole interface is seven registers.
 
 ## Numbers
 
 Seconds, and in parentheses how much slower than `wl`: medians from
-the benchmark harness on one x86-64 host.
+the benchmark harness.
 
 | | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
 |---|---|---|---|---|---|---|
 | Start and exit (`busybox true`) | **0.004** | 0.011<br>(+175%) | 0.010<br>(+150%) | 0.068<br>(+1,600%) | 0.091<br>(+2,175%) | 0.54<br>(+13,400%) |
 | One command in a live environment (`exec true`) | **0.0025** | — | — | — | — | 0.77<br>(+30,700%) |
+| Copy a live environment (podman: `commit` + `run`, files only) | **0.0022** | — | — | — | — | 1.44<br>(+65,000%) |
 | `pip --version` | **1.17** | 1.20<br>(+2.6%) | 1.22<br>(+4.3%) | 1.39<br>(+19%) | 1.43<br>(+22%) | 2.0<br>(+71%) |
 | 200 × `echo \| cat` in `sh` (fork, exec, pipe) | **0.071** | 0.13<br>(+83%) | 0.12<br>(+69%) | 0.73<br>(+928%) | 0.41<br>(+477%) | 0.62<br>(+773%) |
 | SWE-bench astropy-12907: its tests, gold patch applied | **94.6** | — | — | 116.5<br>(+23%) | — | 92.2<br>(−2.5%) |
@@ -94,14 +95,16 @@ wl replay pip.wl                                             # the same, offline
 ### Live environments and fork
 
 As `docker run -d` and `docker exec`: start an environment and run
-commands in it, each seeing what the last left. Fork it, and the copy
-starts with everything the original had.
+commands in it, each seeing what the last left. A fork is a second
+machine: it starts with everything the original had, then goes its own way.
 
 ```sh
-id=$(wl run -d python:3-slim)            # start one; prints its id
-wl exec $id sh -c 'echo hi > /tmp/note'  # each command sees what the last left
-copy=$(wl fork $id)                      # copy it, in under a millisecond
-wl exec $copy cat /tmp/note              # hi
+id=$(wl run -d busybox:musl)               # start one; prints its id
+wl exec $id sh -c 'echo hi > /tmp/note'    # each command sees what the last left
+copy=$(wl fork $id)                        # copy it, in 2 ms
+wl exec $copy sh -c 'echo bye > /tmp/note' # change the copy
+wl exec $id cat /tmp/note                  # hi: the original is untouched
+wl exec $copy cat /tmp/note                # bye
 wl stop $id; wl stop $copy
 ```
 
