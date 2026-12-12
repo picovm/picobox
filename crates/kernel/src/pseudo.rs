@@ -1,7 +1,7 @@
 //! The kernel's files with no storage behind them, Linux's pseudo file
 //! systems: the devices, then /proc.
 
-use crate::file::FileRef;
+use crate::file::{FileRef, Target};
 use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, fd, mm, proc};
 use kernook_image::meta::Meta;
@@ -191,7 +191,7 @@ pub fn as_inode(file: &FileRef) -> InodeRef {
         return inode.clone();
     }
     let (ino, record) = f.object_record();
-    fs::object_inode(ino, record)
+    fs::object_inode(ino, record, file.clone())
 }
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
@@ -209,7 +209,8 @@ pub fn fd_entries() -> Dir {
 fn fd_link(file: &FileRef) -> InodeRef {
     let f = file.borrow();
     let Some(inode) = f.inode() else {
-        let target = alloc::format!("anon_inode:[{}]", f.stat().st_ino).into_bytes();
+        let kind = if let Target::Channel(_) = f.target { "pipe" } else { "anon_inode" };
+        let target = alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
         return new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()));
     };
     let named = fs::has_name(inode);

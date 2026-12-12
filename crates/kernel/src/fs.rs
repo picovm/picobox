@@ -71,8 +71,6 @@ pub enum Kind {
     Dir(Dir),
     /// A device: its number is its record's `off` (`pseudo::dev_read`).
     Dev,
-    /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
-    Channel(u32),
     /// A pipe's end.
     Pipe(crate::pipe::Ends),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
@@ -89,7 +87,7 @@ pub enum Kind {
     /// /proc/self/fd/N followed, N's file an object (`file::Target`), which
     /// has no inode: one made for the walk, which ends at an inode
     /// (`object_inode`).
-    Object,
+    Object(crate::file::FileRef),
 }
 
 /// A directory: its children in the metadata (its inode's dinode's, sorted by
@@ -527,8 +525,8 @@ pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
 
 /// An object's inode for a walk (`Kind::Object`): its number and record
 /// its fstat's, so that its stat is.
-pub fn object_inode(ino: u64, dinode: Dinode) -> InodeRef {
-    let kind = Kind::Object;
+pub fn object_inode(ino: u64, dinode: Dinode, file: crate::file::FileRef) -> InodeRef {
+    let kind = Kind::Object(file);
     Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: 0, kept: false, kind }))
 }
 

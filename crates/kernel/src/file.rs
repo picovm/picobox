@@ -45,6 +45,8 @@ pub struct OpenFile {
 /// B moves the objects here a kind at a time).
 pub enum Target {
     File(InodeRef),
+    /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
+    Channel(u32),
     EventFd(EventFd),
     Epoll(Epoll),
 }
@@ -70,11 +72,15 @@ impl OpenFile {
     }
 
     /// An object's number and record, as its fstat says them, made from its
-    /// kind as Linux's anonymous inode answers: one number for every
-    /// eventfd and epoll (Linux's one inode for them all), past any tree
-    /// file's; one name, no size, time 0.
+    /// kind, past any tree file's number: a channel a pipe of its own, as
+    /// stdio's pipes are under docker; an eventfd or an epoll Linux's
+    /// anonymous inode, one number for them all. One name, no size, time 0.
     pub fn object_record(&self) -> (u64, Dinode) {
-        (u64::MAX, Dinode { mode: S_IFREG | 0o600, nlink: 1, ..Dinode::default() })
+        let (ino, mode) = match self.target {
+            Target::Channel(channel) => (u64::MAX - 1 - channel as u64, S_IFIFO | 0o600),
+            _ => (u64::MAX, S_IFREG | 0o600),
+        };
+        (ino, Dinode { mode, nlink: 1, ..Dinode::default() })
     }
 
     pub fn readable(&self) -> bool {
@@ -98,6 +104,8 @@ impl OpenFile {
         let nonblock = self.nonblock();
         let file = match &self.target {
             Target::File(file) => file,
+            Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
+            Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             Target::Epoll(_) => return Err(EINVAL),
         };
@@ -109,8 +117,6 @@ impl OpenFile {
                 fs::read(file, off, out)
             }
             Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
-            Kind::Channel(STDIN) => vmm::stdin_read(out)?,
-            Kind::Channel(_) => 0, // stdout's or stderr's, reopened to read
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Pty(end) => end.read(out, nonblock)?,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
@@ -129,6 +135,9 @@ impl OpenFile {
         let nonblock = self.nonblock();
         let file = match &self.target {
             Target::File(file) => file,
+            // Dropped: stdin's reopened to write (/proc/self/fd/0).
+            Target::Channel(STDIN) => return Ok((bytes.len() as u64, off)),
+            Target::Channel(channel) => return Ok((vmm::out(*channel, bytes) as u64, off)),
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, off)),
             Target::Epoll(_) => return Err(EINVAL),
         };
@@ -139,9 +148,7 @@ impl OpenFile {
                 drop(inode); // fs::write borrows it
                 return Ok((fs::write(file, at, bytes)? as u64, at));
             }
-            // Dropped: a device's write, and stdin's reopened to write (/proc/self/fd/0).
-            Kind::Dev | Kind::Channel(STDIN) => bytes.len() as u64,
-            Kind::Channel(channel) => vmm::out(*channel, bytes) as u64,
+            Kind::Dev => bytes.len() as u64, // dropped
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
             // which may not want it).
             Kind::Pipe(ends) => {
@@ -169,7 +176,7 @@ impl OpenFile {
                 _ => ((true, true), 0),
             },
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
-            Target::Epoll(_) => ((true, true), 0),
+            Target::Channel(_) | Target::Epoll(_) => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
         let writable = if write && self.writable() { POLLOUT } else { 0 };
@@ -236,6 +243,10 @@ pub fn open_file(target: Target, flags: u32) -> FileRef {
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
     let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
+    // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
+    // Linux's.
+    let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
+    let cloexec = flags & O_CLOEXEC != 0;
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
@@ -247,8 +258,13 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Dev if off == DEV_PTMX => crate::pty::open_master()?,
         Kind::Dev if off == DEV_TTY => crate::pty::open_tty()?,
         Kind::Terminal(pty) => crate::pty::open_terminal(pty)?,
-        // An eventfd's /proc/self/fd/N, as Linux's anonymous inode.
-        Kind::Object => return Err(EACCES),
+        // /proc/self/fd/N of an object: a channel's (/dev/stdout) opens it
+        // again; an eventfd's or an epoll's doesn't, as Linux's anonymous
+        // inode.
+        Kind::Object(file) => match file.borrow().target {
+            Target::Channel(c) => return install(open_file(Target::Channel(c), kept), 0, cloexec),
+            _ => return Err(EACCES),
+        },
         _ => inode.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
@@ -268,10 +284,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     drop(n);
-    // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
-    // Linux's.
-    let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    install(open_file(Target::File(inode), kept), 0, flags & O_CLOEXEC != 0)
+    install(open_file(Target::File(inode), kept), 0, cloexec)
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
@@ -549,7 +562,7 @@ fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     } else {
         path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
     };
-    if let Kind::Object = inode.borrow().kind {
+    if let Kind::Object(_) = inode.borrow().kind {
         return Err(EOPNOTSUPP);
     }
     Ok(inode)

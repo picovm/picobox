@@ -53,9 +53,7 @@ pub fn root_dir() -> InodeRef {
 /// `docker run -i` without `-t`), stdin at its end at once for a run with
 /// none.
 pub fn init() -> Files {
-    let end =
-        |c, flags| open_file(Target::File(fs::new_inode(S_IFIFO | 0o600, Kind::Channel(c))), flags);
-    let fd = |c, flags| Some(Fd { file: end(c, flags), cloexec: false });
+    let fd = |c, flags| Some(Fd { file: open_file(Target::Channel(c), flags), cloexec: false });
     Files {
         fds: alloc::vec![fd(STDIN, O_RDONLY), fd(STDOUT, O_WRONLY), fd(STDERR, O_WRONLY)],
         cwd: fs::tree_root(),

@@ -163,9 +163,10 @@ absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is of a `Target`: a file of
 the tree (its inode), or an object no path names, which has no inode,
-no record, and no inode number (an eventfd, an epoll; a later change moves the
+no record, and no inode number (a VMM channel's end, fd 0 to 2's; an eventfd; an epoll; a later change moves the
 others a kind at a time). An object's fstat is made from its kind, as
-Linux's anonymous inode answers (`OpenFile::object_record`): an eventfd
+Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
+pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
 or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's.
@@ -174,7 +175,7 @@ reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
 device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
-`Kind::Channel`) in `vmm.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
+`Target::Channel`) in `vmm.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
@@ -325,7 +326,8 @@ is fd N's file itself, not its path walked (a pipe's end is the same
 end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it. An
 object's is an inode made for the walk (`fs::object_inode`), whose stat
-is the object's fstat; an eventfd's or an epoll's doesn't open (`EACCES`, as Linux's
+is the object's fstat; a channel's (`/dev/stdout`) opens the channel
+again; an eventfd's or an epoll's doesn't open (`EACCES`, as Linux's
 anonymous inode).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a
