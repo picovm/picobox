@@ -6,7 +6,7 @@ first touch: zeroed, copied, or, for the image's own pages, mapped in
 place. `fork` shares everything copy-on-write. Allocation is in a fixed
 order, so the same run gets the same addresses.
 
-## Physical memory (`frame.rs`)
+## Physical memory (`mm/frame.rs`)
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The first

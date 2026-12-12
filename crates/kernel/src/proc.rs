@@ -8,8 +8,10 @@
 //! parent's address space too, until it execs or exits. Each thread holds
 //! its address space and files; the running thread's are the ones in use.
 
+pub mod exec;
+
 use crate::arch::{Cpu, TrapFrame};
-use crate::{BLOCK, Global, Result, exec, fd, mm, net, sys_exit, time};
+use crate::{BLOCK, Global, Result, fd, mm, net, sys_exit, time};
 use crate::{user_bytes, user_bytes_mut, user_cstr};
 use alloc::rc::Rc;
 use alloc::vec::Vec;

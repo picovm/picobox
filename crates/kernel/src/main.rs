@@ -32,17 +32,16 @@ const RELEASE: *mut u8 = phys(worldline_abi::RELEASE);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 mod arch;
-mod exec;
-mod fd;
-mod file;
-mod frame;
 mod fs;
 mod mm;
 mod net;
-mod poll;
 mod proc;
 mod sys;
 mod time;
+// Short names for the parts inside fs/, mm/, and proc/, crate-wide.
+use fs::{fd, file, poll};
+use mm::frame;
+use proc::exec;
 
 use alloc::vec::Vec;
 use arch::TrapFrame;

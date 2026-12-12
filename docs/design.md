@@ -190,10 +190,10 @@ private networks, or cloud metadata.
 | Document | What | Code |
 |---|---|---|
 | `vmm.md` | the boundary: seven registers, memory map, boot | `crates/vmm`, `crates/abi` |
-| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `exec.rs` |
-| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs` |
+| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `proc/exec.rs` |
+| `memory.md` | frames, address spaces, page faults, copy-on-write | `mm/frame.rs`, `mm.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking | `proc.rs` |
-| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `file.rs`, `fd.rs`, `poll.rs` |
+| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, egress policy, DNS | `net.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/wl/src/{store,import}.rs` |

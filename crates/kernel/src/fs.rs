@@ -5,6 +5,10 @@
 //! there are no whiteouts, and since the tree lives in guest memory, a
 //! fork of the VM copies it too.
 
+pub mod fd;
+pub mod file;
+pub mod poll;
+
 use crate::{Global, Result};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};

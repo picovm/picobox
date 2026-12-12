@@ -3,11 +3,13 @@
 `crates/kernel` is a small Linux-compatible kernel, `no_std` Rust, that
 runs unmodified Linux programs: it implements the syscalls real programs
 use, as they use them, and nothing else. It trusts the program (it is not
-the boundary: see `vmm.md`), which keeps it simple. Its parts:
-`memory.md` (`frame.rs`, `mm.rs`), `processes.md` (`proc.rs`),
-`files.md` (`fs.rs`, `file.rs`, `fd.rs`, `poll.rs`), `time.md`
-(`time.rs`), `network.md` (`net.rs`); here, how syscalls are answered and
-how a program is started.
+the boundary: see `vmm.md`), which keeps it simple. Its parts, a source
+file or directory and a document each: `memory.md` (`mm.rs` and `mm/`),
+`processes.md` (`proc.rs` and `proc/`), `files.md` (`fs.rs` and `fs/`),
+`time.md` (`time.rs`), `network.md` (`net.rs`); here, how syscalls are
+answered (`main.rs`, `sys.rs`) and how a program is started
+(`proc/exec.rs`). `main.rs` names the parts inside the directories
+crate-wide by their short names (`fd`, `file`, `poll`, `frame`, `exec`).
 
 ## Syscalls (`main.rs`, `sys.rs`)
 
@@ -25,7 +27,7 @@ A NULL path is `EFAULT`, as on Linux (Rust's standard library probes
 often try one and fall back, as glibc does from `clone3` to `clone`).
 Numbers, errno values, and structs come from `linux-raw-sys`.
 
-## Programs (`exec.rs`)
+## Programs (`proc/exec.rs`)
 
 `exec` finds the program (on `PATH` for the boot command), follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF

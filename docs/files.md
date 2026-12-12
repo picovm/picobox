@@ -6,7 +6,7 @@ copying a file only when it is written. No overlay, no host files, and
 since it is guest memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
-## Files (`fs.rs`, `file.rs`, `fd.rs`)
+## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -21,9 +21,9 @@ entries removed meanwhile (`rm -r` deleting as it reads) don't make it
 skip others. `/dev/null`, `/dev/zero`, `/dev/random`, and `/dev/urandom` (`getrandom`'s
 bytes, the same every run) are added at boot.
 
-The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
+The tree is `fs.rs`; open files and their syscalls are `fs/file.rs`, and each
 process's file table (fds, working directory, umask; shared under
-`CLONE_FILES`, copied by `fork`) `fd.rs`. Open files are shared by
+`CLONE_FILES`, copied by `fork`) `fs/fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). fd 0 is `/dev/null`, or with
@@ -80,7 +80,7 @@ Those are the only files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` and
 `RENAME_EXCHANGE`; neither it nor `rename` moves a directory under
 itself (EINVAL).
 
-`poll.rs` has readiness: a pipe's or socketpair's end is readable with
+`fs/poll.rs` has readiness: a pipe's or socketpair's end is readable with
 data or no writers left and writable with readers left, an eventfd (a
 counter) readable with a count, an internet socket as the network section
 says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
