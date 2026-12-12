@@ -198,7 +198,7 @@ _start:
     // rsp0 and pushed the frame itself). One CPU and one kernel stack, so
     // no swapgs (Linux's way of reaching per-CPU data): switch stacks
     // through a fixed location, user_rsp. Save all the program's registers
-    // as a TrapFrame, which is all of a process's state (switching
+    // as a Regs, which is all of a process's state (switching
     // processes swaps it), laid out as an exception's, so that one return
     // path serves both: the CPU's frame (ss, rsp, rflags, cs, rip), a
     // vector and error code (0 here), the registers.
@@ -221,7 +221,7 @@ syscall_entry:
     // aligned at the call, as the ABI requires (SSE spills assume it).
     mov     rdi, rsp
     call    handle_syscall
-    // Return to the program the TrapFrame at rsp describes: by sysret,
+    // Return to the program the Regs at rsp describes: by sysret,
     // which is fast but loads rip from rcx and rflags from r11, so only
     // when the frame's rcx and r11 hold them (after a plain syscall they
     // do: the syscall instruction put them there); else (back from a
@@ -244,7 +244,7 @@ syscall_return:
     // One 16-byte stub per CPU exception (vector n at exception_stubs +
     // 16n, which `init` puts in the IDT): push an error code if the CPU
     // didn't, and the vector number. Then save the registers as a
-    // TrapFrame and handle it; if that returns (a page fault was
+    // Regs and handle it; if that returns (a page fault was
     // resolved), resume. A fault in user mode switches to the kernel stack
     // (TSS rsp0). Only some exceptions come with an error code: double
     // fault (8), the segment and protection faults (10-14: invalid TSS,
@@ -283,10 +283,10 @@ user_rsp:
 "#,
     user_cs = const USER_CS,
     user_ds = const USER_DS,
-    vector = const offset_of!(TrapFrame, vector),
-    rip = const offset_of!(TrapFrame, rip),
-    rflags = const offset_of!(TrapFrame, rflags),
-    rsp = const offset_of!(TrapFrame, rsp),
+    vector = const offset_of!(Regs, vector),
+    rip = const offset_of!(Regs, rip),
+    rflags = const offset_of!(Regs, rflags),
+    rsp = const offset_of!(Regs, rsp),
 );
 
 unsafe extern "C" {
@@ -308,7 +308,7 @@ pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64
 }
 
 /// Start running the program `regs` describes, in user mode.
-pub fn enter_user(regs: &TrapFrame) -> ! {
+pub fn enter_user(regs: &Regs) -> ! {
     unsafe { asm!("mov rsp, {}", "jmp syscall_return", in(reg) regs, options(noreturn)) }
 }
 
@@ -318,7 +318,7 @@ pub fn enter_user(regs: &TrapFrame) -> ! {
 /// rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
-pub struct TrapFrame {
+pub struct Regs {
     pub rax: u64,
     rbx: u64,
     rcx: u64,
@@ -346,10 +346,10 @@ pub struct TrapFrame {
     ss: u64,
 }
 
-impl TrapFrame {
+impl Regs {
     /// A new program: zeroed registers, as Linux does, and IF.
     pub fn new(entry: u64, sp: u64) -> Self {
-        TrapFrame {
+        Regs {
             rip: canonical(entry),
             cs: USER_CS,
             rflags: RFLAGS_IF | RFLAGS_RESERVED,
@@ -499,7 +499,7 @@ const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 
 #[unsafe(no_mangle)]
-extern "C" fn handle_exception(regs: &mut TrapFrame) {
+extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // A page fault's error code: bit 0, the page was present (a protection

@@ -2,7 +2,7 @@
 //! a fault), and running a handler on the program's stack, or ending the
 //! process.
 
-use crate::arch::{FpuState, TrapFrame};
+use crate::arch::{FpuState, Regs};
 use crate::proc::threads_of;
 use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Run, notify, reschedule, wait_until};
@@ -170,7 +170,7 @@ fn fpstate(fpu: &FpuState) -> [u8; FPSTATE] {
 /// On the way back to the program: if a signal waits that it doesn't
 /// block, run its handler. The frame, with the FPU state, goes on the
 /// program's stack, below its red zone, as Linux lays it out.
-pub fn deliver(regs: &mut TrapFrame) {
+pub fn deliver(regs: &mut Regs) {
     let t = current();
     let ready = t.pending & !t.sigmask;
     // Just switched to, at a syscall that blocked: it runs again first, as
@@ -188,7 +188,7 @@ pub fn deliver(regs: &mut TrapFrame) {
 /// Act on `sig` for the current thread: run its handler, or end the
 /// process if that is the default. `code` and `addr` are its siginfo's
 /// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
-fn act_on(regs: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
+fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
     if handler == SIG_DFL && kills(process().pid, sig) {
@@ -260,7 +260,7 @@ fn act_on(regs: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
 
 /// Killed by `sig`: the process ends, and the next thread runs (and maybe
 /// gets a signal of its own).
-fn killed(regs: &mut TrapFrame, sig: u32) {
+fn killed(regs: &mut Regs, sig: u32) {
     let _ = end_process(sig);
     reschedule(regs);
     deliver(regs);
@@ -271,7 +271,7 @@ fn killed(regs: &mut TrapFrame, sig: u32) {
 /// at the sigcontext's fpstate (none: the initial state), whatever its
 /// software bytes say; one xrstor would fault on ends the process,
 /// SIGSEGV, as on Linux (which takes a misaligned one too).
-pub fn rt_sigreturn(regs: &mut TrapFrame) -> Result<u64> {
+pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let uc = regs.rsp; // the handler returned: sp is at uc
     let Ok(ucontext) = mm::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
@@ -302,7 +302,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// A fault in the program: its handler runs if it has one and doesn't
 /// block the signal; otherwise the process ends, killed by it (Linux
 /// forces the default action so).
-pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut TrapFrame) {
+pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
     let handler = process().actions.get(sig).handler;
     if handler == SIG_DFL || handler == SIG_IGN || current().sigmask & bit(sig) != 0 {
         return killed(regs, sig); // pid 1 too

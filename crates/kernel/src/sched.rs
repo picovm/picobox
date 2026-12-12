@@ -4,7 +4,7 @@
 //! cooperative: a thread runs until a syscall blocks, it yields, or it has
 //! made `SLICE` syscalls.
 
-use crate::arch::TrapFrame;
+use crate::arch::Regs;
 use crate::proc::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
 use crate::{BLOCK, Result, mm, outbound, signal, vmm};
@@ -127,7 +127,7 @@ pub fn event_count() -> u64 {
 }
 
 /// The current thread's syscall must wait; it runs again later.
-pub fn block(regs: &mut TrapFrame) {
+pub fn block(regs: &mut Regs) {
     regs.restart_syscall();
     let t = current();
     // It found nothing it names not ready (a wait4, an accept, a pause):
@@ -181,7 +181,7 @@ const SLICE: u32 = 1000;
 /// to the next one that can, round robin; if none can, wait (`idle`) until
 /// one can. A thread that yielded with nothing else runnable waits like
 /// this too, so spinning on sched_yield lets a sleeper wake.
-pub fn reschedule(regs: &mut TrapFrame) {
+pub fn reschedule(regs: &mut Regs) {
     let tasks = TASKS.get();
     fire_timers();
     let events_before = tasks.events;
@@ -274,7 +274,7 @@ fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
 /// Run thread `next`: save the current one's registers, load `next`'s, and
 /// its page tables if its space is another; then drop exited threads from
 /// the table (the current one may have been one).
-fn switch(regs: &mut TrapFrame, next: usize) {
+fn switch(regs: &mut Regs, next: usize) {
     let tasks = TASKS.get();
     let mut set_tid = 0;
     if next != tasks.current {
@@ -473,8 +473,8 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
 }
 
 /// One CPU, on node 0.
-pub fn getcpu(cpu: u64, inode: u64) -> Result<u64> {
-    for p in [cpu, inode].into_iter().filter(|&p| p != 0) {
+pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
+    for p in [cpu, node].into_iter().filter(|&p| p != 0) {
         mm::bytes_mut(p, 4)?.fill(0);
     }
     Ok(0)

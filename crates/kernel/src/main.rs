@@ -43,7 +43,7 @@ mod vmm;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use arch::TrapFrame;
+use arch::Regs;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -140,7 +140,7 @@ extern "C" fn kmain() -> ! {
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
-        Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
+        Ok((entry, sp)) => arch::enter_user(&Regs::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
             vmm::exit(127) // like a shell's "command not found"
@@ -150,7 +150,7 @@ extern "C" fn kmain() -> ! {
 
 /// Called by arch.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
-extern "C" fn handle_syscall(regs: &mut TrapFrame) {
+extern "C" fn handle_syscall(regs: &mut Regs) {
     proc::new_try();
     let ret = syscall(regs);
     if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
@@ -178,7 +178,7 @@ extern "C" fn handle_syscall(regs: &mut TrapFrame) {
 /// guest instructions +2.7% saved, +2.4% this way): so execve's and
 /// rt_sigreturn's line shows the registers they loaded.
 #[cold]
-fn trace(regs: &TrapFrame, ret: Result<u64>) {
+fn trace(regs: &Regs, ret: Result<u64>) {
     let allocs = *frame::ALLOCS.get() - *TRACED.get();
     let (nr, [a0, a1, a2, ..]) = (regs.rax, regs.args());
     let ret = match ret {
@@ -201,7 +201,7 @@ fn trace(regs: &TrapFrame, ret: Result<u64>) {
 static TRACED: Global<u64> = Global::new(0);
 
 /// The syscall `regs` asks for, by its number in rax.
-fn syscall(regs: &mut TrapFrame) -> Result<u64> {
+fn syscall(regs: &mut Regs) -> Result<u64> {
     let nr = regs.rax as u32;
     let [a0, a1, a2, a3, a4, a5] = regs.args();
     const CWD: u64 = AT_FDCWD as u64;

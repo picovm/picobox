@@ -6,7 +6,7 @@
 //! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, blocked, parked, or exited.
 
-use crate::arch::{FpuState, TrapFrame};
+use crate::arch::{FpuState, Regs};
 use crate::fs::Inode;
 use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
 use crate::signal::{self, AltStack, SigActions};
@@ -70,7 +70,7 @@ pub(crate) struct Thread {
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
     /// unknown, anything).
     pub(crate) waits: u64,
-    pub(crate) regs: TrapFrame,
+    pub(crate) regs: Regs,
     pub(crate) fpu: FpuState,
 }
 
@@ -93,7 +93,7 @@ impl Thread {
             suspend_mask: None,
             awaits: Vec::new(),
             waits: 0,
-            regs: TrapFrame::default(),
+            regs: Regs::default(),
             fpu: FpuState::default(),
         }
     }
@@ -215,14 +215,7 @@ pub const CLONE_FLAGS: u64 = u32::MAX as u64;
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
 /// sharing the open files; a thread, its process's.
-pub fn clone(
-    regs: &TrapFrame,
-    flags: u64,
-    stack: u64,
-    ptid: u64,
-    ctid: u64,
-    tls: u64,
-) -> Result<u64> {
+pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> Result<u64> {
     let has = |flag: u32| flags as u32 & flag != 0;
     if has(CLONE_FILES) && !has(CLONE_THREAD) {
         return Err(crate::unsupported!(EINVAL, "CLONE_FILES for a new process"));
@@ -308,7 +301,7 @@ pub fn clone(
 /// arguments in a struct clone_args, the stack a range, and one flag
 /// more, CLONE_CLEAR_SIGHAND. A child's tid asked for (`set_tid`) and a
 /// cgroup aren't there; the exit signal goes to clone with the flags.
-pub fn clone3(regs: &TrapFrame, args: u64, size: u64) -> Result<u64> {
+pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     // glibc's size, the whole struct; Linux takes an older, smaller one too
     // (but none under 64 bytes).
     if size != size_of::<clone_args>() as u64 {

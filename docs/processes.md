@@ -83,7 +83,7 @@ wait by a wake of its futex, a vfork parent by its child's exec or
 exit, with the child's pid (a futex wait also runs again past its
 deadline, to return ETIMEDOUT, or for a signal); or exited, gone from
 the table at the next switch. The syscall entry saves all
-of a thread's registers (`TrapFrame`), in the layout an exception's
+of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
 from its own frame; with the FPU, SSE, and AVX state
