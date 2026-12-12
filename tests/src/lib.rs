@@ -289,7 +289,30 @@ pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, Strin
     let ran = picobox_host::run(&mut vm, &mut replay);
     let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
     let exit = exited(ran);
-    outcome(replay.finish().unwrap(), exit)
+    let replayed = outcome(replay.finish().unwrap(), exit);
+    note_replayed(&header.run.cmd);
+    replayed
+}
+
+/// A line in target/tmp/test/replayed for each replay run to its end, so
+/// a run of ./test.sh (which empties the directory first) counts its
+/// replays by test: the test binary, its profile, the test (its thread's
+/// name), and the replayed command. Appended in one write, as test
+/// binaries run at once.
+fn note_replayed(cmd: &[String]) {
+    let exe = std::env::current_exe().unwrap();
+    let stem = exe.file_stem().unwrap().to_string_lossy();
+    // cargo names a test binary <name>-<hash>.
+    let binary = stem.split('-').next().unwrap();
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("main");
+    let line = format!("{binary} {profile} {test} {cmd:?}\n");
+    let dir = root().join("target/tmp/test");
+    fs::create_dir_all(&dir).unwrap();
+    let options = fs::OpenOptions::new().create(true).append(true).clone();
+    let mut file = options.open(dir.join("replayed")).unwrap();
+    io::Write::write_all(&mut file, line.as_bytes()).unwrap();
 }
 
 /// `journal` written to target/tmp/failed-journals: its path.

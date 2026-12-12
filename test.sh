@@ -20,7 +20,9 @@
 # whether it passed and in how long, and a failed one's log follows at
 # the end.
 # A case's run goes to target/tmp/<tier>/<image>-<name>.out, the tier's table to
-# target/tmp/<tier>.md; PBOX_CASE=<name> runs one, slow ones too. It touches no
+# target/tmp/<tier>.md; each replay that ran to its end (a run in the VM
+# recorded, replayed, and the two compared), a line in
+# target/tmp/test/replayed. PBOX_CASE=<name> runs one, slow ones too. It touches no
 # docker: a case's expected output is in its json. The slow cases (a browser,
 # LibreOffice, a Go build) run with `cargo test --release --test apps -- --ignored`.
 # Once the images are pulled (into data/), nothing here reaches beyond this
