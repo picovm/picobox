@@ -53,7 +53,10 @@ often try one and fall back, as glibc does from `clone3` to `clone`).
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
 ignored; either way it is logged once (`host::missing`), so a run's log
-(the benchmark runners report it) says what to add next. Logged: a
+says what to add next. The kernel sends its log only when the boot block
+asks (`host::LOGGING`: `wl run --log`, the benchmark runners, which
+report what was missing, and the tests); otherwise `log!` and `missing`
+do nothing, not even format their message. Logged: a
 syscall not there (`ENOSYS`); a path under `/proc` or `/sys` not there
 (`ENOENT`); `kill(-1)` (`ESRCH`); files passed, or control messages
 asked for, on a socket other than a socketpair (dropped; none come);

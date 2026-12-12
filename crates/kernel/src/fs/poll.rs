@@ -181,7 +181,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
     if flags & EFD_SEMAPHORE != 0 {
-        crate::host::missing("EFD_SEMAPHORE (a plain counter)".into());
+        crate::host::missing(format_args!("EFD_SEMAPHORE (a plain counter)"));
     }
     let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(initval));
     let open = file::open_file(node, O_RDWR | flags & O_NONBLOCK);

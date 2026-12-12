@@ -202,9 +202,10 @@ Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 killed, 137), `--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
-`WL_LOG=1` shows the kernel's messages, among them each syscall it doesn't
-implement (`missing syscall N`) and each `/proc` or `/sys` path that isn't
-there (`missing /proc/...`); most programs carry on without them.
+`wl run --log` (and `wl replay --log`) shows the kernel's log, among it
+each syscall it doesn't implement (`missing syscall N`) and each `/proc`
+or `/sys` path that isn't there (`missing /proc/...`); most programs
+carry on without them. Without `--log` the kernel doesn't send it at all.
 
 ## How it works
 

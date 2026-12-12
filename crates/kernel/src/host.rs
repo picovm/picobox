@@ -4,6 +4,8 @@
 
 use crate::frame;
 use crate::{Global, Result, log, phys, time};
+use alloc::collections::BTreeSet;
+use alloc::string::String;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
@@ -12,8 +14,16 @@ use worldline_abi::{ANSWER_HEAD, EXIT, IO_BUF_SIZE, LOG, READ, REQUEST_HEAD, WRI
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
 pub fn exit(code: u64) -> ! {
-    let _ = call(EXIT, (code & 0xff) as u32, &[]);
-    unreachable_vm_stopped()
+    end((code & 0xff) as u32)
+}
+
+/// The run's end (EXIT, with the exit code or EXIT_PANIC): the VMM stops
+/// the VM, so this never returns.
+fn end(how: u32) -> ! {
+    let _ = call(EXIT, how, &[]);
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// A request to the VMM (see worldline-abi): one VM exit. The result, and
@@ -57,22 +67,17 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
     n
 }
 
-/// After EXIT the VMM stops the VM; this never runs.
-fn unreachable_vm_stopped() -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
+/// Whether the kernel sends its log: only when the host reads it (the
+/// boot block's `log`), so a run nobody watches spends nothing on it.
+pub static LOGGING: Global<bool> = Global::new(false);
 
 /// Something a program asked for that isn't there (a syscall, a path under
-/// /proc or /sys, control messages), logged the first time only: a run's
-/// log says what to add next.
-pub fn missing(what: alloc::string::String) {
-    static SEEN: Global<alloc::collections::BTreeSet<alloc::string::String>> =
-        Global::new(alloc::collections::BTreeSet::new());
-    if !SEEN.get().contains(&what) {
+/// /proc or /sys, a flag; see kernel.md), logged the first time only: a
+/// run's log says what to add next.
+pub fn missing(what: fmt::Arguments) {
+    static SEEN: Global<BTreeSet<String>> = Global::new(BTreeSet::new());
+    if *LOGGING.get() && SEEN.get().insert(alloc::format!("{what}")) {
         log!("missing {what}");
-        SEEN.get().insert(what);
     }
 }
 
@@ -88,6 +93,5 @@ impl Write for Log {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    let _ = call(EXIT, worldline_abi::EXIT_PANIC, &[]);
-    unreachable_vm_stopped()
+    end(worldline_abi::EXIT_PANIC)
 }

@@ -78,6 +78,8 @@ pub struct Boot {
     pub envc: u32,
     /// Whether fd 0 reads stdin (READ); otherwise it is /dev/null.
     pub stdin: bool,
+    /// Whether the kernel sends its log (LOG): only when someone reads it.
+    pub log: bool,
     /// RAM, in bytes.
     pub memory: u64,
 }

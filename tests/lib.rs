@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use worldline_vmm::{Exit, Host, Mmap, Net, Vm};
+use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 
 /// How much of `vm`'s guest RAM the host holds now and can't take back, in
 /// bytes: resident, less what was freed lazily. RAM is several mappings
@@ -109,9 +109,11 @@ impl Host for Captured<'_> {
 }
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
-/// clock, the usual RAM, and stdin if `stdin`.
+/// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
 pub fn boot<'a>(image: &'a Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm<'a> {
-    Vm::new(host::KERNEL, image, cmd, env, cwd, EARLIEST, stdin, worldline_vmm::RAM_SIZE).unwrap()
+    let run =
+        Run { cmd, env, cwd, time: EARLIEST, stdin, memory: worldline_vmm::RAM_SIZE, log: true };
+    Vm::new(host::KERNEL, image, &run).unwrap()
 }
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.

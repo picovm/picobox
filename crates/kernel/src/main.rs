@@ -64,7 +64,9 @@ pub type Result<T> = core::result::Result<T, u32>;
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        let _ = writeln!($crate::host::Log, $($arg)*);
+        if *$crate::host::LOGGING.get() {
+            let _ = writeln!($crate::host::Log, $($arg)*);
+        }
     }};
 }
 
@@ -77,6 +79,7 @@ fn boot() -> worldline_abi::Boot {
 extern "C" fn kmain() -> ! {
     arch::init();
     let boot = boot();
+    *host::LOGGING.get() = boot.log;
     time::init(boot.wall_ns);
     frame::init(boot.memory);
     fs::init();
@@ -326,7 +329,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_arch_prctl => arch::arch_prctl(a0, a1),
             nr => {
                 // Programs often try one and fall back.
-                host::missing(alloc::format!("syscall {nr}"));
+                host::missing(format_args!("syscall {nr}"));
                 Err(ENOSYS)
             }
         },

@@ -69,7 +69,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if let Some(Action([_, flags, ..])) = &new
         && flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
-        crate::host::missing("SA_NODEFER and SA_RESETHAND (ignored)".into());
+        crate::host::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
     }
     let actions = &mut cur().actions.borrow_mut().0[sig as usize - 1];
     crate::user::write_u64s(old, &actions.0);
@@ -376,7 +376,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     if new != 0 {
         let [is, ius, vs, vus] = u64s(user::bytes(new, 32))[..] else { unreachable!() };
         if is != 0 || ius != 0 {
-            crate::host::missing("setitimer's interval (fires once)".into());
+            crate::host::missing(format_args!("setitimer's interval (fires once)"));
         }
         arm(vs.saturating_mul(SEC).saturating_add(vus * 1000));
     }
@@ -426,7 +426,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pids: Vec<u32> = match pid {
         1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
         -1 => {
-            crate::host::missing("kill(-1) (ESRCH)".into());
+            crate::host::missing(format_args!("kill(-1) (ESRCH)"));
             Vec::new()
         }
         _ => {

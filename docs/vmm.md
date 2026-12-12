@@ -37,7 +37,7 @@ it), and the op's data:
 
 | Op | Meaning |
 |---|---|
-| `WRITE` | bytes to a stream: `STDOUT` (fd 1), `STDERR` (fd 2: `wl run` keeps them apart, as `docker run` does), or `LOG`, kernel messages (`wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker) |
+| `WRITE` | bytes to a stream: `STDOUT` (fd 1), `STDERR` (fd 2: `wl run` keeps them apart, as `docker run` does), or `LOG`, the kernel's log, sent only if the boot block's `log` asks (`wl run --log` shows it on stderr, so a program's output is its own, as under docker) |
 | `READ` | read stdin, at most the size given: the count (0 at the end), the host's time when it came (or 0), and the bytes |
 | `NET_*` | a network request (socket, connect, send, receive, shut down, close, wait), answered with the host's time (`network.md`) |
 | `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |

@@ -25,7 +25,7 @@ refs/<reference>        a reference in full (docker.io/library/busybox:musl)
 blobs/<hex>             manifests, configs, layers, by their sha256 digest
 images/<hex>            our image of manifest <hex>; delete to rebuild
 run/<id>.sock           a live environment's (wl run -d)
-run/<id>.log            its kernel messages, with WL_LOG=1
+run/<id>.log            its kernel log, with --log
 ```
 
 `store.rs` pulls and resolves references with its own client for Docker

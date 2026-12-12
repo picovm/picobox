@@ -26,7 +26,7 @@ Agent harnesses start a container and run many commands in it, as
 forks a process that boots the VM and listens on `run/<id>.sock` in the data directory,
 and prints the id once the VM is up; the child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes (with
-`WL_LOG=1`, the kernel's messages go to `run/<id>.log` beside it).
+`--log`, the kernel's log goes to `run/<id>.log` beside it).
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command

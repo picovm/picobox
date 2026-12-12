@@ -11,7 +11,7 @@
 
 use std::error::Error;
 use std::io::{self, Write};
-use worldline_vmm::{Exit, Host, Mmap, Vm};
+use worldline_vmm::{Exit, Host, Mmap, Run, Vm};
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Debug, PartialEq)]
@@ -30,11 +30,20 @@ pub struct Header {
 }
 
 impl Header {
-    /// A fresh VM to run it, on `image`.
-    pub fn boot<'a>(&self, image: &'a Mmap) -> Result<Vm<'a>, Box<dyn Error>> {
+    /// A fresh VM to run it, on `image`; the kernel sends its log if `log`.
+    pub fn boot<'a>(&self, image: &'a Mmap, log: bool) -> Result<Vm<'a>, Box<dyn Error>> {
         let cmd: Vec<&str> = self.cmd.iter().map(String::as_str).collect();
         let env: Vec<&str> = self.env.iter().map(String::as_str).collect();
-        Vm::new(crate::KERNEL, image, &cmd, &env, &self.cwd, self.time, self.stdin, self.memory)
+        let run = Run {
+            cmd: &cmd,
+            env: &env,
+            cwd: &self.cwd,
+            time: self.time,
+            stdin: self.stdin,
+            memory: self.memory,
+            log,
+        };
+        Vm::new(crate::KERNEL, image, &run)
     }
 }
 

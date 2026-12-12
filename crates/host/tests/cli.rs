@@ -32,6 +32,19 @@ fn network_none() {
     assert_ne!(offline, "0\n");
 }
 
+/// The kernel's log comes only with `--log`: without it, a program's
+/// stderr is its own and nothing missing is reported.
+#[test]
+fn log_only_when_asked() {
+    let image = pinned("busybox");
+    let stderr = |log: &[&str]| {
+        let args = [&["run"], log, &[&image, "cat", "/proc/no-such-file"]].concat();
+        String::from_utf8(wl_command().args(args).output().unwrap().stderr).unwrap()
+    };
+    assert!(!stderr(&[]).contains("missing"));
+    assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
+}
+
 /// A step that never ends (a harness gave up on it) doesn't take the
 /// environment hostage: `wl stop` still ends it.
 #[test]
