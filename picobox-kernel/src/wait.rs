@@ -61,7 +61,8 @@ pub(crate) enum Run {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Key {
     Futex(FutexKey),
-    /// A vfork parent's wait, by its child's pid.
+    /// A vfork parent's wait, by the tid of the thread clone made (a
+    /// child process's pid; with CLONE_THREAD, the new thread's).
     Vfork(u32),
     /// An object, by its number (`fs::new_ino`), not its address,
     /// which a new object may take while a wait on the freed one is live

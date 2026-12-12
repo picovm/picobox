@@ -6,7 +6,9 @@
 //! short-lived children: their memory must be freed, or the VM runs out.
 //! A pipe holds 64 KiB. Then a parent spinning on sched_yield must not keep a sleeping child
 //! from waking, and last, a vfork child ended by another of its threads
-//! must let its parent go on, and a futex in a shared file mapping wakes a
+//! must let its parent go on. So must a vfork child's first thread that
+//! leaves by exit while another lives on, and a vfork thread's exit (one
+//! made with CLONE_THREAD). A futex in a shared file mapping wakes a
 //! waiter in another process. A child has its parent's pages on both sides
 //! of a page table's end. First, getpgid(0) answers as getpgrp, and FIONREAD on a
 //! pipe. At the end, wait4's and waitid's rusage.
@@ -15,6 +17,7 @@
 #![no_main]
 
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
 use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3};
@@ -163,6 +166,18 @@ fn main() -> u64 {
     let status = guest::wait(-1);
     println!("the vfork parent went on: status {:#x}", status);
 
+    // A vfork child whose first thread leaves by exit while another lives
+    // on: its parent goes on then, before the process ends (8 if not).
+    unsafe { guest::spawn(flags, top, null_mut(), null_mut(), first_leaves) };
+    WENT_ON.store(true, Ordering::Relaxed);
+    let status = guest::wait(-1);
+    println!("the vfork parent went on at its child's first exit: status {status:#x}");
+    // A vfork thread (CLONE_VFORK with CLONE_THREAD): the thread that made
+    // it goes on at its exit, not before it ran.
+    let flags = (guest::THREAD | CLONE_VFORK) as u64;
+    unsafe { guest::spawn(flags, top, null_mut(), null_mut(), runs) };
+    println!("a vfork thread's maker went on after it ran: {}", RAN.load(Ordering::Relaxed));
+
     // A futex in a shared file mapping is one futex in both processes: the
     // child waits on it and the parent wakes it (Python's multiprocessing
     // locks are glibc semaphores in /dev/shm so).
@@ -220,4 +235,31 @@ extern "C" fn vfork_child() {
 
 extern "C" fn ends_its_process() {
     syscall3(__NR_exit_group, 7, 0, 0);
+}
+
+static WENT_ON: AtomicBool = AtomicBool::new(false);
+
+/// Leaves by exit (spawn's), the process left to its second thread.
+extern "C" fn first_leaves() {
+    guest::thread(unsafe { &raw mut STACKS[1] }, outlives_the_first);
+}
+
+/// Ends the process, 7 once the vfork parent went on, 8 if it is still
+/// waiting after a second.
+extern "C" fn outlives_the_first() {
+    let one_ms = [0u64, 1_000_000];
+    for _ in 0..1000 {
+        if WENT_ON.load(Ordering::Relaxed) {
+            break;
+        }
+        syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
+    }
+    let code = if WENT_ON.load(Ordering::Relaxed) { 7 } else { 8 };
+    syscall3(__NR_exit_group, code, 0, 0);
+}
+
+static RAN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn runs() {
+    RAN.store(true, Ordering::Relaxed);
 }

@@ -124,7 +124,7 @@ waits on, or once switched to) or past its deadline, with the deadline its
 retries keep (a sleep is such a wait, with only a deadline); parked,
 woken by name, with its syscall's result (`wait::unpark`): a futex
 wait by a wake of its futex, a vfork parent by its child's exec or
-exit, with the child's pid (a futex wait also runs again past its
+exit, with the child's tid (a futex wait also runs again past its
 deadline, to return ETIMEDOUT, or for a signal), in the list of its
 key with the blocked (as Linux's futex hash table), in the order it
 parked, so a wake looks only at the threads of its list (a list keeps
@@ -192,8 +192,10 @@ fires around such a loop either (a known difference from Linux).
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
 writes (glibc's report of a failed exec) reach the parent, which waits
-(`CLONE_VFORK`) until the child execs or exits (from any of its
-threads); `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+(`CLONE_VFORK`) until the thread clone made execs or exits, as Linux's:
+the child's first thread, even while its other threads live on, or with
+`CLONE_THREAD` the new thread; or until the child's process ends, from
+any of its threads; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
 `clone3` is `clone` with its arguments in a struct (glibc's
 `pthread_create` and `posix_spawn` call it first), its stack a range,
 and one flag more: `CLONE_CLEAR_SIGHAND`, posix_spawn's, gives the child

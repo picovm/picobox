@@ -13,6 +13,8 @@ child saw its tid: true, the parent's copy: 0
 a yielding parent let the sleeper wake: true
 a pipe takes 65536, then EAGAIN
 the vfork parent went on: status 0x700
+the vfork parent went on at its child's first exit: status 0x700
+a vfork thread's maker went on after it ran: true
 a shared futex woke the other process: status 0x0
 syscall 61's rusage written: true
 syscall 247's rusage written: true

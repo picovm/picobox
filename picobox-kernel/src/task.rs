@@ -349,6 +349,10 @@ pub fn exit(code: u64) -> Result<u64> {
         // Its joiner waits on that futex; nothing else waits for it.
     }
     wait::exit(me);
+    // The thread clone made with CLONE_VFORK releases its waiter at its
+    // exit, as Linux's: a first thread leaving before the others, or a
+    // CLONE_THREAD one.
+    unpark(Key::Vfork(me.tid), 1, Ok(me.tid as u64), Wake::Sync);
     if threads_of(me.pid()).next().is_some() {
         return Ok(0);
     }
