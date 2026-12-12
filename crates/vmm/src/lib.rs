@@ -180,7 +180,7 @@ impl Mmap {
         Ok(m)
     }
 
-    fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
+    pub fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
         let len = len.next_multiple_of(PAGE_SIZE as usize);
         let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
         if ptr == libc::MAP_FAILED {
@@ -514,25 +514,11 @@ fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
 mod tests {
     use super::*;
 
-    /// A port write of 4 bytes, a head to the whole buffer, is a request's
-    /// length; any other, of other sizes or lengths around those bounds,
-    /// is an error (the VM's end), never a panic.
-    #[test]
-    fn a_port_write_the_kernel_never_makes() {
-        let (head, most) = (REQUEST_HEAD as u32, HYPERCALL_BUF_SIZE as u32);
-        for len in [0, head - 1, head, most, most + 1, u32::MAX] {
-            let ok = (head..=most).contains(&len);
-            assert_eq!(request_len(&len.to_le_bytes()).ok(), ok.then_some(len as usize));
-        }
-        for port in [&[][..], &[16], &[16, 0], &[16, 0, 0, 0, 0, 0, 0, 0]] {
-            assert!(request_len(port).is_err(), "{port:?}");
-        }
-    }
-
     /// Every run of 1 to 4 frames, from 4 pages below 2^64 to past the end
     /// of 4 pages of guest RAM: its frames in RAM, and nothing else, even
     /// where the run's end wraps past 2^64 to 0 (which would free the VMM's
-    /// memory below the guest's).
+    /// memory below the guest's). (The fuzzer can't see what `release`
+    /// gives back: MADV_FREE is lazy.)
     #[test]
     fn release_only_guest_memory() {
         const PAGES: i64 = 4;

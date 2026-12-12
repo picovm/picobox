@@ -244,14 +244,15 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     assert_eq!(call(RECV, 64, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
-/// What fuzzing found (fuzz/'s cargo-fuzz target), kept in tests/found:
-/// the inputs that panicked the VMM before `well_made`, and a corpus that
-/// covers what the target reached, as calls (tests/fuzz), each answered
-/// or the VM's end with an error, never a panic.
+/// What fuzzing found (crates/vmm/fuzz's cargo-fuzz target), kept in
+/// tests/found: the inputs that panicked the VMM before `well_made`, and
+/// a corpus that covers what the target reached, as a guest's steps
+/// (tests/fuzz), each answered or the VM's end with an error, never a
+/// panic.
 #[test]
 fn found_by_fuzzing() {
     let found = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/found")).unwrap();
     for input in found {
-        fuzz::calls(&std::fs::read(input.unwrap().path()).unwrap());
+        fuzz::steps(&std::fs::read(input.unwrap().path()).unwrap());
     }
 }

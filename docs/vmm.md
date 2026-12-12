@@ -101,23 +101,22 @@ stays in the guest.
 
 Any other exit (another port, MMIO, a read) ends the VM with an error.
 The kernel is ours, built with the VMM, but a program may have taken it
-over (above), so a request is checked by `Guest::hypercall` before any
-`Host` sees it, so that none (a replay's) can skip it, and again by
-`Host::call`'s default for its other callers (`net.rs`'s `well_made`), for all the VMM reads of it: an op it knows, a
-SEND's sockaddr within its data, a RECV's most within the answer, a
-WAIT's timeout, and a DIAL's family an internet one. Any other request
-ends the VM, with an error saying what it was; the fuzzer holds
-`Host::call` to that (below). Before it, `Guest::hypercall` decodes the port
-write once (`request_len`): one of other than 4 bytes, or a length
-short of a head or past the buffer, ends the VM with an error too. So a
-guest's request ends its VM, with an error, and never panics the VMM;
-the fuzzer holds `Host::call` to that, and a unit test the port write
-(any other exit, KVM's, is not fuzzed: a known gap). A RELEASE's frames outside guest memory are
-skipped. Every number the guest gives that addresses host memory is
-checked without overflow first: by `well_made` or by slicing, or, where
-`release` makes a raw pointer, each frame against memory's end before
-runs of them are made (a run's end, summed, could wrap past 2^64 to 0
-and pass the bound). The sites:
+over (above), so `Guest::hypercall` takes nothing on trust. It decodes
+the port write once (`request_len`): one of other than 4 bytes, or a
+length short of a head or past the buffer, ends the VM with an error.
+Then it checks a request before any `Host` sees it (`net.rs`'s
+`well_made`), so that none, a replay's, can skip it (`Host::call`'s
+default checks again, for its other callers), for all the VMM reads of
+it: an op it knows, a SEND's sockaddr within its data, a RECV's most
+within the answer, a WAIT's timeout, and a DIAL's family an internet
+one. Any other request ends the VM, with an error saying what it was.
+So a guest's request ends its VM, with an error, and never panics the
+VMM; the fuzzer holds it to that (below). A RELEASE's frames outside
+guest memory are skipped. Every number the guest gives that addresses
+host memory is checked without overflow first: by `request_len`, by
+`well_made`, or by slicing, or, where `release` makes a raw pointer,
+each frame against memory's end before runs of them are made (a run's
+end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
@@ -126,18 +125,24 @@ and pass the bound). The sites:
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `well_made`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `well_made`: at most MAX_RECV, the answer's room past a datagram's sender's |
 | `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
+| `walk` (profiling) | rip, rsp, rbp, and the frames they chain | each word within the kernel's image and stack, below BOOT |
 
-`fuzz/` is a cargo-fuzz target (libFuzzer, under AddressSanitizer, on
-nightly, outside the workspace: `cargo +nightly fuzz run calls`) that
-makes bytes a VM's calls on one `Net` (`crates/vmm/tests/fuzz`: each a
-head, a length, and data; every sockaddr pointed at its own loopback
-peers, so nothing dials out, and a WAIT cut to a millisecond), and
-checks that each is answered or ends the VM with an error, and that the
-VM's sockets are all closed after. What it found is kept in
-`crates/vmm/tests/found` (the inputs that panicked the VMM before
-`well_made`, and a corpus covering what the target reaches), which
-`calls.rs`'s `found_by_fuzzing` replays on stable in the unit tier; a
-unit test in `lib.rs` releases every short run of frames around guest
+`crates/vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
+AddressSanitizer, on nightly, outside the workspace: `cargo +nightly
+fuzz run calls` in crates/vmm) that makes bytes all a guest hands the
+VMM but the exit's kind, with no KVM (`crates/vmm/tests/fuzz`): a
+`Guest` of 2 MiB of RAM, a page no one may touch past it, and steps,
+each a hypercall (the port write's bytes, then bytes written at
+HYPERCALL_BUF, then `Guest::hypercall`, a pause resumed as `Vm::run`
+does) or a profiler's walk of made-up registers. Every sockaddr points
+at its own loopback peers, so nothing dials out (a network namespace
+needs privileges here), and a WAIT waits a millisecond at most. Each
+answer is checked, and the VM's sockets are all closed after. What it
+found is kept in `crates/vmm/tests/found` (the inputs that panicked the
+VMM before `well_made`, and a corpus covering what the target reaches),
+which `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
+tier; a unit test in `lib.rs` releases every short run of frames around
+guest
 memory's ends. A request only a taken-over kernel sends harms only its
 own guest: a DIAL with DIAL_AGAIN on a datagram channel `connect`s the host's
 UDP socket, which then takes datagrams from that peer alone (the kernel
