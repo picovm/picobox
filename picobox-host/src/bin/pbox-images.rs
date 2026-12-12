@@ -1,5 +1,5 @@
 //! `pbox-images`: the commands of images, `pbox pull`, `load`, `build`,
-//! `gc`, `image` and `cp`, which `pbox` (pbox.rs) execs this binary
+//! `gc` and `cp`, which `pbox` (pbox.rs) execs this binary
 //! for, with its own arguments, and `pbox run` runs for a pull of an image
 //! not here. Apart, so `pbox`, which serves every VM, links none of their
 //! code: TLS, HTTP, archives (running.md).
@@ -95,10 +95,6 @@ fn images() -> Result<(), Box<dyn Error>> {
             let gib = total as f64 / MIB / 1024.0;
             let done = if dry_run { "would go" } else { "removed" };
             println!("pbox gc: {} files or directories, {gib:.1} GiB, {done}", gone.len());
-            Ok(())
-        }
-        ["image", name, image] => {
-            println!("sha256:{}", Env::open(data, name)?.image(reference(image))?);
             Ok(())
         }
         ["cp", from, dest] => {

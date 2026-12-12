@@ -247,7 +247,7 @@ time.sleep(600)
 /// What a harness asked the CLI for: the commit (`pbox --version`'s), a
 /// file and a tree copied out (`download`, as `pbox cp`), a path not there an Error,
 /// and an image's name forgotten and its files removed (`pbox gc`): one
-/// made here from a live environment (`pbox image`), in a store of the
+/// built here (`pbox build`), in a store of the
 /// test's own (`store_of`), so its gc can take no other test's files.
 #[test]
 fn commit_download_and_gc() {
@@ -265,8 +265,12 @@ with picobox.run(image) as env:
         raise AssertionError("copied a path not there")
     except picobox.Error:
         pass
-    pbox = os.environ["PICOBOX_PBOX"]
-    subprocess.run([pbox, "image", env.name, made], check=True, stdout=subprocess.DEVNULL)
+context = os.path.join(dir, "context")
+os.mkdir(context)
+with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
+    dockerfile.write(f"FROM {image}\nRUN echo made > /made\n")
+pbox = os.environ["PICOBOX_PBOX"]
+subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 assert open(os.path.join(dir, "a")).read() == "one\n"
 assert open(os.path.join(dir, "out", "d", "b")).read() == "two\n"
 assert picobox.digest(made) is not None

@@ -1,15 +1,13 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
-//! as the file stream (`picobox_init::Head`), for an image of an
-//! environment's changes (`Env::image`, `pbox image`; a RUN's layer, `pbox
-//! build`'s, by `Env::changes_then_stop`) and a copy of its files out
+//! as the file stream (`picobox_init::Head`), for a RUN's layer of its
+//! changes (`pbox build`'s, by `Env::changes_then_stop`) and a copy of its files out
 //! (`Env::read`, `Env::download`, `pbox cp`); `load <dir>` reads one on
 //! stdin, for files in (`Env::write`, `Env::upload`). Each is init's own
 //! binary, so an image without a shell, cat or tar takes them; what goes
 //! in is a command's stdin, so the journal keeps it.
 
 use super::Env;
-use super::list::listed;
 use crate::oci::{self, blob};
 use crate::store;
 use picobox_init::*;
@@ -31,26 +29,6 @@ impl Env {
     /// The data directory the environment is in (its socket is in `run/`).
     fn data(&self) -> &Path {
         self.socket.parent().and_then(Path::parent).expect("a socket in run/")
-    }
-
-    /// `pbox image`: name `reference` an image of the environment's files,
-    /// its image with a layer of what its run changed (`oci::changes`, then
-    /// `oci::layered`), read by `dump --changed /` in a branch, which ends
-    /// after: the environment itself goes on untouched. Returns the new
-    /// manifest's digest (hex).
-    pub fn image(&self, reference: &str) -> Result<String, Box<dyn Error>> {
-        let data = self.data();
-        let record = listed(&self.socket.with_extension("json"));
-        let image = record.ok_or_else(|| format!("{}: no record", self.name()))?.image;
-        // A replay's or a restore's is its digest (`Listing::image`).
-        let base = match image.strip_prefix("sha256:") {
-            Some(hex) => hex.to_owned(),
-            None => oci::resolve(data, &image)?.ok_or_else(|| format!("{image}: not pulled"))?,
-        };
-        let reference = oci::qualified(reference)?;
-        let copy = self.branch()?;
-        let layer = copy.changes_then_stop(&base)?;
-        oci::layered(data, &base, &reference, layer)
     }
 
     /// What this environment's run changed, as a layer over manifest `base`

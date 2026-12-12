@@ -13,7 +13,7 @@ export, and the helpers they share: `name_of`, `doing_of`, `readable`,
 (the server and its forked copies, snapshots, and checkpoints),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`
 (`Env` and `Snapshot`), `list.rs` (the records, and `pbox ps`), and
-`dump.rs` (an environment's files out and in by init's tools: `Env::image`,
+`dump.rs` (an environment's files out and in by init's tools: a RUN's layer,
 `Env::read`, `Env::write`, `Env::upload`, `Env::download`).
 
 Agent harnesses start a container and run many commands in it, as

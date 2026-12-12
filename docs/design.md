@@ -382,7 +382,7 @@ disk of its own, whose large KVM slot cost most of a start on Linux
 6.8). Hard links are common: a SWE-bench task makes
 about 6,766 at the median, as the uv Harbor's adapter adds links
 packages from its cache, so `link` must be cheap; how often a task
-renames a directory of the image, the costly case for a later `pbox image`,
+renames a directory of the image, the costly case for a RUN's layer (`pbox build`),
 is unmeasured.
 
 ### Docker's interface, kept outside the kernel
@@ -429,7 +429,7 @@ loopback address (none with `--no-publish`).
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
 | `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
-| `running.md` | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox image` and `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
+| `running.md` | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
 | `environments.md` | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: a selection of the Linux behaviors named programs needed, and whether it is specified, documented, or undocumented | |

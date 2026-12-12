@@ -260,7 +260,7 @@ first, named by their paths without the leading `/` (`dump /d` gives
 `d`, `d/a`, ...; `/` itself is no entry): without `--changed`,
 everything; with it, only what lacks statx's NODUMP, what the run made or
 changed (`files.md`). Files, directories, symlinks, devices and fifos (their
-paths alone: no reader copies one, and `pbox image`'s layer, as a pulled
+paths alone: no reader copies one, and a RUN's layer, as a pulled
 one's, has none), and an inode's later names as hard links to its first (by inode, in the
 walk's order); sockets, xattrs and holes are left out (a hole is zeros).
 /proc, /dev and /sys, the kernel's, are skipped. With `--changed`, each
@@ -305,23 +305,6 @@ any is; a host's hard link is uploaded as a copy.
 `pbox cp <name>:<path> <dest>` is `download`, into `<dest>` under the
 path's own name if `<dest>` is a directory (but a `<path>/.`'s contents
 into it), as `docker cp` out of a container.
-
-## An image of an environment (`Env::image`, `pbox image`)
-
-`pbox image <name> <image>` is as `docker commit`: it names `<image>` an
-image of the environment's files, its image with one layer more, of
-what its run changed, and prints its digest; `pbox run <image>` runs it.
-It branches the environment and runs `dump --changed /` in the copy,
-which writes only what lacks NODUMP (`files.md`: what the run made or
-changed), and on stderr each changed directory's names, with their
-inode numbers and NODUMP; the copy stops after, and the environment goes
-on untouched. The host (`oci::changes`) makes the layer of them
-(`images.md`): whiteouts for the image's names gone from a changed
-directory, and, from its own copy of the image, what a rename or a move
-put at a new path (a renamed inode keeps NODUMP, so the dump has none of
-it): a file's data, or a directory and all the image has in it. The base
-image is the one the environment's record names (`pbox ps`'s), resolved
-when the image is made.
 
 ## Building an image (`pbox build`, `picobox-host/src/build.rs`)
 
@@ -369,8 +352,15 @@ refused: none of them uses it). In order:
   the build's record is kept as `builds/failed/<build>/`, so the journal
   replays (`pbox replay`), running the command that failed again
   (`a_failing_run_keeps_its_journal`). Its changes are then the
-  next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), its
-  files' times the build's own, as docker's. The environment stops; its
+  next layer (`Env::changes_then_stop`): `dump --changed /` writes only
+  what lacks NODUMP (`files.md`: what the run made or changed), and on
+  stderr each changed directory's names, with their inode numbers and
+  NODUMP; the host (`oci::changes`) makes the layer of them
+  (`images.md`): whiteouts for the image's names gone from a changed
+  directory, and, from its own copy of the image, what a rename or a
+  move put at a new path (a renamed inode keeps NODUMP, so the dump has
+  none of it): a file's data, or a directory and all the image has in
+  it. Its files' times are the build's own, as docker's. The environment stops; its
   journal, `<line>.journal`, is the build's record. (`env::start` forks,
   so no thread of the build's is left running: its execs have no
   input, and `Env::exec` makes a thread only for input.)

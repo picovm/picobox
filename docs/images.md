@@ -48,7 +48,7 @@ format change means re-pulling); a built layer is
 rebuilt by replaying its step's journal (`pbox build`'s cache, whose
 entry finds its layer gone; a COPY's is made again from the context, a
 COPY --from's from its source image), and
-a `pbox image` of an environment is gone; a layer whose blob a
+a layer whose blob a
 store still holds from before
 converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
 for a pull, if either is (`oci::here`): a pull fetches only what neither
@@ -250,9 +250,8 @@ has: its layers add nothing to git's or
 startup's cost, and its inode numbers are small and
 stable.
 
-An image made of an environment (`pbox image`, `running.md`) is the
-base image with one layer more, made on the host (`oci/layer.rs`'s
-`changes`, named by `layered`) as a tar that conversion reads as it reads a pulled layer:
+A RUN's layer (`pbox build`, `running.md`) is made on the host
+(`oci/layer.rs`'s `changes`) as a tar that conversion reads as it reads a pulled layer:
 the names the image has elsewhere now (a rename or a move, by inode
 number), copied from the image's metadata and blocks, a directory with all
 the image has under it; then what `dump --changed /` wrote; then OCI's
@@ -261,7 +260,7 @@ directory (a directory deleted and made again, its old names too). The
 tar is named by its digest like a pulled layer (the same changes twice
 are one layer), `application/vnd.oci.image.layer.v1.tar` in a manifest
 of the base's layers and it, its config the base's with the layer's
-digest appended to `rootfs.diff_ids`; it is converted as it is stored,
+digest appended to `rootfs.diff_ids` (`oci::Manifest`); it is converted as it is stored,
 the tar then removed (above), and the image's metadata made before the
 name is written, as a pull's. A
 renamed image file that had other names in the image is a file of its
@@ -269,10 +268,10 @@ own in the new image (a layer's hard link can't reach a lower layer's
 file).
 
 An image built from a Dockerfile (`pbox build`, `running.md`) is made of
-the same parts: each RUN's layer as `pbox image`'s, each COPY's a tar
+the same parts: each RUN's layer as above, each COPY's a tar
 of the context's files the host writes (`oci::host_files`), or with
 `--from` of an image's (an earlier stage's or another's), read from its
-blocks and metadata, each inode as `pbox image` copies a moved one
+blocks and metadata, each inode as a RUN's layer copies a moved one
 (`oci::image_files`), all stored
 by `oci::store_tar` and added by `oci::Manifest`, the config's changes
 with them. Its records and step cache are under `builds/` (`store.rs`'s

@@ -1,7 +1,7 @@
-//! `pbox image`: an environment's changes as a layer over its
-//! image, from what init's `dump --changed /` writes (the file stream of every
-//! entry without NODUMP, and on stderr each changed directory's names,
-//! `listings`), and the new image named in the store.
+//! A RUN's changes (`pbox build`'s) as a layer over its image, from what
+//! init's `dump --changed /` writes (the file stream of every entry
+//! without NODUMP, and on stderr each changed directory's names,
+//! `listings`).
 
 use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
 use crate::ImageFile;
@@ -370,21 +370,6 @@ pub(crate) fn layer(
     Ok(())
 }
 
-/// Name `reference` (in full) the image of manifest `base` with `layer`
-/// (`store_tar`'s) over it, its config the base's: the new manifest's hex.
-pub fn layered(
-    data: &Path,
-    base: &str,
-    reference: &str,
-    layer: (String, u64),
-) -> Result<String, Box<dyn Error>> {
-    let mut image = Manifest::read(data, base)?;
-    image.push(layer)?;
-    let hex = image.store(data)?;
-    name_stored(data, reference, &hex)?;
-    Ok(hex)
-}
-
 /// The layer of a run's changes over manifest `base` (`layer`), stored
 /// (`store_tar`): its hex and size.
 pub fn changes(
@@ -424,7 +409,7 @@ pub(crate) fn store_tar(
 }
 
 /// An image as its manifest and config, read from the store and changed
-/// (`pbox image`'s layer, `pbox build`'s layers and config) before it is
+/// (`pbox build`'s layers and config) before it is
 /// stored as a new one.
 pub(crate) struct Manifest {
     pub manifest: Value,
@@ -621,9 +606,17 @@ mod tests {
         fn image(&self, dump: Dump, listing: &[u8]) -> Image {
             let dump = dump.end();
             let layer = changes(&self.data, &self.base, &dump[..], listing).unwrap();
-            let hex = layered(&self.data, &self.base, "layer-test", layer).unwrap();
+            let hex = layered(&self.data, &self.base, layer).unwrap();
             Image(store::layers(&self.data, &hex).unwrap())
         }
+    }
+
+    /// The image of manifest `base` with `layer` over it, stored: its
+    /// manifest's hex.
+    fn layered(data: &Path, base: &str, layer: (String, u64)) -> Result<String, Box<dyn Error>> {
+        let mut image = Manifest::read(data, base)?;
+        image.push(layer)?;
+        image.store(data)
     }
 
     impl Drop for Store {
@@ -903,7 +896,7 @@ mod tests {
         };
         let made = || {
             let layer = changes(&store.data, &store.base, &dump()[..], &listing).unwrap();
-            layered(&store.data, &store.base, "layer-test", layer).unwrap()
+            layered(&store.data, &store.base, layer).unwrap()
         };
         assert_eq!(made(), made());
     }
@@ -944,7 +937,7 @@ mod tests {
             image_files(&source.0, "src/d/g", "one", &mut tar)?;
             Ok(tar.finish()?)
         });
-        let hex = layered(&store.data, &store.base, "layer-test", layer.unwrap()).unwrap();
+        let hex = layered(&store.data, &store.base, layer.unwrap()).unwrap();
         let image = Image(store::layers(&store.data, &hex).unwrap());
         assert_eq!(image.read("dst/f"), some(b"f"));
         assert_eq!(image.read("dst/d/g"), some(b"g"));

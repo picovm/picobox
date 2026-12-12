@@ -4,10 +4,10 @@
 //! with each image's metadata, which merges its layers' changesets, made from
 //! them alone (no blob read). A pull or load converts a layer as it reads
 //! it, keeping its blob only if the converter refuses it, and a
-//! build or `pbox image` once its tar is written (`store_tar`), so a
+//! build once its tar is written (`store_tar`), so a
 //! `CHANGESET` bump means pulling (or loading) each image again, a
 //! build's RUN layer made again from its journal (a COPY's from the
-//! context, a `pbox image` one gone); a blob still here (one
+//! context); a blob still here (one
 //! stored when blobs were kept, until `pbox gc --blobs`) converts again from it. A
 //! `META` bump needs no blob.
 //!

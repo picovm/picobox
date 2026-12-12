@@ -496,7 +496,7 @@ nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form, and marks an image file's vnode not changed (`Found::is_as_image`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
-for `pbox image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
+for a RUN's layer (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself,
 as `fchownat` and `utimensat` do, each then as `fchmod`, `fchown`, or
@@ -818,7 +818,7 @@ a new vnode whose range in the image is empty. What is shared between the
 image and RAM is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
 directory and of a file's data, not the containers: the image's is
 packed and sorted, read in place; the one in RAM takes inserts, removals, and renames. A layer written
-from what is in RAM (not built: `pbox image` dumps the guest's files instead) would derive what it needs at the walk:
+from what is in RAM (not built: a RUN's layer dumps the guest's files instead) would derive what it needs at the walk:
 two entries to one vnode are a hard link (the builder already keeps
 node to inode), and an entry naming a file still the image's elsewhere (an
 image file renamed or linked) is copied to RAM. A checkpoint needs none of

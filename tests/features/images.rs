@@ -1,10 +1,8 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
 //! layers merged as the kernel sees them, two runs the same, the streams
-//! apart, Ubuntu 26.04's uutils coreutils, and an environment's changes
-//! made an image (`pbox image`), an image built from a Dockerfile
-//! (`pbox build`), and an image's USER.
+//! apart, Ubuntu 26.04's uutils coreutils, an image built from a
+//! Dockerfile (`pbox build`), and an image's USER.
 
-use picobox_host::env::{DIR, END, ENTRY, FILE, Head};
 use picobox_host::{Exit, ImageFile};
 use picobox_image::meta::{Meta, MetaBuilder, ROOT};
 use picobox_image::{layer_meta, merge, root};
@@ -538,61 +536,15 @@ fn a_write_to_urandom_reseeds() {
     assert_ne!(urandom("echo 2 >/dev/urandom;"), written);
 }
 
-/// An image made of a run's changes (`pbox image`) runs: over
-/// busybox, a dump (fixtures, as `dump --changed /` writes them) of a
-/// file made, /etc/group deleted, and /etc/passwd renamed. In the new
-/// image, found by its name as `pbox run` finds it, the file is there,
-/// the deleted one gone, and the renamed one's data at its new name,
-/// from the image (the dump has none of it).
-#[test]
-fn an_image_of_a_runs_changes_runs() {
-    let data = picobox_host::store::data_dir();
-    let meta = Meta::new(busybox().last().unwrap());
-    let ino = |path: &str| meta.walk(ROOT, path.as_bytes()).unwrap();
-    let mut listing = b"/\0".to_vec();
-    for e in meta.children(&meta.inodes[ROOT as usize]) {
-        let name = std::str::from_utf8(meta.name(e)).unwrap();
-        let flag = if name == "etc" { "-" } else { "d" }; // its names changed
-        listing.extend(format!("{} {flag} {name}\0", e.ino()).as_bytes());
-    }
-    listing.extend(format!("{} - hello\0/etc\0", 1 << 20).as_bytes());
-    for e in meta.children(&meta.inodes[ino("etc") as usize]) {
-        let name = std::str::from_utf8(meta.name(e)).unwrap();
-        let name = if name == "passwd" { "passwd2" } else { name };
-        if name != "group" {
-            listing.extend(format!("{} d {name}\0", e.ino()).as_bytes());
-        }
-    }
-    // The dump's stream (picobox_init::Head): a file, then the directory.
-    let mut dump = Vec::new();
-    for (kind, path, data) in [(FILE, "hello", &b"hello\n"[..]), (DIR, "etc", b"")] {
-        let (path_len, len) = (path.len() as u32, data.len() as u64);
-        dump.extend(Head { kind, mode: 0o644, uid: 0, gid: 0, mtime: 1000, path_len, len }.bytes());
-        dump.extend(path.as_bytes());
-        dump.extend(data);
-    }
-    dump.extend([END; ENTRY]);
-
-    let base = picobox_host::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
-    let name = "localhost/pbox-test-commit:images";
-    let layer = picobox_host::oci::changes(&data, &base, &dump[..], &listing).unwrap();
-    picobox_host::oci::layered(&data, &base, name, layer).unwrap();
-    let (_, image) = picobox_host::store::image(&data, name).unwrap();
-    let script = "cat /hello; [ -e /etc/group ] || echo gone; [ -e /etc/passwd ] || echo moved; \
-        head -c 5 /etc/passwd2";
-    let out = vm(&image, &["sh", "-c", script]);
-    assert_eq!((out.output.as_str(), out.exit), ("hello\ngone\nmoved\nroot:", Exit::Code(0)));
-}
-
-/// An environment's changes as an image (`pbox image`), all through
-/// `pbox`: in an environment of busybox, a file made, one written, one
-/// chmodded, an image file and an image directory deleted, an image file
-/// renamed, an image directory moved (a file then made in it), a symlink,
-/// a hard link, an empty directory and a file past the dump's 64 KiB
-/// buffer added. The new image runs with each change; and `pbox cp` of
-/// the whole tree out of the environment and out of one of the new image
-/// gives the same trees: each path's type, mode, contents, link target,
-/// and hard links' shared inode.
+/// A RUN's changes as a layer (`pbox build`), all through `pbox`: over
+/// busybox, a file made, one written, one chmodded, an image file and an
+/// image directory deleted, an image file renamed, an image directory
+/// moved (a file then made in it), a symlink, a hard link, an empty
+/// directory and a file past the dump's 64 KiB buffer added. The built
+/// image runs with each change, as an environment that ran the same
+/// command does; and `pbox cp` of the whole tree out of that environment
+/// and out of one of the new image gives the same trees: each path's
+/// type, mode, contents, link target, and hard links' shared inode.
 #[test]
 fn an_environment_round_trips_through_an_image() {
     let image = format!("localhost/pbox-test-roundtrip:{}", std::process::id());
@@ -608,7 +560,10 @@ fn an_environment_round_trips_through_an_image() {
         && echo hook > /network/if-up.d/hook && ln -s ../etc/passwd /new/sym \
         && ln /new/file /new/hard && mkdir /new/empty && seq 30000 > /new/big";
     pbox(&["exec", &id, "sh", "-c", change]);
-    pbox(&["image", &id, &image]);
+    let context = dir.join("context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("Dockerfile"), format!("FROM {busybox}\nRUN {change}\n")).unwrap();
+    pbox(&["build", "-t", &image, context.to_str().unwrap()]);
 
     let check = "cat /new/file; tail -n 1 /etc/group; stat -c %a /etc/passwd; \
         for p in /etc/shadow /var/spool /etc/localtime /etc/network; do \
