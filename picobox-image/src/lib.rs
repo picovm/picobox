@@ -62,7 +62,7 @@ mod merge;
 #[cfg(feature = "std")]
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 #[cfg(feature = "std")]
-pub use merge::{At, Merged, layer, merge, root, write_meta};
+pub use merge::{At, Merged, layer_meta, merge, root, write_meta};
 
 /// A page, the guest's (the kernel maps the image's pages as they are):
 /// where each file's data and an image's layers start.

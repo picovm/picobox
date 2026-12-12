@@ -153,7 +153,7 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
 /// that each directory's children are contiguous; within a directory they
 /// are sorted by name, since the changeset is sorted by path and they
 /// share the prefix.
-pub fn layer(changeset: &Changeset) -> MetaBuilder<'_> {
+pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for path in changeset.keys().filter(|p| !p.is_empty()) {
         children.entry(parent(path)).or_default().push(path);
@@ -221,7 +221,8 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
         bases.push(at / PAGE);
         at += blocks.next_multiple_of(HUGE_PAGE_SIZE);
     }
-    let tables: Vec<MetaBuilder> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
+    let tables: Vec<MetaBuilder> =
+        layers.iter().map(|(_, changeset)| layer_meta(changeset)).collect();
     let layers: Vec<Meta> = tables.iter().map(MetaBuilder::meta).collect();
     // Each name and what shows of it; each directory's children.
     let mut merged: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];

@@ -7,7 +7,7 @@
 use picobox_host::env::{DIR, END, ENTRY, FILE, Head};
 use picobox_host::{Exit, Layer};
 use picobox_image::meta::{Meta, MetaBuilder, ROOT};
-use picobox_image::{layer, merge, root};
+use picobox_image::{layer_meta, merge, root};
 use picobox_tests::{Outcome, changesets, image, reference, served, vm, vm_console, with_meta};
 use std::collections::HashMap;
 use std::fs;
@@ -137,7 +137,7 @@ fn a_name_s_key_is_its_first_eight_bytes() {
 fn busybox_files() {
     let (_tree, layers) = busybox().split_last().unwrap();
     let changesets = changesets(layers);
-    let tables: Vec<MetaBuilder> = changesets.iter().map(layer).collect();
+    let tables: Vec<MetaBuilder> = changesets.iter().map(layer_meta).collect();
     let layers: Vec<Meta> = tables.iter().map(MetaBuilder::meta).collect();
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();

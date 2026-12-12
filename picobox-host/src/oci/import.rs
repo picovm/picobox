@@ -228,7 +228,7 @@ mod tests {
     use picobox_abi::HUGE_PAGE_SIZE;
     use picobox_image::meta::{Dirent, Inode, Meta, MetaBuilder, ROOT, key};
     use picobox_image::{
-        At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
+        At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer_meta, merge, root,
     };
     use std::collections::HashMap;
 
@@ -329,7 +329,7 @@ mod tests {
     fn tables_of(layers: &[crate::Layer]) -> Vec<MetaBuilder<'static>> {
         let read = |l: &crate::Layer| fs::read(crate::store::changeset(&l.path)).unwrap();
         let changesets = layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap());
-        changesets.map(|c| layer(Box::leak(Box::new(c)))).collect()
+        changesets.map(|c| layer_meta(Box::leak(Box::new(c)))).collect()
     }
 
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
