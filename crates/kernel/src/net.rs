@@ -370,7 +370,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
         out[got..got + n].copy_from_slice(&bytes[..n]);
         got += n;
         let addr_len = u32::from_le_bytes(*addr.first_chunk().unwrap()) as usize;
-        from = addr[4..4 + addr_len.min(NET_ADDR_SIZE)].to_vec();
+        from = addr[4..4 + addr_len].to_vec();
         if n < max || got == out.len() || s.ty != SOCK_STREAM {
             break;
         }

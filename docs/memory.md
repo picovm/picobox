@@ -15,8 +15,8 @@ start: an idle shell's few hundred KB would take a whole 2 MiB page)
 and zeroes each the
 first time it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
-and `IO_BUF`; the kernel gets 512 KiB, which `Vm::new` checks when it
-loads it (an unoptimized kernel would outgrow it, so debug builds compile
+and `IO_BUF`; the kernel gets 512 KiB, which `wl` checks when it
+is compiled, beside `KERNEL` (an unoptimized kernel would outgrow it, so debug builds compile
 it with `opt-level = 1`). The rest is one pool: the kernel heap
 (`linked_list_allocator`, which carves allocations from the bottom; a
 buddy allocator writes into every half it splits), holding the file tree

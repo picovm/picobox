@@ -4,14 +4,14 @@
 //! image, unreferenced (3% of python:3-slim), and so does the padding that
 //! page-aligns large files (another 3%).
 
-use crate::{ENTRY, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::{ENTRY, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
 use std::vec::Vec;
 use std::{format, vec};
 
-const HEADER: u64 = 24;
+const HEADER: u64 = 16;
 const PAGE: u64 = 4096;
 
 /// File contents, already written. Hard links share one: `id` tells them
@@ -263,7 +263,6 @@ impl<W: Write + Seek> Builder<W> {
         out.write_all(&entries)?;
 
         out.seek(SeekFrom::Start(0))?;
-        out.write_all(&MAGIC)?;
         out.write_all(&(order.len() as u64).to_le_bytes())?;
         out.write_all(&table.to_le_bytes())?;
         out.flush()?;

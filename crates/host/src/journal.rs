@@ -258,7 +258,7 @@ impl<H: Host> Host for Replay<'_, H> {
 
     fn now(&mut self) -> io::Result<u64> {
         let t = self.next(b'T', "the program read input")?;
-        Ok(u64::from_le_bytes(t.try_into().map_err(|_| diverged("a bad time"))?))
+        Ok(u64::from_le_bytes(t.try_into().unwrap()))
     }
 
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {

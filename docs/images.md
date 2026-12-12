@@ -23,7 +23,8 @@ from them (a cache):
 refs/<reference>        a reference in full (docker.io/library/busybox:musl)
                         -> the hex of its manifest's sha256 digest
 blobs/<hex>             manifests, configs, layers, by their sha256 digest
-images/<hex>            our image of manifest <hex>; delete to rebuild
+images/<hex>.<v>        our image of manifest <hex>, as flattening version <v>
+                        (`FLATTENED`) writes it; delete to rebuild
 run/<id>.sock           a live environment's (wl run -d)
 run/<id>.log            its kernel log, with --log
 ```
@@ -41,7 +42,9 @@ no lock. Other registries, and logins, wait until a benchmark needs them. Flatte
 applies the layers in order, streaming, honoring whiteouts (which delete
 from lower layers only), into a `Builder` (`builder.rs`), which writes
 the format; the VMM never parses an image. The format (`crates/image/src/lib.rs`, the contract between
-flattener and kernel): a header, then file data, names, and symlink
+flattener and kernel, which are one build: no magic or version, as the
+cache's file name versions it): a header (the entry count and where the
+entries start), then file data, names, and symlink
 targets, then the entries last, so the writer can stream data as layers
 are read and add the entries once the tree is final. Each entry has a
 mode, owner, parent, name, link count, mtime, size, offset, and inode; a

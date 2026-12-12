@@ -50,8 +50,11 @@ doc, their one home):
 | `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |
 | `EXIT` | the VM is done: the handle is the program's exit code, or `EXIT_PANIC` if the kernel panicked (after logging why; `wl` then exits 255) |
 
-Any other exit (another address, port I/O, a read) or op ends the VM
-with an error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
+Any other exit (another address, port I/O, a read) ends the VM with an
+error. The kernel is ours, built with the VMM, so its requests aren't
+checked: it sends no other op, and a malformed request would panic the
+VMM (bounds checks keep it safe); what its programs choose (a socket's
+family, an address) is, as `network.md` says. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
 vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
 file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
 host sockets of a run with the network (`Net`, which the `Host` holds).

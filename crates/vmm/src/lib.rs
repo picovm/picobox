@@ -182,10 +182,6 @@ impl<'a> Vm<'a> {
         if !(64 << 20..=CALL).contains(&memory) {
             return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
         }
-        // The boot block follows the kernel in guest RAM.
-        if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
-            return Err("the kernel is too large for its place in guest RAM".into());
-        }
         let mut ram = Mmap::anon(memory as usize)?;
         let mem = ram.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
@@ -226,9 +222,7 @@ impl<'a> Vm<'a> {
     /// the process that made it) and a vCPU in this one's state; both then
     /// run on their own, each with the read to answer.
     pub fn fork(&mut self) -> Result<bool, Box<dyn Error>> {
-        if self.paused.is_none() {
-            return Err("fork: the VM isn't paused".into());
-        }
+        assert!(self.paused.is_some(), "fork: the VM isn't paused");
         let state = arch::save(&mut self.vcpu)?;
         match unsafe { libc::fork() } {
             -1 => Err(io::Error::last_os_error().into()),
@@ -253,7 +247,7 @@ impl<'a> Vm<'a> {
         loop {
             match self.vcpu.run()? {
                 VcpuExit::MmioWrite(CALL, data) => {
-                    let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
+                    let len = u64::from_le_bytes(data.try_into().unwrap()) as usize;
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
                     let Request { op, handle } = read_head(buf);
                     let data = &buf[REQUEST_HEAD..len];
@@ -262,8 +256,7 @@ impl<'a> Vm<'a> {
                         (WRITE, STDERR) => host.stderr(data)?,
                         (WRITE, LOG) => host.log(data)?,
                         (READ, _) => {
-                            let size = data.get(..4).ok_or("a READ without its size")?;
-                            let max = u32::from_le_bytes(size.try_into()?);
+                            let max: u32 = read_head(data);
                             if !self.read(host, max as usize)? {
                                 return Ok(Exit::Paused);
                             }
@@ -280,7 +273,7 @@ impl<'a> Vm<'a> {
                             host.net(&request, buf)?;
                             continue;
                         }
-                        _ => return Err(format!("an unknown request: op {op}").into()),
+                        _ => unreachable!("request op {op}"),
                     }
                     // Nothing to answer: a result of 0, and no time, or the
                     // kernel would take the request's bytes for the host's.
@@ -298,7 +291,7 @@ impl<'a> Vm<'a> {
     /// `host` paused the VM instead.
     fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-        match host.read(&mut buf[ANSWER_HEAD..][..len.min(IO_BUF_SIZE - ANSWER_HEAD)]) {
+        match host.read(&mut buf[ANSWER_HEAD..][..len]) {
             Ok(n) => write_head(buf, Answer { result: n as i64, time: host.now()? }),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 self.paused = Some(len);

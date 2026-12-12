@@ -4,12 +4,14 @@
 //! here together.
 //!
 //! ```text
-//! 0   magic, 8 bytes
-//! 8   entry count, u64
-//! 16  offset of the entries, u64
-//! 24  file data, names, and symlink targets, at offsets the entries give
+//! 0   entry count, u64
+//! 8   offset of the entries, u64
+//! 16  file data, names, and symlink targets, at offsets the entries give
 //!     then the entries, ENTRY bytes each; entry 0 is the root directory
 //! ```
+//!
+//! The format has no magic or version: the host's image cache names it
+//! (crates/host/src/store.rs), and only this build writes and reads it.
 //!
 //! The entries come last so that a writer can stream file data out as
 //! layers are read and add the entries once the tree is final. The data of
@@ -33,7 +35,6 @@ mod builder;
 #[cfg(feature = "std")]
 pub use builder::{Builder, Kind, Node};
 
-const MAGIC: [u8; 8] = *b"WLIMG\0\0\x03";
 const ENTRY: usize = 64;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -69,8 +70,8 @@ impl Entry {
 }
 
 impl<'a> Image<'a> {
-    pub fn new(bytes: &'a [u8]) -> Option<Self> {
-        bytes.starts_with(&MAGIC).then_some(Image(bytes))
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Image(bytes)
     }
 
     fn u32_at(&self, o: usize) -> u32 {
@@ -83,11 +84,11 @@ impl<'a> Image<'a> {
 
     /// How many entries there are.
     pub fn entries(&self) -> usize {
-        self.u64_at(8) as usize
+        self.u64_at(0) as usize
     }
 
     pub fn entry(&self, index: u32) -> Entry {
-        let o = self.u64_at(16) as usize + index as usize * ENTRY;
+        let o = self.u64_at(8) as usize + index as usize * ENTRY;
         Entry {
             index,
             mode: self.u32_at(o),
@@ -114,12 +115,10 @@ impl<'a> Image<'a> {
 
     /// A file's contents or a symlink's target.
     pub fn data(&self, e: &Entry) -> &'a [u8] {
-        assert!(!e.is_dir());
         &self.0[e.off as usize..][..e.size as usize]
     }
 
     pub fn children(&self, dir: &Entry) -> impl Iterator<Item = Entry> + '_ {
-        assert!(dir.is_dir());
         (dir.off as u32..(dir.off + dir.size) as u32).map(|i| self.entry(i))
     }
 

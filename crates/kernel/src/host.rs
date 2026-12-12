@@ -64,7 +64,7 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
     frame::give_back();
     let max = buf.len().min(IO_BUF_SIZE - ANSWER_HEAD);
     let (n, data) = call(READ, 0, &[&(max as u32).to_le_bytes()]);
-    let n = n.unwrap_or(0).min(max);
+    let n = n.unwrap();
     buf[..n].copy_from_slice(&data[..n]);
     n
 }

@@ -26,13 +26,13 @@ pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W,
     // Layers stream through: decompressed as read, file contents straight
     // to `out`.
     let mut tree = Builder::new(out)?;
-    for layer in manifest["layers"].as_array().ok_or("no layers")? {
+    for layer in manifest["layers"].as_array().unwrap() {
         let media_type = layer["mediaType"].as_str().unwrap_or("");
         // OCI's and Docker's names for the same thing.
         if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
             return Err(format!("unsupported layer type {media_type}").into());
         }
-        let hex = store::sha256_hex(layer["digest"].as_str().unwrap_or(""))?;
+        let hex = store::sha256_hex(layer["digest"].as_str().unwrap()).unwrap();
         tree.new_layer();
         apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
     }
@@ -217,7 +217,7 @@ mod tests {
         let bytes = import(&dir, &manifest, Cursor::new(Vec::new())).unwrap().into_inner();
         let again = import(&dir, &manifest, Cursor::new(Vec::new())).unwrap().into_inner();
         assert!(bytes == again, "importing twice gives different images");
-        let img = Image::new(&bytes).unwrap();
+        let img = Image::new(&bytes);
         assert_eq!(names(&img, &[]), ["bin", "etc", "opaque"]);
         assert_eq!(names(&img, &["bin"]), ["big", "busybox", "ls", "sh"]);
         assert_eq!(names(&img, &["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
@@ -261,7 +261,7 @@ mod tests {
             file(t, "e/.wh.x", b"");
         });
         let bytes = build("lower-only", GZIP, &[lower, upper]).unwrap();
-        let img = Image::new(&bytes).unwrap();
+        let img = Image::new(&bytes);
         assert_eq!(names(&img, &["d"]), ["new"]);
         let e = img.child(&img.root(), b"e").unwrap();
         assert_eq!(img.data(&img.child(&e, b"x").unwrap()), b"new");
@@ -284,7 +284,7 @@ mod tests {
             file(t, "q/z", b"z");
         });
         let bytes = build("types", GZIP, &[lower, upper]).unwrap();
-        let img = Image::new(&bytes).unwrap();
+        let img = Image::new(&bytes);
         assert_eq!(names(&img, &[]), ["etc", "p", "q"]); // etc: docker's files
         let p = img.child(&img.root(), b"p").unwrap();
         assert_eq!(img.data(&p), b"a file");
@@ -305,7 +305,7 @@ mod tests {
         let docker = "application/vnd.docker.image.rootfs.diff.tar.gzip";
         let layer = tar_layer(|t| file(t, "f", b"x"));
         let img = build("docker", docker, &[layer]).unwrap();
-        let img = Image::new(&img).unwrap();
+        let img = Image::new(&img);
         assert!(img.child(&img.root(), b"f").is_some());
     }
 
@@ -321,14 +321,14 @@ mod tests {
             img.data(&node).to_vec()
         };
         let bare = build("bare", GZIP, &[tar_layer(|t| file(t, "f", b"x"))]).unwrap();
-        let bare = Image::new(&bare).unwrap();
+        let bare = Image::new(&bare);
         assert!(read(&bare, &[b"etc", b"hosts"]).starts_with(b"127.0.0.1\tlocalhost"));
         let own = tar_layer(|t| {
             dir(t, "etc");
             file(t, "etc/resolv.conf", b"nameserver 1.1.1.1\n");
         });
         let own = build("own", GZIP, &[own]).unwrap();
-        let own = Image::new(&own).unwrap();
+        let own = Image::new(&own);
         assert_eq!(
             read(&own, &[b"etc", b"resolv.conf"]),
             b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n"

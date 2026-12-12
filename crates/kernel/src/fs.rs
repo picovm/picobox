@@ -140,7 +140,7 @@ pub enum Dev {
 pub fn image() -> Image<'static> {
     let len = crate::boot().image_len as usize;
     let bytes = unsafe { core::slice::from_raw_parts(crate::phys(worldline_abi::IMAGE), len) };
-    Image::new(bytes).expect("bad image")
+    Image::new(bytes)
 }
 
 static ROOT: Global<Option<NodeRef>> = Global::new(None);

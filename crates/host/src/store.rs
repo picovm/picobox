@@ -288,8 +288,9 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
     };
     let manifest = json(hex)?;
-    let digest = manifest["config"]["digest"].as_str().ok_or("manifest without a config")?;
-    let blob = json(sha256_hex(digest)?)?;
+    // The pull checked the manifest.
+    let digest = manifest["config"]["digest"].as_str().unwrap();
+    let blob = json(sha256_hex(digest).unwrap())?;
     let config = &blob["config"];
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()
@@ -344,7 +345,7 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, PathBuf), Box<dyn 
 
 /// What flattening writes: bump it when that changes (the format, or what
 /// `import` adds), since images are kept under it.
-const FLATTENED: u32 = 2;
+const FLATTENED: u32 = 3;
 
 /// Flatten manifest `hex` into images/, unless already there.
 pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {

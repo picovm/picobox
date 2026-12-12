@@ -25,8 +25,8 @@
 //! code), and the op's data; the answer is a result (i64: >= 0, or -errno),
 //! the host's time (u64 ns since 1970, or 0: the guest's wall clock catches
 //! up to it; only READ and the NET ops bring it), and the op's data, all
-//! little-endian (`request_head` and `answer_head` read the heads, and
-//! `set_request_head` and `set_answer_head` write them):
+//! little-endian (the heads are `Request` and `Answer`, which `read_head`
+//! and `write_head` read and write):
 //!
 //! ```text
 //! WRITE         handle: STDOUT, STDERR, or LOG; data: the bytes
@@ -111,8 +111,6 @@ pub const NET_RECV: u32 = 4;
 pub const NET_SHUTDOWN: u32 = 5;
 pub const NET_CLOSE: u32 = 6;
 pub const NET_WAIT: u32 = 7;
-// After the NET ops, which kept their numbers: journals record their
-// requests as they were.
 pub const WRITE: u32 = 8;
 pub const READ: u32 = 9;
 pub const RELEASE: u32 = 10;

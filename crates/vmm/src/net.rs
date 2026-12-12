@@ -1,9 +1,9 @@
 //! The network, at the socket level: the guest's internet sockets are host
 //! sockets here, which we use on its behalf (requests: see worldline-abi).
 //! The host's TCP/IP does the protocol; the guest keeps the sockets' state
-//! as programs see it. Requests come from the guest, so they are checked:
-//! a bad one is an error answer, never a panic, and the guest reaches only
-//! the addresses it may (see `Net::refuse`).
+//! as programs see it. The kernel is ours and makes its requests right;
+//! what its programs choose (a socket's family, an address) is checked,
+//! and the guest reaches only the addresses it may (see `Net::refuse`).
 
 use std::io;
 use std::mem::offset_of;
@@ -20,7 +20,7 @@ use worldline_abi::{
 #[derive(Default)]
 pub struct Net {
     reach: Reach,
-    sockets: Vec<Option<Socket>>,
+    sockets: Vec<Socket>,
 }
 
 /// Where the guest may connect and send.
@@ -38,16 +38,13 @@ pub enum Reach {
 
 enum Socket {
     Open(OwnedFd),
-    /// The parent's connection, in a forked copy: it stays the parent's.
-    Reset,
-}
-
-fn u32_at(data: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(i..i + 4)?.try_into().unwrap()))
+    /// Closed, or the parent's connection in a forked copy (it stays the
+    /// parent's).
+    Gone,
 }
 
 fn errno() -> i64 {
-    -(io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO) as i64)
+    -(io::Error::last_os_error().raw_os_error().unwrap() as i64)
 }
 
 /// A syscall's return value as an answer: >= 0, or -errno.
@@ -121,8 +118,8 @@ impl Net {
     /// In a forked copy of the VM: the parent's connections stay the
     /// parent's, so here they are reset.
     pub fn reset(&mut self) {
-        for socket in self.sockets.iter_mut().flatten() {
-            *socket = Socket::Reset;
+        for socket in &mut self.sockets {
+            *socket = Socket::Gone;
         }
     }
 
@@ -133,28 +130,25 @@ impl Net {
         let Request { op, handle: sock } = read_head(request);
         let data = &request[REQUEST_HEAD..];
         let (result, extra) = match op {
-            NET_SOCKET => (self.socket(sock, u32_at(data, 0)), 0),
+            NET_SOCKET => (self.socket(sock, read_head(data)), 0),
             NET_WAIT => self.wait(data, out),
-            _ => {
-                match self.sockets.get(sock as usize).and_then(Option::as_ref) {
-                    None => (-libc::EBADF as i64, 0),
-                    // A reset socket can still be closed.
-                    Some(_) if op == NET_CLOSE => {
-                        self.sockets[sock as usize] = None;
-                        (0, 0)
-                    }
-                    Some(Socket::Reset) => (-libc::ECONNRESET as i64, 0),
-                    Some(Socket::Open(fd)) => self.use_socket(fd.as_raw_fd(), op, data, out),
-                }
+            NET_CLOSE => {
+                self.sockets[sock as usize] = Socket::Gone;
+                (0, 0)
             }
+            _ => match &self.sockets[sock as usize] {
+                Socket::Gone => (-libc::ECONNRESET as i64, 0),
+                Socket::Open(fd) => self.use_socket(fd.as_raw_fd(), op, data, out),
+            },
         };
         write_head(answer, Answer { result, time: now });
         ANSWER_HEAD + extra
     }
 
-    /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6.
-    fn socket(&mut self, ty: u32, family: Option<u32>) -> i64 {
-        let (ty, family) = (ty as i32, family.unwrap_or(0) as i32);
+    /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6 (the
+    /// VMM is the boundary: whatever the kernel asks, no other kind).
+    fn socket(&mut self, ty: u32, family: u32) -> i64 {
+        let (ty, family) = (ty as i32, family as i32);
         let ok = self.reach != Reach::Nothing
             && matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
             && matches!(family, libc::AF_INET | libc::AF_INET6);
@@ -166,7 +160,7 @@ impl Net {
             return errno();
         }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        self.sockets.push(Some(Socket::Open(fd)));
+        self.sockets.push(Socket::Open(fd));
         self.sockets.len() as i64 - 1
     }
 
@@ -182,8 +176,8 @@ impl Net {
                 None => (-libc::EAFNOSUPPORT as i64, 0),
             },
             NET_SEND => {
-                let split = u32_at(data, 0).and_then(|n| data[4..].split_at_checked(n as usize));
-                let Some((addr, bytes)) = split else { return (-libc::EINVAL as i64, 0) };
+                let addr_len: u32 = read_head(data);
+                let (addr, bytes) = data[4..].split_at(addr_len as usize);
                 let (to, to_len) = match (addr.len(), sockaddr(addr)) {
                     (0, _) => (std::ptr::null(), 0),
                     (_, Some((_, a))) if let Some(e) = self.refuse(a) => return (e, 0),
@@ -198,44 +192,42 @@ impl Net {
             }
             NET_RECV => {
                 let (from, bytes) = out.split_at_mut(4 + NET_ADDR_SIZE);
-                let max = (u32_at(data, 0).unwrap_or(0) as usize).min(bytes.len());
+                let max: u32 = read_head(data);
+                let bytes = &mut bytes[..max as usize];
                 let mut addr = [0u8; NET_ADDR_SIZE];
                 let mut addr_len = NET_ADDR_SIZE as libc::socklen_t;
                 let n = unsafe {
                     let (buf, from) = (bytes.as_mut_ptr().cast(), addr.as_mut_ptr().cast());
-                    libc::recvfrom(fd, buf, max, libc::MSG_DONTWAIT, from, &mut addr_len)
+                    libc::recvfrom(fd, buf, bytes.len(), libc::MSG_DONTWAIT, from, &mut addr_len)
                 };
                 from[..4].copy_from_slice(&addr_len.to_le_bytes());
                 from[4..].copy_from_slice(&addr);
                 (check(n), 4 + NET_ADDR_SIZE + n.max(0) as usize)
             }
             NET_SHUTDOWN => {
-                let how = u32_at(data, 0).unwrap_or(u32::MAX) as i32;
-                (check(unsafe { libc::shutdown(fd, how) } as isize), 0)
+                let how: u32 = read_head(data);
+                (check(unsafe { libc::shutdown(fd, how as i32) } as isize), 0)
             }
-            _ => (-libc::ENOSYS as i64, 0),
+            _ => unreachable!("NET op {op}"),
         }
     }
 
     /// Wait until one of the sockets has an event it awaits, or the timeout
     /// passes; the answer is the time that passed and each one's events.
     fn wait(&self, data: &[u8], out: &mut [u8]) -> (i64, usize) {
-        let Some(timeout) = data.get(..8).map(|t| u64::from_le_bytes(t.try_into().unwrap())) else {
-            return (-libc::EINVAL as i64, 0);
-        };
+        let timeout: u64 = read_head(data);
         let (awaited, _) = data[8..].as_chunks::<8>();
         let mut fds: Vec<libc::pollfd> = awaited
             .iter()
             .map(|p| {
-                let (fd, revents) = match self.sockets.get(u32_at(p, 0).unwrap() as usize) {
-                    Some(Some(Socket::Open(fd))) => (fd.as_raw_fd(), 0),
-                    // A reset socket is ready for its reader or writer to find.
-                    Some(Some(Socket::Reset)) => (-1, libc::POLLERR | libc::POLLHUP),
-                    _ => (-1, 0),
+                let [sock, events] = read_head::<[u32; 2]>(p);
+                let (fd, revents) = match &self.sockets[sock as usize] {
+                    Socket::Open(fd) => (fd.as_raw_fd(), 0),
+                    // A gone socket is ready for its reader or writer to find.
+                    Socket::Gone => (-1, libc::POLLERR | libc::POLLHUP),
                 };
-                libc::pollfd { fd, events: u32_at(p, 4).unwrap() as i16, revents }
+                libc::pollfd { fd, events: events as i16, revents }
             })
-            .take(out.len() / 4)
             .collect();
         // Kept apart: poll overwrites revents.
         let resets: Vec<i16> = fds.iter().map(|fd| fd.revents).collect();
