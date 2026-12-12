@@ -323,6 +323,36 @@ print(read, drain(b, lambda s: len(s.recvmsg(1 << 20)[0])))",
     drop(serving.join().unwrap());
 }
 
+/// A poll of a host socket for neither reading nor writing (events 0: an
+/// error or hangup alone, as POLLRDHUP alone asks), while it is ready for
+/// both, waits for what comes next, here a reset: it awaited its channel
+/// for nothing, so the idle wait found nothing awaited and, with no
+/// deadline, ended the run as killed (137).
+#[test]
+fn a_poll_for_a_hangup_alone_waits_for_it() {
+    let host = host_address();
+    let server = TcpListener::bind((host, 0)).unwrap();
+    let script = format!(
+        "import select, socket
+s = socket.create_connection(('{host}', {}))
+s.recv(1, socket.MSG_PEEK)
+p = select.poll()
+p.register(s, 0)
+print([events for _, events in p.poll()])",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.write_all(b"x").unwrap();
+        thread::sleep(Duration::from_millis(500));
+        close_with_reset(conn);
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let hangup = libc::POLLERR | libc::POLLHUP;
+    assert_eq!(got, Outcome { output: format!("[{hangup}]\n"), exit: Exit::Code(0) });
+    serving.join().unwrap();
+}
+
 /// An EPOLLET entry on a socket whose connect was refused, then
 /// connected again (a new host channel): the new connection's edge is
 /// news, though the new channel has had as many edges as the old one had

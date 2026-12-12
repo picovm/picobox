@@ -567,9 +567,12 @@ pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
         return;
     }
     // Walked again, each fd read anew: a program changing its pollfds
-    // meanwhile changes only what it awaits.
+    // meanwhile changes only what it awaits. One ready for all it was
+    // asked (an fd asking for an error or hangup alone, its socket ready
+    // both ways) awaits its next edge, not nothing, which no POLL waits for.
     for (id, events) in channels {
-        await_channel(id, wanted(events) & !readiness(id).ready);
+        let unready = wanted(events) & !readiness(id).ready;
+        await_channel(id, if unready == 0 { EDGE } else { unready });
     }
 }
 

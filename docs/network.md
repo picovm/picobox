@@ -185,7 +185,11 @@ which still hears of an error or hangup; an EPOLLET entry's edge too),
 and a poller that blocks awaits only what its fd asked and the
 channel isn't ready for (`poll_ready`, from each fd's own events): a select for reading a writable socket with nothing come is then the
 POLL's own timeout, 8 bytes in a journal, where it was a response
-saying writable (x11vnc's, most of a desktop's journal). What a
+saying writable (x11vnc's, most of a desktop's journal). One ready
+for all that was asked of it, yet not what its fd asked (an error or
+hangup alone, or POLLRDHUP, which a host socket never reports), awaits
+its next edge: awaiting nothing, it left the idle wait nothing to wait
+for, and the run ended as every thread blocked for good. What a
 syscall found not ready (a poll, or a receive, send, or connect that
 would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
