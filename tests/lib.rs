@@ -94,7 +94,7 @@ pub fn qualified(reference: &str) -> String {
 
 /// `reference` into podman's storage from nook's store (an OCI layout, pulled
 /// into first if need be), so podman downloads nothing; but from its
-/// registry if its manifest is Docker's (Terminal-Bench's images), which
+/// registry if its manifest is Docker's (SWE-bench's and Terminal-Bench's), which
 /// podman reads only from a registry, and converting it would change its
 /// digest. Before `container_run`, and not inside anything timed (half a
 /// second, even when podman has it). Podman's storage refuses a pull while

@@ -35,15 +35,17 @@ renamed into place, so pulls at once (every `nook` shares the store) see
 whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
 under a lock held for that alone, and for `remove` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
-its registry by digest (`kernook_tests::container_pull`). The benchmarks give podman its images from the layout (`kernook_tests::podman_pull`),
-so it downloads nothing `nook` has, but for images whose manifest is
-Docker's (Terminal-Bench's): podman reads those only from a registry, and
+its registry by digest (`kernook_tests::container_pull`). The benchmarks'
+podman runs (the benchmark harness) take their images from the layout
+(`kernook_tests::podman_pull`), so they download nothing `nook` has, but
+for images whose manifest is Docker's: podman reads those only from a registry, and
 converting one would change its digest. An image built locally goes
 into the store with no import of ours: `docker save --platform
 linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's, its layers gzip), which `store::adopt` takes in, its
 blobs moved into the store's and its manifest named as a pull names it
-(TUA-Bench's runner); not unpacked straight into the
+(the kernel benchmarks' images, the benchmark harness's `from_docker`, and
+the Harbor environment's builds, `nook load`); not unpacked straight into the
 store's layout, whose index.json it would replace. Other registries, and logins to
 them, wait until a benchmark needs them.
 
@@ -90,17 +92,15 @@ The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
-Nothing is deleted on its own. `store::remove` deletes an image's
-layers that no other image here has, which its next use converts again
-(a VM running one keeps its mapping: the file is gone, not its pages; a
-run opening it at that very moment fails). Asked to, it deletes the image as pulled too, under
+Nothing is deleted on its own. `store::remove` deletes an image, under
 index.json's lock: its names in index.json, its manifest, and its config
-and layers that no other manifest there names (images share layers). A
+and layers, as pulled and as converted, that no other manifest there
+names (images share layers; a VM running one keeps its mapping: the file
+is gone, not its pages; a run opening it at that very moment fails). A
 pull names its manifest under the same lock, and only once all it names
 is here, else it fetches again: a layer it found here may have been
-evicted since. A journal of a run on an image whose blobs are gone
-replays only once the image is pulled again. the benchmark harness's `--evict` uses
-it (the evaluation), and so does `nook rmi` (`store::untag`), by which
+removed since. A journal of a run on an image whose blobs are gone
+replays only once the image is pulled again. `nook rmi` uses it (`store::untag`), by which
 the Harbor environment removes an image it built for a
 trial: as `docker rmi`, it removes the name, and the image only once no
 other name has it (a trial's build of a task had taken the same image's

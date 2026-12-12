@@ -572,36 +572,28 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     Ok(paths)
 }
 
-/// Delete our layers of manifest `hex` that no other manifest here names
-/// (`images.md` says why that is safe). With `blobs`, the image as pulled
-/// too, under index.json's lock: its names in index.json, then the
-/// manifest, then its config and layers that no other manifest named there
-/// needs (a pull names a manifest under the lock, once it has all it
-/// names).
-pub fn remove(data: &Path, hex: &str, blobs: bool) -> Result<(), Box<dyn Error>> {
+/// Delete image `hex`, under index.json's lock: its names in index.json,
+/// then the manifest, then its config and layers (as pulled, and as we
+/// converted them) that no other manifest named there needs (`images.md`
+/// says why that is safe; a pull names a manifest under the lock, once it
+/// has all it names).
+pub fn remove(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
     let _lock = lock_index(data)?;
     let digest = format!("sha256:{hex}");
     let mut others = Vec::new();
     edit_index(data, |manifests| {
-        if blobs {
-            manifests.retain(|m| m["digest"] != digest.as_str());
-        }
-        let other = manifests.iter().filter(|m| m["digest"] != digest.as_str());
-        others = other.map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
+        manifests.retain(|m| m["digest"] != digest.as_str());
+        others = manifests.iter().map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
     })?;
-    let ours = named(data, hex)?.unwrap_or_default(); // None: another run's eviction of it
-    if blobs {
-        remove_if_there(&blob(data, hex))?;
-    }
+    let ours = named(data, hex)?.unwrap_or_default();
+    remove_if_there(&blob(data, hex))?;
     let mut kept = HashSet::new();
     for other in &others {
         kept.extend(named(data, sha256_hex(other)?)?.unwrap_or_default());
     }
     for hex in ours.iter().filter(|h| !kept.contains(*h)) {
         remove_if_there(&converted(data, hex))?;
-        if blobs {
-            remove_if_there(&blob(data, hex))?;
-        }
+        remove_if_there(&blob(data, hex))?;
     }
     Ok(())
 }
@@ -620,11 +612,11 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
             named = manifests.iter().any(|m| m["digest"] == digest.as_str());
         })?;
     }
-    if named { Ok(()) } else { remove(data, &hex, true) }
+    if named { Ok(()) } else { remove(data, &hex) }
 }
 
 /// Delete `path`, if it is there (it may never have been converted, and
-/// runs at once may evict the same layer).
+/// two `nook rmi`s at once may remove the same layer).
 fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -702,9 +694,8 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// Removing an image with its blobs keeps what another image needs: its
-    /// name, its manifest, and the layer they share, as pulled and ours;
-    /// without, only our layers no other image has go.
+    /// Removing an image keeps what another image needs: its name, its
+    /// manifest, and the layer they share, as pulled and ours.
     #[test]
     fn remove_keeps_what_others_need() {
         let data = std::env::temp_dir().join(format!("nook-remove-{}", process::id()));
@@ -728,7 +719,7 @@ mod tests {
         };
         let (gone, kept) = (manifest(&[&shared, &own]), manifest(&[&shared]));
         let pinned = |hex: &str| format!("busybox@sha256:{hex}");
-        remove(&data, &gone, true).unwrap();
+        remove(&data, &gone).unwrap();
         for hex in [&gone, &own] {
             assert!(!blob(&data, hex).exists());
         }
@@ -736,10 +727,6 @@ mod tests {
         assert!(converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
-        assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
-        remove(&data, &kept, false).unwrap();
-        assert!(!converted(&data, &shared).exists());
-        assert!(blob(&data, &shared).exists());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A pull that found a layer here which is then evicted fetches again.
         fs::remove_file(blob(&data, &shared)).unwrap();
