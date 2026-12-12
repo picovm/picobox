@@ -324,7 +324,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
             &links
         }
         Kind::Dir(_) if let Some(which) = pseudo::proc_which(n.ino) => {
-            links = pseudo::proc_entries(which)?;
+            links = pseudo::proc_entries(which);
             &links
         }
         Kind::Dir(names) => names,

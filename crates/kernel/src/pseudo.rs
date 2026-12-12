@@ -4,7 +4,6 @@
 use crate::file::FileRef;
 use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, fd, mm, proc};
-use alloc::vec::Vec;
 use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
@@ -78,15 +77,17 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 
 /// What the listing of /proc (`which` 0) or /proc/self (1) adds to its
 /// names in the metadata: in /proc each process's directory, in /proc/self
-/// its files, each looked up to be listed (so its stat's text is made too).
-pub fn proc_entries(which: usize) -> Result<Dir> {
+/// its files, each looked up to be listed (so its stat's text is made too;
+/// with RAM full, a file whose text can't be made isn't listed). A `Dir`,
+/// not a `Result`: getdents64's `?` on it cost every directory's listing
+/// (rm conda +0.20%).
+pub fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
-        return Ok(Dir::of(proc::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)))));
+        return Dir::of(proc::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid))));
     }
-    let file = |&name: &&[u8]| Ok((name.into(), lookup_proc(which, name)?));
-    let files: Vec<_> = SELF_NAMES.iter().map(file).collect::<Result<_>>()?;
-    Ok(Dir::of(files.into_iter()))
+    let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
+    Dir::of(SELF_NAMES.iter().filter_map(file))
 }
 
 /// A name not in the metadata: in /proc (`which` 0), the directory of the
