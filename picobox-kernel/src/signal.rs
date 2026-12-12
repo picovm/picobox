@@ -11,8 +11,8 @@
 use crate::arch::{Context, Regs};
 use crate::process::{ChildExit, find};
 use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::sched::{end_for_signal, interrupt, reschedule};
-use crate::wait::{Key, Wake, wait_on, wait_until, wake};
+use crate::sched::reschedule;
+use crate::wait::{Key, Wake, end_for_signal, interrupt, wait_on, wait_until, wake};
 use crate::{Result, time, user};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;

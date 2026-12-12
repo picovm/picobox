@@ -120,6 +120,43 @@ pub(crate) enum FutexKey {
 }
 
 impl Thread {
+    /// Whether it can run.
+    pub(crate) fn runnable(&self) -> bool {
+        // A signal it doesn't block ends any wait but a vfork parent's;
+        // signal::act_on then ends the syscall, EINTR, or restarts it. A
+        // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
+        // a poll's report of what is ready by now).
+        let signal = self.pending() & !self.signals.mask != 0;
+        let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= time::monotonic());
+        match self.run {
+            Run::Ready => true,
+            Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
+            Run::Parked { on, deadline } => {
+                let interruptible = !matches!(on, Key::Vfork(_));
+                (signal && interruptible) || past(deadline)
+            }
+            Run::Exited => false,
+        }
+    }
+
+    /// Just switched to at a syscall that blocked, and woken: it runs
+    /// again first, before a signal (`signal::deliver`).
+    pub(crate) fn retries(&self) -> bool {
+        matches!(self.run, Run::Blocked { woken: true, .. })
+    }
+
+    /// In a wait, or exited: not `Ready` to go on.
+    #[inline(always)]
+    pub(crate) fn waits(&self) -> bool {
+        !matches!(self.run, Run::Ready)
+    }
+
+    /// Blocked in a syscall that runs again (`poll_blocked` looks at what
+    /// it awaits).
+    pub(crate) fn blocked(&self) -> bool {
+        matches!(self.run, Run::Blocked { .. })
+    }
+
     /// What its syscall's try found not ready, forgotten as it goes back to
     /// the program (its syscall ended, or it runs again: the next try finds
     /// anew), not while it waits.
@@ -251,6 +288,81 @@ fn bucket(key: Key) -> usize {
 /// `bucket` takes as many of the hash's bits (8). Measured, 16 to 256: 256
 /// the fastest.
 const BUCKETS: usize = 256;
+
+/// A signal was sent that the threads `open` names don't block. The
+/// current thread, running and open, takes it before its mask can change,
+/// as Linux's prefers it. Else each open one is queued, its wait ending
+/// (`Thread::runnable`); the first to run takes it and the rest are passed
+/// over (`next_runnable`), so one that blocks it again first (its ppoll's
+/// mask back) leaves it to another, with no retarget at a mask change as
+/// Linux's.
+pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
+    let tasks = TASKS.get();
+    let me = &tasks.threads[tasks.current.get()];
+    if open(me) && matches!(me.run, Run::Ready) {
+        return;
+    }
+    // Each thread looked at afresh, as `make_runnable` takes the table.
+    for i in 0..TASKS.get().threads.len() {
+        if open(&TASKS.get().threads[i]) {
+            sched::make_runnable(i);
+        }
+    }
+}
+
+/// Thread `t`'s wait, if it waits, ends for a signal's handler: true if
+/// its syscall then fails, EINTR, rather than running again, which only a
+/// `restart` (SA_RESTART) of a restartable wait does: a futex wait without
+/// a timeout (one with would start it again), not a wait for an event or
+/// a time (`wait_until`'s: a poll, a wait for a signal, a sleep).
+pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
+    let restartable = match t.run {
+        Run::Blocked { restartable, .. } => restartable,
+        Run::Parked { deadline, .. } => deadline.is_none(),
+        Run::Ready | Run::Exited => return false,
+    };
+    t.run = Run::Ready;
+    !(restart && restartable)
+}
+
+/// The current thread's syscall waits (`Err(BLOCK)`, rewound): blocked,
+/// unless parked (until unparked) or retrying (its wait, not woken yet),
+/// and in the lists of what it waits on. The thread, taken again after
+/// `enlist`'s use of the table.
+#[inline(always)]
+pub(crate) fn begin() -> &'static mut Thread {
+    let tasks = TASKS.get();
+    let slot = tasks.current.get();
+    match &mut tasks.threads[slot].run {
+        Run::Blocked { woken, .. } => *woken = false,
+        Run::Parked { .. } => {} // until unparked
+        run => *run = Run::Blocked { woken: false, deadline: None, restartable: true },
+    }
+    enlist(&mut tasks.threads, slot);
+    current()
+}
+
+/// Thread `t`'s syscall ended: a retry that did, or one about to wait
+/// whose fault was absorbed (`user::absorbing`), goes on.
+#[inline(always)]
+pub(crate) fn end(t: &mut Thread) {
+    if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
+        t.run = Run::Ready;
+    }
+}
+
+/// Thread `t` is switched to: at a syscall that blocked, it runs it again.
+pub(crate) fn switched_to(t: &mut Thread) {
+    if let Run::Blocked { woken, .. } = &mut t.run {
+        *woken = true;
+    }
+}
+
+/// Thread `t` exited: its waits are stale, its slot free once out of the
+/// run queue.
+pub(crate) fn exit(t: &mut Thread) {
+    t.run = Run::Exited;
+}
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// a list's stale waiters gone first if it would grow. Out of line: inlined

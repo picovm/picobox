@@ -51,7 +51,7 @@ one that names no key only by its deadline or a signal:
 | `wait4`, `waitid` (a child not yet exited) | `Key::Process` of the waiter, named only as it blocks: a child's end (`end_process`, which wakes pid 1's too when it leaves orphans that have ended, pid 1 their new parent) |
 | `accept`, or a poll of a listener | the listener's `Key::Object`: a connect (`socket::connect_inside`) |
 | `sigtimedwait` | `Key::Process` of its process, named only as it blocks: a signal sent to it (`signal::send`); its deadline |
-| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` has `sched::interrupt` queue each thread that doesn't block it |
+| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` has `wait::interrupt` queue each thread that doesn't block it |
 | a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
 
 A thread's exit, not its process's last, wakes its joiner (its tid's
@@ -118,8 +118,8 @@ asks for, is `EINVAL` and logged as missing. A new thread
 (`CLONE_THREAD`) uses its process's space and files (one asking for its
 own, which no program has, is logged as missing). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
 and pending signals, alternate stack, name (`comm`: `files.md`), and where it
-is (`Run`), which the scheduler and everything that wakes a thread match
-on: ready; blocked at a syscall to retry once woken (by a change it
+is in its wait (`Run`, which only `wait.rs` reads or writes, the
+scheduler asking it): ready; blocked at a syscall to retry once woken (by a change it
 waits on, or once switched to) or past its deadline, with the deadline its
 retries keep (a sleep is such a wait, with only a deadline); parked,
 woken by name, with its syscall's result (`wait::unpark`): a futex
@@ -309,7 +309,7 @@ that doesn't block it, now or later (an unblock, a wait's mask, a
 handler's return), to take; it outlives any thread, through exits and
 exec (the dedicated-signal-thread pattern, `sigthread`). The current
 thread, running and not blocking it, takes it as its syscall returns, as
-Linux prefers it; else `send` has `sched::interrupt` queue each thread that doesn't block it,
+Linux prefers it; else `send` has `wait::interrupt` queue each thread that doesn't block it,
 the first to run takes it, and the rest are passed over; so one that
 blocks it again before taking it (a ppoll that found its fd first, its
 own mask back) leaves it to another (`sigshared`), as Linux's retarget

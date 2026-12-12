@@ -354,7 +354,7 @@ pub fn exit(code: u64) -> Result<u64> {
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
-    me.run = Run::Exited;
+    wait::exit(me);
     if threads_of(me.pid()).next().is_some() {
         return Ok(0);
     }
@@ -405,7 +405,7 @@ pub fn begin_new_exec() {
     // Its other threads end, their waits stale, their own signals with
     // them (the process's stay).
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
-        other.run = Run::Exited;
+        wait::exit(other);
     }
     p.signals.actions = signal::after_exec(&p.signals.actions);
     t.signals.saved_mask = None;
@@ -441,7 +441,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         hypercall::exit(code_of(status) as u64);
     }
     sched::set_alarm(0);
-    threads_of(pid).for_each(|t| t.run = Run::Exited); // their waits stale
+    threads_of(pid).for_each(wait::exit); // their waits stale
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
     // Its fds close first, while it is still live: an fd's `Drop` takes

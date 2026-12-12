@@ -20,8 +20,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
 | `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
-| `wait.rs` | where a thread is (`Run`), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `unpark`), the waiters' hashed lists, futexes | `processes.md` |
-| `sched.rs` | the run queue (`make_runnable`) and a signal's ends of waits, the scheduler and switching, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
+| `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `unpark`), the waiters' hashed lists, futexes | `processes.md` |
+| `sched.rs` | the run queue (`make_runnable`), the scheduler and switching, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
 | `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), and timeouts and deadlines read from the program | `time.md` |
 | `exec.rs` | starting a program: its ELF file and first stack, a set-user-ID program's ids; `execve` | here |
 | `signal.rs` | signals | `processes.md` |

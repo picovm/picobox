@@ -1,13 +1,15 @@
 //! Scheduling: the run queue, choosing the next thread and switching to
-//! it, sleeps, and interval timers (SIGALRM at a process's deadline). What
-//! a thread waits on, and the wakes that make it runnable, are wait.rs's.
+//! it, sleeps, and interval timers (SIGALRM at a process's deadline). Where a
+//! thread is in its wait, what it waits on, and the wakes that make it
+//! runnable, are wait.rs's.
 //! One CPU, cooperative: a thread runs until a syscall blocks, it yields,
 //! or a slice of `SLICE` syscalls is up. Virtual time (time.rs) is the
 //! scheduler's: it advances time when every thread waits.
 //!
 //! Sections, in order:
-//! - Where threads are: the scheduler's state, and whether a thread can
-//!   run; the run queue (`make_runnable`) and a signal's ends of waits.
+//! - The scheduler's state and the run queue (`make_runnable`). Where a
+//!   thread is in its wait (`Run`) is wait.rs's alone: this file asks it
+//!   (`runnable`, `waits`, `begin`, `end`, `switched_to`).
 //! - Scheduling: `syscall_done`, `reschedule`, idling, and switching.
 //! - Sleeps.
 //! - Interval timers: a process's deadline.
@@ -16,7 +18,7 @@
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
-use crate::wait::{self, BLOCK, Key, Run, wait_until};
+use crate::wait::{self, BLOCK, wait_until};
 use crate::{OneCpu, Result, Unchecked, hypercall, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -52,33 +54,6 @@ struct Sched {
 
 static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
 
-impl Thread {
-    /// Whether it can run.
-    fn runnable(&self) -> bool {
-        // A signal it doesn't block ends any wait but a vfork parent's;
-        // signal::act_on then ends the syscall, EINTR, or restarts it. A
-        // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
-        // a poll's report of what is ready by now).
-        let signal = self.pending() & !self.signals.mask != 0;
-        let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= time::monotonic());
-        match self.run {
-            Run::Ready => true,
-            Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
-            Run::Parked { on, deadline } => {
-                let interruptible = !matches!(on, Key::Vfork(_));
-                (signal && interruptible) || past(deadline)
-            }
-            Run::Exited => false,
-        }
-    }
-
-    /// Just switched to at a syscall that blocked, and woken: it runs
-    /// again first, before a signal (`signal::deliver`).
-    pub(crate) fn retries(&self) -> bool {
-        matches!(self.run, Run::Blocked { woken: true, .. })
-    }
-}
-
 /// Thread `i` may run now, the only way into the run queue: it joins its
 /// end, unless it is there or running (a switch from it queues it if it
 /// can run). Whatever makes another thread runnable calls this: a thread
@@ -91,42 +66,6 @@ pub(crate) fn make_runnable(i: usize) {
         t.queued = true;
         SCHED.queue.get().push_back(i);
     }
-}
-
-/// A signal was sent that the threads `open` names don't block. The
-/// current thread, running and open, takes it before its mask can change,
-/// as Linux's prefers it. Else each open one is queued, its wait ending
-/// (`Thread::runnable`); the first to run takes it and the rest are passed
-/// over (`next_runnable`), so one that blocks it again first (its ppoll's
-/// mask back) leaves it to another, with no retarget at a mask change as
-/// Linux's.
-pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
-    let tasks = TASKS.get();
-    let me = &tasks.threads[tasks.current.get()];
-    if open(me) && matches!(me.run, Run::Ready) {
-        return;
-    }
-    // Each thread looked at afresh, as `make_runnable` takes the table.
-    for i in 0..TASKS.get().threads.len() {
-        if open(&TASKS.get().threads[i]) {
-            make_runnable(i);
-        }
-    }
-}
-
-/// Thread `t`'s wait, if it waits, ends for a signal's handler: true if
-/// its syscall then fails, EINTR, rather than running again, which only a
-/// `restart` (SA_RESTART) of a restartable wait does: a futex wait without
-/// a timeout (one with would start it again), not a wait for an event or
-/// a time (`wait_until`'s: a poll, a wait for a signal, a sleep).
-pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
-    let restartable = match t.run {
-        Run::Blocked { restartable, .. } => restartable,
-        Run::Parked { deadline, .. } => deadline.is_none(),
-        Run::Ready | Run::Exited => return false,
-    };
-    t.run = Run::Ready;
-    !(restart && restartable)
 }
 
 // ## Scheduling
@@ -152,30 +91,18 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
     let t = match ret {
         Err(BLOCK) => {
             regs.rewind_syscall();
-            let tasks = TASKS.get();
-            let slot = tasks.current.get();
-            match &mut tasks.threads[slot].run {
-                Run::Blocked { woken, .. } => *woken = false,
-                Run::Parked { .. } => {} // until unparked
-                run => *run = Run::Blocked { woken: false, deadline: None, restartable: true },
-            }
-            wait::enlist(&mut tasks.threads, slot);
-            current() // taken again, after `enlist`'s use of the table
+            wait::begin()
         }
         _ => {
             let t = current();
-            // A retry that ended, or one about to wait whose fault was
-            // absorbed (`user::absorbing`).
-            if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
-                t.run = Run::Ready;
-            }
+            wait::end(t);
             regs.set_result(ret);
             t.reset_waits();
             SCHED.syscalls.update(|n| n + 1);
             t
         }
     };
-    if !matches!(t.run, Run::Ready) || SCHED.gave_way.get() || switch_due(t) {
+    if t.waits() || SCHED.gave_way.get() || switch_due(t) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -333,7 +260,7 @@ fn idle(gave_way: bool) -> bool {
 /// threads await, waking those ready (`net::poll_host`).
 fn poll_blocked(wait: Option<u64>) -> net::Waited {
     SCHED.syscalls.set(0);
-    let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
+    let blocked = TASKS.get().threads.iter().filter(|t| t.blocked());
     net::poll_host(wait, blocked.flat_map(|t| t.waits.awaits.iter().copied()))
 }
 
@@ -341,10 +268,7 @@ fn poll_blocked(wait: Option<u64>) -> net::Waited {
 /// its page tables if its space is another.
 fn switch(regs: &mut Regs, next: usize) {
     let tasks = TASKS.get();
-    // Switched to at a syscall that blocked: it runs it again.
-    if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
-        *woken = true;
-    }
+    wait::switched_to(&mut tasks.threads[next]);
     if next == tasks.current.get() {
         return;
     }
