@@ -159,8 +159,8 @@ file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
 clearing the slot, and the next lookup makes it again from its dinode.
 A directory none holds is freed so too, unless it has changed. A
 file at its first change from the image, and a directory at its (a name
-added or removed, its time: `touch` goes through `change`), is held by
-its slot too (`Inode::keep`), until its last name goes (a directory, its
+added or removed, its time: `name_it` and `unname` go through
+`change`), is held by its slot too (`Inode::keep`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_up` for its
 data and `fs::change` for its record (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
@@ -373,7 +373,8 @@ range for each of its states): a range is from the start, the position,
 or the end (`l_whence`), a length of 0 is to the end however far it
 grows, a process's own locks never conflict (a new one replaces what it
 held of its range; touching ones aren't joined), and an
-unlock lets go of its range alone. A
+unlock lets go of its range alone; a type other than the three is
+`EINVAL`, as an unlock is to `F_GETLK`. A
 process's lock on a file of the tree holds while it has the file open
 (checked as a lock is asked for, so a close or an exit needs no
 bookkeeping), `F_GETLK` names the first lock in the way, its range, type,
@@ -409,7 +410,9 @@ nanosecond. A file's blocks are counted as a disk allocates them, in 4
 KiB (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form. `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
-glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself; a
+glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself,
+as `fchownat` and `utimensat` do, each then as `fchmod`, `fchown`, or
+`futimens` of it; a
 symlink's mode can't change, `EOPNOTSUPP` as Linux's; an older glibc
 opens the link with `O_PATH | O_NOFOLLOW` to ask, which opens it, where
 without `O_PATH` a final symlink with `O_NOFOLLOW` is `ELOOP`) change the inode as

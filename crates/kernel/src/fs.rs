@@ -498,16 +498,6 @@ pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
     *ROOT.get() = Some(from_image(meta.dentries[0].ino(), Place::Root));
 }
 
-/// Where a symlink points: an image symlink's target borrowed, not
-/// copied.
-#[inline]
-pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
-    match &inode.borrow().kind {
-        Kind::Symlink(t) => Some(t.clone()),
-        _ => None,
-    }
-}
-
 /// An inode made of the metadata's dinode `ino`, found by `dentry`, in `INODES`.
 fn from_image(ino: u32, place: Place) -> InodeRef {
     let meta = *META.get();
@@ -786,12 +776,16 @@ impl Found {
         }
     }
 
-    /// Where it points, if it is a symlink (`link_target`): inlined into
-    /// the walk as `lookup_one` is, for each name on the way.
+    /// Where it points, if it is a symlink, an image symlink's target
+    /// borrowed, not copied: inlined into the walk as `lookup_one` is, for
+    /// each name on the way.
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn target(&self) -> Option<Cow<'static, [u8]>> {
         match *self {
-            Found::Inode(ref inode) => link_target(inode),
+            Found::Inode(ref inode) => match &inode.borrow().kind {
+                Kind::Symlink(t) => Some(t.clone()),
+                _ => None,
+            },
             Found::Image { dinode, ty, .. } => {
                 (ty == S_IFLNK).then(|| META.get().target(record(dinode)).into())
             }
@@ -810,11 +804,12 @@ pub fn record(dinode: u32) -> &'static Dinode {
 /// names one more for a directory's "..", its time now.
 fn name_it(dir: &InodeRef, name: &[u8], place: Spot, inode: InodeRef) {
     inode.borrow_mut().place = Place::Named { parent: dir.clone(), dentry: 0 };
+    // A change, so an image directory's kept (`change`).
+    let mut n = change(dir);
+    n.dinode.mtime = crate::time::realtime_ns();
     if is_dir(&inode) {
-        dir.borrow_mut().dinode.nlink += 1;
+        n.dinode.nlink += 1;
     }
-    touch(dir);
-    let mut n = dir.borrow_mut();
     let (dinode, d) = n.dir().unwrap();
     let ino = inode.borrow().ino;
     match place {
@@ -830,16 +825,15 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Spot, inode: InodeRef) {
 /// Take away `dir`'s name `name`, at `place`, which names a directory if
 /// `is_dir`: its time now.
 fn unname(dir: &InodeRef, name: &[u8], place: Spot, is_dir: bool) {
-    touch(dir);
-    let mut n = dir.borrow_mut();
+    let mut n = change(dir); // as name_it's
+    n.dinode.mtime = crate::time::realtime_ns();
+    if is_dir {
+        n.dinode.nlink -= 1;
+    }
     let (dinode, d) = n.dir().unwrap();
     match place {
         Spot::Image(at) => d.set_gone(dinode, at as usize, true),
         _ => drop(d.changes.as_mut().unwrap().added.remove(&(key(name), name) as &dyn Named)),
-    }
-    drop(n);
-    if is_dir {
-        dir.borrow_mut().dinode.nlink -= 1;
     }
 }
 
@@ -1113,12 +1107,6 @@ fn removed(dir: &Found) -> bool {
     matches!(dir, Found::Inode(dir) if dir.borrow().dinode.nlink == 0)
 }
 
-/// Its time now: a change, so an image directory's kept (`change`), as a
-/// name added or removed changes it.
-fn touch(inode: &InodeRef) {
-    change(inode).dinode.mtime = crate::time::realtime_ns();
-}
-
 /// Remove the walk's last name: a directory (which must be empty) if
 /// `want_dir`, anything else otherwise.
 pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
@@ -1142,12 +1130,11 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     }
     unname(&w.dir(), w.name, place, is_dir(inode));
     let mut n = inode.borrow_mut();
-    // A directory has one name, whatever its count says: none now.
+    // A directory has one name, whatever its count says: none now. Its
+    // last name gone, a kept image inode's slot lets go of it: it lives
+    // while held, and a change through an fd takes no count again (`keep`).
     n.dinode.nlink = if matches!(n.kind, Kind::Dir(_)) { 0 } else { n.dinode.nlink - 1 };
-    // A directory has one name, whatever its count says. Its last gone, a
-    // kept image inode's slot lets go of it: it lives while held, and a
-    // change through an fd takes no count again (`keep`).
-    if n.dinode.nlink > 0 && !matches!(n.kind, Kind::Dir(_)) {
+    if n.dinode.nlink > 0 {
         n.keep();
     } else if core::mem::take(&mut n.kept) {
         unsafe { Rc::decrement_strong_count(Rc::as_ptr(inode)) };

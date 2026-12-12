@@ -302,10 +302,15 @@ fn held(lock: &Lock) -> bool {
 /// is let go, by an unlock, a close, or an exit. A process's own locks
 /// never conflict: a new one replaces what it held of its range. Touching
 /// locks stay apart (Linux joins them), so F_GETLK may report one of
-/// them. A file not of the tree is never locked.
+/// them. A file not of the tree is never locked. A type not one of the
+/// three is EINVAL, as an unlock is to F_GETLK.
 fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     let mut asked: flock = mm::read_struct(arg)?;
     let l_type = asked.l_type as u32;
+    let unlock = l_type == F_UNLCK && cmd != F_GETLK; // F_GETLK asks of a lock, not an unlock
+    if !matches!(l_type, F_RDLCK | F_WRLCK) && !unlock {
+        return Err(EINVAL);
+    }
     if cmd != F_GETLK {
         access_for(f, l_type)?;
     }

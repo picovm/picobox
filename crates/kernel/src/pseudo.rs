@@ -215,18 +215,16 @@ pub fn fd_entries() -> Dir {
 /// path walked.
 fn fd_link(file: &FileRef) -> InodeRef {
     let f = file.borrow();
-    let kind = match &f.target {
+    let nameless = |kind| alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
+    let target = match &f.target {
         Target::File { inode, .. } | Target::Dir { inode, .. } if fs::has_name(inode) => {
-            return new_inode(S_IFLNK | 0o777, Kind::Symlink(fs::path_of(inode).into()));
+            fs::path_of(inode)
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
-        Target::Pty(end) if let Some(path) = end.path() => {
-            return new_inode(S_IFLNK | 0o777, Kind::Symlink(path.into()));
-        }
-        Target::Channel(_) | Target::Pipe(_) => "pipe",
-        Target::Socket(_) => "socket",
-        _ => "anon_inode",
+        Target::Pty(end) if let Some(path) = end.path() => path,
+        Target::Channel(_) | Target::Pipe(_) => nameless("pipe"),
+        Target::Socket(_) => nameless("socket"),
+        _ => nameless("anon_inode"),
     };
-    let target = alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
     new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()))
 }

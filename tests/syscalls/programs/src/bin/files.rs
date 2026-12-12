@@ -589,6 +589,12 @@ fn main() -> u64 {
         id(r) == id(r2),
         st.st_mode & S_IFMT == S_IFIFO
     );
+    // Its mode, ids, and time change by AT_EMPTY_PATH as by its fd.
+    let (empty, none) = (c"".as_ptr() as u64, u32::MAX as u64);
+    let chmod = guest::syscall6(__NR_fchmodat2, r2, empty, 0o600, AT_EMPTY_PATH as u64, 0, 0);
+    let chown = guest::syscall6(__NR_fchownat, r2, empty, none, none, AT_EMPTY_PATH as u64, 0);
+    let utime = guest::syscall4(__NR_utimensat, r2, empty, 0, AT_EMPTY_PATH as u64);
+    println!("a pipe's fchmodat2 {chmod}, fchownat {chown}, utimensat {utime} by AT_EMPTY_PATH");
     // A socket's number is its own, its dup's and its link's; its fstat a
     // socket's; its /dev/fd doesn't open (ENXIO), as Linux's.
     let mut pair = [0u32; 2];

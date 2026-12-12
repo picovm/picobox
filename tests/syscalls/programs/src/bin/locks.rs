@@ -5,6 +5,7 @@
 //! holder's until it unlocks, closes the file, or exits; F_SETLKW waits
 //! for that. Locks are of byte ranges, as SQLite's: one process's own
 //! merge, split, and convert, and an unlock lets go of its range alone.
+//! A type not one of the three is EINVAL, never taken as a read lock.
 
 #![no_std]
 #![no_main]
@@ -154,6 +155,10 @@ fn ranges(fd: u64) {
     lock(fd, F_SETLK, F_UNLCK, 402, 1);
     lock(fd, F_SETLK, F_WRLCK, 300, -10);
     println!("before byte 0: EINVAL {}", -lock(fd, F_SETLK, F_WRLCK, 5, -10) == EINVAL as i64);
+    // A type but the three is EINVAL, and F_GETLK asks of a lock, not an unlock.
+    let bad_type = |cmd| -lock(fd, cmd, 7, 0, 1) == EINVAL as i64;
+    println!("type 7: EINVAL {} {} {}", bad_type(F_SETLK), bad_type(F_SETLKW), bad_type(F_GETLK));
+    println!("F_GETLK of an unlock: EINVAL {}", -lock(fd, F_GETLK, F_UNLCK, 0, 1) == EINVAL as i64);
     if guest::fork() == 0 {
         let fd = open();
         println!("ranges, as another process finds them:");

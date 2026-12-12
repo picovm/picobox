@@ -118,30 +118,23 @@ impl OpenFile {
     /// one number for them all. One name, no size, time 0. The numbers are
     /// `object_ino`'s, or near `u64::MAX`, so none meets a tree file's.
     pub fn object_record(&self) -> (u64, Dinode) {
-        let (ino, mode) = match &self.target {
-            Target::Channel(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600),
+        // A device's number (`off`, as a node's) is a terminal's alone.
+        let (ino, mode, rdev) = match &self.target {
+            Target::Channel(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
             // Its pipe's, which both its ends have, as Linux's.
-            Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600),
+            Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
             // Its own, as Linux's sockfs gives each socket an inode.
-            Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777),
+            Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
             // A terminal's its /dev/pts/N's (ttyname compares them); a
             // master's the pipe it reads.
             Target::Pty(end) => {
                 let ino = end.ino().unwrap_or_else(|| end.ends.pipe().borrow().ino);
-                return (
-                    ino,
-                    Dinode {
-                        perm: object_perm(S_IFCHR | 0o620),
-                        nlink: 1,
-                        off: end.rdev,
-                        ..Dinode::default()
-                    },
-                );
+                (ino, S_IFCHR | 0o620, end.rdev)
             }
-            Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600),
+            Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
-        (ino, Dinode { perm: object_perm(mode), nlink: 1, ..Dinode::default() })
+        (ino, Dinode { perm: object_perm(mode), nlink: 1, off: rdev, ..Dinode::default() })
     }
 
     pub fn readable(&self) -> bool {
@@ -180,14 +173,8 @@ impl OpenFile {
         make_maps(file)?;
         // The position to read or write at, moved on past it: the file's own,
         // or for pread's and pwrite's, a copy left behind.
-        let mut copy;
-        let pos = match at {
-            Some(at) => {
-                copy = at;
-                &mut copy
-            }
-            None => pos,
-        };
+        let mut copy = at.unwrap_or(0);
+        let pos = if at.is_some() { &mut copy } else { pos };
         let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
             Kind::File(_) => {
@@ -236,16 +223,8 @@ impl OpenFile {
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
             Target::Epoll(_) => return Err(EINVAL),
         };
-        // The position to read or write at, moved on past it: the file's own,
-        // or for pread's and pwrite's, a copy left behind.
-        let mut copy;
-        let pos = match at {
-            Some(at) => {
-                copy = at;
-                &mut copy
-            }
-            None => pos,
-        };
+        let mut copy = at.unwrap_or(0); // as read_at's
+        let pos = if at.is_some() { &mut copy } else { pos };
         let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
             Kind::File(_) => {
@@ -676,16 +655,16 @@ fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Resu
     fs::walk_to(dirfd, mm::path(path)?).as_ref().map_err(|&e| e).and_then(last)
 }
 
-/// What stat and statx describe: `record_at`'s file, its inode not made
-/// for an image file none holds.
+/// What stat and statx describe: the file at `path` from `dirfd`, or
+/// `dirfd`'s with AT_EMPTY_PATH and no path, its inode not made for an
+/// image file none holds.
 fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        Ok(Found::Inode(pseudo::as_inode(fd::file(dirfd)?)))
-    } else {
-        fs::found_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
+        return Ok(Found::Inode(pseudo::as_inode(fd::file(dirfd)?)));
     }
+    fs::found_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
 }
 
 /// What stat says of what a walk found: an inode (`stat_of`), or an image
@@ -698,23 +677,20 @@ fn stat_found(found: &Found) -> stat {
 }
 
 /// The file whose mode, ids, or time a call changes: the file at `path`
-/// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path (an object's
-/// made for the call, `pseudo::as_inode`); an object has none to change,
-/// EOPNOTSUPP (Linux's anonymous inode's answer; not a pipe's, a socket's,
-/// or a terminal's: a known gap).
+/// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path, as by its
+/// fd (`record_of`).
 fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
-    let inode = if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        pseudo::as_inode(fd::file(dirfd)?)
-    } else {
-        path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
-    };
-    changeable(inode)
+    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        return record_of(dirfd);
+    }
+    changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
 }
 
 /// `inode`, if its record may change: an object's, walked to through
-/// /proc/self/fd/N, has none (EOPNOTSUPP, as `record_at` says).
+/// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
+/// answer; not a pipe's, a socket's, or a terminal's: a known gap).
 fn changeable(inode: InodeRef) -> Result<InodeRef> {
     if let Kind::Object(_) = inode.borrow().kind {
         return Err(EOPNOTSUPP);
@@ -722,11 +698,12 @@ fn changeable(inode: InodeRef) -> Result<InodeRef> {
     Ok(inode)
 }
 
-/// `record_at`'s for an fd. An object's mode, ids, and time change on
-/// Linux (a pipe's pipefs inode's, a socket's sockfs one's, a terminal's
-/// /dev/pts/N's), and aren't kept here: the call changes an inode made
-/// for it alone, logged (GNU `touch -` sets stdout's time). An eventfd's
-/// or an epoll's is EOPNOTSUPP, as Linux's anonymous inode.
+/// The file whose mode, ids, or time a call on `fd` changes. An object's
+/// mode, ids, and time change on Linux (a pipe's pipefs inode's, a
+/// socket's sockfs one's, a terminal's /dev/pts/N's), and aren't kept
+/// here: the call changes an inode made for it alone, logged (GNU `touch
+/// -` sets stdout's time). An eventfd's or an epoll's is EOPNOTSUPP, as
+/// Linux's anonymous inode.
 fn record_of(fd: u64) -> Result<InodeRef> {
     let file = fd::file(fd)?;
     if let Target::EventFd(_) | Target::Epoll(_) = file.borrow().target {
@@ -948,11 +925,12 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
 /// Sets a file's modification time (the only time kept; make and tar -x
 /// count on it): `times` is two timespecs, access then modification, or
 /// NULL for now. The file must exist (busybox's touch creates it on
-/// ENOENT). A NULL path is `dirfd` itself (futimens).
+/// ENOENT). A NULL path is `dirfd` itself (futimens), as an empty one
+/// with AT_EMPTY_PATH is.
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let inode = match path {
         0 => record_of(dirfd)?,
-        _ => changeable(path_at(dirfd, mm::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?)?,
+        _ => record_at(dirfd, path, flags)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
