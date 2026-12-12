@@ -10,7 +10,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the CPU's exceptions as they come (`handle_exception`: a page fault, rdtsc's emulation, a program's fault as a signal); what every file shares (`OneCpu`, `Unchecked`, `Result`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
 | **The machine** | depends on nothing above it but `main.rs`'s `OneCpu`, `Unchecked` and `Result`, but the clocks and where the CPU enters the kernel, `main.rs`'s entry points (below) | |
-| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), entering and leaving the kernel (syscalls, faults, the saved registers), and the kernel's direct map (`phys`); a leaf, calling nothing of the kernel's but `main.rs`'s entry points | here, `processes.md` |
+| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), entering and leaving the kernel (syscalls, faults, the saved registers), the kernel's direct map (`phys`), and its `memcpy` and `memset`; a leaf, calling nothing of the kernel's but `main.rs`'s entry points | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames | `memory.md` |
 | `heap.rs` | the kernel heap, in the kernel's first GiB | `memory.md` |

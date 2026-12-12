@@ -419,7 +419,12 @@ built for them too, with POPCNT, LZCNT, BMI1, BMI2, and MOVBE (Cargo.toml's
 kernel profiles; integer instructions only: its code leaves the program's
 SSE and AVX registers alone, which a syscall's entry doesn't save), and
 pbox refuses a host without any of them, by name, before it boots a VM
-or restores a checkpoint (picobox-host's `host_has_kernel_features`). Nothing checks the rest: on an
+or restores a checkpoint (picobox-host's `host_has_kernel_features`). Its memcpy
+and memset are its own (arch.rs; memmove is compiler_builtins'), one `rep
+movsb` or `rep stosb` each, for
+ERMS, which compiler_builtins' precompiled versions don't use; a host
+without ERMS runs them correctly, only slower, so pbox doesn't check for
+it. Nothing checks the rest: on an
 older host a program would fault on an instruction the guest was told exists.
 Left out: AVX-512, ADX, and the like, which current hosts vary in having
 (Haswell lacks them); RDRAND and RDSEED (KVM then makes them invalid

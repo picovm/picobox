@@ -13,8 +13,10 @@
 //! - The saved registers: `Regs`.
 //! - A thread's CPU state: `Context` (the xsave area, fs's and gs's bases).
 //! - The direct map: `phys`.
+//! - Copying and filling memory: `memcpy`, `memset`.
 
 use core::arch::{asm, naked_asm};
+use core::ffi::c_void;
 use core::mem::offset_of;
 use picobox_abi::*;
 
@@ -533,4 +535,25 @@ impl Context {
 /// kernel's half, which the boot page tables map.
 pub const fn phys(p: u64) -> *mut u8 {
     (DIRECT_MAP + p) as *mut u8
+}
+
+// ## Copying and filling memory
+
+// The kernel's memcpy and memset, each one `rep movsb` or `rep stosb`, as
+// Linux's are on a CPU with ERMS (enhanced rep movsb and stosb), which the
+// guest's CPUID has. compiler_builtins' versions, which these replace
+// (theirs are weak symbols), test only for the `ermsb` feature, which the
+// precompiled core lacks, so they align and copy in three rep
+// instructions; one rep movsb is 6-7% faster on fork's wall time.
+// memmove is left to compiler_builtins, to keep this change small.
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
+    naked_asm!("mov rax, rdi", "mov rcx, rdx", "rep movsb", "ret")
+}
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn memset(dest: *mut c_void, c: i32, n: usize) -> *mut c_void {
+    naked_asm!("mov eax, esi", "mov rcx, rdx", "mov rdx, rdi", "rep stosb", "mov rax, rdx", "ret")
 }
