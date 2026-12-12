@@ -313,12 +313,14 @@ fn boots_through_an_absolute_symlink() {
 /// /dev/stderr, which on Linux is fd 2's file opened again. It dumps no
 /// core: avx, badptr, and signals end children with faults, and the
 /// host's dumper (systemd-coredump) took 1-3 s for each, most of their
-/// run; they print a status without its core bit.
+/// run; they print a status without its core bit. The limit is 1 byte,
+/// not 0: a core_pattern that pipes to a dumper, as systemd's does, is
+/// skipped at 1 only (core(5)).
 fn native(cmd: &mut Command) -> Outcome {
     use std::os::unix::process::CommandExt;
     let no_core = || {
-        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        match unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) } {
+        let one_byte = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+        match unsafe { libc::setrlimit(libc::RLIMIT_CORE, &one_byte) } {
             0 => Ok(()),
             _ => Err(std::io::Error::last_os_error()),
         }
