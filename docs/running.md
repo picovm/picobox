@@ -512,7 +512,8 @@ branched as often as wanted; `pbox branch <file>` and `pbox branch
 <journal> --at <index>` are the two steps as one, the snapshot stopped
 once it is branched; with `--end-with <pid>`, as `pbox restore`'s and
 `pbox replay --at`'s, the branch ends with that process. A name is
-random hex, or `pbox run -d --name`'s.
+random hex, or `pbox run -d --name`'s, refused if it holds a '/' (its
+socket and record would be outside `run/`).
 There is no restore in place (Snapshot's branch, below).
 Copies of one point draw the same random stream (time.md, Randomness);
 a write to each copy's `/dev/urandom` gives each its own:

@@ -905,6 +905,22 @@ fn stop_answers_before_the_teardown() {
     start(&["--name", &name, &pinned("busybox")]).stop().unwrap();
 }
 
+/// A name holding '/' is refused before anything is made: its socket and
+/// record would be outside run/ (`../x`), or nowhere one can make (`/x`).
+#[test]
+fn a_name_with_a_slash_is_refused() {
+    let data = picobox_host::store::data_dir();
+    let outside = format!("../slashed-{}", std::process::id());
+    for name in [&*outside, "/slashed"] {
+        let run = pbox_command().args(["run", "-d", "--name", name, &pinned("busybox")]).output();
+        let run = run.unwrap();
+        let why = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && why.contains("'/'"), "{name}: {why}");
+    }
+    let made = data.join(format!("slashed-{}.json", std::process::id()));
+    assert!(!made.exists(), "a record outside run/: {}", made.display());
+}
+
 /// A recorded environment of busybox (its name) at its first wait for a
 /// command, journaling to the FIFO `fifo`, and the journal so far. The
 /// FIFO's ends are ours, read and write (so pbox's open finds a reader,

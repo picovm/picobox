@@ -174,6 +174,9 @@ pub fn start(
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
     let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
+    if name.contains('/') {
+        return Err(format!("{name}: a name holds no '/'").into());
+    }
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{name}.sock"));
