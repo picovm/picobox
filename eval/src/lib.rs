@@ -5,6 +5,7 @@
 //! they share: running a VM in-process, and the images.
 
 pub mod backends;
+pub mod timing;
 
 use serde_json::Value;
 use std::collections::BTreeMap;
