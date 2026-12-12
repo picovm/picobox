@@ -52,8 +52,6 @@ into `data/` on first use.
 ./wl.sh run busybox:musl sh -c 'echo hello | tr a-z A-Z'          # HELLO
 ./wl.sh run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
 ./wl.sh run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
-./wl.sh run -i python:3-slim python3 <<< 'print(6 * 7)'           # 42 (-i: our stdin)
-./wl.sh run --entrypoint sh alpine/git:latest -c 'git --version'
 ./wl.sh run node:22-slim node -e 'console.log("node", process.version)'
 ./wl.sh run ruby:3-slim ruby -e 'puts "ruby #{RUBY_VERSION}"'
 ./wl.sh run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
