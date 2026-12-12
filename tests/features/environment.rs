@@ -6,7 +6,7 @@ use host::Run;
 use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
-use kernook_tests::{Captured, image, reference};
+use kernook_tests::{Captured, image, reference, run_on};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -242,10 +242,8 @@ fn bad_pointer_elf() -> Vec<u8> {
 fn replay(file: &str) -> String {
     let journal = fs::read(file).unwrap();
     let (header, records) = journal::parse(&journal).unwrap();
-    let mut vm = host::boot(image(&header.image), &header.run, false).unwrap();
-    let mut replay = Replay::new(Captured::default(), records);
-    let exit = vm.run(&mut replay).unwrap();
-    String::from_utf8(replay.finish(&exit).unwrap().output).unwrap()
+    let replay = Replay::new(Captured::default(), records);
+    run_on(image(&header.image), &header.run, replay, Replay::finish).0.output
 }
 
 /// A writer for both of a command's streams, into one buffer.

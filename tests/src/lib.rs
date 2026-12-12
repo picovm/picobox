@@ -162,8 +162,8 @@ pub fn vm_log(
 }
 
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
-/// wrapping one, which `finish` unwraps.
-fn run_on<H: Host>(
+/// wrapping one, which `finish` unwraps: the outcome, and the kernel's log.
+pub fn run_on<H: Host>(
     image: &[Mmap],
     run: &Run,
     mut host: H,

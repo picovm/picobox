@@ -3,7 +3,7 @@
 
 use host::Exit;
 use host::journal::{self, Header, Record, Replay};
-use kernook_tests::{Captured, Outcome, image, reference, vm};
+use kernook_tests::{Captured, Outcome, image, reference, run_on, vm};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::FromRawFd;
@@ -228,7 +228,9 @@ print(s.recv(5, socket.MSG_PEEK), s.recv(5))",
                     let mut journal = Vec::new();
                     let captured = Captured::default();
                     let record = Record::new(captured, &mut journal, &header).unwrap();
-                    assert_eq!(run_net(&header, record, Record::finish), want);
+                    let (got, log) =
+                        run_on(image(&header.image), &header.run, record, Record::finish);
+                    assert_eq!(got, want, "{log}");
                     (journal, want)
                 })
             })
@@ -245,23 +247,9 @@ print(s.recv(5, socket.MSG_PEEK), s.recv(5))",
             s.spawn(move || {
                 let (header, records) = journal::parse(journal).unwrap();
                 let replay = Replay::new(Captured::default(), records);
-                assert_eq!(&run_net(&header, replay, Replay::finish), want);
+                let (got, log) = run_on(image(&header.image), &header.run, replay, Replay::finish);
+                assert_eq!(&got, want, "{log}");
             });
         }
     });
-}
-
-/// Run `header`'s command, with the network, served by `host`, a journal
-/// wrapping a `Captured`; `finish` unwraps it.
-fn run_net<H: host::Host>(
-    header: &Header,
-    mut host: H,
-    finish: impl FnOnce(H, &Exit) -> std::io::Result<Captured>,
-) -> Outcome {
-    let mut vm = host::boot(image(&header.image), &header.run, true).unwrap();
-    let exit = vm.run(&mut host).unwrap();
-    let captured = finish(host, &exit).unwrap();
-    let log = String::from_utf8_lossy(&captured.log);
-    print!("$ {}\n{log}", header.run.cmd.join(" "));
-    Outcome { output: String::from_utf8_lossy(&captured.output).into(), exit }
 }
