@@ -237,6 +237,7 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 {
             let tail = addr + ph.p_filesz;
             mm::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
+            assert!(!mm::absorbed(), "a read-only segment's .bss"); // not supported
         }
     }
     // Where the program headers are in memory: PT_PHDR says, or else the

@@ -85,8 +85,18 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
 }
 
 /// The program must behave in the VM exactly as it does natively.
+/// No fault is absorbed in it (`mm::absorb` logs each), but in those that
+/// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
-    assert_eq!(run_in_vm(program), run_natively(program), "{program}: VM vs. host");
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let (vm, log) = vm_log(&image(program), &["/prog"], &env, "/", None);
+    assert_eq!(vm, run_natively(program), "{program}: VM vs. host");
+    let absorbed = log.contains("absorbed: ");
+    let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
+    assert_eq!(absorbed, on_purpose, "{program}'s log:\n{log}");
+    // badptr's read of 1 GiB into a gap ends its child (Linux: EFAULT).
+    let too_many = log.contains("pages, too many: SIGSEGV");
+    assert_eq!(too_many, program.ends_with("/badptr"), "{program}'s log:\n{log}");
 }
 
 #[test]

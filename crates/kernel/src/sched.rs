@@ -218,8 +218,10 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             }
         }
         _ => {
-            if let Run::Blocked { .. } = t.run {
-                t.run = Run::Ready; // a retry that ended
+            // A retry that ended, or one about to wait whose fault was
+            // absorbed (`mm::restore`).
+            if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
+                t.run = Run::Ready;
             }
             regs.set_result(ret);
             t.reset_waits();
@@ -386,7 +388,7 @@ fn switch(regs: &mut Regs, next: usize) {
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
     if set_child_tid != 0 {
-        let _ = mm::write_struct(set_child_tid, &tid);
+        mm::write_if_mapped(set_child_tid, &tid);
     }
 }
 

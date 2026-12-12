@@ -49,8 +49,8 @@ fn found_or_wait(found: u64, Wait(timeout, sigmask): Wait) -> Result<u64> {
 
 /// poll and ppoll: wait for any of `count` struct pollfds.
 pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
-    // Checked once, EFAULT before the ask, then read and written in place:
-    // a mapping's search per field was most of a poll's cost.
+    // Read and written in place, not a struct at a time (a look at the
+    // mappings for each field was once most of a poll's cost).
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
     let fds = mm::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| fd::get(read_head::<pollfd>(p).fd as u64).ok()?.borrow().channel();
@@ -179,7 +179,8 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
     let set = interests(epfd)?;
     sched::waits_on(wake_bit(&set));
     let mut map = set.borrow_mut();
-    // EFAULT before any interest is marked reported.
+    // EFAULT before any interest is marked reported, for NULL or past the
+    // program's half (at a bad address in it, as it returns).
     mm::bytes_mut(events, max as usize * EVENT_SIZE)?;
     map.retain(|_, i| i.file.strong_count() > 0); // closed for good
     net::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));

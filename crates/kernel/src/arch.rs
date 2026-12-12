@@ -553,7 +553,10 @@ const PF_WRITE: u64 = 1 << 1;
 extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
-    if regs.vector == PAGE_FAULT && crate::mm::page_fault(cr2, regs.error & PF_WRITE != 0) {
+    // One `page_fault` refuses during a syscall (the kernel's, as no program
+    // code runs then), in the program's half, is absorbed (`mm::absorb`).
+    let fixed = || crate::mm::page_fault(cr2, regs.error & PF_WRITE != 0) || crate::mm::absorb(cr2);
+    if regs.vector == PAGE_FAULT && fixed() {
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
@@ -562,7 +565,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
         // (which also gives the CPU's number in ecx). Either answers in
         // edx:eax, and the program goes on after it.
-        let code = crate::mm::bytes(regs.rip, 3).unwrap_or_default();
+        let code = crate::mm::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
         let len = match code {
             [0x0f, 0x31, _] => 2,
             [0x0f, 0x01, 0xf9] => {

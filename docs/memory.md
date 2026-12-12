@@ -188,6 +188,10 @@ fault-around's beside it):
 - any other file page: a copy of the data (zeros past the end of the
   file).
 
+A fault the handler refuses is the program's SIGSEGV (`processes.md`),
+or, the kernel's in a syscall, absorbed: the syscall fails `EFAULT`
+(`kernel.md`).
+
 Truncating a file frees its frames past the end, but a mapped one stays,
 zeroed, so that its mappings see the file if it grows again; a file
 from the image, copied first, leaves the pages mapped before as they
@@ -205,7 +209,9 @@ taken, a known difference from Linux); `munmap`, `mprotect`,
 and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
-0.1 s); `mremap` shrinks a mapping, grows it in place, or moves its page
+0.1 s); `PROT_NONE` keeps a page's frame in an entry not present (as
+Linux's `_PAGE_PROTNONE`), so the kernel faults on it as the program
+does; `mremap` shrinks a mapping, grows it in place, or moves its page
 table entries to a new range, in the walk that unmaps them, filling the
 new range's a leaf table at a time (one walk of its tables a 2 MiB run,
 as fork's). Walks of

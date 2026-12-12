@@ -15,7 +15,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, checked against the mappings | `memory.md`, here |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
 | `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s; then `/proc`'s (both named by our layer over the image's), made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
@@ -59,13 +59,22 @@ frame and ucontext (the layout is the interface, Go reads it); and a
 program's memory borrowed in place by a syscall rather than copied in and
 out (why hot paths don't allocate; its rule follows).
 
-`Global::get` hands out `&'static mut`, and `user::bytes` `&'static`
+`Global::get` hands out `&'static mut`, and `mm::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
 or across a copy to or from the program's memory (a fault there enters
-the kernel again: `mincore`, a read into the program's own mapping).
+the kernel again, at a good address or a bad one, and reads the
+process's space: `mincore`, a read into the program's own mapping).
 Two live `&mut` to the same state are undefined behavior even when
 nothing goes wrong today; the places known to break it are in the known gaps.
+The program's slices may cover memory no mapping allows (below), though
+Rust takes a reference to be readable: a load the compiler hoists faults
+and is absorbed like any, so at worst a syscall is `EFAULT` where its
+own code wouldn't have touched the bad bytes; NULL makes no slice. What
+an absorbed fault changes, the compiler doesn't see (no call reaches
+it), so the record of it is read behind a compiler barrier (`mm::seen`):
+without one, clone3 read it before its arguments, and made a child from
+zeros.
 
 ## Where state lives
 
@@ -118,7 +127,7 @@ or else:
   `removexattr` (which `shutil.copy2` never calls), as on a file system
   without extended attributes.
 
-A bad pointer is `EFAULT`, as on Linux (below): Rust's standard library
+A bad pointer is `EFAULT` (below; when it fails differs from Linux): Rust's standard library
 probes `statx` and `fstatat` with a NULL path, Chromium checks its
 protected memory is read-only by asking `prlimit64` for a limit into it,
 and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
@@ -167,18 +176,41 @@ journal recorded without the trace replays with it.
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory only through `mm.rs`'s helpers
 (`mm::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
-which check the range first against the mappings (`mm::accessible_len`: the
-check a page fault would make, a binary search of the VMAs) and return
-`EFAULT` where it isn't mapped for the access, before the syscall has
-done anything with it; then they use the memory in place, with no copy.
-Linux faults only on the bytes it copies, so a range checked whole can be
-`EFAULT` where Linux would succeed (a known difference from Linux). A fault in the kernel
-on any address is a kernel bug, and panics. A signal frame the program's
-stack has no room for (`signal.rs`), or a `rt_sigreturn` from one
-that can't be read, kills the process with SIGSEGV, as on Linux; the
-tid writes of `set_tid_address`, `CLONE_CHILD_SETTID`, and
+which use it in place, with no copy and no look at the mappings: only
+NULL (Rust has no reference there) and a range past the program's half
+(the kernel's own memory, which wouldn't fault) are `EFAULT` at once. A
+bad address faults when the kernel touches it (a `PROT_NONE` page too:
+its entry isn't present, `memory.md`), and in a syscall the fault is
+absorbed (`mm::absorb`): one the page fault handler refuses (it
+runs first, so copy-on-write and first touches are as before), in the
+program's half, maps a frame of the kernel's there for the kernel alone,
+the entry it replaced kept, and the copy goes on, reading zeros (or what
+the syscall wrote there). Each is logged (the syscall's number and the
+address), so a kernel bug's wild access shows in the run's log, and the
+syscall tests fail on one but in the programs that probe on purpose. As
+the syscall returns (`mm::absorbing`, around every syscall: a result or
+a wait), and as a process ends (`proc::end_process`, before its space
+is let go or handed back to a vfork parent), the entries are put back,
+the frame zeroed, and the syscall fails, `EFAULT`. The record holds 8
+(`MAX_ABSORBED`): past them the oldest is put back to make room, and the
+process ends instead, SIGSEGV (logged), so a huge bad buffer costs a
+fault a page, no more record, and leaves nothing mapped (a known difference from Linux).
+A syscall about to act for good on what it read fails first:
+`read_struct` and `cstr` are `EFAULT` once a fault was absorbed (a signal
+mask, an action, an address, clone3's arguments, exec's argv, a path cut
+short), and a file's write, its page holding zeros from the first bad
+byte, stops there; the rest may have acted before it fails
+(a known difference from Linux). A fault in the kernel outside a syscall, or at a kernel
+address, is a kernel bug, and panics. A signal frame the program's stack
+has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't
+be read, kills the process with SIGSEGV, as on Linux, and the tid writes
+of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 `CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
-(the child made all the same). It reaches the
+(the child made all the same): these look at the mappings
+(`mm::write_if_mapped`, `read_if_mapped`), being outside any syscall,
+where nothing is absorbed, or ending the process or skipped rather than
+failing the syscall, so that no syscall that absorbed a fault ends its
+process. It reaches the
 VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
@@ -194,7 +226,8 @@ program is gone), and loads it: each segment is mapped
 from the file with its protections, like `mmap` (pages load on first touch,
 in place: the file's page on the disk), with the rest of its last file
 page zeroed when `.bss` starts there; segments sharing a page are not
-supported. If it names an interpreter (`PT_INTERP`, the image's own
+supported, nor a read-only one whose `.bss` starts mid-page (the
+kernel panics). If it names an interpreter (`PT_INTERP`, the image's own
 `ld.so`), that is loaded too and runs first, doing the dynamic linking with
 ordinary syscalls. The initial stack has argv, envp, and an auxv
 (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, ...). An

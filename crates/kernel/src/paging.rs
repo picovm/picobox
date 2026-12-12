@@ -84,12 +84,13 @@ fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
     }
 }
 
-/// PROT_NONE keeps the page but makes it the kernel's, so the program
-/// faults on it.
+/// PROT_NONE keeps the page in an entry not present, as Linux's
+/// _PAGE_PROTNONE, so the kernel faults on it as the program does (a
+/// syscall's access is absorbed, EFAULT).
 fn pte_flags(prot: u32) -> u64 {
-    let user = if prot != PROT_NONE { USER } else { 0 };
+    let present = if prot != PROT_NONE { PRESENT | USER } else { 0 };
     let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
-    PRESENT | ACCESSED | DIRTY | user | writable
+    ACCESSED | DIRTY | present | writable
 }
 
 /// The leaf table holding `addr`'s entry, made if missing: a page fault
@@ -104,9 +105,9 @@ pub fn entry_in(leaf: &mut [u64; ENTRIES], addr: u64) -> &mut u64 {
     &mut leaf[index(addr, 0)]
 }
 
-/// The frame an entry maps, if any.
+/// The frame an entry maps, if any (a PROT_NONE page's too).
 pub fn mapped(e: u64) -> Option<u64> {
-    (e & PRESENT != 0).then_some(e & ADDR_MASK)
+    (e != 0).then_some(e & ADDR_MASK)
 }
 
 /// Map `frame` with `prot` in `e`, the entry of `addr`.
@@ -116,6 +117,16 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     if old & PRESENT != 0 {
         unsafe { asm!("invlpg [{}]", in(reg) addr) };
     }
+}
+
+/// An entry's flags that map a frame for the kernel alone (an absorbed
+/// fault's: `mm::absorb`).
+pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
+
+/// `addr`'s entry `e` made `value`, the TLB's old one for it dropped.
+pub fn put_entry(e: &mut u64, addr: u64, value: u64) {
+    *e = value;
+    unsafe { asm!("invlpg [{}]", in(reg) addr) };
 }
 
 /// Map the `count` pages from `addr` in the kernel's half, for the kernel
@@ -143,8 +154,8 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
     for i in first..last {
         let e = &mut table(t)[i];
         let lo = base + i as u64 * size;
-        if *e & PRESENT == 0 {
-            continue;
+        if *e == 0 {
+            continue; // not a PROT_NONE page's either, which isn't present
         }
         match level {
             0 => f(lo, e),
@@ -218,7 +229,7 @@ pub fn free_user_half(pml4: u64) {
         // instructions). 256 and 512 entries are whole lines.
         let (lines, _) = entries.as_chunks::<8>();
         for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
-            for e in line.iter().filter(|e| **e & PRESENT != 0) {
+            for e in line.iter().filter(|e| **e != 0) {
                 if level > 0 {
                     free_level(table(e & ADDR_MASK), level - 1);
                 }

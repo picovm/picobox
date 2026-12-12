@@ -365,6 +365,9 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     for (index, in_page, part) in pieces(off, bytes.len()) {
         let Some(frame) = inode.borrow_mut().page_for_write(index) else { break };
         frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
+        if crate::mm::absorbed() {
+            break; // this page has zeros from a bad buffer: a huge one would fill RAM
+        }
         done = part.end;
     }
     if done == 0 {

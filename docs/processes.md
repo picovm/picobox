@@ -236,8 +236,8 @@ returns to it.
 
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
-not present and `SEGV_ACCERR` for one whose protection forbids the
-access; a general protection fault (`int3` too, as Chrome crashes)
+not present (a `PROT_NONE` one too: a known gap) and `SEGV_ACCERR` for one
+whose protection forbids the access; a general protection fault (`int3` too, as Chrome crashes)
 SIGSEGV with `SI_KERNEL`; a division by zero SIGFPE. Its handler runs if
 the program has one and doesn't block the signal (the JVM reads address
 0 for its null checks and moves the handler's saved rip on); otherwise

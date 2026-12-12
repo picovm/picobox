@@ -109,8 +109,8 @@ branching simple, while running unmodified images.
 The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which come next is driven
 by real images (`tests/commands/commands.json`, `tests/apps/apps.json`, SWE-bench). It is not the
-security boundary: it trusts the program (a pointer is checked only
-against the mappings, for EFAULT: `kernel.md`), and runs
+security boundary: it trusts the program (its pointers are used
+unchecked, a bad one's fault absorbed for EFAULT: `kernel.md`), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes
 (output, its log, a connection's), dial and hang up connections, receive
 what came in (stdin, the network), give memory back, and exit, and

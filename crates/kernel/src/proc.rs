@@ -322,7 +322,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
-        let _ = mm::write_struct(ptid, &tid);
+        mm::write_if_mapped(ptid, &tid);
     }
     if has(CLONE_VFORK) { Err(BLOCK) } else { Ok(tid as u64) }
 }
@@ -376,7 +376,7 @@ pub fn exit(code: u64) -> Result<u64> {
     let me = current();
     if me.clear_child_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
-        let _ = mm::write_struct(me.clear_child_tid, &0u32);
+        mm::write_if_mapped(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
     }
     me.run = Run::Exited; // running, so in no parked list (`sched::end`)
@@ -396,6 +396,7 @@ pub(crate) fn exited_with(code: u64) -> u32 {
 /// code, or the signal that killed it. When pid 1 ends, the VM does (128 +
 /// the signal, as a shell reports it).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
+    mm::put_all_back(); // what a syscall absorbed, before its space goes
     let p = process();
     if p.pid == 1 {
         vmm::exit(match status & TERMSIG {

@@ -259,8 +259,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     });
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    let written = mm::write_struct(sp, &words).and(mm::write_struct(fp, &fpstate(&t.arch)));
-    if written.is_err() {
+    let written = mm::write_if_mapped(sp, &words) && mm::write_if_mapped(fp, &fpstate(&t.arch));
+    if !written {
         return killed(regs, SIGSEGV);
     }
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
@@ -282,7 +282,7 @@ fn killed(regs: &mut Regs, sig: u32) {
 /// SIGSEGV, as on Linux (which takes a misaligned one too).
 pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let uc = regs.rsp; // the handler returned: sp is at uc
-    let Ok(ucontext) = mm::read_struct::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
+    let Some(ucontext) = mm::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
         return end_process(SIGSEGV); // as for a frame that can't be written
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
@@ -290,7 +290,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.arch.set_area(None),
-        fp => mm::read_struct(fp).is_ok_and(|area| t.arch.set_area(Some(area))),
+        fp => mm::read_if_mapped(fp).is_some_and(|area| t.arch.set_area(Some(area))),
     };
     if !restored {
         return end_process(SIGSEGV);
