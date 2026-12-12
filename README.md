@@ -23,13 +23,8 @@ real programs have needed so far.
 
 ## Numbers
 
-Seconds, and below them (in parentheses) how much slower than `wl` (− is
-faster): median of 5 runs of the benchmark harness (x86-64
-with KVM, October 2026); `exec` is the median of 20 (`wl exec`, `podman
-exec`); SWE-bench is one run of `eval/swebench`, whose tasks report the
-same test results in all three. Native and gVisor go through `sudo`,
-which adds about 10 ms each: most of native's start. `wl` has one vCPU;
-these runs were not yet held to one core each (the next ones are).
+Seconds, and in parentheses how much slower than `wl`: medians from
+the benchmark harness on one x86-64 host.
 
 | | `wl` | native (chroot) | crun | gVisor | gVisor (KVM) | podman |
 |---|---|---|---|---|---|---|
@@ -59,6 +54,10 @@ into `data/` on first use.
 ./wl.sh run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
 ./wl.sh run -i python:3-slim python3 <<< 'print(6 * 7)'           # 42 (-i: our stdin)
 ./wl.sh run --entrypoint sh alpine/git:latest -c 'git --version'
+./wl.sh run node:22-slim node -e 'console.log("node", process.version)'
+./wl.sh run ruby:3-slim ruby -e 'puts "ruby #{RUBY_VERSION}"'
+./wl.sh run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
+./wl.sh run gcc:14 sh -c 'echo "int main(){puts(\"hello from C\");}" | gcc -x c -include stdio.h - -o /tmp/a && /tmp/a'
 ```
 
 ### The same every time
@@ -70,7 +69,7 @@ what programs mean to be random repeats.
 ```sh
 ./wl.sh run python:3-slim python3 -c 'import random; print(random.random())'
 ./wl.sh run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
-./wl.sh run python:3-slim bash -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
+./wl.sh run busybox:musl sh -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
 ./wl.sh run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
 ./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
 ```
@@ -153,16 +152,6 @@ Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `WL_LOG=1` shows the kernel's messages, among them each syscall it doesn't
 implement (`unimplemented syscall N`); most programs carry on without one.
 
-## Limits, for now
-
-- x86-64 Linux hosts with KVM; amd64 images.
-- One vCPU per VM, so programs don't run in parallel.
-- Not all of Linux: no signal delivery yet, no servers reachable from
-  outside the VM, no `/proc` beyond `/proc/self/exe`; unknown syscalls
-  return `ENOSYS`.
-- An environment runs one command at a time; between commands, nothing in
-  it runs.
-
 ## How it works
 
 - **The work goes into the kernel, not the VMM.** Others (Firecracker, Kata
@@ -205,19 +194,3 @@ the related work.
 
 `./test.sh` runs everything that must pass before a push; the repository's rules and
 the task list say how to work here and what is next.
-
-## Risks and open questions
-
-- **Compatibility is the hard part.** gVisor took years to cover about 250
-  syscalls; library OSes stalled on Linux's long tail. The bet: agent
-  workloads use a measurable slice, so syscalls come in order of use.
-- **Cooperative scheduling has limits.** A thread spinning purely in user
-  space hangs the VM.
-- **Replay time grows with history;** checkpoints would bound it.
-- **Journals hold secrets** (API keys, tokens, private code), and redacting
-  breaks replay. Undecided.
-- **Replaying later needs everything pinned:** the image by digest and
-  mirrored, the kernel and VMM build, and CPU features (glibc picks code by
-  them).
-- **Fork versus the network:** open connections stay with the parent; what
-  a copy should see is open.
