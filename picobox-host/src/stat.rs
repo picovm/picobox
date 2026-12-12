@@ -95,6 +95,13 @@ impl<H: Host> Host for Counting<H> {
     }
 }
 
+/// When `started` was, in µs since the epoch: where a run's times are on
+/// the clock other processes' logs use (the benchmark harness).
+fn started_unix_us(started: Instant) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    (now - started.elapsed()).as_micros() as u64
+}
+
 /// A field's value, or why a guest counter's has none (text's word for
 /// JSON's null): this host lacks the counter, or it shared the PMU.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,6 +151,8 @@ pub fn print(form: Form, fields: &[(String, Count)]) -> io::Result<()> {
 pub struct Stat {
     form: Form,
     started: Instant,
+    /// When the VM was made (before its counters are opened).
+    made: Instant,
     instructions: Option<File>,
     branches: Option<File>,
     conditional_branches: Option<File>,
@@ -155,12 +164,13 @@ impl Stat {
     /// from `started`. A host with no counter (`kernel.perf_event_paranoid`
     /// above 1, no PMU, a container without perf events) runs it the same.
     pub fn start(vm: &Vm, form: Form, started: Instant) -> Stat {
+        let made = Instant::now();
         let instructions = profile::timed_counter(profile::INSTRUCTIONS).ok();
         let branches = profile::timed_counter(profile::BRANCHES).ok();
         let conditional = profile::conditional_branches();
         let conditional_branches = conditional.and_then(|e| profile::timed_counter(e).ok());
         let kvm = kvm_stats(vm);
-        Stat { form, started, instructions, branches, conditional_branches, kvm }
+        Stat { form, started, made, instructions, branches, conditional_branches, kvm }
     }
 
     /// The run is over: its fields to stderr, from `calls` (`Counting`'s)
@@ -181,6 +191,8 @@ impl Stat {
             ("branches".into(), Count::read(&self.branches)),
             ("conditional_branches".into(), Count::read(&self.conditional_branches)),
             ("wall_us".into(), Count::Counted(self.started.elapsed().as_micros() as u64)),
+            ("started_unix_us".into(), Count::Counted(started_unix_us(self.started))),
+            ("vm_us".into(), Count::Counted((self.made - self.started).as_micros() as u64)),
             ("user_us".into(), Count::Counted(us(usage.ru_utime))),
             ("system_us".into(), Count::Counted(us(usage.ru_stime))),
             ("max_rss_kib".into(), Count::Counted(usage.ru_maxrss as u64)),

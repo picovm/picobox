@@ -70,8 +70,12 @@ part in it. The fields, in order:
   (eight runs of one busybox loop: the measurements, the instruction count).
 - `wall_us`: from the command's start (before the image is read) to
   the stat's printing (after the journal's flush and the samples'
-  write); `user_us`, `system_us`, and `max_rss_kib`, the
-  process's `getrusage` (the vCPU runs on its main thread; guest RAM
+  write); `started_unix_us`, that start on the host's clock (µs since the
+  epoch, where other processes' logs are: the benchmark harness's breakdown); `vm_us`,
+  from the start to the run's own start: the image read, the VM made (its
+  kernel copied in, KVM's VM, slots and vCPU), the journal opened, and
+  `--sample`'s profile started, before the counters are opened; `user_us`, `system_us`, and
+  `max_rss_kib`, the process's `getrusage` (the vCPU runs on its main thread; guest RAM
   touched is in its resident peak).
 - `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
   recv, send, hangup, and poll: the calls the host answers or takes

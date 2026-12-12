@@ -272,6 +272,11 @@ fn stat_counts_a_run_from_the_host() {
     let calls = |name: &str| recorded[name].as_u64().unwrap();
     assert_eq!(calls("journal_events"), responses, "{json}");
     assert!(calls("hypercalls_recv") >= 2, "{json}");
+    // The VM made within the run, which started a moment ago.
+    assert!(0 < calls("vm_us") && calls("vm_us") < calls("wall_us"), "{json}");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let ago = now.as_micros() as u64 - calls("started_unix_us");
+    assert!(ago < 60_000_000, "{json}");
     let replay = pbox_command().args(["replay", "--stat=json", journal]).output().unwrap();
     assert_eq!(replay.status.code(), Some(3));
     let replayed = parsed(&String::from_utf8(replay.stderr).unwrap());
