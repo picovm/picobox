@@ -109,7 +109,9 @@ poll, or a receive, send, or connect that would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a WAIT with the earliest
 timeout, so time passes for real only while a program waits on a
-channel; each channel once, for all its threads' events); a channel's
+channel; each channel once, for all its threads' events, and only as
+many as the call buffer holds, 8,189, the rest not waited for, logged
+as missing: `manychannels.rs`); a channel's
 error or hangup makes it readable and writable, for the next call to
 find.
 Options are accepted, changing nothing, but kept: `getsockopt`

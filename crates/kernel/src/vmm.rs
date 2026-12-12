@@ -94,8 +94,14 @@ pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
 /// error or a hangup counts as what it awaits, for whoever reads or writes
-/// to find), in their order, read from the answer in place.
+/// to find), in their order, read from the answer in place. Those past
+/// the buffer's room aren't awaited, nor answered.
 pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> impl Iterator<Item = u32> {
+    let room = (MAX_SEND - size_of::<u64>()) / 8;
+    if channels.len() > room {
+        missing(format_args!("a wait for more than {room} host channels at once"));
+    }
+    let channels = &channels[..channels.len().min(room)];
     let (_, answer) = call_with(WAIT, 0, 0, 0, |buf| {
         let (head, entries) = buf.split_at_mut(size_of::<u64>());
         head.copy_from_slice(&timeout.to_le_bytes());

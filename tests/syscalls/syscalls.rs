@@ -9,6 +9,7 @@ use host::{Exit, Mmap};
 use kernook_tests::{BUILD, Content, Outcome, image_of, vm, vm_log, vm_trace};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::{fs, os::unix};
 
 /// Path of a test program, e.g. `program("files")`.
@@ -276,6 +277,21 @@ macro_rules! same_as_host {
 
 same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 epoll avx select signals unix inet badptr ignored spin procpid);
 
+/// manychannels.rs's run in the VM holds some 18,000 host fds in this
+/// process: a program started natively beside it would inherit an fd table
+/// that large (select.rs's n past the table reads it), so it runs alone.
+static FDS: RwLock<()> = RwLock::new(());
+
+#[test]
+fn manychannels() {
+    let program = program("manychannels");
+    let vm = {
+        let _alone = FDS.write().unwrap_or_else(PoisonError::into_inner);
+        run_in_vm(&program)
+    };
+    assert_eq!(vm, run_natively(&program), "VM vs. host");
+}
+
 /// dirs.rs runs in the VM as natively, but for the order of its listings
 /// (each run of "listed" lines): the host's is its file system's, the
 /// VM's by name.
@@ -352,6 +368,7 @@ fn native(cmd: &mut Command) -> Outcome {
             _ => Err(std::io::Error::last_os_error()),
         }
     };
+    let _beside = FDS.read().unwrap_or_else(PoisonError::into_inner);
     let cmd = unsafe { cmd.pre_exec(no_core) };
     let cmd = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Its stdin closed at once, by wait_with_output.
