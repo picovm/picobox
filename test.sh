@@ -14,6 +14,9 @@ if [ "$1" = --all ] && ! command -v podman >/dev/null; then
 	echo "--all needs podman: ./setup.sh --all" >&2
 	exit 1
 fi
+# Each test binary runs under timeout (cargo's runner: not the builds), so
+# a hang fails in 5 minutes ("exit status: 124"), not blocks the agent.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300"
 cargo fmt --all --check
 cargo clippy --release --all-targets -- -D warnings
 # One cargo per step: each waits for the lock on ~/.cargo, shared by every
@@ -29,7 +32,7 @@ if ! timeout 30 podman ps -q >/dev/null 2>&1; then
 fi
 # timeout kills the whole process group: the test and its podman commands.
 status=0
-timeout 1200 cargo test --release --test containers -- --ignored podman_ || status=$?
+env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER timeout 1200 cargo test --release --test containers -- --ignored podman_ || status=$?
 if [ $status = 124 ]; then
 	echo "PODMAN TOO SLOW (20 minutes): podman's checks CUT SHORT" >&2
 	exit 0
