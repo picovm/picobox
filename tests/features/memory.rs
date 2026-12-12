@@ -642,17 +642,29 @@ fn a_vms_mappings_are_its_own() {
 /// places just below it, while that is still one writable mapping (before
 /// its image goes in): a VM was seen with its low 12 MiB merged with the
 /// next VM's 2 GiB of RAM and its image. Here a page mapped as that is.
+/// A test running at once in this process may hold the page below; that VM
+/// is then dropped and another made, at a new address.
 #[test]
 fn the_next_vms_memory_is_not_its_own() {
-    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
-    let below = place(&vm).start - 4096;
     let prot = libc::PROT_READ | libc::PROT_WRITE;
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     let fixed = flags | libc::MAP_FIXED_NOREPLACE;
-    let at = unsafe { libc::mmap(below as _, 4096, prot, fixed, -1, 0) };
-    assert_eq!(at as usize, below, "{}", std::io::Error::last_os_error());
-    mappings_are_its_own(&vm);
-    unsafe { libc::munmap(at, 4096) };
+    const TRIES: usize = 8;
+    for _ in 0..TRIES {
+        let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
+        let below = place(&vm).start - 4096;
+        let at = unsafe { libc::mmap(below as _, 4096, prot, fixed, -1, 0) };
+        if at == libc::MAP_FAILED {
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.raw_os_error(), Some(libc::EEXIST), "{error}");
+            continue;
+        }
+        assert_eq!(at as usize, below);
+        mappings_are_its_own(&vm);
+        unsafe { libc::munmap(at, 4096) };
+        return;
+    }
+    panic!("the page below each of {TRIES} VMs' memory was another mapping's");
 }
 
 /// Every mapping smaps gives for `vm` lies in its memory.
