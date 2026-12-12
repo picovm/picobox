@@ -195,7 +195,7 @@ fn snapshot_and_restore() {
     use host::env::{Env, Snapshot};
     let data = host::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
-    let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
+    let env = start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
@@ -218,7 +218,7 @@ fn snapshot_and_restore() {
     assert!(nothing.restore(&snapshot).is_err(), "nothing restored");
     assert!(Snapshot::open(&data, snapshot.id()).is_ok(), "a failed restore ended the snapshot");
     assert_eq!(run(&env, "cat /f"), "again\n");
-    let other = Env::start(bin, &[&pinned("busybox")]).unwrap();
+    let other = start(bin, &[&pinned("busybox")]).unwrap();
     other.restore(&snapshot).unwrap();
     assert_eq!(run(&other, "cat /f"), "kept\n");
     other.stop().unwrap();
@@ -415,4 +415,13 @@ fn remove_an_image() {
     assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// `nook run -d args`, with the `nook` at `nook`: a new environment.
+fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<host::env::Env> {
+    let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;
+    if !run.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
+    }
+    host::env::Env::open(&host::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
 }

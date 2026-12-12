@@ -35,7 +35,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process;
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
@@ -479,15 +479,6 @@ pub struct Env {
 }
 
 impl Env {
-    /// `nook run -d args`, with the `nook` at `nook`: a new environment.
-    pub fn start(nook: &Path, args: &[&str]) -> io::Result<Env> {
-        let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;
-        if !run.status.success() {
-            return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
-        }
-        Env::open(&crate::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
-    }
-
     /// The environment `id`, in the data directory `data`.
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
         let socket = data.join("run").join(format!("{id}.sock"));

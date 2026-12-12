@@ -13,28 +13,21 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.local/share/kernook/oci
-          key: oci-${{ hashFiles('tests/containers.json') }}
+          key: oci-${{ hashFiles('tests/commands/commands.json', 'tests/apps/apps.json') }}
           restore-keys: oci-
-      # Everything built once, first: a build error shows on its own, and
-      # the envs tests drive the release nook, which `test --lib` doesn't
-      # build.
-      - name: build
-        run: cargo build --release
-      # The tests in release, a step per suite, each run even if one before
-      # failed. test.sh also checks formatting, lints, debug builds,
-      # and (with --all) podman's checks.
-      - name: programs
-        if: ${{ !cancelled() }}
-        run: cargo test --release --test programs
-      - name: docs
-        if: ${{ !cancelled() }}
-        run: cargo test --release --test docs
+      # test.sh's tiers, a step each, each run even if one before failed
+      # (each also checks formatting and lints, quickly once built).
       - name: unit
+        run: ./test.sh unit
+      - name: syscalls
         if: ${{ !cancelled() }}
-        run: cargo test --release --lib
-      - name: containers
+        run: ./test.sh syscalls
+      - name: commands
         if: ${{ !cancelled() }}
-        run: cargo test --release --test containers -- --show-output
-      - name: containers report
+        run: ./test.sh commands && cat target/tmp/commands.md >> "$GITHUB_STEP_SUMMARY"
+      - name: apps
         if: ${{ !cancelled() }}
-        run: cat target/tmp/containers.md >> "$GITHUB_STEP_SUMMARY"
+        run: ./test.sh apps && cat target/tmp/apps.md >> "$GITHUB_STEP_SUMMARY"
+      - name: features
+        if: ${{ !cancelled() }}
+        run: ./test.sh features

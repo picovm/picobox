@@ -1,4 +1,4 @@
-//! Runs the test programs (tests/guest/src/bin/, built for their own
+//! Runs the test programs (tests/syscalls/programs/src/bin/, built for their own
 //! target: `kernook_tests::guest`) in the VM and natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
