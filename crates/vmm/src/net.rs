@@ -116,11 +116,15 @@ impl Net {
         self.sockets.len() as i64 - 1
     }
 
-    /// Connecting blocks (the whole VM waits); sending and receiving don't.
+    /// Connecting blocks (the whole VM waits) but for a non-blocking
+    /// socket's; sending and receiving don't.
     fn use_socket(&self, fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         match op {
-            NET_CONNECT => match sockaddr(data) {
+            NET_CONNECT => match sockaddr(&data[4..]) {
                 Some((sa, _)) => {
+                    // A non-blocking socket's: in progress, until its wait.
+                    let wait = if read_head::<u32>(data) != 0 { libc::O_NONBLOCK } else { 0 };
+                    unsafe { libc::fcntl(fd, libc::F_SETFL, wait) };
                     let len = sa.len() as libc::socklen_t;
                     (check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len) } as isize), 0)
                 }

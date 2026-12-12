@@ -30,8 +30,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
     AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_WR,
-    SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    sockaddr_in, sockaddr_in6,
+    SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM,
+    SOL_SOCKET, sockaddr_in, sockaddr_in6,
 };
 use worldline_abi::{
     ANSWER_HEAD, IO_BUF_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
@@ -46,8 +46,10 @@ pub struct Socket {
     host_socket: Option<u32>,
     /// Its own address, once bound.
     local: Option<Vec<u8>>,
-    /// The peer's address, once connected.
+    /// The peer's address, once connected (or connecting).
     peer: Option<Vec<u8>>,
+    /// The host socket's connect is in progress (a non-blocking one's).
+    connecting: bool,
     /// Connected inside the guest.
     stream: Option<Stream>,
     /// Listening: connections waiting for `accept`.
@@ -71,6 +73,7 @@ impl Socket {
             host_socket,
             local: None,
             peer: None,
+            connecting: false,
             stream: None,
             queue: None,
             awaited: 0,
@@ -260,14 +263,14 @@ pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Connecting is done at once, even for a non-blocking socket: inside the
-/// guest, to a listener's queue; outside, the VMM's connect waits. Our own
-/// address with no listener on the port goes to the VMM too, which refuses
-/// it (but in tests that reach a server on the host's loopback).
+/// Connecting inside the guest is done at once, to a listener's queue;
+/// outside, the VMM connects, a non-blocking socket's in the background
+/// (`getsockopt`'s SO_ERROR asks how it went). Our own address with no
+/// listener on the port goes to the VMM too, so to the host's.
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd, 0)?;
+    let (socket, nonblock) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
-    if s.peer.is_some() && matches!(s.ty, SOCK_STREAM | SOCK_SEQPACKET) {
+    if s.peer.is_some() && matches!(s.ty, SOCK_STREAM | SOCK_SEQPACKET) && !s.connecting {
         return Err(EISCONN);
     }
     let addr = user::bytes(addr, len as usize);
@@ -275,6 +278,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket); the next connect makes a new one.
         s.peer = None;
+        s.connecting = false;
         return Ok(0);
     }
     if s.family == AF_UNIX {
@@ -323,7 +327,13 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         }
         None => {
             let none = if own { ECONNREFUSED } else { ENETUNREACH };
-            host::call(NET_CONNECT, s.host_socket.ok_or(none)?, &[addr]).0?;
+            let host = s.host_socket.ok_or(none)?;
+            let r = host::call(NET_CONNECT, host, &[&(nonblock as u32).to_le_bytes(), addr]).0;
+            // A non-blocking socket's goes on: its poll says when it is
+            // done, SO_ERROR how (requests' connect timeouts wait so).
+            s.connecting = matches!(r, Err(EINPROGRESS | EALREADY));
+            s.peer = s.connecting.then(|| addr.to_vec());
+            r?;
         }
     }
     s.peer = Some(addr.to_vec());
@@ -541,7 +551,9 @@ fn write_addr(sockaddr: &[u8], addr: u64, addr_len: u64) {
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
-    let name = socket.borrow().peer.clone().ok_or(ENOTCONN)?;
+    let s = socket.borrow();
+    // Connecting isn't connected, as Linux's SYN_SENT.
+    let name = s.peer.clone().filter(|_| !s.connecting).ok_or(ENOTCONN)?;
     write_addr(&name, addr, addr_len);
     Ok(0)
 }
@@ -604,11 +616,28 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     Ok(0)
 }
 
-/// SO_TYPE is the type; any other option reads as set, or 0 (SO_ERROR: no
-/// error, since connecting finishes at once).
+/// SO_TYPE is the type; SO_ERROR how a non-blocking connect went (else
+/// none); any other option reads as set, or 0.
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let key = (level as u32, name as u32);
+    if key == (SOL_SOCKET, SO_ERROR) && socket.borrow().connecting {
+        let mut s = socket.borrow_mut();
+        // Connecting again asks how it went: done, going on, or failed (and
+        // then not connected).
+        let peer = s.peer.take().unwrap();
+        let r = host::call(NET_CONNECT, s.host_socket.unwrap(), &[&1u32.to_le_bytes(), &peer]).0;
+        s.connecting = matches!(r, Err(EALREADY | EINPROGRESS));
+        let error = match r {
+            Ok(_) | Err(EISCONN) | Err(EALREADY | EINPROGRESS) => 0,
+            Err(e) => e,
+        };
+        if error == 0 {
+            s.peer = Some(peer);
+        }
+        write_addr(&error.to_le_bytes(), val, len);
+        return Ok(0);
+    }
     // The peer's credentials: the caller's own, one user's sandbox's
     // (tmux's server lets in a client of its own uid).
     if key == (SOL_SOCKET, SO_PEERCRED) {

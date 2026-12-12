@@ -40,7 +40,9 @@
 //!               kernel panicked (after logging why); the VM is done
 //! NET_SOCKET    handle: the type (SOCK_STREAM or SOCK_DGRAM), data: the
 //!               family (u32, AF_INET or AF_INET6); result: a new socket
-//! NET_CONNECT   data: a sockaddr (connecting waits)
+//! NET_CONNECT   data: whether not to wait (u32: 1 for a non-blocking
+//!               socket's, which may be EINPROGRESS; asked again, EALREADY,
+//!               EISCONN, or how it failed), then a sockaddr
 //! NET_SEND      data: a sockaddr's length (u32: 0 for none, to send to the
 //!               peer) and the sockaddr, then the bytes; result: how many sent
 //! NET_RECV      data: the most to receive (u32) and flags (u32: MSG_PEEK,

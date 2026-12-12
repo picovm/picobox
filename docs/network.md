@@ -12,8 +12,13 @@ so the host's TCP/IP does the protocol, and there is no network stack in
 the guest and no network card. `wl` gives every run the network, as
 Docker gives a container by default, and no option takes it away (an
 RL episode that must repeat exactly replays its journal, or uses no
-network). Each guest socket has a host socket. The VMM's connect blocks (the whole VM waits), and its
-sends and receives don't.
+network). Each guest socket has a host socket. A blocking socket's
+connect blocks in the VMM (the whole VM waits); a non-blocking one's
+goes on there (`EINPROGRESS`), its poll says when it is done, and
+`SO_ERROR` how, the kernel asking the VMM by connecting again (`EISCONN`,
+`EALREADY`, or the error): requests' connect timeouts wait so, where a
+connect that waited on the host's two minutes of retries failed instead.
+Sends and receives don't block.
 
 A stream's receive takes all there is up to its buffer, in as many VMM
 calls as that takes, as Linux's does (tokio takes a short read as the
@@ -40,7 +45,8 @@ block) is what the VMM waits for when no thread can run; a host socket's
 error or hangup makes it readable and writable, for the next call to
 find. Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
-type, and 0 for anything else (`SO_ERROR`: connecting finishes at once);
+type, `SO_ERROR` how a non-blocking connect went, and 0 for anything
+else;
 `SO_PASSCRED` on a connected Unix socket also gives its reads the
 sender's credentials (set before connecting, it does nothing, logged as
 missing).
