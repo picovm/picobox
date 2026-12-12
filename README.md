@@ -14,8 +14,8 @@ Picobox runs unmodified Linux container images by co-designing a guest kernel
     30 s.
   - **Dense:** Idle Python environment in **~1 MB**, fitting **32k**
     environments in 32 GB.
-- **Deterministic:** Same inputs give the same execution; record external I/O
-  to replay identically offline or rewind to any step.
+- **Deterministic:** Same inputs, same execution; record external I/O to
+  replay offline or rewind to any step.
 - **Branchable:** Fork a running environment copy-on-write in **2.3–3.4 ms**
   (**0.78 MB** per branch).
 - **Linux-compatible:** Runs unmodified Docker/OCI images, including Python,
