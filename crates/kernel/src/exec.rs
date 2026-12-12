@@ -55,10 +55,7 @@ pub fn exec(
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
     let argv = Rc::new(argv);
-    let space = mm::fresh(exe_path(found)?, argv.clone());
-    // Active before the old space is freed (unless a vfork parent keeps it).
-    space.get().activate();
-    *proc::mm_slot() = space;
+    mm::new_space(exe_path(found)?, argv.clone());
     proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);

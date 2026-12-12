@@ -113,7 +113,7 @@ fn pid_dir(pid: u32) -> InodeRef {
 fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     let p = proc::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
-        proc::State::Live { mm, .. } => Some(&*mm.get()),
+        proc::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
         _ => None, // a zombie's
     };
     let exe = space.map_or(&[][..], |s| &s.exe);

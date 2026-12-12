@@ -412,10 +412,11 @@ fn switch(regs: &mut Regs, next: usize) {
             me.arch.regs = regs.clone();
             me.arch.save();
         }
-        let old = me.process.clone();
+        let old =
+            if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
         let t = &mut tasks.threads[next];
-        let State::Live { mm: new, .. } = &t.process.get().state else { unreachable!() };
-        if !matches!(&old.get().state, State::Live { mm, .. } if Rc::ptr_eq(mm, new)) {
+        let State::Live { mm: Some(new), .. } = &t.process.get().state else { unreachable!() };
+        if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
             new.get().activate();
         }
         // Current from here: a fault writing its memory is in its space.
