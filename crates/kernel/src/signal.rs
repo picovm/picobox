@@ -76,10 +76,10 @@ const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
 
 pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let sig = sig as u32;
-    if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
+    if !(1..=64).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
         return Err(EINVAL);
     }
-    let new = (new != 0).then(|| mm::read_struct::<Action>(new)).transpose()?;
+    let new = if new == 0 { None } else { Some(mm::read_struct::<Action>(new)?) };
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
@@ -98,12 +98,13 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let mask = t.sigmask;
     if set != 0 {
         let set = mm::read_struct::<u64>(set)?;
-        t.sigmask = match how as u32 {
+        let new = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
             SIG_SETMASK => set,
             _ => return Err(EINVAL),
-        } & !UNBLOCKABLE;
+        };
+        t.sigmask = new & !UNBLOCKABLE;
     }
     mm::write_unless_null(old, &mask)?;
     Ok(0)
@@ -247,7 +248,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
     ucontext[UC_MCONTEXT..][..18].copy_from_slice(&regs.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
-    ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
+    ucontext[MC_SEGMENTS] = (crate::arch::USER_DS << 48) | crate::arch::USER_CS;
     ucontext[MC_OLDMASK] = old_mask;
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
@@ -264,7 +265,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
         return killed(regs, SIGSEGV);
     }
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
-    t.sigmask |= bit(sig) | mask & !UNBLOCKABLE;
+    t.sigmask |= bit(sig) | (mask & !UNBLOCKABLE);
 }
 
 /// Killed by `sig`: the process ends, and the next thread runs (and maybe
@@ -345,7 +346,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     // is unblocked (sigtimedwait takes it so).
     let handler = list[first].process.get().actions.get(sig).handler;
     let blocked = list[first].sigmask & bit(sig) != 0;
-    if !blocked && (handler == SIG_IGN || handler == SIG_DFL && !kills(pid, sig)) {
+    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
         return;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
