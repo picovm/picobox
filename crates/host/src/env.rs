@@ -23,10 +23,9 @@
 //! VM of its own (`Snapshot::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
-//! (`keep`): `b` branches a new environment from it, `r` and an
-//! environment's id restore that one, `c` writes it as a checkpoint, and
-//! `s` ends it. A checkpoint's child writes the snapshot it holds to the
-//! client and exits. Recorded, the
+//! (`keep`): `b` branches a new environment from it, `c` writes it as a
+//! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
+//! it holds to the client and exits. Recorded, the
 //! server also pauses at each wait for a command, and `serve` marks it in
 //! the journal (`Record::mark`), where a replay can stop.
 
@@ -291,7 +290,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
             0 => {
                 let snapshot = vm.snapshot(state);
                 let done = match ask {
-                    b'b' => copy(snapshot, host, journal, path, false, client),
+                    b'b' => copy(snapshot, host, journal, path, client),
                     b'k' => keep(snapshot, host, journal, path, client),
                     // Not `?`: an error here must exit, not return into
                     // the parent's code with its socket to remove.
@@ -318,62 +317,50 @@ fn disown(host: &mut Served) {
 }
 
 /// The journal of a new copy or snapshot served at `path`: `record`'s (if
-/// any) so far, copied to `<journal>.new` (`own` renames it), where
-/// `<journal>` is `<record>.<id>`, which a branch of it copies in turn.
+/// any) so far, copied to `<record>.<id>`, which a branch of it copies in
+/// turn.
 fn new_journal(record: &Option<String>, path: &Path) -> io::Result<Option<String>> {
     let Some(file) = record else { return Ok(None) };
     let id = path.file_stem().unwrap().to_string_lossy();
     let journal = format!("{file}.{id}");
-    fs::copy(file, format!("{journal}.new"))?;
+    fs::copy(file, &journal)?;
     Ok(Some(journal))
 }
 
-/// A forked child's copy: `snapshot` a VM again, serving `path` (a new
-/// socket, or the environment's to `restore`) until it is stopped.
+/// A forked child's copy: `snapshot` a VM again, serving `path`, a new
+/// socket, until it is stopped.
 fn copy(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
     journal: Option<String>,
     path: PathBuf,
-    restore: bool,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     disown(&mut host);
     let vm = snapshot.resume()?;
-    own(&mut host, &journal, path, restore, client)?;
+    own(&mut host, &journal, path, client)?;
     let server = host.host();
     if server.log.is_some() {
-        // Its own, not interleaved with the original's (a restored one's
-        // goes on with the environment's).
-        let log = server.path.with_extension("log");
-        server.log = Some(File::options().create(true).append(true).open(log)?);
+        // Its own, not interleaved with the original's.
+        server.log = Some(File::create(server.path.with_extension("log"))?);
     }
     serve(vm, host, journal)
 }
 
-/// In a new copy or snapshot (after `disown`): serve at `path` from now
-/// on, a new socket or, to `restore`, the environment's there
-/// (`take_over`), journaling to `journal` (`new_journal`'s); then answer
-/// `client` with the id, `path`'s stem.
+/// In a new copy or snapshot (after `disown`): serve at `path`, a new
+/// socket, from now on, journaling to `journal` (`new_journal`'s); then
+/// answer `client` with the id, `path`'s stem.
 fn own(
     host: &mut Served,
     journal: &Option<String>,
     path: PathBuf,
-    restore: bool,
     mut client: UnixStream,
 ) -> io::Result<()> {
-    let listener = if restore { take_over(&path) } else { UnixListener::bind(&path) };
-    if let (Err(_), Some(journal)) = (&listener, journal) {
-        let _ = fs::remove_file(format!("{journal}.new"));
-    }
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = host.host();
-    server.listener = listener?;
+    server.listener = UnixListener::bind(&path)?;
     server.path = path;
     if let Some(journal) = journal {
-        // Renamed: a predecessor restored from here too, killed, may still
-        // be writing the one it replaces.
-        fs::rename(format!("{journal}.new"), journal)?;
         host.set_out(Box::new(File::options().append(true).open(journal)?));
     }
     let _ = client.write_all(id.as_bytes());
@@ -383,11 +370,9 @@ fn own(
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
 /// `path`, `<id>.snap` beside the environment's socket: `b` makes a new
-/// environment from it, `r` and an
-/// environment's id restore that one to it in place, `c` writes it to
-/// the client as a checkpoint, and `s` ends it, removing its journal. Each
-/// copy resumes, and each checkpoint is written, in a child, so the
-/// snapshot stays for the next.
+/// environment from it, `c` writes it to the client as a checkpoint, and
+/// `s` ends it, removing its journal. Each copy resumes, and each
+/// checkpoint is written, in a child, so the snapshot stays for the next.
 fn keep(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
@@ -396,27 +381,35 @@ fn keep(
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     disown(&mut host);
-    own(&mut host, &record, path, false, client)?;
+    own(&mut host, &record, path, client)?;
     loop {
         let Ok((mut client, _)) = host.host().listener.accept() else { continue };
         let mut ask = Vec::new();
         if client.read_to_end(&mut ask).is_err() {
             continue; // a client gone: the snapshot stays for the next
         }
-        let (id, restore) = match ask.split_first() {
-            Some((b'b', _)) => {
+        match ask.as_slice() {
+            b"b" => {
                 let Ok(id) = random_hex(6) else { continue };
-                (id, false)
+                let path = host.host().path.with_file_name(format!("{id}.sock"));
+                let Ok(journal) = new_journal(&record, &path) else { continue };
+                match unsafe { libc::fork() } {
+                    -1 => {} // the client answered with nothing: failed
+                    0 => {
+                        let done = copy(snapshot, host, journal, path, client);
+                        process::exit(if done.is_ok() { 0 } else { 1 })
+                    }
+                    _ => {} // the copy answers
+                }
             }
-            Some((b'r', env)) => (String::from_utf8_lossy(env).into_owned(), true),
-            Some((b'c', _)) => {
+            b"c" => {
+                // The child answers (or fails to fork: nothing).
                 if unsafe { libc::fork() } == 0 {
                     let done = checkpoint::write(&mut client, host.header(), &snapshot);
                     process::exit(if done.is_ok() { 0 } else { 1 })
                 }
-                continue; // the child answers (or fails to fork: nothing)
             }
-            Some((b's', _)) => {
+            b"s" => {
                 // Our memory freed and socket removed before `client` is
                 // answered. Our journal goes too: the environment's up to
                 // here, copied for copies.
@@ -427,34 +420,9 @@ fn keep(
                 drop(host);
                 return Ok(());
             }
-            _ => continue,
-        };
-        let ours = host.host().path.clone();
-        let path = ours.with_file_name(format!("{id}.sock"));
-        // Copied before a restore takes the socket, so that a failed copy
-        // leaves the environment as it was.
-        let Ok(journal) = new_journal(&record, &path) else { continue };
-        match unsafe { libc::fork() } {
-            -1 => continue, // the client answered with nothing: failed
-            0 => {
-                let done = copy(snapshot, host, journal, path, restore, client);
-                process::exit(if done.is_ok() { 0 } else { 1 })
-            }
-            _ => {} // the copy answers
+            _ => {}
         }
     }
-}
-
-/// A listener at `path` in place of its environment's, whose process is
-/// then killed, busy or not: a restore ends a command that never would.
-/// Not waited for (its exit, freeing 2 GiB of mappings, takes ~20 ms).
-fn take_over(path: &Path) -> io::Result<UnixListener> {
-    let old = peer(&UnixStream::connect(path)?)?;
-    let temp = path.with_extension(random_hex(4)?);
-    let listener = UnixListener::bind(&temp)?;
-    fs::rename(&temp, path)?;
-    kill(&old);
-    Ok(listener)
 }
 
 /// Random hex, for ids and nonces.
@@ -467,8 +435,8 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 /// A client of a live environment, what `nook exec`, `nook branch`, `nook stop`,
 /// and the others are (and a benchmark client's `_exec` speaks): each call a
 /// request on its socket, `<id>.sock`, or a snapshot's (`snapshot`),
-/// `<id>.snap`, which runs nothing but branches, restores, checkpoints,
-/// and stops.
+/// `<id>.snap`, which runs nothing but branches, checkpoints, and
+/// stops.
 pub struct Env {
     pub socket: PathBuf,
 }
@@ -532,8 +500,7 @@ impl Env {
     }
 
     /// A snapshot of the environment, between commands: it makes
-    /// environments in this state (`branch`) or puts one back in it
-    /// (`restore`).
+    /// environments in this state (`branch`).
     pub fn snapshot(&self) -> io::Result<Env> {
         let id = answered(ask(&self.socket, b"k")?, "the snapshot failed")?;
         Ok(Env { socket: self.socket.with_file_name(format!("{id}.snap")) })
@@ -560,18 +527,6 @@ impl Env {
             return Err(io::Error::other("the checkpoint failed"));
         }
         out.flush()
-    }
-
-    /// Put the environment back in `snapshot`'s state, in place: the same
-    /// id and socket. A command running (one that never ends) is ended.
-    pub fn restore(&self, snapshot: &Env) -> io::Result<()> {
-        // An environment would take the request as no command, and keep
-        // the client waiting while it is busy.
-        if !snapshot.is_snapshot() {
-            return Err(io::Error::other(format!("{}: not a snapshot", snapshot.id())));
-        }
-        let request = [b"r", self.id().as_bytes()].concat();
-        answered(ask(&snapshot.socket, &request)?, "the restore failed").map(|_| ())
     }
 
     /// End the environment, returning once its VM is gone, or the

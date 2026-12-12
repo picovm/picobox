@@ -105,10 +105,11 @@ nook exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
 nook exec $orig cat /tmp/name                  # orig: untouched
 nook exec $copy cat /tmp/name                  # copy
 snap=$(nook snapshot $orig)                    # keep its state
-nook exec $orig rm /tmp/name; nook restore $orig $snap  # and go back to it
-nook exec $orig cat /tmp/name                  # orig, again
-echo data | nook exec -i $orig sh -c 'cat > /tmp/in'  # a file in: stdin
-nook stop $snap; nook stop $orig; nook stop $copy
+nook exec $orig rm /tmp/name                   # a step to take back:
+back=$(nook branch $snap); nook stop $orig     # branch the snapshot, stop the old one
+nook exec $back cat /tmp/name                  # orig, again
+echo data | nook exec -i $back sh -c 'cat > /tmp/in'  # a file in: stdin
+nook stop $snap; nook stop $back; nook stop $copy
 ```
 
 ### From agent harnesses
@@ -154,12 +155,11 @@ numbers, in the measurements.
 | `nook run [options] <image> [args]...` | Run an image in a fresh VM, as `docker run` does, and exit with its exit code. |
 | `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
 | `nook exec [-i] [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours): its output and errors, apart, then its exit code. |
-| `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
+| `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
+| `nook branch [--record <journal>] <file\|->` | A new environment from a checkpoint (`-`: stdin), its image already pulled; print its id. Recorded, its journal replays from the checkpoint. An argument that is a file that exists (or `-`) is a checkpoint; any other, an id. |
 | `nook branch <journal> --at <k>` | A new environment as a recorded one (`--record`) was after its k-th command: its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
-| `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
-| `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to restore on another machine; the environment goes on. |
-| `nook restore [--record <journal>] <file\|->` | A new environment from a checkpoint (`-`: stdin), its image already pulled; print its id. Recorded, its journal replays from the checkpoint. |
+| `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to branch on another machine; the environment goes on. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |

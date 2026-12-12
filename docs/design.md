@@ -201,8 +201,9 @@ in guest RAM, nothing else needs copying, and each side pays only for
 the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
-but branches new environments in its state or restores one in place (the
-same id), to take back a step that failed or never ends. And because a
+but branches new environments in its state; to take back a step that
+failed or never ends, the snapshot taken before it is branched and the
+environment stopped (a new id: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
 branches at any step after the fact, even once it is gone: `nook branch
 <journal> --at <k>` replays its first k commands, checked against the
@@ -214,7 +215,10 @@ kept in a process with no VM (fast, gone with that process); a
 pages and the vCPU but not the image (a file, or anything holding a
 stream: it outlives the host and moves to another machine, which maps
 the image from its own store, `running.md`); and a **recording**, a
-journal and a step (any step, at the cost of replaying it). Snapshots
+journal and a step (any step, at the cost of replaying it). One command,
+`nook branch`, makes a live environment from any of the four; `nook
+snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
+`--record` a recording. Snapshots
 are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot or at a checkpoint, its
 base, and replays from there. Determinism makes branching meaningful: two copies

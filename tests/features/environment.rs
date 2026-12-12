@@ -243,7 +243,7 @@ impl Served {
 
     /// An environment from the checkpoint `input`, `name` in `dir`;
     /// its journal's base `base`, the checkpoint's file, if given (as
-    /// `nook restore --record` makes it).
+    /// `nook branch --record` makes it).
     fn restore(dir: &Path, name: &str, input: &mut dyn Read, base: Option<&Path>) -> Served {
         let mut header = checkpoint::header(input).unwrap();
         header.base = base.map_or(String::new(), |b| b.to_str().unwrap().to_owned());

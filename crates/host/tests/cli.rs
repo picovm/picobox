@@ -254,16 +254,12 @@ fn out_of_memory() {
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
 }
 
-/// A snapshot keeps an environment's state, memory and files: restored
-/// (twice), the environment is back in it in place, its next pid the
-/// same; a restore that names no environment, or no snapshot, fails,
-/// leaving the snapshot and the environment as they were; another environment restores to it
-/// too; a branch of the snapshot starts in it and goes on apart (and
-/// `nook branch` of that prints an id the client opens); a restore ends a
-/// command that never would; a snapshot runs no command; a stopped
-/// snapshot is gone, and so is a stopped environment.
+/// A snapshot keeps an environment's state, memory and files: a branch of
+/// it starts in it, its next pid the same, and goes on apart (and `nook
+/// branch` of that prints an id the client opens); a snapshot runs no
+/// command; a stopped snapshot is gone, and so is a stopped environment.
 #[test]
-fn snapshot_and_restore() {
+fn snapshot_and_branch() {
     use host::env::Env;
     let data = host::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
@@ -282,42 +278,14 @@ fn snapshot_and_restore() {
     assert!(err.contains("a snapshot runs nothing"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.id().to_owned();
-    for _ in 0..2 {
-        env.restore(&snapshot).unwrap();
-        assert_eq!(Env::open(&data, &id).unwrap().id(), id);
-        assert_eq!(run(&env, "echo $$; cat /f"), format!("{pid}kept\n"));
-        run(&env, "echo again > /f");
-    }
-    let nothing = Env { socket: data.join("run/nowhere.sock") };
-    assert!(nothing.restore(&snapshot).is_err(), "nothing restored");
-    let err = env.restore(&env).unwrap_err().to_string();
-    assert!(err.contains("not a snapshot"), "{err}");
-    assert!(Env::open(&data, snapshot.id()).is_ok(), "a failed restore ended the snapshot");
-    assert_eq!(run(&env, "cat /f"), "again\n");
-    let other = start(bin, &[&pinned("busybox")]).unwrap();
-    other.restore(&snapshot).unwrap();
-    assert_eq!(run(&other, "cat /f"), "kept\n");
-    other.stop().unwrap();
     let copy = snapshot.branch().unwrap();
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
-    assert_eq!(run(&env, "cat /f"), "again\n");
+    assert_eq!(run(&env, "cat /f"), "changed\n");
     // `nook branch` of an environment prints the copy's id.
     let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
-
-    let endless = std::thread::spawn({
-        let env = Env { socket: env.socket.clone() };
-        move || {
-            let argv = ["sh".into(), "-c".into(), "while :; do :; done".into()];
-            env.exec("", &argv, b"", &mut io::sink(), &mut io::sink())
-        }
-    });
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    env.restore(&snapshot).unwrap();
-    assert!(endless.join().unwrap().is_err(), "the endless command answered");
-    assert_eq!(run(&env, "cat /f"), "kept\n");
 
     snapshot.stop().unwrap();
     assert!(Env::open(&data, snapshot.id()).is_err(), "the snapshot is left");
@@ -328,21 +296,19 @@ fn snapshot_and_restore() {
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
-/// A restored environment's journal is the snapshot's, the commands since
-/// the snapshot left out, continued: it replays the branch kept; so is a
-/// branch of the snapshot's; the snapshot's own goes when it is stopped.
-/// With `nook snapshot`, `nook restore`, and `nook branch` of a snapshot.
+/// A branch of a snapshot journals the snapshot's journal (the
+/// environment's up to the snapshot, the commands since left out), then
+/// its own: it replays the branch; the snapshot's own goes when it is
+/// stopped. With `nook snapshot` and `nook branch` of a snapshot.
 #[test]
-fn restore_journals() {
-    let journal = format!("{}/restore-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+fn snapshot_journals() {
+    let journal = format!("{}/snapshot-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "echo", "before"]);
     let snapshot = nook(&["snapshot", id]);
     let snapshot = snapshot.trim();
     assert_eq!(nook(&["exec", id, "echo", "dropped"]), "dropped\n");
-    nook(&["restore", id, snapshot]);
-    assert_eq!(nook(&["exec", id, "echo", "after"]), "after\n");
     let copy = nook(&["branch", snapshot]);
     let copy = copy.trim();
     assert_eq!(nook(&["exec", copy, "echo", "branched"]), "branched\n");
@@ -351,11 +317,52 @@ fn restore_journals() {
     }
     let own = format!("{journal}.{snapshot}");
     assert!(!std::path::Path::new(&own).exists(), "the stopped snapshot's journal is left");
-    for (env, kept, not) in [(id, "after", "branched"), (copy, "branched", "after")] {
-        let replayed = nook(&["replay", &format!("{journal}.{snapshot}.{env}")]);
-        assert!(replayed.contains("before\n") && replayed.contains(kept), "{replayed}");
-        assert!(!replayed.contains("dropped") && !replayed.contains(not), "{replayed}");
+    let replayed = nook(&["replay", &format!("{journal}.{snapshot}.{copy}")]);
+    assert!(replayed.contains("before\n") && replayed.contains("branched"), "{replayed}");
+    assert!(!replayed.contains("dropped"), "{replayed}");
+}
+
+/// A checkpoint branched from its file (`nook branch <file>`) and from
+/// stdin (`nook branch -`): each new environment has what the original
+/// had at the checkpoint, not what it did after; recorded (`--record`),
+/// its journal replays from the checkpoint; and a file that isn't there
+/// is taken for an id.
+#[test]
+fn branch_a_checkpoint() {
+    let file = format!("{}/checkpoint-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let journal = format!("{file}.nook");
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
+    nook(&["checkpoint", id, &file]);
+    nook(&["exec", id, "sh", "-c", "echo changed > /f"]);
+    let from_file = nook(&["branch", &file]);
+    let from_file = from_file.trim();
+    assert_eq!(nook(&["exec", from_file, "cat", "/f"]), "kept\n");
+    let recorded = nook(&["branch", "--record", &journal, &file]);
+    let recorded = recorded.trim();
+    assert_eq!(nook(&["exec", recorded, "cat", "/f"]), "kept\n");
+    let mut piped = nook_command()
+        .args(["branch", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    piped.stdin.take().unwrap().write_all(&std::fs::read(&file).unwrap()).unwrap();
+    let from_stdin = String::from_utf8(piped.wait_with_output().unwrap().stdout).unwrap();
+    let from_stdin = from_stdin.trim();
+    assert_eq!(nook(&["exec", from_stdin, "cat", "/f"]), "kept\n");
+    assert_eq!(nook(&["exec", id, "cat", "/f"]), "changed\n");
+    for env in [id, from_file, recorded, from_stdin] {
+        nook(&["stop", env]);
     }
+    let replay = nook_command().args(["replay", &journal]).output().unwrap();
+    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+    assert!(String::from_utf8_lossy(&replay.stdout).starts_with("kept\n"));
+    std::fs::remove_file(&file).unwrap();
+    let gone = nook_command().args(["branch", &file]).output().unwrap();
+    let why = String::from_utf8_lossy(&gone.stderr);
+    assert!(why.contains("no such environment"), "{why}");
 }
 
 /// A recorded environment branched at its k-th command (`nook branch

@@ -51,7 +51,7 @@ asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
 A journal starts where its run starts: at boot, or, for an environment
-restored from a checkpoint (`running.md`), at that checkpoint, which its
+branched from a checkpoint (`running.md`), at that checkpoint, which its
 header names by its file's path (`Header::base`; empty for a boot). Its
 replay loads the checkpoint (`host::start`) and goes on from there, so
 it replays the commands since the checkpoint, not those before (the
