@@ -92,7 +92,7 @@ writes none: its layers' links are within the layer). The index is the
 merged tree, breadth first, with no whiteouts or flags, in a format of
 its own (`crates/image/src/index.rs`), which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: 32-byte entries (a page holds 128), each distinct
+no field decoded: 40-byte entries (a page holds 102), each distinct
 mode, uid, and gid once in a table an entry points into by a `u16` (an
 image with more than 65,536 of them fails its import, as one past the
 index's `u32` offsets would; none has come near), the files

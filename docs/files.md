@@ -25,14 +25,15 @@ numbers are the index's entry indices plus one (a hard link's are its
 first entry's), then a counter from there, so an image's are the same
 whatever a run did first, and small (git keeps 32 bits of them). A
 directory is an overlay (`fs::Dir`): its children in the index, sorted
-by name and read where they are mapped, under a `BTreeMap` of what the
-program changed (a name added, to its node; an image name removed, to
-None) and of the nodes lookups made of the image's names, whose keys
-are borrowed from the index; a directory the program made has only the
-map. A lookup tries the map, then binary-searches the index's children,
-comparing each entry's first four name bytes (`index::key`, kept in the
-entry, bbtree's inline keys) before the name, and keeps the node it
-made. A directory lists in order of name, the same everywhere:
+by name and read where they are mapped; the nodes lookups made of them,
+by position among those children; and, made on the first change, what
+the program changed (`Changes`: the image's names removed, by position,
+and a `BTreeMap` of the names it added, to their nodes); a directory the
+program made has only the added names. A lookup tries the added names,
+then binary-searches the index's children (the last position found
+first, `hint`), comparing each entry's first eight name bytes
+(`index::key`, kept in the entry, bbtree's inline keys) before the
+name, and keeps the node it made at that position. A directory lists in order of name, the same everywhere:
 `getdents64` merges the index's children with the map, an image name
 there replaced by what the map says, giving inode and type from the
 index for a name with no node (making none), and goes on after the last
