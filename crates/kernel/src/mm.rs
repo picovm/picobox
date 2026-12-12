@@ -19,7 +19,7 @@ pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
 const STACK_SIZE: u64 = 8 << 20;
 const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
-pub const USER_END: u64 = 1 << 47;
+const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;
 /// A read fault in a private file mapping maps the file's pages in this
 /// aligned window around it, as Linux's fault-around does (Linux's 16
@@ -186,6 +186,28 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
     vmas.get(i).filter(|v| v.start <= addr)
 }
 
+/// The protection that permits an access: any of these bits (a read of an
+/// execute-only page goes ahead, as on x86).
+fn permits(write: bool) -> u32 {
+    if write { PROT_WRITE } else { PROT_READ | PROT_EXEC }
+}
+
+/// How many of the `len` bytes from `addr` are mapped for the access with
+/// no gap: where a page fault would map the pages, so the kernel may touch
+/// them (`user.rs` checks every pointer a program passes).
+pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
+    let vmas = &space().vmas;
+    let end = addr.saturating_add(len);
+    let mut at = addr;
+    while at < end {
+        match vma_at(vmas, at) {
+            Some(v) if v.prot & permits(write) != 0 => at = v.end,
+            _ => break,
+        }
+    }
+    at.min(end) - addr
+}
+
 /// Where `addr` is for every process, if it is in a shared mapping and
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn futex_key(addr: u64) -> Option<u64> {
@@ -200,8 +222,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     let space = space();
     let Some(v) = vma_at(&space.vmas, addr) else { return false };
     let page = addr & !(PAGE - 1);
-    let allowed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
-    if v.prot & allowed == 0 {
+    if v.prot & permits(write) == 0 {
         return false;
     }
     if let Some(frame) = arch::translate(space.pml4, page) {
@@ -351,7 +372,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     if !pages().all(mapped) {
         return Err(ENOMEM);
     }
-    let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize);
+    let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
         *b = arch::translate(space.pml4, page).is_some() as u8;
     }

@@ -40,13 +40,13 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let mut found = 0;
     for i in 0..count {
         let at = fds + i * size_of::<pollfd>() as u64;
-        let p: pollfd = user::read_struct(at);
+        let p: pollfd = user::read_struct(at)?;
         let events = p.events as u16 as u32;
         let revents = match p.fd {
             ..0 => 0,
             fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & f.borrow().ready()),
         };
-        user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16));
+        user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16))?;
         if revents != 0 {
             found += 1;
         }
@@ -59,8 +59,11 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
 /// and come back holding what is ready. Waits up to `timeout` ns, if any.
 pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     let len = (n as usize).div_ceil(64) * 8;
-    let get = |addr: u64| if addr == 0 { vec![0; len] } else { user::bytes(addr, len).to_vec() };
-    let want = sets.map(get);
+    let get = |addr: u64| match addr {
+        0 => Ok(vec![0; len]),
+        _ => user::bytes(addr, len).map(<[u8]>::to_vec),
+    };
+    let want = [get(sets[0])?, get(sets[1])?, get(sets[2])?];
     let mut got = [vec![0u8; len], vec![0; len], vec![0; len]];
     let mut found = 0;
     for fd in 0..n as usize {
@@ -79,7 +82,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     found_or_wait(found, timeout)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
-            user::bytes_mut(addr, len).copy_from_slice(&set);
+            user::bytes_mut(addr, len)?.copy_from_slice(&set);
         }
     }
     Ok(found)
@@ -125,7 +128,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            let epoll_event { events, data } = user::read_struct(event);
+            let epoll_event { events, data } = user::read_struct(event)?;
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
@@ -137,7 +140,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
 pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
-    let out = user::bytes_mut(events, max as usize * EVENT_SIZE);
+    let out = user::bytes_mut(events, max as usize * EVENT_SIZE)?;
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {

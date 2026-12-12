@@ -123,7 +123,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     }
     for (i, end) in local::pair(ty).into_iter().enumerate() {
         let fd = install(Rc::new(RefCell::new(end)), flags)?;
-        user::write_struct(sv + 4 * i as u64, &(fd as u32));
+        user::write_struct(sv + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)
 }
@@ -137,7 +137,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if s.local.is_some() {
         return Err(EINVAL);
     }
-    local::bind(&socket, &mut s, user::bytes(addr, len as usize))?;
+    local::bind(&socket, &mut s, user::bytes(addr, len as usize)?)?;
     Ok(0)
 }
 
@@ -170,7 +170,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let State::Listening(queue) = &mut s.state else { return Err(EINVAL) };
     let conn = queue.pop_front().ok_or(would_block(nonblock))?;
     if addr != 0 {
-        addr::write_with_len(conn.borrow().peer().unwrap_or_default(), addr, addr_len);
+        addr::write_with_len(conn.borrow().peer().unwrap_or_default(), addr, addr_len)?;
     }
     install(conn, flags as u32)
 }
@@ -188,7 +188,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         State::Listening(_) => return Err(EINVAL),
         _ => {}
     }
-    let addr = user::bytes(addr, len as usize);
+    let addr = user::bytes(addr, len as usize)?;
     if addr::of_family(addr, AF_UNSPEC) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket); the next connect makes a new one.
@@ -220,17 +220,17 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    let bytes = user::bytes(buf, len as usize);
-    let to = user::bytes(addr, addr_len as usize);
+    let bytes = user::bytes(buf, len as usize)?;
+    let to = user::bytes(addr, addr_len as usize)?;
     send_to(&socket, nonblock, bytes, to, Vec::new(), flags)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let peek = flags as u32 & MSG_PEEK != 0;
-    let received = recv(&socket, user::bytes_mut(buf, len as usize), nonblock, peek)?;
+    let received = recv(&socket, user::bytes_mut(buf, len as usize)?, nonblock, peek)?;
     if addr != 0 {
-        addr::write_with_len(&received.from, addr, addr_len);
+        addr::write_with_len(&received.from, addr, addr_len)?;
     }
     Ok(received.len)
 }
@@ -259,7 +259,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
     let name = s.local.clone().unwrap_or_else(|| addr::unbound(s.family, s.peer()));
-    addr::write_with_len(&name, addr, addr_len);
+    addr::write_with_len(&name, addr, addr_len)?;
     Ok(0)
 }
 
@@ -271,7 +271,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         State::Host(host) => host.connected_peer(),
         _ => None,
     };
-    addr::write_with_len(name.ok_or(ENOTCONN)?, addr, addr_len);
+    addr::write_with_len(name.ok_or(ENOTCONN)?, addr, addr_len)?;
     Ok(0)
 }
 
@@ -284,7 +284,7 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     let mut s = socket.borrow_mut();
     if len >= 4 {
         let key = (level as u32, name as u32);
-        let value = user::read_struct::<u32>(val);
+        let value = user::read_struct::<u32>(val)?;
         if key == (SOL_SOCKET, SO_PASSCRED) {
             if let State::Connected { stream: Stream { rx: Some(rx), .. }, .. } = &s.state {
                 rx.borrow_mut().passcred = value != 0;
@@ -312,13 +312,13 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // (dbus-daemon reads the client's pid and uid by it).
         (SOL_SOCKET, SO_PEERCRED) => {
             let c = crate::proc::cred::current();
-            addr::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len);
+            addr::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len)?;
             return Ok(0);
         }
         (SOL_SOCKET, SO_TYPE) => s.ty,
         _ => s.options.get(&key).copied().unwrap_or(0),
     };
-    addr::write_with_len(&value.to_le_bytes(), val, len);
+    addr::write_with_len(&value.to_le_bytes(), val, len)?;
     Ok(0)
 }
 

@@ -198,22 +198,22 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Node
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let n = f.read_at(user::bytes_mut(buf, len as usize), f.pos)?;
+    let n = f.read_at(user::bytes_mut(buf, len as usize)?, f.pos)?;
     f.pos += n;
     Ok(n)
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    let out = user::bytes_mut(buf, len as usize);
+    let out = user::bytes_mut(buf, len as usize)?;
     fd::get(fd)?.borrow().read_at(out, off)
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().write(user::bytes(buf, len as usize))
+    fd::get(fd)?.borrow_mut().write(user::bytes(buf, len as usize)?)
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize), off)
+    fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, off)
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
@@ -281,7 +281,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     };
     // No `from` (past the end): no entries.
     let mut rest = from.into_iter().flat_map(|from| entries.range((from, Unbounded)));
-    let out = user::bytes_mut(buf, len as usize);
+    let out = user::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     loop {
         let (ino, mode, name): (u64, u32, &[u8]) = match f.pos {
@@ -334,7 +334,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    let at = |off: u64| (off != 0).then(|| user::read_struct::<u64>(off));
+    let at = |off: u64| (off != 0).then(|| user::read_struct::<u64>(off)).transpose();
     // No more than a pipe out has room for: what was read would be lost.
     let room = out.borrow().room();
     if room == 0 {
@@ -342,20 +342,20 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
-    let pos = at(in_off).unwrap_or(input.borrow().pos);
+    let pos = at(in_off)?.unwrap_or(input.borrow().pos);
     let n = input.borrow().read_at(&mut buf[..len], pos)?;
     let bytes = &buf[..n as usize];
-    let written = match at(out_off) {
+    let written = match at(out_off)? {
         None => out.borrow_mut().write(bytes)?,
         Some(to) => {
             let w = out.borrow_mut().write_at(bytes, to)?;
-            user::write_u64s(out_off, &[to + w]);
+            user::write_u64s(out_off, &[to + w])?;
             w
         }
     };
     match in_off {
         0 => input.borrow_mut().pos = pos + written,
-        _ => user::write_u64s(in_off, &[pos + written]),
+        _ => user::write_u64s(in_off, &[pos + written])?,
     }
     Ok(written)
 }
@@ -386,7 +386,7 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
 /// next call's (they must not move twice when a blocked call restarts).
 fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
-    for v in user::iovecs(iov, count as usize) {
+    for v in user::iovecs(iov, count as usize)? {
         let n = match io(v.iov_base as u64, v.iov_len) {
             Err(_) if total > 0 => break,
             r => r?,

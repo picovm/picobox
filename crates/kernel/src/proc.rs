@@ -453,7 +453,8 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         tasks.current = next;
         tasks.syscalls = 0;
         if t.set_tid != 0 {
-            user::write_struct(core::mem::take(&mut t.set_tid), &t.tid);
+            // At a bad address, not written, as on Linux.
+            let _ = user::write_struct(core::mem::take(&mut t.set_tid), &t.tid);
         }
         t.fpu.restore();
         *frame = t.frame.clone();
@@ -521,7 +522,7 @@ pub fn clone(
     t.ids = me.ids.clone();
     t.sigmask = me.sigmask;
     if has(CLONE_PARENT_SETTID) {
-        user::write_struct(ptid, &tid);
+        user::write_struct(ptid, &tid)?;
     }
     if has(CLONE_VFORK) {
         me.run = Run::Vfork(tid);
@@ -566,7 +567,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
 fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = user::read_struct::<u64>(ptr);
+        let s = user::read_struct::<u64>(ptr)?;
         if s == 0 {
             break;
         }
@@ -580,11 +581,10 @@ fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
 /// exit: the thread ends, and its process with its last thread.
 pub fn exit(code: u64) -> Result<u64> {
     let me = cur();
-    // Taken first: at a bad address the write faults, and exit runs again.
-    let clear_tid = core::mem::take(&mut me.clear_tid);
-    if clear_tid != 0 {
-        user::bytes_mut(clear_tid, 4).fill(0);
-        futex_wake(futex_at(clear_tid, 0), 1);
+    if me.clear_tid != 0 {
+        // At a bad address, the tid stays, as on Linux.
+        let _ = user::write_struct(me.clear_tid, &0u32);
+        futex_wake(futex_at(me.clear_tid, 0), 1);
     }
     me.run = Run::Exited;
     let others_live = threads() > 0;
@@ -637,7 +637,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
         return Ok(0);
     };
     if status != 0 {
-        user::write_struct(status, &code);
+        user::write_struct(status, &code)?;
     }
     Ok(child as u64)
 }
@@ -661,7 +661,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
         siginfo[1..].copy_from_slice(&signal::child_info(child, status));
     }
     if info != 0 {
-        user::write_u64s(info, &siginfo);
+        user::write_u64s(info, &siginfo)?;
     }
     Ok(0)
 }
@@ -761,7 +761,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
     let cmd = op & FUTEX_CMD_MASK as u32;
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
-            let word = user::read_struct::<u32>(addr);
+            let word = user::read_struct::<u32>(addr)?;
             if word != val as u32 {
                 return Err(EAGAIN);
             }
@@ -771,7 +771,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             let deadline =
-                time::timeout(timeout).map(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
+                time::timeout(timeout)?.map(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
             cur().run = Run::Futex { futex: futex_at(addr, op), deadline };
             Err(BLOCK)
         }
@@ -803,7 +803,7 @@ fn futex_wake(futex: Futex, n: u64) -> u64 {
 /// if none can, time jumps there.
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
-    let deadline = time::deadline(time::timespec(req), absolute, clock as u32);
+    let deadline = time::deadline(time::timespec(req)?, absolute, clock as u32);
     cur().run = Run::Sleep { deadline };
     Err(BLOCK)
 }

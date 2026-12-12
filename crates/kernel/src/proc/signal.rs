@@ -77,7 +77,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
         return Err(EINVAL);
     }
-    let new = (new != 0).then(|| user::read_struct::<Action>(new));
+    let new = (new != 0).then(|| user::read_struct::<Action>(new)).transpose()?;
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
@@ -85,7 +85,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     }
     let action = process().actions.get_mut(sig);
     if old != 0 {
-        user::write_struct(old, action);
+        user::write_struct(old, action)?;
     }
     if let Some(new) = new {
         *action = new;
@@ -97,7 +97,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = cur();
     let mask = t.sigmask;
     if set != 0 {
-        let set = user::read_struct::<u64>(set);
+        let set = user::read_struct::<u64>(set)?;
         t.sigmask = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -105,7 +105,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             _ => return Err(EINVAL),
         } & !UNBLOCKABLE;
     }
-    user::write_u64s(old, &[mask]);
+    user::write_u64s(old, &[mask])?;
     Ok(0)
 }
 
@@ -131,7 +131,7 @@ pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
-    rt_sigsuspend(Some(user::read_struct::<u64>(set)))
+    rt_sigsuspend(Some(user::read_struct::<u64>(set)?))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -180,11 +180,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let t = cur();
     let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
     if handler == SIG_DFL && fatal(sig) {
-        // Killed: the process ends, and the next thread runs (and maybe
-        // gets a signal of its own).
-        let _ = end_process(sig);
-        reschedule(frame);
-        return deliver(frame);
+        return killed(frame, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes.
@@ -226,9 +222,9 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let top = if use_alt && !on_alt {
         alt.sp + alt.size
     } else {
-        frame.rsp - 128 // below the red zone
+        frame.rsp.wrapping_sub(128) // below the red zone
     };
-    let sp = ((top - FRAME) & !15) - 8;
+    let sp = (top.wrapping_sub(FRAME) & !15).wrapping_sub(8);
     let uc = sp + 8;
     let info = uc + UCONTEXT;
     let mut words = [0u64; FRAME as usize / 8];
@@ -246,16 +242,30 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
         SIGCHLD => child_info(t.child.pid, t.child.status),
         _ => [code as u64, addr, 0], // si_code, si_addr
     });
-    user::write_u64s(sp, &words);
+    // A stack the frame can't go on (overflowed, or never set up): the
+    // process is killed by SIGSEGV, as Linux's force_sigsegv does.
+    if user::write_struct(sp, &words).is_err() {
+        return killed(frame, SIGSEGV);
+    }
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.sigmask |= bit(sig) | mask & !UNBLOCKABLE;
+}
+
+/// Killed by `sig`: the process ends, and the next thread runs (and maybe
+/// gets a signal of its own).
+fn killed(frame: &mut TrapFrame, sig: u32) {
+    let _ = end_process(sig);
+    reschedule(frame);
+    deliver(frame);
 }
 
 /// Back from a handler: the program's registers and mask as the frame
 /// holds them (a handler may change them), and its FPU state as it was.
 pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     let uc = frame.rsp; // the handler returned: sp is at uc
-    let ucontext: [u64; UCONTEXT as usize / 8] = user::read_struct(uc);
+    let Ok(ucontext) = user::read_struct::<[u64; UCONTEXT as usize / 8]>(uc) else {
+        return end_process(SIGSEGV); // as for a frame that can't be written
+    };
     frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = cur();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
@@ -269,10 +279,10 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
     if old != 0 {
-        user::write_struct(old, &t.sigaltstack);
+        user::write_struct(old, &t.sigaltstack)?;
     }
     if new != 0 {
-        t.sigaltstack = user::read_struct(new);
+        t.sigaltstack = user::read_struct(new)?;
     }
     Ok(0)
 }
@@ -374,9 +384,9 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     }
     // struct itimerval: the interval, then the value, as timevals.
     let left = timer();
-    user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000]);
+    user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
-        let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new);
+        let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
         if is != 0 || ius != 0 {
             crate::host::missing(format_args!("setitimer's interval (fires once)"));
         }
@@ -395,16 +405,16 @@ pub fn alarm(secs: u64) -> Result<u64> {
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,
 /// or wait for one until the timeout (EAGAIN).
 pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = user::read_struct::<u64>(set) & !UNBLOCKABLE;
+    let set = user::read_struct::<u64>(set)? & !UNBLOCKABLE;
     // On any thread of the process: one blocking it may have it (OCaml's
     // waits on a thread of its own, the others blocking it too).
     if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
         let sig = (t.pending & set).trailing_zeros() + 1;
         t.pending &= !bit(sig);
-        user::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
+        user::write_u64s(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
-    wait_until(time::timeout(timeout))?;
+    wait_until(time::timeout(timeout)?)?;
     Err(EAGAIN)
 }
 

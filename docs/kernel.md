@@ -84,14 +84,18 @@ runners, and the tests); otherwise `log!` and `missing` do nothing, not
 even format their message.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory with `user.rs`'s helpers. Pointers
-are not checked: a bad one (an address no mapping permits) faults in the
-kernel, and `arch::handle_exception` abandons the syscall, its frames
-with whatever they held, and returns `EFAULT` (`end_syscall`, then back to
-the program from the top of the kernel stack). What it held stays held
-(a file or pipe it was reading or writing stays borrowed, and its next
-use panics), and what it did stays done: environments are short-lived. A
-fault on a kernel address still panics. It reaches the
+reads and writes the program's memory only through `user.rs`'s helpers,
+which check the range first against the mappings (`mm::accessible`: the
+check a page fault would make, a binary search of the VMAs) and return
+`EFAULT` where it isn't mapped for the access, before the syscall has
+done anything with it; then they use the memory in place, with no copy.
+Linux faults only on the bytes it copies, so a range checked whole can be
+`EFAULT` where Linux would succeed (a known difference from Linux). A fault in the kernel
+on any address is a kernel bug, and panics. A signal frame the program's
+stack has no room for (`proc/signal.rs`), or a `rt_sigreturn` from one
+that can't be read, kills the process with SIGSEGV, as on Linux; the
+tid writes of `set_tid_address` and `CLONE_CHILD_SETTID` at a bad address
+are skipped, as Linux skips them. It reaches the
 VMM through `host.rs`: `host::call`, one request per VM exit, and over it
 output, stdin, the run's end, and the kernel's log.
 

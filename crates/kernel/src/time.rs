@@ -64,20 +64,21 @@ pub fn wall_ns() -> i64 {
 }
 
 /// A timespec at `addr`, in nanoseconds.
-pub fn timespec(addr: u64) -> u64 {
-    let t: timespec = user::read_struct(addr);
-    t.tv_sec as u64 * SEC + t.tv_nsec as u64
+pub fn timespec(addr: u64) -> Result<u64> {
+    let t: timespec = user::read_struct(addr)?;
+    Ok(t.tv_sec as u64 * SEC + t.tv_nsec as u64)
 }
 
 /// A timeout's timespec at `addr`, or none (NULL: wait for good).
-pub fn timeout(addr: u64) -> Option<u64> {
-    (addr != 0).then(|| timespec(addr))
+pub fn timeout(addr: u64) -> Result<Option<u64>> {
+    (addr != 0).then(|| timespec(addr)).transpose()
 }
 
-/// A timeval (seconds, microseconds) at `addr`, in nanoseconds.
-pub fn timeval(addr: u64) -> u64 {
-    let t: timeval = user::read_struct(addr);
-    t.tv_sec as u64 * SEC + t.tv_usec as u64 * 1000
+/// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
+/// none (NULL: wait for good).
+pub fn timeval(addr: u64) -> Result<Option<u64>> {
+    let ns = |t: timeval| t.tv_sec as u64 * SEC + t.tv_usec as u64 * 1000;
+    (addr != 0).then(|| user::read_struct(addr).map(ns)).transpose()
 }
 
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or with
@@ -97,32 +98,32 @@ fn offset(clock: u32) -> u64 {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = tick() + offset(clock as u32);
-    user::write_u64s(ts, &[ns / SEC, ns % SEC]);
+    user::write_u64s(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = wall_ns() as u64 / 1000;
-    user::write_u64s(tv, &[us / 1_000_000, us % 1_000_000]);
+    user::write_u64s(tv, &[us / 1_000_000, us % 1_000_000])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
     let secs = wall_ns() as u64 / SEC;
-    user::write_u64s(t, &[secs]);
+    user::write_u64s(t, &[secs])?;
     Ok(secs)
 }
 
 /// Every clock reads to the nanosecond.
 pub fn clock_getres(res: u64) -> Result<u64> {
-    user::write_u64s(res, &[0, 1]);
+    user::write_u64s(res, &[0, 1])?;
     Ok(0)
 }
 
 pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
-    random(user::bytes_mut(buf, len as usize));
+    random(user::bytes_mut(buf, len as usize)?);
     Ok(len)
 }
 
