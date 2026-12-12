@@ -98,8 +98,12 @@ pub fn qualified(reference: &str) -> String {
 /// registry if its manifest is Docker's (Terminal-Bench's images), which
 /// podman reads only from a registry, and converting it would change its
 /// digest. Before `podman_run`, and not inside anything timed (half a
-/// second, even when podman has it).
+/// second, even when podman has it). One at a time: podman's storage
+/// refuses pulls at once ("database is locked"), as the benchmarks' workers
+/// and the tests' threads make them.
 pub fn podman_pull(reference: &str) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let data = host::store::data_dir();
     let hex = match host::store::resolve(&data, reference).unwrap() {
         Some(hex) => hex,
