@@ -251,6 +251,8 @@ impl Net {
     fn accept(&mut self, fd: i32, channel: u32, out: &mut [u8]) -> (i64, usize) {
         let mut len = SOCKADDR_IN6_SIZE as libc::socklen_t;
         let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        // An IPv4 peer fills 16 bytes: the rest zeros, not what was there.
+        out[..SOCKADDR_IN6_SIZE].fill(0);
         let peer = out[..SOCKADDR_IN6_SIZE].as_mut_ptr().cast();
         // SAFETY: the kernel writes at most `len` bytes, `peer`'s.
         let accepted = unsafe { libc::accept4(fd, peer, &mut len, flags) };
@@ -535,6 +537,7 @@ fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
 fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64, usize) {
     let sender = if datagram { SOCKADDR_IN6_SIZE } else { 0 };
     let (from, buf) = out.split_at_mut(sender);
+    from.fill(0); // as `accept`'s
     let mut len = sender as libc::socklen_t;
     let buf_ptr = buf[..max].as_mut_ptr().cast();
     let from_ptr = from.as_mut_ptr().cast();

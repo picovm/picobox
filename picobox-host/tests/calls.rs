@@ -396,6 +396,46 @@ fn a_listener_accepts_onto_a_new_channel() {
     TcpListener::bind((address, port)).expect("the port freed");
 }
 
+/// An IPv4 peer's address in an ACCEPT's or a datagram RECV's response
+/// is its sockaddr_in and zeros to SOCKADDR_IN6_SIZE, whatever the
+/// response area held before (guest RAM, a call's before): the same call
+/// gives the same bytes, so two runs alike record journals alike.
+#[test]
+fn an_ipv4_peer_is_answered_the_same_over_any_bytes() {
+    let mut host = Live::new(Input(vec![], 0));
+    let address = std::net::Ipv4Addr::new(127, 0, 9, 12);
+    host.net.listen_at =
+        picobox_host::ListenAt::At(address, UdpSocket::bind((address, 0)).unwrap());
+    // `call`, its response's data over a response area of `stale` bytes.
+    let mut over = |call: Hypercall, stale: u8| {
+        let mut data = vec![stale; MAX_RECV + SOCKADDR_IN6_SIZE];
+        let (head, n, _) = host.respond(call, &mut data, &mut || {}).unwrap();
+        assert!(head.result >= 0, "{head:?}");
+        data[..n].to_vec()
+    };
+    let port = TcpListener::bind((address, 0)).unwrap().local_addr().unwrap().port();
+    assert_eq!(over(Hypercall::Listen { channel: ch(5), port }, 0), b"");
+    let mut peers = Vec::new();
+    for (into, stale) in [(6, 0), (7, 0xff)] {
+        let _client = std::net::TcpStream::connect((address, port)).unwrap();
+        peers.push(over(Hypercall::Accept { listener: ch(5), into: ch(into) }, stale));
+    }
+    let datagrams = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = datagrams.local_addr().unwrap();
+    let dial = Hypercall::Dial { channel: ch(8), kind: Kind::Udp { v6: false, to: Some(to) } };
+    over(dial, 0);
+    over(Hypercall::Send { channel: ch(8), to: None, bytes: b"x" }, 0);
+    let (_, from) = datagrams.recv_from(&mut [0; 1]).unwrap();
+    for stale in [0, 0xff] {
+        datagrams.send_to(b"y", from).unwrap();
+        over(wait(8, libc::POLLIN), 0);
+        peers.push(over(Hypercall::Recv { channel: ch(8), most: 1, peek: false }, stale));
+    }
+    for peer in &peers {
+        assert_eq!(peer[16..SOCKADDR_IN6_SIZE], [0; 12], "{peers:?}");
+    }
+}
+
 /// A VM holds at most 64 host listeners: the next LISTEN is -EMFILE, its
 /// port not taken, and one closed makes room.
 #[test]
