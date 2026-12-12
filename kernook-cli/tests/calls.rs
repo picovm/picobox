@@ -136,7 +136,7 @@ fn the_host_asks_for_memory_back() {
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
     let mut host = Live::new(Piped(fds[0]));
     let ms = 1_000_000;
-    host.give_back = Some(std::time::Duration::from_millis(50));
+    host.give_back = std::time::Duration::from_millis(50);
     assert_eq!(wait_freed(&mut host, FOREVER, respond::KEEP), (50 * ms as i64, vec![0; 4]));
     assert_eq!(wait_freed(&mut host, 20 * ms, respond::KEEP), (20 * ms as i64, vec![0; 4]));
     // Then a byte comes, 100 ms on, for each of the rest.
@@ -153,7 +153,7 @@ fn the_host_asks_for_memory_back() {
     };
     // Answered once the byte came (cut short at 50 ms, it would have none).
     assert_eq!(came(&mut host, respond::KEEP - 1), pollin);
-    host.give_back = None;
+    host.give_back = std::time::Duration::MAX;
     assert_eq!(came(&mut host, respond::KEEP), pollin);
 }
 

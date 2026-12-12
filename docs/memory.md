@@ -230,7 +230,7 @@ timer, with no timeout of its own; the WAIT tells the host the frames
 freed since the last give-back, less those taken again since
 (`frame::freed`: only the kernel sees a frame reused between two WAITs).
 The host may cut that WAIT short: answered before its timeout with
-nothing ready, the kernel gives back. Its policy (`Live::give_back`, None
+nothing ready, the kernel gives back. Its policy (`Live::give_back`, `Duration::MAX`
 for never) cuts a WAIT longer than 10 s to 10 s once at least 32 MiB
 (`respond::KEEP`) were freed, so a timer sooner, or a yielding thread's
 1 ms, never gives back; the kernel then sends the 2 MiB pages whose

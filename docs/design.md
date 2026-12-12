@@ -251,10 +251,10 @@ branch <journal> --at <n>` replays its first n responses and goes on live,
 mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
-**checkpoint**, a snapshot written out as a byte stream, its memory's own
-pages and the vCPU but not the image (a file, or anything holding a
-stream: it outlives the host and moves to another machine, which maps
-the image from its own store, `running.md`); and a **recording**, a
+**checkpoint**, a recorded environment's snapshot written out to a file,
+its memory's own pages and the vCPU but not the image or the journal
+(it outlives the host and moves to another machine, which maps the
+image from its own store, `running.md`); and a **recording**, a
 journal and a position in it (any response, at the cost of replaying to it). One command,
 `nook branch`, makes a live environment from any of the four; `nook
 snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
@@ -263,8 +263,7 @@ are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it
 branched, then holds its own responses,
-and so does a checkpoint of a recorded
-environment, so an environment branched from it records on, and `nook branch <journal> --at
+and so does a checkpoint, so an environment branched from it records on, and `nook branch <journal> --at
 <n>` starts from the nearest checkpoint at or before n beside the journal
 Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come

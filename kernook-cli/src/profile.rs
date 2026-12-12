@@ -28,7 +28,7 @@ use std::ptr;
 /// `addr` (KERNEL_VIRT maps physical 0: the kernel's image and stack), or
 /// None where it isn't all in it: a taken-over kernel's registers can hold
 /// any address.
-pub fn kernel_word(memory: &[u8], addr: u64) -> Option<u64> {
+fn kernel_word(memory: &[u8], addr: u64) -> Option<u64> {
     let offset = usize::try_from(addr.checked_sub(KERNEL_VIRT)?).ok()?;
     let word = memory.get(offset..)?.first_chunk()?;
     Some(u64::from_le_bytes(*word))

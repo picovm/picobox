@@ -1,16 +1,14 @@
-//! Checkpoints: a snapshot (`kernook_vmm::State`) as a byte stream,
-//! written in one pass and read in one, so that a file, a pipe, or
-//! anything that holds a stream can take a VM to another machine. In
-//! order: the run's journal header (a journal's first record, a u32
-//! length and its bytes, `Header`: the image's digest and the run's boot
-//! block, RAM's size among it, and as its parent, as a branch's journal's
-//! header has, the journal so far: `Parent`, its full path and its end;
-//! none for an environment that wasn't recorded), the vCPU's
-//! state (`Cpu`'s bytes), then extents of guest memory, each
-//! its guest physical address and page count (u64s) and those pages'
-//! bytes, ended by `END`, an extent of no pages at an address no extent
-//! has, so that a client sees a stream cut short. The extents are RAM's present pages but those
-//! all zeros (a restored VM's RAM starts zeroed). The image isn't in it
+//! Checkpoints: a recorded environment's snapshot (`kernook_vmm::State`)
+//! as a file, written in one pass and read in one, to take a VM to
+//! another machine. In order: the run's journal header (a journal's first
+//! record, a u32 length and its bytes, `Header`: the image's digest and
+//! the run's boot block, RAM's size among it, and as its parent, as a
+//! branch's journal's header has, the journal so far: `Parent`, its full
+//! path and its end), the vCPU's state (`Cpu`'s bytes), then extents of
+//! guest memory, each its guest physical address and page count (u64s)
+//! and those pages' bytes, ended by `END`, an extent of no pages at an
+//! address no extent has, so that a client sees a stream cut short. The
+//! extents are RAM's present pages but those all zeros (a restored VM's RAM starts zeroed). The image isn't in it
 //! (the guest never writes it, `files.md`'s I1): the target maps its own
 //! copy, by digest; nor its journal, which must be at its path there
 //! (`nook journal --flatten` to move one alone). A branch of it records
@@ -34,19 +32,18 @@ const PAGE: usize = PAGE_SIZE as usize;
 /// A checkpoint's last 16 bytes: address `u64::MAX`, no pages.
 pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// Write `snapshot`, of a run of `header` and its `journal` so far (none:
-/// an unrecorded run's), to `out`. The pages are found before anything is
+/// Write `snapshot`, of a run of `header` and its `journal` so far, to `out`. The pages are found before anything is
 /// written.
 pub fn write(
     out: &mut dyn Write,
     header: &Header,
-    journal: Option<Parent>,
+    journal: &Parent,
     snapshot: &State,
 ) -> io::Result<()> {
     let ram = &snapshot.memory[..snapshot.ram as usize];
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
-    out.write_all(&journal::header_record(header, journal.as_ref()))?;
+    out.write_all(&journal::header_record(header, Some(journal)))?;
     out.write_all(bytes(&snapshot.cpu))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
@@ -57,11 +54,11 @@ pub fn write(
     out.flush()
 }
 
-/// A checkpoint's header and its journal so far (none for an unrecorded
-/// run's), its first part. Next, with the image mapped, the snapshot
-/// (`read`).
-pub fn header(input: &mut dyn Read) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
-    journal::header(&read_field(input)?)
+/// A checkpoint's header and its journal so far, its first part. Next,
+/// with the image mapped, the snapshot (`read`).
+pub fn header(input: &mut dyn Read) -> Result<(Header, Parent), Box<dyn Error>> {
+    let (header, parent) = journal::header(&read_field(input)?)?;
+    Ok((header, parent.ok_or("not a checkpoint")?))
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh

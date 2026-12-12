@@ -62,14 +62,13 @@ it was a third of a step, and its stdin's byte count), then those bytes,
 which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
-which the host strips. The client side is `cli::env`'s: an `Env`, a
-live environment's (`Env::open` finds only `<id>.sock`), runs commands
-(`exec`) and keeps snapshots of itself (`snapshot`, which gives the
-snapshot's `Client`, `<id>.snap`, below); a `Client` (an `Env`'s
-`client`, or `Client::open`, which finds either by id) branches,
-checkpoints, and stops either: a request on its socket each. `nook exec`, `nook branch`,
-and the others are they, from the command line, so `nook exec` of a
-snapshot's id finds no environment. `exec` sends a command and its stdin, after their length (a client
+which the host strips. The client side is `cli::env`'s: a `Client`
+(`Client::open`, which finds `<id>.sock` or `<id>.snap` by id) copies
+(`copy`: `b'b'` a branch, `b'k'` a snapshot, `<id>.snap`, below),
+checkpoints, and stops either, and an `Env` (`Env::open`, its `client`)
+runs commands (`exec`): a request on the socket each. `nook exec`,
+`nook branch`, and the others are they, from the command line; a
+snapshot drops a command, so `nook exec` of its id fails. `exec` sends a command and its stdin, after their length (a client
 killed while writing leaves a request short of it, which the server
 drops, not taking the next client's bytes as its rest; a client whose
 read fails is dropped too), and gets
@@ -141,14 +140,14 @@ it: for those milliseconds the stopped VM's memory is still the host's
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 
-## Branch (`Client::branch`, `nook branch`)
+## Branch (`Client::copy`, `nook branch`)
 
 `nook branch <state>` is the one command that makes an environment from
 a state, as `nook run -d` makes one from an image: from a live
 environment's id or a snapshot's (here and below), a checkpoint's file
-or `-` for stdin (Checkpoint, below), or `<journal> --at <n>`
+(Checkpoint, below), or `<journal> --at <n>`
 (`journals.md`); it prints the new environment's id. An argument that is
-`-` or a file that exists is a checkpoint, any other an id (random hex,
+a file that exists is a checkpoint, any other an id (random hex,
 or `nook run -d --name`'s), so a file wins over an environment of the
 same name. There is no restore in place (Snapshot's branch, below).
 
@@ -205,29 +204,28 @@ the original as in the copy; reading costs nothing extra. So a copy
 costs what it writes, and an original that only serves as a template,
 never run again, costs nothing.
 
-## Snapshot (`Env::snapshot`, `nook snapshot`)
+## Snapshot (`Client::copy(b'k')`, `nook snapshot`)
 
 `snapshot` keeps an environment's state, between commands, to come back
-to: what assistants (taking back a step), RL, and tree search want. The environment stops as for a
+to: what assistants (taking back a step), RL, and tree search want. It
+has no checkpoint (the user's "Cut both", 2026-11-14: a checkpoint is
+a recorded environment's, of the environment itself). The environment stops as for a
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's socket (`keep`), not a
-`.sock`, and its client is a `Client` alone, with no `exec` (it runs
-nothing; above). It
-answers three requests, each but the last in a child it forks, so the
-snapshot stays for the next:
+`.sock`, and drops a command (it runs nothing; above). It answers two
+requests, a branch in a child it forks, so the snapshot stays for the
+next:
 
-- **branch** (`Client::branch`, `nook branch <snapshot>`): a new environment in
+- **branch** (`Client::copy(b'b')`, `nook branch <snapshot>`): a new environment in
   its state, as `nook branch` of the environment would have made then.
   Taking a step back is this and a stop: the environment the step broke
   (or that runs a command that never ends) is stopped (a busy one killed
   after `stop`'s second),
   and a branch of the snapshot before the step goes on in its place,
   with a new id. Not a restore in place, keeping the id.
-- **checkpoint** (`Client::checkpoint`, `nook checkpoint <snapshot> <file>`):
-  it writes itself to the client as a checkpoint (Checkpoint, below).
 - **stop** (`Client::stop`, `nook stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
 
@@ -273,17 +271,19 @@ the start, where it belongs, but doesn't remove it.
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
-2026-11-09): `nook checkpoint <id> <file|->` writes an environment's or
-a snapshot's to a file or stdout, and `nook branch <file|->`
-starts a new environment from one and prints its id, as `nook
-run -d` does. Only these explicit commands make one. A stream, written
-in one pass and read in one, so anything that holds a stream holds it (a
-file, a pipe, `aws s3 cp - s3://...` in theory). The format is
+2026-11-09): `nook checkpoint <id> <file>` writes a recorded
+environment's to a file, and `nook branch <file>` starts a new
+environment from one and prints its id, as `nook run -d` does. Only
+these explicit commands make one. Files only, and always pointing at a
+journal (cut both: the pipe through stdin and
+stdout, and an unrecorded environment's checkpoint, were removed); an
+unrecorded environment's or a snapshot's is refused, leaving no file.
+Written in one pass and read in one. The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
 pointing, as a branch's journal's does, at the environment's journal so
-far (its full path, the checkpoint being written anywhere, and its end;
-none if it isn't recorded), the vCPU's state (`kernook_vmm::Cpu`, KVM's structs as they
+far (its full path, the checkpoint being written anywhere, and its end),
+the vCPU's state (`kernook_vmm::Cpu`, KVM's structs as they
 are), then extents of guest memory
 (address, page count, bytes). The journal isn't in it: a checkpoint of
 a recorded environment needs its journal at the same path, there or on
@@ -299,8 +299,7 @@ may misbehave), and nothing calls `fsync`.
 Writing: an environment stops as for a snapshot, and its child writes
 the checkpoint to the client and exits (`respond`, which a branch's and a
 snapshot's child go through too), so the environment
-goes on after the ~1 ms a snapshot takes; a snapshot forks such a child
-for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux
+goes on after the ~1 ms a snapshot takes. The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of guest RAM, before it writes anything: pages
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
@@ -315,8 +314,7 @@ connections reset, the kernel's log as it was (`nook branch` takes no
 failed, or was killed) fails `nook checkpoint`, which removes the file.
 The new environment records on from the checkpoint's journal, a branch
 of it in `<journal>.<id>` beside it,
-so it replays from boot (`journals.md`); one of an environment that
-wasn't recorded isn't recorded.
+so it replays from boot (`journals.md`).
 
 Costs: the measurements ("Checkpoints").
 

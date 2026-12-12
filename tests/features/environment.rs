@@ -12,7 +12,7 @@ use kernook_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -90,14 +90,14 @@ fn the_background_runs_between_commands() {
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    let copy = env.client.branch().unwrap();
+    let copy = env.client.copy(b'b').unwrap();
     assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
     copy.client.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &busy), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    env.client.branch().unwrap().client.stop().unwrap();
+    env.client.copy(b'b').unwrap().client.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let record = served.record.clone();
     served.stop();
@@ -139,14 +139,14 @@ fn branches() {
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     assert_eq!(run(env, "", &echo), out("out\n", 3));
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
-    let copy = env.client.branch().unwrap();
+    let copy = env.client.copy(b'b').unwrap();
     let id = copy.client.id().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     // The copy's kernel log is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let copy2 = copy.client.branch().unwrap();
+    let copy2 = copy.client.copy(b'b').unwrap();
     let id2 = copy2.client.id().to_owned();
     copy2.client.stop().unwrap();
     copy.client.stop().unwrap();
@@ -178,9 +178,9 @@ fn branches() {
 }
 
 /// A checkpoint, of an environment with files written (one of the image's
-/// in place) and a process running with memory, restored from a file and,
-/// a snapshot's, from a pipe: each restored environment goes on as the
-/// original does, given the same commands.
+/// in place) and a process running with memory, restored from its file:
+/// the restored environment goes on as the original does, given the same
+/// commands.
 #[test]
 fn checkpoints() {
     let served = Served::start("checkpoints");
@@ -193,7 +193,6 @@ fn checkpoints() {
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = served.dir.join("checkpoint");
     env.client.checkpoint(&mut File::create(&file).unwrap()).unwrap();
-    let snapshot = env.snapshot().unwrap();
     let steps = [
         "cat /tmp/f; tail -1 /etc/passwd",
         "echo a > /tmp/p; sleep 1; echo b > /tmp/p; sleep 1; cat /tmp/out",
@@ -205,17 +204,8 @@ fn checkpoints() {
 
     let from_file = Served::restore(&served.dir, "file", &mut File::open(&file).unwrap());
     assert_eq!(go_on(&from_file.env), original);
-    let (mut input, mut output) = UnixStream::pair().unwrap();
-    let writer = thread::spawn(move || {
-        snapshot.checkpoint(&mut output).unwrap();
-        snapshot.stop().unwrap();
-    });
-    let from_pipe = Served::restore(&served.dir, "pipe", &mut input);
-    writer.join().unwrap();
-    assert_eq!(go_on(&from_pipe.env), original);
 
     from_file.stop();
-    from_pipe.stop();
     let dir = served.dir.clone();
     served.stop();
     fs::remove_dir_all(&dir).unwrap();
@@ -232,7 +222,7 @@ fn a_failed_branch_leaves_no_journal() {
     let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
     let env = &served.env;
     assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
-    let Err(err) = env.client.branch() else { panic!("the copy served") };
+    let Err(err) = env.client.copy(b'b') else { panic!("the copy served") };
     assert!(err.to_string().contains("the branch failed"), "{err}");
     assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
     let entries = fs::read_dir(&served.dir).unwrap();

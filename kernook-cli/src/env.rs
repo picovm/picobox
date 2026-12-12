@@ -11,9 +11,9 @@
 //! those bytes. After its output comes `<nonce> <exit code>\n`; the nonce
 //! is random per environment, so output doesn't fake it. Clients (`Env`)
 //! reach the environment's `Server` over a Unix socket: `x`, a length
-//! (one cut short is dropped), and a command,
-//! `b` to branch, `k` to keep a snapshot, `c` for a checkpoint, or `s` to
-//! stop; for a command the answer is chunks, each a tag (`STDOUT`,
+//! (one cut short is dropped), and a command, `b` to branch, `k` to keep
+//! a snapshot, `c` for a checkpoint (of a recorded environment), or `s`
+//! to stop; for a command the answer is chunks, each a tag (`STDOUT`,
 //! `STDERR`), a u32 length, and the bytes, in the order the command wrote
 //! them, then `EXITED`, the exit code (i32), and the journal position
 //! after the command (u64, `Server::at`); for a branch or snapshot,
@@ -26,9 +26,10 @@
 //! VM of its own (`State::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::State`, answering with its id and serving `<id>.snap`
-//! (`keep`): `b` branches a new environment from it, `c` writes it as a
-//! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
-//! it holds to the client and exits.
+//! (`keep`): `b` branches a new environment from it, and `s` ends it
+//! (any other ask is dropped: a snapshot runs nothing). A checkpoint's
+//! child writes the snapshot it holds, pointing at the journal so far, to
+//! the client and exits.
 
 use crate::checkpoint;
 use crate::journal::Record;
@@ -329,7 +330,8 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 }
 
 /// A paused VM's forked child: answers `ask` (`b` a copy, `k` a snapshot,
-/// `c` a checkpoint) and exits, never returning into the parent's code
+/// `c` a checkpoint, which only a recorded environment has: unanswered,
+/// the client fails) and exits, never returning into the parent's code
 /// with its socket to remove. `from`: the journal (if any), which `host`
 /// has recorded up to the pause.
 fn respond(
@@ -343,10 +345,14 @@ fn respond(
     let done = match ask {
         b'b' => copy(snapshot, host, from, path, client),
         b'k' => keep(snapshot, host, from, path, client),
-        _ => {
-            let journal = from.map(|name| host.so_far(&name));
-            checkpoint::write(&mut client, host.header(), journal, &snapshot).map_err(Into::into)
-        }
+        _ => match from {
+            Some(name) => {
+                let journal = host.so_far(&name);
+                checkpoint::write(&mut client, host.header(), &journal, &snapshot)
+                    .map_err(Into::into)
+            }
+            None => Err("not recorded".into()),
+        },
     };
     process::exit(if done.is_ok() { 0 } else { 1 })
 }
@@ -414,9 +420,8 @@ fn own(
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
 /// `path`, `<id>.snap` beside the environment's socket: `b` makes a new
-/// environment from it, `c` writes it to the client as a checkpoint, and
-/// `s` ends it. Each copy resumes, and each checkpoint is written, in a
-/// child, so the snapshot stays for the next. It has no journal: `from`
+/// environment from it, and `s` ends it. Each copy resumes in a child, so
+/// the snapshot stays for the next. It has no journal: `from`
 /// is the environment's, `host` its recording as far as the snapshot,
 /// and each copy's is a branch of it there (`own`), so a snapshot costs
 /// the same whatever the journal's size.
@@ -436,12 +441,12 @@ fn keep(
             continue; // a client gone: the snapshot stays for the next
         }
         match ask.as_slice() {
-            &[ask @ (b'b' | b'c')] => {
+            b"b" => {
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().source.path.with_file_name(format!("{id}.sock"));
                 // The child answers (or fails to fork: nothing).
                 if unsafe { libc::fork() } == 0 {
-                    respond(ask, snapshot, host, from, path, client)
+                    respond(b'b', snapshot, host, from, path, client)
                 }
             }
             b"s" => {
@@ -491,31 +496,20 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 
 /// A client of a live environment's server or a snapshot's, what `nook
 /// branch`, `nook checkpoint`, and `nook stop` take: a request on its
-/// socket, `<id>.sock` or `<id>.snap`. A snapshot's is only this: it runs
-/// nothing.
+/// socket, `<id>.sock` or `<id>.snap`.
 pub struct Client {
     pub socket: PathBuf,
 }
 
-/// A live environment (`<id>.sock`): it runs commands, and keeps
-/// snapshots of itself.
+/// A live environment: it runs commands (a snapshot's server drops them).
 pub struct Env {
     pub client: Client,
-}
-
-/// No environment or snapshot `id`.
-fn missing(id: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, format!("no such environment: {id}"))
 }
 
 impl Env {
     /// The live environment `id`, in the data directory `data`.
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        let socket = data.join("run").join(format!("{id}.sock"));
-        if !socket.exists() {
-            return Err(missing(id));
-        }
-        Ok(Env { client: Client { socket } })
+        Ok(Env { client: Client::open(data, id)? })
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
@@ -533,7 +527,8 @@ impl Env {
         let mut tag = [0u8];
         let mut word = [0u8; 4];
         loop {
-            s.read_exact(&mut tag)?;
+            let ended = "the command ended unfinished (or a snapshot's: it runs none)";
+            s.read_exact(&mut tag).map_err(|_| io::Error::other(ended))?;
             s.read_exact(&mut word)?;
             if tag[0] == EXITED {
                 let mut position = [0u8; 8];
@@ -547,13 +542,6 @@ impl Env {
             to.flush()?;
         }
     }
-
-    /// A snapshot of the environment, between commands: it makes
-    /// environments in this state (`Client::branch`).
-    pub fn snapshot(&self) -> io::Result<Client> {
-        let id = answered(ask(&self.client.socket, b"k")?, "the snapshot failed")?;
-        Ok(Client { socket: self.client.socket.with_file_name(format!("{id}.snap")) })
-    }
 }
 
 impl Client {
@@ -561,7 +549,9 @@ impl Client {
     pub fn open(data: &Path, id: &str) -> io::Result<Client> {
         let run = data.join("run");
         let sockets = ["sock", "snap"].map(|kind| run.join(format!("{id}.{kind}")));
-        let socket = sockets.into_iter().find(|s| s.exists()).ok_or_else(|| missing(id))?;
+        let missing =
+            || io::Error::new(io::ErrorKind::NotFound, format!("no such environment: {id}"));
+        let socket = sockets.into_iter().find(|s| s.exists()).ok_or_else(missing)?;
         Ok(Client { socket })
     }
 
@@ -569,18 +559,21 @@ impl Client {
         self.socket.file_stem().unwrap().to_str().unwrap()
     }
 
-    /// A new environment beside this one, in its state between commands,
-    /// or in the snapshot's.
-    pub fn branch(&self) -> io::Result<Env> {
-        let id = answered(ask(&self.socket, b"b")?, "the branch failed")?;
-        let socket = self.socket.with_file_name(format!("{id}.sock"));
+    /// As `ask` says, `b'b'`: a new environment beside this one, in its
+    /// state between commands, or in the snapshot's; `b'k'`: a snapshot of
+    /// the environment, which makes environments in this state.
+    pub fn copy(&self, ask: u8) -> io::Result<Env> {
+        let (kind, what) = if ask == b'k' { ("snap", "snapshot") } else { ("sock", "branch") };
+        let id = answered(self::ask(&self.socket, &[ask])?, &format!("the {what} failed"))?;
+        let socket = self.socket.with_file_name(format!("{id}.{kind}"));
         Ok(Env { client: Client { socket } })
     }
 
     /// Write the environment's state, between commands (it goes on once
     /// the state is read), or the snapshot's, to `out` as a checkpoint
     /// (`checkpoint`); one that doesn't end in `checkpoint::END` was cut
-    /// short (the writer failed, or was killed).
+    /// short (the writer failed, or was killed) or refused (a snapshot's,
+    /// or an unrecorded environment's).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
         let mut s = ask(&self.socket, b"c")?;
         let mut buf = vec![0; 1 << 16];
@@ -595,7 +588,8 @@ impl Client {
             tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
         }
         if tail != checkpoint::END {
-            return Err(io::Error::other("the checkpoint failed"));
+            let why = "the checkpoint failed (only a recorded environment has one)";
+            return Err(io::Error::other(why));
         }
         out.flush()
     }

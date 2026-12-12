@@ -732,14 +732,14 @@ fn snapshot_and_branch() {
         String::from_utf8(out).unwrap()
     };
     run(&env, "echo kept > /f");
-    let snapshot = env.snapshot().unwrap();
-    // Only an environment runs commands: a snapshot's id opens none.
+    let snapshot = env.client.copy(b'k').unwrap().client;
+    // Only an environment runs commands: a snapshot drops them.
     let ran = nook_command().args(["exec", snapshot.id(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
-    assert!(!ran.status.success() && err.contains("no such environment"), "{err}");
+    assert!(!ran.status.success() && err.contains("runs none"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.client.id().to_owned();
-    let copy = snapshot.branch().unwrap();
+    let copy = snapshot.copy(b'b').unwrap();
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
@@ -750,7 +750,7 @@ fn snapshot_and_branch() {
 
     snapshot.stop().unwrap();
     assert!(cli::env::Client::open(&data, snapshot.id()).is_err(), "the snapshot is left");
-    assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
+    assert!(snapshot.copy(b'b').is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.client.stop().unwrap();
     env.client.stop().unwrap();
@@ -831,14 +831,17 @@ fn branches_point_at_their_parents() {
     std::fs::remove_file(&journal).unwrap();
 }
 
-/// A checkpoint branched from its file (`nook branch <file>`) and from
-/// stdin (`nook branch -`): each new environment has what the original
-/// had at the checkpoint, not what it did after; and a file that isn't
-/// there is taken for an id.
+/// A checkpoint branched from its file (`nook branch <file>`): the new
+/// environment has what the original had at the checkpoint, not what it
+/// did after; a file that isn't there is taken for an id; and an
+/// unrecorded environment, or a snapshot, has no checkpoint, leaving no
+/// file.
 #[test]
 fn branch_a_checkpoint() {
-    let file = format!("{}/checkpoint-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let (journal, file) =
+        (format!("{tmp}/checkpointed-{pid}.nook"), format!("{tmp}/checkpoint-{pid}"));
+    let id = nook(&["run", "-d", "--record", fresh(&journal), &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
     nook(&["checkpoint", id, &file]);
@@ -846,48 +849,26 @@ fn branch_a_checkpoint() {
     let from_file = nook(&["branch", &file]);
     let from_file = from_file.trim();
     assert_eq!(nook(&["exec", from_file, "cat", "/f"]), "kept\n");
-    let mut piped = nook_command()
-        .args(["branch", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    piped.stdin.take().unwrap().write_all(&std::fs::read(&file).unwrap()).unwrap();
-    let from_stdin = String::from_utf8(piped.wait_with_output().unwrap().stdout).unwrap();
-    let from_stdin = from_stdin.trim();
-    assert_eq!(nook(&["exec", from_stdin, "cat", "/f"]), "kept\n");
     assert_eq!(nook(&["exec", id, "cat", "/f"]), "changed\n");
-    for env in [id, from_file, from_stdin] {
+    std::fs::remove_file(&file).unwrap();
+    let snapshot = nook(&["snapshot", id]);
+    let unrecorded = nook(&["run", "-d", &pinned("busybox")]);
+    for env in [snapshot.trim(), unrecorded.trim()] {
+        let none = nook_command().args(["checkpoint", env, &file]).output().unwrap();
+        let why = String::from_utf8_lossy(&none.stderr);
+        assert!(!none.status.success() && why.contains("recorded"), "{why}");
+        assert!(!std::path::Path::new(&file).exists(), "a refused checkpoint left its file");
+    }
+    for env in [id, from_file, snapshot.trim(), unrecorded.trim()] {
         nook(&["stop", env]);
     }
-    std::fs::remove_file(&file).unwrap();
     let gone = nook_command().args(["branch", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);
     assert!(why.contains("no such environment"), "{why}");
-}
-
-/// `nook checkpoint <id> -` writes the checkpoint to stdout, so it pipes
-/// into `nook branch -`, and the branch runs a command with what the
-/// environment had.
-#[test]
-fn checkpoint_to_stdout_pipes_into_branch() {
-    let id = nook(&["run", "-d", &pinned("busybox")]);
-    let id = id.trim();
-    nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
-    let mut checkpoint =
-        nook_command().args(["checkpoint", id, "-"]).stdout(Stdio::piped()).spawn().unwrap();
-    let branch = nook_command()
-        .args(["branch", "-"])
-        .stdin(checkpoint.stdout.take().unwrap())
-        .output()
-        .unwrap();
-    assert!(checkpoint.wait().unwrap().success());
-    let copy = String::from_utf8(branch.stdout).unwrap();
-    let copy = copy.trim();
-    assert_eq!(nook(&["exec", copy, "cat", "/f"]), "kept\n");
-    for env in [id, copy] {
-        nook(&["stop", env]);
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
+    std::fs::remove_file(&journal).unwrap();
 }
 
 /// `path`, a journal to record, with what an earlier run of the tests

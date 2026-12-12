@@ -27,8 +27,7 @@ use std::path::Path;
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Header {
-    /// The image: its manifest digest (hex), as `nook run` records it, or a
-    /// reference.
+    /// The image: its manifest digest (hex), as `nook run` records it.
     pub image: String,
     pub run: Run,
 }
@@ -63,7 +62,7 @@ impl Parent {
 /// run's: the metadata's place (the image names it) and the log level (a
 /// replay logs as it asks), each 0; then `parent`'s name, NUL-ended, and
 /// its end (none: empty, and 0).
-pub fn header_record(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
+pub(crate) fn header_record(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
     let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
     let boot = header.run.boot_block(0, false);
     let parts: [&[u8]; 6] =
@@ -122,7 +121,7 @@ impl<H: Host, W: Write> Record<H, W> {
 
     /// This journal so far, the file `name` (a full path: a checkpoint
     /// may be written anywhere), as a checkpoint's parent.
-    pub fn so_far(&self, name: &str) -> Parent {
+    pub(crate) fn so_far(&self, name: &str) -> Parent {
         Parent { name: name.into(), end: self.end }
     }
 
@@ -173,7 +172,7 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 
 /// A header record's bytes (past its length) back into its `Header`, its
 /// boot block by abi's `read_boot`, and its parent.
-pub fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
+pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
     let (block, end) = bytes[nul + 1..].split_last_chunk::<8>().ok_or("not a journal")?;
     if block.len() < size_of::<Boot>() {
@@ -271,7 +270,7 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
 }
 
 /// A call as a person reads it: its op's name, and its channel.
-pub fn call_name(op: u32, channel: u32) -> String {
+fn call_name(op: u32, channel: u32) -> String {
     format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
 }
 

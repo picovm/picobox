@@ -62,12 +62,12 @@ pub trait Source {
 /// A live host: `source`'s output and stdin, `net`, the VM's sockets
 /// (none in a new one: in a branch's or a restored VM, a call on a channel
 /// dialed before is ECONNRESET), and `give_back`, how long a WAIT idles
-/// before the host cuts it short for the guest's free memory (None:
-/// never; docs/memory.md).
+/// before the host cuts it short for the guest's free memory
+/// (`Duration::MAX`: never; docs/memory.md).
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
-    pub give_back: Option<Duration>,
+    pub give_back: Duration,
 }
 
 /// Frames (32 MiB) a give-back waits for: a step that frees less doesn't
@@ -81,7 +81,7 @@ impl<S> Live<S> {
     /// toucher after 3 s idle took 275 ms, 147 with none), and memory still
     /// goes back soonest (the same 34 MB held after).
     pub fn new(source: S) -> Self {
-        Live { source, net: Net::default(), give_back: Some(Duration::from_secs(10)) }
+        Live { source, net: Net::default(), give_back: Duration::from_secs(10) }
     }
 }
 
@@ -101,11 +101,10 @@ impl<S: Source> Host for Live<S> {
     ) -> io::Result<(Response, usize, Then)> {
         self.source.responded();
         if let Hypercall::Wait { timeout, freed, .. } = &mut call
-            && let Some(idle) = self.give_back.map(|idle| idle.as_nanos() as u64)
             && *freed >= KEEP
-            && *timeout > idle
+            && Duration::from_nanos(*timeout) > self.give_back
         {
-            *timeout = idle;
+            *timeout = self.give_back.as_nanos() as u64;
         }
         let Hypercall::ReadStdin { most } = call else {
             let (result, len) = self.net.respond(call, data, self.source.stdin_fd());

@@ -13,7 +13,8 @@ pub mod respond;
 pub mod store;
 
 use kernook_abi::*;
-pub use kernook_vmm::{Exit, Host, Image, Mmap, Ran, State, Then, Vm, check};
+pub use kernook_vmm::{Exit, Host, Ran, State, Then, Vm};
+use kernook_vmm::{Image, Mmap};
 pub use profile::Tracing;
 use profile::{Profile, Trace};
 pub use respond::{Live, Net, Source};

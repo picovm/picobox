@@ -49,10 +49,10 @@ struct Idle {
 /// How long `Idle`'s stdin waits for its byte, and the policy the tests
 /// give back under: the WAIT starts at once, the margin is for load.
 const IDLE: Duration = Duration::from_secs(3);
-const POLICY: Option<Duration> = Some(Duration::from_secs(1));
+const POLICY: Duration = Duration::from_secs(1);
 
 impl Idle {
-    fn lines(lines: &[&str], give_back: Option<Duration>) -> Live<Idle> {
+    fn lines(lines: &[&str], give_back: Duration) -> Live<Idle> {
         let mut fds = [0; 2];
         assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
         let pipe = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
@@ -135,7 +135,7 @@ fn an_ended_programs_memory_goes_back() {
 /// keeps the ended program's 150 MiB, idle as long.
 #[test]
 fn a_host_that_never_asks_keeps_the_memory() {
-    let vm = give_back_in(256 << 20, None);
+    let vm = give_back_in(256 << 20, Duration::MAX);
     let held = resident(&vm) >> 20;
     assert!(held > 150, "the host holds {held} MiB");
 }
@@ -191,7 +191,7 @@ fn a_recorded_give_back_replays() {
 
 /// A shell on busybox with `ram` runs a program of 150 MiB, then waits
 /// idle (`Idle`) under the host's policy `give_back`: the VM after.
-fn give_back_in(ram: u64, give_back: Option<Duration>) -> Vm {
+fn give_back_in(ram: u64, give_back: Duration) -> Vm {
     let busybox = image(&reference("busybox"));
     let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = cli::boot(busybox, &run, true).unwrap();
@@ -201,7 +201,7 @@ fn give_back_in(ram: u64, give_back: Option<Duration>) -> Vm {
 
 /// The shell in `vm` runs a program of 150 MiB, then waits idle (`Idle`)
 /// under the host's policy `give_back`.
-fn run_and_idle(vm: &mut Vm, give_back: Option<Duration>) {
+fn run_and_idle(vm: &mut Vm, give_back: Duration) {
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
     let mut host = Idle::lines(&[program, "echo $?\n"], give_back);
     while !host.source.lines.input.is_empty() {

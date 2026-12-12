@@ -95,8 +95,8 @@ exactly with `--log` (`the_log_is_no_part_of_a_run`) and `--trace`
 
 A journal starts at boot. A checkpoint of a recorded environment
 (`running.md`) points at its journal so far, so an environment branched
-from it records on from there, a branch of that journal; one of
-an environment that wasn't recorded isn't recorded.
+from it records on from there, a branch of that journal; an
+environment that wasn't recorded has no checkpoint.
 
 ## A branch's journal points at its parent's
 

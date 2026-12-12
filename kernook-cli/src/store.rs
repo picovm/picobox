@@ -328,9 +328,9 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
         let digest = amd64.and_then(|m| m["digest"].as_str()).ok_or("no linux/amd64 image")?;
         (bytes, hex, manifest) = get(digest)?;
     }
-    let missing = missing(data, &manifest)?;
+    let missing = hexes(&manifest)?.into_iter().filter(|hex| !here(data, hex));
     thread::scope(|s| {
-        let fetches: Vec<_> = (missing.into_iter())
+        let fetches: Vec<_> = missing
             .map(|hex| {
                 let registry = &registry;
                 s.spawn(move || fetch_blob(registry, data, hex).map_err(|e| e.to_string()))
@@ -341,11 +341,6 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     // The manifest last: one in blobs/ has all it names.
     write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
     Ok(hex)
-}
-
-/// The blobs (hex) `manifest` names that aren't here (`here`): a pull's.
-fn missing<'a>(data: &Path, manifest: &'a Value) -> Result<Vec<&'a str>, Box<dyn Error>> {
-    Ok(hexes(manifest)?.into_iter().filter(|hex| !here(data, hex)).collect())
 }
 
 /// The blob of sha256 `wanted` (hex) into the store, if it is what its
@@ -874,7 +869,7 @@ mod tests {
     /// A layer converted is here though its blob is gone: a pinned pull of
     /// an image whose layers are all ours stays offline (this digest isn't on
     /// Docker Hub), and one sharing a layer with it fetches only the layer
-    /// neither has.
+    /// neither has (the one not `here`).
     #[test]
     fn converted_layers_need_no_blob() {
         let data = std::env::temp_dir().join(format!("nook-converted-{}", process::id()));
@@ -890,8 +885,7 @@ mod tests {
         let hex = sha256(&first);
         fs::write(blob(&data, &hex), &first).unwrap();
         assert_eq!(pull(&data, &format!("busybox@sha256:{hex}")).unwrap(), hex);
-        let second = manifest(&[&shared, &other], &config);
-        assert_eq!(missing(&data, &second).unwrap(), [&other]);
+        assert!(here(&data, &shared) && !here(&data, &other));
         fs::remove_dir_all(&data).unwrap();
     }
 
