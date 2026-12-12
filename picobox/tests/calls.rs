@@ -6,7 +6,9 @@
 
 use picobox::{Host, Live, Source, Then};
 use picobox_abi::*;
+use picobox_vmm::{Memory, Mmap, hypercall};
 use std::io::{self, Read, Write};
+use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
@@ -55,8 +57,8 @@ fn pair(channel: u32, events: i16) -> [[u8; 8]; 1] {
 /// A POLL for `events` on `channel`, for good (its pair kept for good too,
 /// so a test's calls share one lifetime).
 fn wait(channel: u32, events: i16) -> Hypercall<'static> {
-    let interests = Box::leak(Box::new(pair(channel, events)));
-    Hypercall::Poll { timeout: FOREVER, interests }
+    let channels = Box::leak(Box::new(pair(channel, events)));
+    Hypercall::Poll { channels, timeout: FOREVER }
 }
 
 fn addr(at: &str) -> SocketAddr {
@@ -119,8 +121,8 @@ fn stdin_is_waited_for() {
 
 /// A POLL for CONTROL up to `timeout`: its result, and the pair's events.
 fn wait_up_to(host: &mut Live<Piped>, timeout: u64) -> (i64, Vec<u8>) {
-    let interests = &pair(CONTROL, libc::POLLIN);
-    let (result, _, events) = call(host, Hypercall::Poll { timeout, interests });
+    let channels = &pair(CONTROL, libc::POLLIN);
+    let (result, _, events) = call(host, Hypercall::Poll { channels, timeout });
     (result, events)
 }
 
@@ -152,6 +154,45 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
     Request { op, channel, arg, flags }.write(&mut request);
     request
+}
+
+/// A POLL of as many pairs as a request holds, every one the same channel
+/// the host doesn't know (each answered ready at once), is answered
+/// within the response area: a word a pair, 131,068 bytes of its 262,104
+/// (with the soft fd limit at the hard one, as `pbox` raises it). Under a
+/// soft limit below its pollfds (two a pair) the host's poll fails, its
+/// -errno a response `check_response` refuses, so the host's error ends
+/// the VM, not a response of stale events. Our kernel lists each channel
+/// once: only a hostile guest's POLL comes to this.
+#[test]
+fn the_largest_poll() {
+    let rw = libc::PROT_READ | libc::PROT_WRITE;
+    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+    let ram = 2 << 20;
+    let mut memory = Memory::over(Mmap::new(ram, rw, private, -1).unwrap(), ram as u64);
+    let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
+    let pairs = pair(5, libc::POLLIN).repeat(most);
+    let wait = request(POLL, 0, 0, 0, &[&FOREVER.to_le_bytes()[..], pairs.as_flattened()].concat());
+    let area = HYPERCALL_AREA.0 as usize;
+    let port = (wait.len() as u32).to_le_bytes();
+    let mut host = Live::new(Input(vec![], 0));
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
+    // The call with the soft limit at `soft`, the limit as it was after.
+    let mut poll_under = |soft| {
+        let set = libc::rlimit { rlim_cur: soft, ..limit };
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &set) }, 0);
+        memory.ram_mut()[area..][..wait.len()].copy_from_slice(&wait);
+        let ran = hypercall(&mut memory, &mut host, &port).map_err(|e| e.to_string());
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+        let response = Response::read(&memory.ram()[area + offset_of!(Shared, response)..]);
+        (ran, response)
+    };
+    let (ran, response) = poll_under(limit.rlim_max);
+    assert!(matches!(ran, Ok(None)), "{ran:?}");
+    assert!(response.op == POLL && response.result >= 0, "{response:?}");
+    let (ran, _) = poll_under(1024); // systemd's
+    assert!(ran.as_ref().is_err_and(|e| e.contains("result: -22")), "{ran:?}");
 }
 
 /// The VMM is the boundary: a POLL the kernel never makes, of no pairs or

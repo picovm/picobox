@@ -20,6 +20,7 @@ use crate::socket::Received;
 use crate::{Global, Result, frame, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::net::SocketAddr;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -38,7 +39,7 @@ use picobox_abi::{Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 /// its response: a POLL is a VM exit, and one per socket was most of what
 /// idle Chromes' VM did (their epoll_waits retried over ten sockets each:
 /// the measurements, "An idle Chrome").
-static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
+static CHANNELS: Global<Vec<Option<Readiness>>> = Global::new(Vec::new());
 
 /// The host channels' edges so far, all of them: each edge's number. A
 /// socket's next channel (a connect after a refusal, a datagram's lost
@@ -46,9 +47,11 @@ static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
 /// count per channel from 0 did, taking the new channel's edge for none.
 static EDGES: Global<u64> = Global::new(0);
 
-/// A channel as `CHANNELS` knows it.
+/// A channel's readiness, as the POLLs found it: what the next one asks,
+/// what the last one that asked of it found. What each poller asked lives with it (its
+/// `Await`, its fd's events).
 #[derive(Default)]
-struct Known {
+struct Readiness {
     /// Its last edge's number (POLL's EDGE; `EDGES`), for EPOLLET: an
     /// edge on a channel ready already is new bytes (or room), which no
     /// change of what it is ready for shows.
@@ -58,21 +61,19 @@ struct Known {
     /// EDGE says EDGE for it, which leaves `edge` as it is, so an EPOLLET entry sees the
     /// reset once; `wait` leaves it out.
     gone: bool,
-    /// The events the next POLL awaits of it (0: it isn't listed).
+    /// The events the next POLL awaits of it, every waiter's together (0:
+    /// the next POLL doesn't ask of it).
     asked: u32,
-    /// What it was ready for at the last POLL that listed it, of what that
-    /// POLL asked (`answered`).
-    response: u32,
-    /// What that POLL asked of it: a poller awaits only what was asked and
-    /// isn't ready.
-    answered: u32,
-    /// An error a stream's receive took after bytes, for the next.
-    error: Option<u32>,
+    /// What it was ready for at the last POLL that asked of it.
+    ready: u32,
 }
 
 /// A host channel the kernel holds, hung up and let go when dropped.
 pub struct HostChannel {
     pub(crate) id: Channel,
+    /// An error a stream's receive took after bytes, for the next receive
+    /// or send.
+    error: Cell<Option<u32>>,
 }
 
 /// What came on CONTROL and isn't read yet: first its first message, the
@@ -83,7 +84,7 @@ static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 /// CONTROL's channel, which its reader awaits as a socket's, its first
 /// message `first`.
 pub fn init(first: Vec<u8>) {
-    CHANNELS.get().push(Some(Known::default())); // CONTROL is 0
+    CHANNELS.get().push(Some(Readiness::default())); // CONTROL is 0
     *AHEAD.get() = first.into();
 }
 
@@ -99,7 +100,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
         let (n, data) = hypercall::call(&recv);
         if n == Err(EAGAIN) {
-            known(Channel::CONTROL).response &= !POLLIN; // readable again once a POLL says so
+            readiness(Channel::CONTROL).ready &= !POLLIN; // readable again once a POLL says so
             awaits(Channel::CONTROL, POLLIN);
             return Err(would_block(nonblock));
         }
@@ -115,7 +116,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
 /// response since a read found none), awaited if not: a poll asks nothing
 /// of it, so the read before the idle wait is its last response.
 pub fn control_ready() -> bool {
-    let ready = !AHEAD.get().is_empty() || known(Channel::CONTROL).response & POLLIN != 0;
+    let ready = !AHEAD.get().is_empty() || readiness(Channel::CONTROL).ready & POLLIN != 0;
     if !ready {
         awaits(Channel::CONTROL, POLLIN);
     }
@@ -123,7 +124,7 @@ pub fn control_ready() -> bool {
 }
 
 /// Channel `id`'s record in `CHANNELS`.
-fn known(id: Channel) -> &'static mut Known {
+fn readiness(id: Channel) -> &'static mut Readiness {
     CHANNELS.get()[id.number() as usize].as_mut().unwrap()
 }
 
@@ -154,15 +155,9 @@ impl HostChannel {
     }
 
     /// Whether a connection waits on this listening channel (its response to
-    /// the poll's `ask`), awaited if not.
+    /// the poll's `ask`, which awaits it if not).
     pub fn acceptable(&self) -> bool {
-        let channel = known(self.id);
-        let waits = channel.response & POLLIN != 0;
-        // Not if unasked: a poll for POLLOUT alone, never ready, waits it out.
-        if !waits && channel.answered & POLLIN != 0 {
-            awaits(self.id, POLLIN);
-        }
-        waits
+        readiness(self.id).ready & POLLIN != 0
     }
 }
 
@@ -199,8 +194,8 @@ fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(HostChanne
     let channel = Channel::new(id).unwrap();
     let opened = open(channel)?;
     channels.resize_with(channels.len().max(id as usize + 1), || None);
-    channels[id as usize] = Some(Known::default());
-    Ok((HostChannel { id: channel }, opened))
+    channels[id as usize] = Some(Readiness::default());
+    Ok((HostChannel { id: channel, error: Cell::default() }, opened))
 }
 
 // ## Connections
@@ -325,7 +320,7 @@ impl Dialed {
         let phase = core::mem::replace(self, Dialed::Unconnected);
         let Dialed::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
         let again = Hypercall::Dial { channel: channel.id, kind: Kind::Tcp { to: peer } };
-        let events = known(channel.id).response;
+        let events = readiness(channel.id).ready;
         let status = match events {
             events if established(events) => Ok(0),
             events if events & POLLNVAL != 0 => Err(ECONNRESET),
@@ -362,7 +357,7 @@ impl Dialed {
             self.awaits_channel();
             return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
-        if let Some(e) = known(channel.id).error.take() {
+        if let Some(e) = channel.error.take() {
             return Err(e);
         }
         let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
@@ -393,7 +388,7 @@ impl Dialed {
                 // An error after bytes: the bytes now and the error on the
                 // next receive or send, as Linux gives them.
                 (Err(e), _) => {
-                    known(channel.id).error = Some(e);
+                    channel.error.set(Some(e));
                     break;
                 }
             };
@@ -411,7 +406,7 @@ impl Dialed {
     /// peer: what the host's socket takes now, of what fits in one
     /// SEND. A datagram socket's channel is for `family`.
     pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
-        if let Some(e) = self.channel().and_then(|c| known(c.id).error.take()) {
+        if let Some(e) = self.channel().and_then(|c| c.error.take()) {
             return Err(e);
         }
         let to = match self {
@@ -471,24 +466,21 @@ impl Dialed {
     }
 
     /// Whether it can be read, and written, now (its channel's response to
-    /// the poll's `ask`), and its error or hangup; what it can't be is
-    /// kept, for `wait` (a poller that found it not ready waits for either).
+    /// the poll's `ask`, which awaits what it isn't), and its error or
+    /// hangup.
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(channel) = self.channel() else {
             self.awaits_channel();
             return ((false, true), 0);
         };
-        let id = channel.id;
-        let events = known(id).response;
+        let events = readiness(channel.id).ready;
         // The program told its connect is done (`connected` asks nothing
         // then): connected from now on, whatever a later POLL not asking
         // POLLOUT responds.
         if matches!(self, Dialed::Connecting(..)) && established(events) {
             let _ = self.connected();
         }
-        let unanswered = known(id).answered & (POLLIN | POLLOUT) & !events;
-        awaits(id, unanswered);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
 }
@@ -548,18 +540,25 @@ pub fn awaits(channel: Channel, events: u32) {
 /// once, each with the POLL* events its fd asks for) are ready for, of
 /// what their fds ask, for their sockets' `ready`: a select for reading
 /// a writable socket is then a timeout, not an answer (network.md). An
-/// EPOLLET entry's takes its edge too.
-pub fn ask(channels: impl Iterator<Item = (Channel, u32)>) {
-    for (id, events) in channels {
-        // Asked for neither (an error or hangup alone), the host is asked both.
-        let wanted = match events & (POLLIN | POLLOUT) {
-            0 => POLLIN | POLLOUT,
-            wanted => wanted,
-        };
+/// EPOLLET entry's takes its edge too. The calling thread then awaits,
+/// for each fd, what that fd asked and the channel isn't ready for: what
+/// it waits on if it blocks (`wait`).
+pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
+    // Asked for neither (an error or hangup alone), the host is asked both.
+    let wanted = |events| match events & (POLLIN | POLLOUT) {
+        0 => POLLIN | POLLOUT,
+        wanted => wanted,
+    };
+    for (id, events) in channels.clone() {
         let edge = if events & EPOLLET != 0 { EDGE } else { 0 };
-        known(id).asked |= wanted | edge;
+        readiness(id).asked |= wanted(events) | edge;
     }
     wait_for(0, false);
+    // Walked again, each fd read anew: a program changing its pollfds
+    // meanwhile changes only what it awaits.
+    for (id, events) in channels {
+        awaits(id, wanted(events) & !readiness(id).ready);
+    }
 }
 
 /// How long an idle guest with `frame::enough_freed` waits before it gives
@@ -621,9 +620,8 @@ fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
-        channel.answered = channel.asked;
         channel.asked = 0;
-        channel.response = events;
+        channel.ready = events;
         // A thread may wait for an edge (an EPOLLET entry, poll.rs), which
         // the VMM won't respond to again: the edge is taken.
         let edge = events & EDGE != 0;
@@ -645,5 +643,5 @@ fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket
 /// reports what is ready again once it moved.
 pub fn edges(id: Channel) -> u64 {
-    known(id).edge
+    readiness(id).edge
 }

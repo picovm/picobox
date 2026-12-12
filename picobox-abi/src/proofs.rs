@@ -29,7 +29,7 @@ fn decoded_slices_within_request() {
     let Ok(call) = Hypercall::decode(request) else { return };
     let slice = match call {
         Send { bytes, .. } => bytes,
-        Poll { interests, .. } => interests.as_flattened(),
+        Poll { channels, .. } => channels.as_flattened(),
         Release { pages } => pages.as_flattened(),
         _ => return,
     };
@@ -71,8 +71,8 @@ fn hypercalls_round_trip() {
     let data: [u8; 8] = kani::any();
     let bytes = &data[..kani::any_where(|&len: &usize| len <= data.len())];
     let pairs: [[u8; 8]; 1] = kani::any();
-    let interests = &pairs[..];
-    for pair in interests {
+    let channels = &pairs[..];
+    for pair in channels {
         let (number, events) = pair.split_at(size_of::<u32>());
         let number = u32::from_le_bytes(number.try_into().unwrap());
         let events = u32::from_le_bytes(events.try_into().unwrap());
@@ -106,7 +106,7 @@ fn hypercalls_round_trip() {
             let how = [How::Read, How::Write, How::Both, How::All];
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
         }
-        10 => Poll { timeout: kani::any(), interests },
+        10 => Poll { channels, timeout: kani::any() },
         11 => Release { pages },
         12 => Exit { code: kani::any() },
         _ => Panic,

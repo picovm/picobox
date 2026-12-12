@@ -78,10 +78,10 @@ impl Host for Idle {
                     return Ok((Response::to(&call, -libc::EAGAIN as i64, 0), 0, Then::Run));
                 }
             }
-            Hypercall::Poll { timeout, interests } if timeout == GIVE_BACK_AFTER => {
+            Hypercall::Poll { channels, timeout } if timeout == GIVE_BACK_AFTER => {
                 self.capped += 1;
                 if !self.early {
-                    let len = interests.len() * size_of::<u32>();
+                    let len = channels.len() * size_of::<u32>();
                     data[..len].fill(0);
                     return Ok((Response::to(&call, timeout as i64, 0), len, Then::Run));
                 }

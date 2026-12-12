@@ -60,9 +60,7 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
     let fits = match *call {
         Hypercall::Recv { most, .. } => result <= most as i64,
         Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
-        Hypercall::Poll { interests, .. } => {
-            result >= 0 && len == interests.len() * size_of::<u32>()
-        }
+        Hypercall::Poll { channels, .. } => result >= 0 && len == channels.len() * size_of::<u32>(),
         _ => true,
     };
     let timed = response.time == 0 || call.brings_input();
@@ -848,7 +846,7 @@ mod tests {
         assert!(fits(recv, 10, 1, 10) && !fits(recv, 11, 1, 11));
         let accept = Hypercall::Accept { listener, into };
         assert!(fits(accept, 6, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 7, 1, 28));
-        let poll = Hypercall::Poll { timeout: 0, interests: &pairs };
+        let poll = Hypercall::Poll { channels: &pairs, timeout: 0 };
         assert!(fits(poll, 0, 1, 8) && !fits(poll, 0, 1, 4) && !fits(poll, -1, 1, 8));
         let hangup = Hypercall::Hangup { channel: into, how: How::All };
         assert!(fits(hangup, 0, 0, 0) && !fits(hangup, 0, 1, 0));

@@ -175,8 +175,8 @@ taking its response: a POLL each was a VM exit per socket per retried
 poll (the measurements, "An idle Chrome"). It asks each channel only what
 its fds ask (POLLIN, POLLOUT, or both; both for one that asks neither,
 which still hears of an error or hangup; an EPOLLET entry's edge too),
-and a poller that blocks awaits only what was asked and isn't ready: a
-select for reading a writable socket with nothing come is then the
+and a poller that blocks awaits only what its fd asked and the
+channel isn't ready for (`ask`, from each fd's own events): a select for reading a writable socket with nothing come is then the
 POLL's own timeout, 8 bytes in a journal, where it was a response
 saying writable (x11vnc's, most of a desktop's journal). What a
 syscall found not ready (a poll, or a receive, send, or connect that

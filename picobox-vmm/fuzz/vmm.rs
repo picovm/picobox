@@ -104,8 +104,8 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                     Hypercall::Accept { into, .. } => {
                         written.result < 0 || written.result == i64::from(into.number())
                     }
-                    Hypercall::Poll { interests, .. } => {
-                        written.result >= 0 && len == size_of::<u32>() * interests.len()
+                    Hypercall::Poll { channels, .. } => {
+                        written.result >= 0 && len == size_of::<u32>() * channels.len()
                     }
                     _ => true,
                 };

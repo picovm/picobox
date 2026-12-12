@@ -161,8 +161,8 @@ enum Fixed {
 /// EACCES without one: the CLI's `respond.rs`), whose `Accept`s take each
 /// connection on a channel of the guest's choice; a `Send` goes to its
 /// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
-/// `Hangup` ends a direction or the channel; a `Poll` lists (channel,
-/// events) pairs, u32s, each channel once, and its timeout; `Release`
+/// `Hangup` ends a direction or the channel; a `Poll` lists its channels,
+/// (channel, events) pairs, u32s, each channel once, after its timeout; `Release`
 /// gives back 2 MiB pages, by address. A RECV and a SEND take a fixed
 /// channel as a dialed one, by `decode`'s rule of which takes which;
 /// every other call, a dialed one alone. `Panic` is an EXIT whose code
@@ -175,7 +175,7 @@ pub enum Hypercall<'a> {
     Recv { channel: Channel, most: usize, peek: bool },
     Send { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
     Hangup { channel: Channel, how: How },
-    Poll { timeout: u64, interests: &'a [[u8; PAIR_SIZE]] },
+    Poll { channels: &'a [[u8; PAIR_SIZE]], timeout: u64 },
     Release { pages: &'a [[u8; 8]] },
     Exit { code: u8 },
     Panic,
@@ -230,8 +230,8 @@ impl Hypercall<'_> {
                 (SEND, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
             }
             Hangup { channel, how } => (HANGUP, channel.0, 0, how as u32, Fixed::None, none),
-            Poll { timeout, interests } => {
-                (POLL, 0, 0, 0, Fixed::Timeout(timeout), interests.as_flattened())
+            Poll { channels, timeout } => {
+                (POLL, 0, 0, 0, Fixed::Timeout(timeout), channels.as_flattened())
             }
             Release { pages } => (RELEASE, 0, 0, 0, Fixed::None, pages.as_flattened()),
             Exit { code } => (EXIT, 0, code.into(), 0, Fixed::None, none),
@@ -291,17 +291,17 @@ impl Hypercall<'_> {
                 }
                 POLL => {
                     let (timeout, pairs) = data.split_first_chunk()?;
-                    let (interests, []) = pairs.as_chunks() else { return None };
+                    let (channels, []) = pairs.as_chunks() else { return None };
                     let awaitable = |pair: &[u8; PAIR_SIZE]| {
-                        let (number, events) = interest(pair);
+                        let (number, events) = unpair(pair);
                         let known = number == CONTROL || dialed(number).is_some();
                         known && events & !AWAITABLE == 0
                     };
-                    if interests.is_empty() || !interests.iter().all(awaitable) {
+                    if channels.is_empty() || !channels.iter().all(awaitable) {
                         return None;
                     }
                     let timeout = u64::from_le_bytes(*timeout);
-                    Poll { timeout, interests }
+                    Poll { channels, timeout }
                 }
                 RELEASE => {
                     let (pages, []) = data.as_chunks() else { return None };
@@ -414,7 +414,7 @@ impl Response {
 pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const RESPONSE_HEAD: usize = size_of::<Response>();
 
-/// A POLL pair of a channel and its events: `interest` reads it back.
+/// A POLL pair of a channel and its events: `unpair` reads it back.
 pub fn pair((id, events): (u32, u32)) -> [u8; PAIR_SIZE] {
     let mut pair = [0; 8];
     pair[..4].copy_from_slice(&id.to_le_bytes());
@@ -423,7 +423,7 @@ pub fn pair((id, events): (u32, u32)) -> [u8; PAIR_SIZE] {
 }
 
 /// A POLL pair's channel and events.
-pub fn interest(pair: &[u8; PAIR_SIZE]) -> (u32, u32) {
+pub fn unpair(pair: &[u8; PAIR_SIZE]) -> (u32, u32) {
     let (channel, events) = pair.split_first_chunk().unwrap();
     (u32::from_le_bytes(*channel), u32::from_le_bytes(events.try_into().unwrap()))
 }
@@ -459,7 +459,7 @@ mod tests {
             Send { channel: Channel::CONSOLE, to: None, bytes: b"log" },
             Hangup { channel, how: How::Write },
             Hangup { channel: last, how: How::All },
-            Poll { timeout: FOREVER, interests: &pairs },
+            Poll { channels: &pairs, timeout: FOREVER },
             Release { pages: &pages },
             Exit { code: 255 },
             Panic,
@@ -535,7 +535,7 @@ mod tests {
         let want = [words(&[SEND, FIRST_DIALED, 0, TO]), address, b"q".to_vec()].concat();
         assert_eq!(&buf[..len], &want[..]);
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0]];
-        let len = Poll { timeout: 7, interests: &pairs }.encode(&mut buf);
+        let len = Poll { channels: &pairs, timeout: 7 }.encode(&mut buf);
         let want = [words(&[POLL, 0, 0, 0, 7, 0, CONTROL, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
         let stderr = Channel::STDERR;

@@ -121,12 +121,12 @@ impl<S: Source> Host for Live<S> {
         if self.after_branch == AfterBranch::Dropping {
             self.after_branch = AfterBranch::No;
         }
-        if let Hypercall::Poll { timeout, interests } = call
+        if let Hypercall::Poll { channels, timeout } = call
             && timeout > 0
             && self.after_branch == AfterBranch::Cut
         {
             self.after_branch = AfterBranch::Dropping;
-            let len = interests.len() * size_of::<u32>();
+            let len = channels.len() * size_of::<u32>();
             data[..len].fill(0);
             return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
         }
@@ -136,7 +136,7 @@ impl<S: Source> Host for Live<S> {
                 // No stdin fd is -1, which a poll skips.
                 let stdin = self.source.stdin_fd().unwrap_or(-1);
                 let (result, len) = self.net.respond(call, data, stdin);
-                // With the host's time where input came: a result not -errno (a POLL's never is),
+                // With the host's time where input came: a result not -errno,
                 // nor a POLL's own timeout, which brings nothing.
                 let came = result >= 0 && !timed_out(&call, result, &data[..len]);
                 let time = if came { host_time() } else { 0 };
@@ -290,7 +290,7 @@ impl Net {
                 (Some(_), _) => (-libc::EISCONN as i64, 0),
             },
             Hypercall::Listen { channel, port } => ok(self.listen(channel.number(), port)),
-            Hypercall::Poll { timeout, interests, .. } => self.wait(timeout, interests, out, stdin),
+            Hypercall::Poll { channels, timeout } => self.wait(timeout, channels, out, stdin),
             Hypercall::Hangup { channel, how: How::All } => {
                 self.channels.remove(&channel.number());
                 (0, 0)
@@ -335,7 +335,7 @@ impl Net {
         let pollfd = |fd, events| libc::pollfd { fd, events, revents: 0 };
         let mut fds: Vec<[libc::pollfd; 2]> = (listed.iter())
             .map(|entry| {
-                let (channel, events) = interest(entry);
+                let (channel, events) = unpair(entry);
                 // A channel gone is -1, which poll skips: its response below.
                 let (socket, edges) = if channel == CONTROL {
                     (stdin, -1) // no edges
@@ -356,7 +356,7 @@ impl Net {
         // answered at once as a channel gone is: ready for what it awaits.
         // With one, CONTROL awaiting its edge alone (it has none, and the
         // kernel awaits it with POLLIN only) waits out the timeout.
-        let gone = |entry: &[u8; 8]| match interest(entry) {
+        let gone = |entry: &[u8; 8]| match unpair(entry) {
             (CONTROL, _) => stdin < 0,
             (channel, _) => !self.channels.contains_key(&channel),
         };
@@ -380,6 +380,12 @@ impl Net {
                 break n;
             }
         };
+        // Its poll failed (more fds than RLIMIT_NOFILE: a POLL our kernel,
+        // listing each channel once, never makes): -errno, which
+        // `check_response` refuses, ending the VM, not an answer of stale events.
+        if n < 0 {
+            return (result(n as isize), 0);
+        }
         // Timed out: exactly the timeout passed, as far as the guest knows.
         let waited = match n {
             0 if !any_gone => timeout,

@@ -39,7 +39,7 @@ macro_rules! missing {
 pub struct Calls {
     /// A POLL's pairs, built here and copied into the request: kept, so a
     /// POLL takes nothing from the heap once it has room for its pairs.
-    interests: Vec<[u8; 8]> = Vec::new(),
+    pairs: Vec<[u8; 8]> = Vec::new(),
     /// Whether the kernel logs (the boot block's `console`).
     pub logging: bool = false,
     /// The hashes of what `missing` has logged: a table, not a set of
@@ -103,11 +103,11 @@ pub fn boot_block() -> &'static [u8] {
 /// that passed: none ready, `timeout`, but after a branch, when the host
 /// answers at once for memory back (docs/memory.md).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
-    let interests = &mut CALLS.get().interests;
-    interests.clear();
-    interests.extend(channels.map(picobox_abi::pair));
-    let (waited, response) = call(&Hypercall::Poll { timeout, interests });
-    (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
+    let pairs = &mut CALLS.get().pairs;
+    pairs.clear();
+    pairs.extend(channels.map(picobox_abi::pair));
+    let (waited, response) = call(&Hypercall::Poll { channels: pairs, timeout });
+    (waited.unwrap() as u64, &response.as_chunks::<4>().0[..pairs.len()])
 }
 
 /// Bytes out on CONTROL, STDOUT, STDERR, or CONSOLE, all taken, a SEND per

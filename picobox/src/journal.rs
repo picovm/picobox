@@ -859,7 +859,7 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let wait = Hypercall::Poll { timeout: 0, interests: &[] };
+        let wait = Hypercall::Poll { channels: &[], timeout: 0 };
         let err = replay.respond(wait, &mut [0; 64]).unwrap_err();
         let want = "event 1: the run asked POLL on 0, the recording's response was RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
@@ -918,8 +918,8 @@ mod tests {
     /// A POLL of stdin (CONTROL) for a second, asked of `host`: its
     /// response's head and words.
     fn poll_once(host: &mut dyn Host) -> (Response, Vec<u8>) {
-        let interests = [pair((CONTROL, 1))]; // POLLIN
-        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
+        let channels = [pair((CONTROL, 1))]; // POLLIN
+        let wait = Hypercall::Poll { channels: &channels, timeout: 1_000_000 };
         let mut words = [9; 4];
         let (head, n, _) = host.respond(wait, &mut words).unwrap();
         (head, words[..n].to_vec())
@@ -967,7 +967,7 @@ mod tests {
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";
         assert!(err.to_string().ends_with(want), "{err}");
         let two = [pair((CONTROL, 1)), pair((FIRST_DIALED, 1))];
-        let diverged = Hypercall::Poll { timeout: 1_000_000, interests: &two };
+        let diverged = Hypercall::Poll { channels: &two, timeout: 1_000_000 };
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = replay.respond(diverged, &mut [0; 8]).unwrap_err();
         let want = "event 0: a response to Poll";
