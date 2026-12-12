@@ -253,7 +253,10 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             user::write_struct(arg, &(F_UNLCK as i16))?;
             Ok(0)
         }
-        _ => Err(EINVAL),
+        _ => {
+            crate::vmm::missing(format_args!("fcntl {cmd} (EINVAL)"));
+            Err(EINVAL)
+        }
     }
 }
 

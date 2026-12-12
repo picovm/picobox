@@ -80,6 +80,12 @@ fn enosys() {
     assert!(log.contains("missing /dev/ptmx"), "{log}");
     assert!(log.contains("missing socket(17, 3, 0) (errno 97)"), "{log}");
     assert!(log.contains("missing arch_prctl 0x9999 (EINVAL)"), "{log}");
+    assert!(log.contains("missing futex op 99 (ENOSYS)"), "{log}");
+    assert!(log.contains("missing lseek's whence 99 (EINVAL)"), "{log}");
+    assert!(log.contains("missing fcntl 9999 (EINVAL)"), "{log}");
+    assert!(log.contains("missing prctl 9999 (EINVAL)"), "{log}");
+    assert!(log.contains("missing renameat2's flags 0x2 (EINVAL)"), "{log}");
+    assert!(log.contains("missing mknod of a device (EPERM)"), "{log}");
 }
 
 #[test]

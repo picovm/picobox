@@ -66,7 +66,10 @@ ignored; either way it is logged once (`vmm::missing`), so a run's log
 says what to add next. Logged: a syscall not there (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
 `/dev/ptmx`, `/dev/tty`); `kill(-1)` (`ESRCH`);
-`arch_prctl` but for fs's base (`EINVAL`); a thread (`CLONE_THREAD`)
+`arch_prctl` but for fs's base (`EINVAL`); a `prctl` option, `fcntl`
+command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
+`futex` op but for wait and wake (`ENOSYS`); `mknod` of a device
+(`EPERM`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`

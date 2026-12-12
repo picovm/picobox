@@ -81,7 +81,7 @@ goes in rather than failing. A new pipe starts once both ends have
 opened and all have closed, as on Linux, and not before: a writer done
 before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
 then the end, as Linux's waiting open would. `mknod` makes nothing else
-but empty files.
+but empty files (a device is `EPERM`, logged as missing).
 
 There are no terminals: no /dev/ptmx, /dev/pts, or /dev/tty (an open
 of a missing /dev path is logged, as /proc's and /sys's are), so a
