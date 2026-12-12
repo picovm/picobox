@@ -133,6 +133,13 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     }
 }
 
+/// Unmap `e`, the entry of `addr`.
+pub fn clear_entry(e: &mut u64, addr: u64) {
+    *e = 0;
+    // SAFETY: as `set_entry`'s.
+    unsafe { asm!("invlpg [{}]", in(reg) addr) };
+}
+
 /// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
 /// for it; returns the entry it replaced.
 pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {

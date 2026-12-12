@@ -248,8 +248,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_execve => exec::execve(regs, a0, a1, a2),
         __NR_exit => process::exit(a0),
         __NR_exit_group => process::end_process(process::exited_with(a0)), // every thread
-        __NR_wait4 => process::wait4(a0, a1, a2),
-        __NR_waitid => process::waitid(a0, a1, a2, a3),
+        __NR_wait4 => process::wait4(a0, a1, a2, a3),
+        __NR_waitid => process::waitid(a0, a1, a2, a3, a4),
         __NR_set_tid_address => process::set_tid_address(a0),
         __NR_getpid => Ok(process::process().pid as u64),
         __NR_gettid => Ok(process::current().tid as u64),

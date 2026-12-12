@@ -199,13 +199,13 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
 
 /// The protection that permits an access: any of these bits (a read of an
 /// execute-only page goes ahead, as on x86).
-pub(crate) fn prot_needed(write: bool) -> u32 {
+fn prot_needed(write: bool) -> u32 {
     if write { PROT_WRITE } else { PROT_READ | PROT_EXEC }
 }
 
 /// Whether the `len` bytes from `addr` are mapped with no gap, for any of
 /// `prot`'s bits (0: any mapping): where a page fault would map the pages.
-pub(crate) fn mapped(addr: u64, len: u64, prot: u32) -> bool {
+fn mapped(addr: u64, len: u64, prot: u32) -> bool {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
@@ -244,7 +244,12 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
     let shared = flags & MAP_SHARED != 0;
+    // Anonymous memory has no offset (Linux ignores it); a file's mapping
+    // must end by the largest file's end (Linux's MAX_LFS_FILESIZE).
+    let off = if flags & MAP_ANONYMOUS != 0 { 0 } else { off };
+    let past_files = off.checked_add(len).is_none_or(|end| end > i64::MAX as u64);
     let file = match flags & MAP_ANONYMOUS {
+        0 if past_files => return Err(EOVERFLOW),
         0 => Some(crate::file::mappable(fd)?),
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
@@ -281,6 +286,10 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
 /// Shrink a mapping, grow it in place, or move it elsewhere if allowed;
 /// its pages move with it (glibc's realloc of large blocks).
 pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
+    let others = flags & !MREMAP_MAYMOVE as u64; // MREMAP_FIXED, MREMAP_DONTUNMAP
+    if others != 0 {
+        return Err(crate::unsupported!(EINVAL, "mremap flags {others:#x}"));
+    }
     let (old_end, new_len) = (page_end(old, old_len)?, page_end(0, new_len)?);
     // A length of 0 copies a shared mapping on Linux; nothing needs it.
     if old_end == old || new_len == 0 {
@@ -476,6 +485,9 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
             paging::set_entry(e, page, frame, v.prot);
             return Ok(());
         }
+        // Unmapped as it is let go, so that a copy-up that fails (SIGBUS)
+        // leaves no entry to the page.
+        paging::clear_entry(e, page);
         frame::put(frame);
     }
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {

@@ -11,12 +11,12 @@
 //! NLMSG_ERROR of EOPNOTSUPP echoing it. Every message of an answer has
 //! the request's sequence number and the socket's own port id (as
 //! getsockname names it), whatever port id the request put. A netlink
-//! stream is ESOCKTNOSUPPORT.
+//! stream is ESOCKTNOSUPPORT, and a 1 MiB message EMSGSIZE.
 
 #![no_std]
 #![no_main]
 
-use guest::errno::{EAGAIN, ESOCKTNOSUPPORT};
+use guest::errno::{EAGAIN, EMSGSIZE, ESOCKTNOSUPPORT};
 use guest::linux::*;
 use guest::net::{AF_INET, MSG_DONTWAIT, SOCK_RAW, SOCK_STREAM};
 use guest::{println, syscall6};
@@ -39,6 +39,10 @@ const NLM_F_DUMP: u16 = 0x300;
 const IFLA_IFNAME: u16 = 3;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LABEL: u16 = 3;
+
+/// A message longer than a netlink socket sends.
+const BIG_LEN: usize = 1 << 20;
+static mut BIG: [u8; BIG_LEN] = [0; BIG_LEN];
 
 /// A request of `ty` with `flags` and a 1-byte rtgenmsg of `family`
 /// (padded to 4), as glibc's getifaddrs sends it, whose length field says
@@ -188,6 +192,15 @@ fn main() -> u64 {
     let n = syscall6(__NR_recvfrom, fd, b, buf.len() as u64, 0, 0, 0);
     let error = u32_at(&buf, 16) as i32;
     println!("unknown: {n} bytes, NLMSG_ERROR {}, error {error}", u16_at(&buf, 4) == NLMSG_ERROR);
+    // Past the socket's send buffer (Linux's 208 KiB): EMSGSIZE, not
+    // copied (2 GiB once ended the run).
+    let big = &raw mut BIG as *mut u8;
+    let huge = unsafe { core::slice::from_raw_parts_mut(big, BIG_LEN) };
+    huge[..4].copy_from_slice(&(BIG_LEN as u32).to_le_bytes());
+    huge[4..6].copy_from_slice(&1000u16.to_le_bytes());
+    huge[6..8].copy_from_slice(&NLM_F_REQUEST.to_le_bytes());
+    let sent = syscall6(__NR_sendto, fd, big as u64, BIG_LEN as u64, 0, 0, 0);
+    println!("an unknown request of {BIG_LEN} bytes: EMSGSIZE {}", -sent == EMSGSIZE as i64);
 
     let stream = syscall6(__NR_socket, AF_NETLINK, SOCK_STREAM as u64, NETLINK_ROUTE, 0, 0, 0);
     println!("a stream: ESOCKTNOSUPPORT {}", -stream == ESOCKTNOSUPPORT as i64);

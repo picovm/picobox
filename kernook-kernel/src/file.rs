@@ -462,12 +462,20 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
     vectored(iov, count, |base, len| write(fd, base, len))
 }
 
+/// An offset a call is given, which must not be negative (as a signed
+/// one), as Linux's.
+fn offset(off: u64) -> Result<u64> {
+    if (off as i64) < 0 { Err(EINVAL) } else { Ok(off) }
+}
+
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
+    let off = offset(off)?;
     let out = user::bytes_mut(buf, len as usize)?;
     fd::get(fd)?.borrow_mut().read_at(out, Some(off))
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
+    let off = offset(off)?;
     Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, Some(off))?.0)
 }
 
@@ -555,10 +563,10 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
-    let pos = if in_off == 0 { at(&input) } else { user::read_struct(in_off)? };
+    let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
     let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
     let bytes = &buf[..n as usize];
-    let to = if out_off == 0 { at(&out) } else { user::read_struct(out_off)? };
+    let to = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
     let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
     let moved = |file: &OpenFileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
     match out_off {
@@ -781,7 +789,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if st.st_mode & S_IFMT != S_IFLNK {
-        st.st_blocks = (st.st_size + 4095) / 4096 * 8;
+        st.st_blocks = ((st.st_size as u64).div_ceil(4096) * 8) as _;
     }
     st
 }

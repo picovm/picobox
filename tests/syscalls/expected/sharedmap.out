@@ -7,3 +7,5 @@ client: page 0 again 0xb0 0xb0
 client: grown page before 0
 client: grown pages after 0xd0 0xd1
 client: whole 0xa5 0xd1
+a signal's frame far past the end: status 0xb
+a child's tid far past the end: status 0x700

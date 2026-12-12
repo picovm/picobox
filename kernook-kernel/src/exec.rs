@@ -167,7 +167,7 @@ struct Loaded {
     end: u64,
 }
 
-/// The headers of `inode`, if it is a 64-bit executable that loading can't
+/// The headers of `inode`, if it is an x86-64 executable that loading can't
 /// trip on: its headers in the file, a segment to load, and its program
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
 fn parse(inode: InodeRef) -> Option<Elf> {
@@ -180,6 +180,7 @@ fn parse(inode: InodeRef) -> Option<Elf> {
     let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.stat.size);
     let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
     if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
+        || h.e_machine as u32 != EM_X86_64
         || size < size_of::<elf64_phdr>() as u64
         || !in_file(h.e_phoff.checked_add(size * n))
     {
@@ -188,7 +189,7 @@ fn parse(inode: InodeRef) -> Option<Elf> {
     let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(&file, h.e_phoff + i * size)).collect();
     let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
     let headers_mapped =
-        |ph: &elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
+        |ph: &elf64_phdr| ph.p_type == PT_PHDR || (ph.p_type == PT_LOAD && ph.p_offset == 0);
     let ok = phdrs.iter().any(|ph| ph.p_type == PT_LOAD)
         && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
         && phdrs.iter().any(headers_mapped);
@@ -218,18 +219,21 @@ fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
 
 /// Where `elf` loads, if Linux would map each of its segments: what its
 /// addresses add (a shared object's put its lowest page at `dyn_at(span)`,
-/// an executable's nothing), and its end. A segment's end must not
-/// overflow nor pass user space, its file part not be longer than it, and
+/// an executable's nothing), and its end. A segment's end must not pass
+/// user space, as the file gives it (a shared object's too, as Linux's
+/// check) and as loaded, its file part not be longer than it, and
 /// its offset be its address's in a page, as Linux's mapping asks.
 fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
     let (mut lo, mut hi) = (u64::MAX, 0);
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
         let aligned = ph.p_filesz == 0 || ph.p_offset % frame::PAGE == ph.p_vaddr % frame::PAGE;
-        let fits = aligned && ph.p_filesz <= ph.p_memsz;
-        let end = ph.p_vaddr.checked_add(ph.p_memsz).filter(|_| fits)?;
+        let end = ph.p_vaddr.saturating_add(ph.p_memsz);
+        if !aligned || ph.p_filesz > ph.p_memsz || end > TASK_SIZE_MAX {
+            return None;
+        }
         (lo, hi) = (lo.min(ph.p_vaddr), hi.max(end));
     }
-    let (lo, hi) = (lo & !(frame::PAGE - 1), hi.checked_next_multiple_of(frame::PAGE)?);
+    let (lo, hi) = (lo & !(frame::PAGE - 1), hi.next_multiple_of(frame::PAGE));
     let base = match elf.header.e_type as u32 {
         ET_DYN => dyn_at(hi - lo)?.wrapping_sub(lo),
         _ => 0, // ET_EXEC (`parse`)

@@ -56,7 +56,12 @@ fn run_in_vm_with(program: &str, args: &[&str]) -> Outcome {
 
 /// An image with `program` as /prog and FIXTURE.
 fn image(program: &str) -> Vec<Layer> {
-    let name = program.rsplit('/').next().unwrap();
+    image_named(program, program.rsplit('/').next().unwrap())
+}
+
+/// `image`, under `name`: a test's own, beside another's of the same
+/// program running at once.
+fn image_named(program: &str, name: &str) -> Vec<Layer> {
     let bytes = fs::read(program).unwrap();
     let mut files = vec![("prog", Content::File(&bytes, 0o755))];
     files.extend(FIXTURE.iter().copied());
@@ -187,6 +192,8 @@ fn enosys() {
         "missing clone flags 0x20000",      // CLONE_NEWNS
         "missing clone flags 0x1000",       // CLONE_PIDFD
         "missing a child's exit signal 0 (SIGCHLD sent)",
+        "missing mremap flags 0x4", // MREMAP_DONTUNMAP
+        "missing a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)",
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
@@ -194,8 +201,9 @@ fn enosys() {
 
 /// elfbounds.rs's executables that Linux won't map (a segment in the
 /// kernel's half, an end that overflows, an interpreter larger than the
-/// address space, a file of another type) end as on the host, each a
-/// kernel panic once.
+/// address space, a file of another type, another machine's, a shared
+/// object whose program headers' address passes 2^64) end as on the host,
+/// as a big-endian one runs as there; most were a kernel panic once.
 #[test]
 fn elfbounds() {
     assert_same_as_host(&program("elfbounds"));
@@ -802,6 +810,17 @@ fn copyup() {
     };
     let taken = (read - start, emptied - read, cut - emptied, written - warm);
     assert_eq!(taken, (0, 0, 2, 1), "frames taken: read, emptied, cut, written");
+}
+
+/// copyup.rs's `full`: a write through a shared mapping to a page of the
+/// image, RAM too full to copy its file up, is the writer's SIGBUS, and
+/// the image's page isn't freed with it (once it was, and then written
+/// over by the next to use RAM).
+#[test]
+fn a_copy_up_that_fails_keeps_the_image() {
+    let out = vm(&image_named(&program("copyup"), "copyup-full"), &["/prog", "full"]);
+    assert_eq!(out.exit, Exit::Code(0), "{out:?}");
+    assert_eq!(out.output, "written with RAM full: status 0x7\nthen read: Ok(\"xxxx\")\n");
 }
 
 /// An image with its own /dev/shm, an absolute symlink, boots and runs:

@@ -219,7 +219,9 @@ but `CLONE_CLEAR_SIGHAND` (`CLONE_INTO_CGROUP`), and a struct of any
 size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
-(`EINVAL`); a socket of a family, type, or
+(`EINVAL`); `mremap`'s flags but `MREMAP_MAYMOVE` (`EINVAL`); a socket's
+`SO_RCVTIMEO` and `SO_SNDTIMEO` (kept, no timeout taken); a socket of a
+family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
@@ -276,17 +278,18 @@ absorbed (a signal mask, an action, an address, clone3's arguments, a
 sockaddr, exec's argv, a path cut short), and a file's write, its page
 holding zeros from the first bad byte, stops there; the rest may have acted before it fails
 (a known difference from Linux). A fault in the kernel outside a syscall, or at a kernel
-address, is a kernel bug, and panics. A signal frame the program's stack
+address, is a kernel bug, and panics, but for the accesses below that
+absorb their own. A signal frame the program's stack
 has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't
 be read, kills the process with SIGSEGV (Linux would run a SIGSEGV handler
 first: a known gap), and the tid writes
 of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 `CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
-(the child made all the same): these look at the mappings
-(`user::write_if_mapped`, `read_if_mapped`), being outside any syscall,
-where nothing is absorbed, or ending the process or skipped rather than
-failing the syscall, so that no syscall that absorbed a fault ends its
-process. It reaches the
+(the child made all the same). These absorb their own faults, outside a
+syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
+put back at once and the access fails, so no syscall around them fails
+for it. A page no mapping gives (a shared mapping's far past its
+file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
 VMM through `hypercall.rs`: a guest makes hypercalls, of sixteen kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's log,
@@ -306,8 +309,9 @@ left as the caller's bytes, as Linux's.
 `exec` finds the program (on `PATH` for the boot command), follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
-program is gone), places them (`exec::place`: each segment's end, without
-overflow, in user space, its file part no longer than it, its offset
+program is gone; another machine's too), places them (`exec::place`: each
+segment's end in user space, as the file gives it, a shared object's too,
+as Linux checks it, and as loaded, its file part no longer than it, its offset
 its address's in a page; the interpreter in the room under the stack),
 where Linux's failing map past its point of no return kills the process
 with SIGSEGV, and so does ours (a crafted file was a kernel panic), and

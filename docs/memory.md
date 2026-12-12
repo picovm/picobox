@@ -302,8 +302,10 @@ can't be made writable, at `mmap` or by `mprotect` (`EACCES`, a shared
 `Map`'s `may_write`). Shared anonymous memory is such a
 file too, one no directory holds (as Linux's shmem; `/dev/zero
 (deleted)` in `/proc/self/maps`), so a process and its forks share it
-(Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's, as every file's new
-pages are. Pages are allocated on first touch, in
+(Python's `mmap.mmap(-1, n)` before `os.fork`), its offset ignored, as
+Linux's; its pages are RAM's, as every file's new pages are. A file's
+mapping past the largest file's end (Linux's `MAX_LFS_FILESIZE`) is
+`EOVERFLOW`. Pages are allocated on first touch, in
 the page fault handler, which walks the page tables once, to its page's
 leaf table, and reads and sets the entries there (its page's, and
 fault-around's beside it):
@@ -354,7 +356,8 @@ private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
 0.1 s); `PROT_NONE` keeps a page's frame in an entry not present (as
 Linux's `_PAGE_PROTNONE`), so the kernel faults on it as the program
-does; `mremap` shrinks a mapping, grows it in place, or moves its page
+does; `mremap` (no flag but `MREMAP_MAYMOVE`: the others `EINVAL`, logged)
+shrinks a mapping, grows it in place, or moves its page
 table entries to a new range, in the walk that unmaps them, filling the
 new range's a leaf table at a time (one walk of its tables a 2 MiB run,
 as fork's). Walks of

@@ -4,7 +4,8 @@
 //! socket's bind (it stays in the guest), fallocate, an
 //! arch_prctl code not there, and the options, flags, and commands of
 //! other calls that aren't there (clone's and clone3's among them); a
-//! clone whose parent's tid is at a bad address makes the child anyway.
+//! clone whose parent's tid is at a bad address makes the child anyway;
+//! mremap's MREMAP_DONTUNMAP, and a socket's timeouts.
 //! Then 257 syscalls not there, each once.
 
 #![no_std]
@@ -12,7 +13,8 @@
 
 use guest::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::net::{AF_INET, AF_PACKET, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
+use linux_raw_sys::net::{AF_INET, AF_PACKET, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_DGRAM, SOCK_RAW};
+use linux_raw_sys::net::{SOCK_STREAM, SOL_SOCKET};
 
 guest::entry!(main);
 
@@ -137,6 +139,21 @@ fn main() -> u64 {
     }
     if child < 0 || guest::syscall4(__NR_wait4, child as u64, 0, 0, 0) != child {
         return 5;
+    }
+    // mremap's MREMAP_DONTUNMAP, without MREMAP_MAYMOVE so that Linux
+    // fails it too.
+    let (len, rw) = (4096, (PROT_READ | PROT_WRITE) as u64);
+    let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
+    let page = guest::syscall6(__NR_mmap, 0, len, rw, anon, u64::MAX, 0) as u64;
+    let dontunmap = MREMAP_DONTUNMAP as u64;
+    if -guest::syscall6(__NR_mremap, page, len, len, dontunmap, 0, 0) != EINVAL as i64 {
+        return 6;
+    }
+    // A socket's receive and send timeouts, kept but not kept to.
+    let timeout = [1u64, 0]; // struct timeval: 1 s
+    for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
+        let (level, at) = (SOL_SOCKET as u64, timeout.as_ptr() as u64);
+        guest::syscall6(__NR_setsockopt, udp, level, option as u64, at, 16, 0);
     }
     guest::syscall3(999, 0, 0, 0);
     let enosys = -guest::syscall3(999, 0, 0, 0) as u64;

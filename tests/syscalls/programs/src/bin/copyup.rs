@@ -7,7 +7,8 @@
 //! later lookup sees them (the kernel frees an unchanged file's inode
 //! when nothing holds it, and makes it again). With `frames` (in
 //! the VM only), the frames that reading one opened to write, a truncate,
-//! and a write after `mprotect` take.
+//! and a write after `mprotect` take; with `full` (in the VM only), a write
+//! through a shared mapping that can't copy the file up, RAM full.
 
 #![no_std]
 #![no_main]
@@ -38,6 +39,9 @@ fn map(fd: u64, prot: u32) -> *mut u8 {
 fn main() -> u64 {
     if guest::args().nth(1).is_some_and(|a| a == c"frames") {
         return frames();
+    }
+    if guest::args().nth(1).is_some_and(|a| a == c"full") {
+        return full();
     }
     // A write in the middle of the file, read through another fd.
     let rw = guest::open(c"data/big", O_RDWR) as u64;
@@ -162,5 +166,53 @@ fn frames() -> u64 {
     mark();
     protect_and_write(c"data/sub/inner.txt");
     mark();
+    0
+}
+
+/// RAM free, as sysinfo says (in the VM, in bytes: its mem_unit is 1).
+fn free_ram() -> u64 {
+    let mut info = [0u64; 14]; // struct sysinfo
+    syscall3(__NR_sysinfo, info.as_mut_ptr() as u64, 0, 0);
+    info[5] // freeram
+}
+
+/// Touch anonymous pages until about half of `BIG` is free: less than
+/// copying data/big up takes.
+fn fill_ram(value: u8) {
+    let (rw, anon) = ((PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS) as u64);
+    let space = syscall6(__NR_mmap, 0, 1 << 36, rw, anon | MAP_NORESERVE as u64, u64::MAX, 0);
+    let mut page = space as *mut u8;
+    loop {
+        let over = free_ram().saturating_sub(BIG / 2) / 4096;
+        if over < 4 {
+            return;
+        }
+        for _ in 0..over * 3 / 4 {
+            unsafe { page.write_volatile(value) };
+            page = page.wrapping_add(4096);
+        }
+    }
+}
+
+/// With RAM too full to copy data/big up (in the VM only), a write to
+/// its page read through a shared mapping is the writer's SIGBUS, and the
+/// image's page stays as it was: once RAM is used again, and a page
+/// written over each, the file still reads as it was.
+fn full() -> u64 {
+    syscall3(__NR_alarm, 60, 0, 0); // a parent whose fill never ends is killed
+    let child = guest::fork();
+    if child == 0 {
+        fill_ram(1);
+        let fd = guest::open(c"data/big", O_RDWR) as u64;
+        let page = map(fd, PROT_READ | PROT_WRITE);
+        let first = unsafe { page.read_volatile() };
+        unsafe { page.write_volatile(first + 1) };
+        guest::exit(0);
+    }
+    println!("written with RAM full: status {:#x}", guest::wait(child));
+    fill_ram(b'y');
+    let mut got = [0u8; 4];
+    pread(guest::open(c"data/big", O_RDONLY) as u64, &mut got, 0);
+    println!("then read: {:?}", core::str::from_utf8(&got));
     0
 }

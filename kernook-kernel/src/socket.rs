@@ -406,6 +406,9 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 /// a socketpair, and finds a zygote child's pid so).
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
+    if level as u32 == SOL_SOCKET && matches!(name as u32, SO_RCVTIMEO | SO_SNDTIMEO) {
+        crate::missing!("a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)");
+    }
     let mut s = socket.borrow_mut();
     if len >= 4 {
         let key = (level as u32, name as u32);
@@ -509,6 +512,11 @@ pub fn send(
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.
         State::Netlink(ends) => {
+            // Past what a send gathers (sendmsg's stops at `MOST_SENT`); Linux's
+            // limit is its send buffer's, 208 KiB, and no request is near.
+            if bytes.len() >= MOST_SENT {
+                return Err(EMSGSIZE);
+            }
             let answer = route(bytes);
             if answer.len() > ends.room() {
                 return Err(ENOBUFS);

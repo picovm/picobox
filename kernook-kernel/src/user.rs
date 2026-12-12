@@ -9,7 +9,7 @@
 
 use crate::arch::TASK_SIZE_MAX;
 use crate::frame::PAGE;
-use crate::mm::{mapped, mm, prot_needed};
+use crate::mm::mm;
 use crate::{Global, Result, frame, paging};
 use alloc::vec::Vec;
 use core::slice;
@@ -30,9 +30,9 @@ use linux_raw_sys::general::*;
 // What the unsafe blocks below rely on: a range `check` passed is in the
 // program's half, where an access either reaches a mapped page or faults
 // and is absorbed (`absorb`: the scratch page mapped there; outside a
-// syscall, callers check the mapping first), never reaching the kernel's
-// memory; and the program doesn't run while a
-// syscall holds the slice (one CPU), so its bytes change only through it.
+// syscall too, for `on_its_own`), never reaching the kernel's memory;
+// and the program doesn't run while a syscall holds the slice (one CPU),
+// so its bytes change only through it.
 
 /// EFAULT unless [addr, addr + len) is in the program's half, past NULL
 /// (an empty range may come with a NULL pointer).
@@ -102,18 +102,16 @@ pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
     if absorbed() { Err(EFAULT) } else { Ok(bytes) }
 }
 
-/// Write `value` at `addr` if it is mapped for it: outside a syscall,
-/// where nothing is absorbed (a signal's frame, a new thread's tid), and
-/// where a syscall skips a bad address rather than failing
-/// (`CLONE_PARENT_SETTID`).
+/// Write `value` at `addr` if a mapping takes it: outside a syscall (a
+/// signal's frame, a new thread's tid), and where a syscall skips a bad
+/// address rather than failing (`CLONE_PARENT_SETTID`).
 pub fn write_if_mapped<T: ?Sized>(addr: u64, value: &T) -> bool {
-    mapped(addr, size_of_val(value) as u64, PROT_WRITE) && write_struct(addr, value).is_ok()
+    matches!(on_its_own(|| write_struct(addr, value)), Some(Ok(())))
 }
 
-/// A `T` from `addr` if it is mapped, as `write_if_mapped` writes one.
+/// A `T` from `addr` if a mapping gives it, as `write_if_mapped` writes one.
 pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
-    let len = size_of::<T>() as u64;
-    if mapped(addr, len, prot_needed(false)) { read_struct(addr).ok() } else { None }
+    on_its_own(|| read_struct(addr))?.ok()
 }
 
 /// Each of `count` struct iovecs (a buffer's address and length) at `addr`;
@@ -169,7 +167,7 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// What a syscall's faults at addresses no mapping allows replaced
 /// (`absorb`), put back as it returns (`absorbing`).
 struct Absorbed {
-    /// Whether a syscall runs: only its faults are absorbed.
+    /// Whether a syscall runs (or `on_its_own`): only its faults are absorbed.
     in_syscall: bool = false,
     /// The pages absorbed, each with the entry it had: 16 bytes a page, so
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
@@ -182,11 +180,12 @@ struct Absorbed {
 static ABSORBED: Global<Absorbed> = Global::new(Absorbed { .. });
 
 /// The kernel's fault at `addr`, in the program's half, that `page_fault`
-/// refused (no mapping allows the access): during a syscall, the scratch
+/// refused (no mapping allows the access, or a shared one can't give its
+/// page: SIGBUS's): during a syscall (or `on_its_own`), the scratch
 /// frame is mapped there, for the kernel alone, so that the access goes
 /// ahead and the syscall goes on (reading zeros, or what it wrote there),
-/// and it fails as it returns. Returns false outside a syscall or past
-/// the program's half.
+/// and it fails as it returns. Returns false outside them or past the
+/// program's half.
 pub fn absorb(addr: u64) -> bool {
     let a = ABSORBED.get();
     if !a.in_syscall || addr >= TASK_SIZE_MAX {
@@ -223,6 +222,26 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     put_all_back();
     frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
     Err(EFAULT)
+}
+
+/// Run `access` with its faults absorbed, in a syscall or not, what it
+/// absorbed put back at once: None if it absorbed any (a page no mapping
+/// allows, or one a shared mapping can't give, whose fault is SIGBUS).
+fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
+    let a = ABSORBED.get();
+    let (in_syscall, before) = (a.in_syscall, a.kept.len());
+    a.in_syscall = true;
+    let result = access();
+    let a = seen();
+    a.in_syscall = in_syscall;
+    if a.kept.len() == before {
+        return Some(result);
+    }
+    for (page, e) in a.kept.drain(before..) {
+        paging::put_entry(mm().pml4, page, e);
+    }
+    frame::bytes(a.scratch.unwrap()).fill(0);
+    None
 }
 
 /// Whether the syscall so far had a fault absorbed: one about to act for

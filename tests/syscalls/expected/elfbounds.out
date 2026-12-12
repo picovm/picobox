@@ -4,3 +4,6 @@ exit 0
 "data/relocatable": status 0x800
 "data/huge-interp": status 0xb
 "data/runs": status 0x0
+"data/aarch64": status 0x800
+"data/big-endian": status 0x0
+"data/phdrs-past-top": status 0xb

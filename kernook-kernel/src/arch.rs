@@ -635,7 +635,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // SAFETY: reads a register (the faulting address), no memory.
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // One `page_fault` refuses during a syscall (the kernel's, as no program
-    // code runs then), in the program's half, is absorbed (`user::absorb`).
+    // code runs then) or `user::on_its_own`, in the program's half, is
+    // absorbed (`user::absorb`).
     let write = regs.error & PF_WRITE != 0;
     let fault = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
     if fault == Some(Ok(())) || fault.is_some() && crate::user::absorb(cr2) {

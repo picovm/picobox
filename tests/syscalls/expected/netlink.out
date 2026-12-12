@@ -8,4 +8,5 @@ a route to 127.0.0.1: true
 link 1 alone: whole true, new true, flags 0, index 1, lo, then EAGAIN true
 bad length, no request: EAGAIN true
 unknown: 40 bytes, NLMSG_ERROR true, error -95
+an unknown request of 1048576 bytes: EMSGSIZE true
 a stream: ESOCKTNOSUPPORT true

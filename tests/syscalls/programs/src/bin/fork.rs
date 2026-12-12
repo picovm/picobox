@@ -9,7 +9,7 @@
 //! must let its parent go on, and a futex in a shared file mapping wakes a
 //! waiter in another process. A child has its parent's pages on both sides
 //! of a page table's end. First, getpgid(0) answers as getpgrp, and FIONREAD on a
-//! pipe.
+//! pipe. At the end, wait4's and waitid's rusage.
 
 #![no_std]
 #![no_main]
@@ -183,7 +183,30 @@ fn main() -> u64 {
     guest::futex(word, FUTEX_WAKE, 1, 0);
     let status = guest::wait(pid);
     println!("a shared futex woke the other process: status {status:#x}");
+    rusage();
     0
+}
+
+/// wait4 and waitid write the whole struct rusage they are given (the
+/// times and counts are Linux's own; here that each was written).
+fn rusage() {
+    let mut usage = [0u64; 18]; // struct rusage: 2 timevals, 14 longs
+    for call in [__NR_wait4, __NR_waitid] {
+        usage.fill(u64::MAX);
+        let pid = guest::fork();
+        if pid == 0 {
+            guest::exit(0);
+        }
+        let at = usage.as_mut_ptr() as u64;
+        let mut info = [0u64; 16]; // siginfo_t
+        let (pid, info) = (pid as u64, info.as_mut_ptr() as u64);
+        if call == __NR_wait4 {
+            guest::syscall4(call, pid, 0, 0, at);
+        } else {
+            guest::syscall6(call, P_PID as u64, pid, info, WEXITED as u64, at, 0);
+        }
+        println!("syscall {call}'s rusage written: {}", !usage.contains(&u64::MAX));
+    }
 }
 
 static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];

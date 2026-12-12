@@ -235,7 +235,9 @@ const SOCK_IOC_TYPE: u32 = 0x89;
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
     let f = get(fd)?;
     match cmd as u32 {
-        F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as usize, cmd as u32 == F_DUPFD_CLOEXEC),
+        // An int, as Linux takes it; from past the limit EINVAL, as Linux's.
+        F_DUPFD | F_DUPFD_CLOEXEC if arg as u32 as usize >= files().nofile => Err(EINVAL),
+        F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as u32 as usize, cmd as u32 == F_DUPFD_CLOEXEC),
         F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
         F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
         F_SETFL => {

@@ -1,8 +1,11 @@
 //! Executables whose segments Linux won't map, each exec'd in a child: a
 //! segment in the kernel's half, one whose end overflows, a file neither
 //! an executable nor a shared object, and an interpreter larger than the
-//! address space. Each ends as on Linux, ENOEXEC or killed by SIGSEGV past
-//! the point of no return, not a kernel panic (each was one once).
+//! address space; another machine's, a big-endian one (which Linux runs:
+//! it checks the machine, not the byte order), and a shared object at the
+//! top of the address space, its program headers' address past 2^64. Each
+//! ends as on Linux, ENOEXEC or killed by SIGSEGV past the point of no return,
+//! not a kernel panic (each was one once).
 
 #![no_std]
 #![no_main]
@@ -17,6 +20,8 @@ guest::entry!(main);
 struct Load(u64, u64, u64, u32);
 
 const HEADERS: usize = 64 + 2 * 56;
+/// Where data/phdrs-past-top has its program headers.
+const PHOFF_FAR: usize = 0x2000;
 /// Where the program, if it runs, has its code: exit(0).
 const BASE: u64 = 0x400000;
 const CODE: [u8; 9] = [0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 0x05];
@@ -63,9 +68,13 @@ fn elf(e_type: u16, load: Load, interp: &[u8]) -> ([u8; 256], usize) {
 }
 
 fn write(path: &core::ffi::CStr, (file, len): ([u8; 256], usize)) {
+    write_bytes(path, &file[..len]);
+}
+
+fn write_bytes(path: &core::ffi::CStr, file: &[u8]) {
     let flags = (O_WRONLY | O_CREAT | O_TRUNC) as u64;
     let fd = guest::syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags, 0o755);
-    guest::write(fd as u64, &file[..len]);
+    guest::write(fd as u64, file);
     guest::close(fd as u64);
 }
 
@@ -90,12 +99,30 @@ fn main() -> u64 {
     write(c"data/huge-ld", elf(3, Load(0, full, 0x7fff_ff7f_0000, rx), b""));
     write(c"data/huge-interp", elf(2, Load(BASE, full, full, rx), b"data/huge-ld\0"));
     write(c"data/runs", elf(2, Load(BASE, full, full, rx), b""));
+    // Another machine's (aarch64), and big-endian.
+    let (mut arm, len) = elf(2, Load(BASE, full, full, rx), b"");
+    arm[18] = 0xb7;
+    write(c"data/aarch64", (arm, len));
+    let (mut big, len) = elf(2, Load(BASE, full, full, rx), b"");
+    big[5] = 2; // EI_DATA: ELFDATA2MSB
+    write(c"data/big-endian", (big, len));
+    // A shared object at the top of the address space, its program headers
+    // (no PT_PHDR) where its address and e_phoff add past 2^64.
+    let (top, len) = elf(3, Load(0xffff_ffff_ffff_e000, full, 0x1000, rx), b"");
+    let mut far = [0u8; PHOFF_FAR + 2 * 56];
+    far[..len].copy_from_slice(&top[..len]);
+    far[32..40].copy_from_slice(&(PHOFF_FAR as u64).to_le_bytes()); // e_phoff
+    far[PHOFF_FAR..].copy_from_slice(&top[64..HEADERS]);
+    write_bytes(c"data/phdrs-past-top", &far);
     let paths = [
         c"data/kernel-half",
         c"data/overflow",
         c"data/relocatable",
         c"data/huge-interp",
         c"data/runs",
+        c"data/aarch64",
+        c"data/big-endian",
+        c"data/phdrs-past-top",
     ];
     for path in paths {
         // A signal's number, or an exit code shifted by 8 (here an errno).

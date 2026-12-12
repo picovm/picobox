@@ -169,7 +169,8 @@ error or hangup makes it readable and writable, for the next call to
 find, and its poll reports them as the host's socket does (`POLLERR`,
 `POLLHUP`): a refused connect's is `POLLOUT|POLLERR|POLLHUP`, as Linux's,
 which Rust's `connect_timeout` takes as the sign to ask `SO_ERROR`.
-Options are accepted, changing nothing, but kept: `getsockopt`
+Options are accepted, changing nothing, but kept (`SO_RCVTIMEO` and
+`SO_SNDTIMEO` logged as missing: a wait has no timeout): `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, `SO_SNDBUF` never set
 as a connection's room (64 KiB, a pipe's: Thunderbird's IPC aborts on 0),
@@ -350,7 +351,8 @@ are logged as missing), an RTM_GETLINK of one interface by its index
 (iproute2's `ip route` names a route's device so) is that interface's
 message of the dump, flags 0, and any other request (not a dump, or
 another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
-missing; an answer that doesn't fit beside what is unread is `ENOBUFS`,
+missing; a request past 64 KiB is `EMSGSIZE` (Linux's limit is its send
+buffer's, 208 KiB), an answer that doesn't fit beside what is unread `ENOBUFS`,
 and files passed with a request go nowhere. Its shutdown drops a half,
 as a Unix socket's (Linux's is `EOPNOTSUPP`): shut for writing, a
 request is `ENOBUFS`. Another netlink protocol (audit,

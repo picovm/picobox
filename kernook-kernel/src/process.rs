@@ -370,11 +370,15 @@ pub fn exit(code: u64) -> Result<u64> {
     end_process(exited_with(code))
 }
 
-pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
+/// A struct rusage, as wait4 and waitid write one: no times or counts kept.
+const NO_USAGE: [u8; size_of::<rusage>()] = [0; size_of::<rusage>()];
+
+pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
     let Some(child) = wait_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
     user::write_unless_null(status, &child.status)?;
+    user::write_unless_null(usage, &NO_USAGE)?;
     Ok(child.pid as u64)
 }
 
@@ -382,7 +386,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
 /// child stops), as asyncio's child watcher waits, with WNOWAIT before it
 /// reaps with waitpid. Linux writes only the fields up to si_status, all
 /// zeros when WNOHANG finds none; so does this.
-pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
+pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Result<u64> {
     let pid = match idtype as u32 {
         P_ALL => -1,
         P_PID => id as i32,
@@ -392,6 +396,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
     if let Some(child) = wait_child(pid, options as u32)? {
         siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
         siginfo[1..].copy_from_slice(&child_info(child));
+        user::write_unless_null(usage, &NO_USAGE)?;
     }
     user::write_unless_null(info, &siginfo)?;
     Ok(0)

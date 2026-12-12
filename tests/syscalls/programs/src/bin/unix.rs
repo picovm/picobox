@@ -9,11 +9,13 @@
 //! connected; its file opens as nothing, and its peer's name is the path
 //! and its NUL, however long the sockaddr connect was given. Last,
 //! getresuid and getgroups write only their ids, and a seqpacket writer
-//! waiting for room goes on as its reader reads.
+//! waiting for room goes on as its reader reads; and a stream shut while a
+//! thread waits in it wakes the thread.
 
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicI64, AtomicU64, Ordering::SeqCst};
 use guest::errno::{EADDRINUSE, EAGAIN, ECONNREFUSED, EINVAL, ENOTCONN, EPIPE, EPROTOTYPE};
 use guest::linux::*;
 use guest::net::{
@@ -305,6 +307,7 @@ fn main() -> u64 {
     let sent = syscall6(__NR_sendfile, s, file, 0, 4, 0, 0);
     println!("sendfile to one shut for writing: EPIPE {}", -sent == EPIPE as i64);
     names();
+    shut_wakes();
     0
 }
 
@@ -344,4 +347,57 @@ fn names() {
     let there = guest::stat(c"data/n3", 0).is_ok();
     println!("a name renamed {renamed}, linked {linked}; closed {closed}, the name there {there}");
     guest::syscall3(__NR_unlinkat, at, c"data/n3".as_ptr() as u64, 0);
+}
+
+/// The socket a thread waits in, and what its call returned (1: not yet).
+static SOCKET: AtomicU64 = AtomicU64::new(0);
+static RETURNED: AtomicI64 = AtomicI64::new(1);
+/// A stack for each, as a thread never woken keeps its own.
+static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
+
+extern "C" fn reader() {
+    let mut byte = [0u8; 1];
+    let fd = SOCKET.load(SeqCst);
+    RETURNED.store(syscall6(__NR_recvfrom, fd, byte.as_mut_ptr() as u64, 1, 0, 0, 0), SeqCst);
+}
+
+extern "C" fn writer() {
+    let (fd, flags) = (SOCKET.load(SeqCst), MSG_NOSIGNAL as u64);
+    RETURNED.store(syscall6(__NR_sendto, fd, b"x".as_ptr() as u64, 1, flags, 0, 0), SeqCst);
+}
+
+/// What a thread blocked in `call` on `fd` returns once this thread shuts
+/// `fd` for `how`.
+fn shut_while_blocked(fd: u64, how: u32, call: extern "C" fn(), stack: usize) -> i64 {
+    SOCKET.store(fd, SeqCst);
+    RETURNED.store(1, SeqCst);
+    guest::thread(unsafe { &raw mut STACKS[stack] }, call);
+    let ten_ms = [0u64, 10_000_000];
+    syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    syscall6(__NR_shutdown, fd, how as u64, 0, 0, 0, 0);
+    // A second at most: a thread never woken is a failure, not a hang.
+    for _ in 0..100 {
+        if RETURNED.load(SeqCst) != 1 {
+            break;
+        }
+        syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    }
+    RETURNED.load(SeqCst)
+}
+
+/// A stream shut while a thread waits in it wakes the thread: a reader
+/// for reading reads nothing, and a writer for writing, the pipe full,
+/// is EPIPE.
+fn shut_wakes() {
+    let (a, _b) = pair(SOCK_STREAM);
+    let read = shut_while_blocked(a, SHUT_RD, reader, 0);
+    let (c, _d) = pair(SOCK_STREAM);
+    let chunk = [0u8; 4096];
+    let (p, n, flags) = (chunk.as_ptr() as u64, chunk.len() as u64, MSG_DONTWAIT as u64);
+    while syscall6(__NR_sendto, c, p, n, flags, 0, 0) > 0 {}
+    let written = shut_while_blocked(c, SHUT_WR, writer, 1);
+    println!(
+        "shut while waiting: a reader reads {read}, a writer EPIPE {}",
+        -written == EPIPE as i64
+    );
 }

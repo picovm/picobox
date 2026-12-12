@@ -187,16 +187,19 @@ pub fn open_end(pipe: &PipeRef, access: u32) -> PipeEnd {
     PipeEnd { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) }
 }
 
-/// Closing an end may unblock a reader or writer on the other.
+/// Closing an end may unblock a reader or writer on the other, and one
+/// waiting in the end itself (a socket shut while a thread waits in it).
 impl Drop for PipeEnd {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
             sched::wake(rx.borrow().write_side());
+            sched::wake(rx.borrow().read_side());
         }
         if let Some(tx) = &self.tx {
             *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
             sched::wake(tx.borrow().read_side());
+            sched::wake(tx.borrow().write_side());
         }
     }
 }

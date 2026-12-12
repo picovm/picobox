@@ -5,12 +5,17 @@
 //! that sends that many; epoll_wait's maxevents outside 1 to
 //! INT_MAX / 12 (glibc widens -1 with its sign, which once overflowed);
 //! poll's nfds past RLIMIT_NOFILE; TIOCSPGRP's negative group (whose ^C
-//! once signalled pid 1); and an eventfd write of 2^64 - 1.
+//! once signalled pid 1); an eventfd write of 2^64 - 1; offsets past
+//! i64::MAX, each EINVAL (pread64, pwrite64, preadv, sendfile; a device's
+//! read at -1 once overflowed its position), or EOVERFLOW (a file's mmap;
+//! an anonymous shared one's offset ignored); a file truncated to
+//! i64::MAX, its stat (st_blocks once overflowed); and fcntl's F_DUPFD
+//! from past RLIMIT_NOFILE, EINVAL (from 2^64 - 1 once overflowed).
 
 #![no_std]
 #![no_main]
 
-use guest::errno::{EINVAL, EMSGSIZE};
+use guest::errno::{EINVAL, EMSGSIZE, EOVERFLOW};
 use guest::ioctl::TIOCSPGRP;
 use guest::linux::*;
 use guest::net::{AF_UNIX, MSG_DONTWAIT, SOCK_STREAM};
@@ -30,6 +35,7 @@ fn errno(ret: i64) -> &'static str {
     match -ret as u32 {
         EINVAL => "EINVAL",
         EMSGSIZE => "EMSGSIZE",
+        EOVERFLOW => "EOVERFLOW",
         _ if ret >= 0 => "ok",
         _ => "another error",
     }
@@ -91,5 +97,43 @@ fn main() -> u64 {
         errno(ret),
         u64::from_le_bytes(count)
     );
+    offsets();
+    let dups = [1024, u64::MAX].map(|from| errno(syscall3(__NR_fcntl, 0, F_DUPFD as u64, from)));
+    println!("F_DUPFD from 1024, from {:#x}: {} {}", u64::MAX, dups[0], dups[1]);
     0
+}
+
+/// Offsets past i64::MAX, and a file that long.
+fn offsets() {
+    let mut byte = [0u8; 1];
+    let (b, past) = (byte.as_mut_ptr() as u64, u64::MAX);
+    let zero = guest::open(c"/dev/zero", O_RDWR) as u64;
+    let pread = syscall6(__NR_pread64, zero, b, 1, past, 0, 0);
+    let pwrite = syscall6(__NR_pwrite64, zero, b, 1, past, 0, 0);
+    let iov = [b, 1];
+    let preadv = syscall6(__NR_preadv, zero, iov.as_ptr() as u64, 1, past, 0, 0);
+    let file = guest::open(c"data/hello.txt", O_RDONLY) as u64;
+    let sendfile = syscall6(__NR_sendfile, zero, file, &raw const past as u64, 1, 0, 0);
+    println!(
+        "at {past:#x}: pread64 {}, pwrite64 {}, preadv {}, sendfile {}",
+        errno(pread),
+        errno(pwrite),
+        errno(preadv),
+        errno(sendfile)
+    );
+
+    let (prot, end) = (PROT_READ as u64, 0xffff_ffff_ffff_f000);
+    let private = syscall6(__NR_mmap, 0, 4096, prot, MAP_PRIVATE as u64, file, end);
+    let shared = (MAP_SHARED | MAP_ANONYMOUS) as u64;
+    let anon = syscall6(__NR_mmap, 0, 4096, prot, shared, u64::MAX, end);
+    // SAFETY: a page just mapped, to read.
+    let first = (anon > 0).then(|| unsafe { *(anon as *const u8) });
+    println!("mmap at {end:#x}: a file's {}, anonymous shared {first:?}", errno(private));
+
+    let name = guest::path!("/dev/shm/bounds-{}", syscall3(__NR_getpid, 0, 0, 0));
+    let fd = guest::open(name.cstr(), O_RDWR | O_CREAT | O_EXCL) as u64;
+    let cut = syscall3(__NR_ftruncate, fd, i64::MAX as u64, 0);
+    let st = guest::stat(name.cstr(), 0).map(|st| st.st_size);
+    guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, name.cstr().as_ptr() as u64, 0);
+    println!("a file truncated to i64::MAX: {}, its size {st:?}", errno(cut));
 }

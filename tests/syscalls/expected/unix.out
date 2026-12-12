@@ -26,3 +26,4 @@ sender shut for writing: sends -32
 to one shut for reading: fails true
 sendfile to one shut for writing: EPIPE true
 a name renamed 0, linked 0; closed -111, the name there true
+shut while waiting: a reader reads 0, a writer EPIPE true

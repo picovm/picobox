@@ -7,6 +7,7 @@
 //! private mapping's pages not written), or MAP_SHARED. Each sees the
 //! other's writes, a page the client read before the server first wrote
 //! it too, and so after the server grows the file and maps the new part.
+//! Then a mapping far past a file's end, which the kernel can't write.
 
 #![no_std]
 #![no_main]
@@ -119,5 +120,36 @@ fn main() -> u64 {
     poke(grown, 1, 0xd1);
     guest::write(server_done_w, b"s");
     guest::wait(-1);
+    past_the_end();
     0
 }
+
+/// Far past the end of a file: the kernel's own write there, a signal's
+/// frame on a stack there or a child's tid, finds no page (Linux's
+/// SIGBUS, which a kernel's access takes as EFAULT): the process is
+/// killed by SIGSEGV, as for a stack it can't write, and the child runs
+/// on, its tid not written.
+fn past_the_end() {
+    const FAR: u64 = 1 << 46;
+    let path = c"data/far";
+    let fd = guest::open(path, O_RDWR | O_CREAT | O_EXCL) as u64;
+    syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
+    let far = map(FIRST, PROT_READ | PROT_WRITE, MAP_SHARED, fd, FAR);
+    let child = guest::fork();
+    if child == 0 {
+        let stack = [far as u64, 0, FIRST]; // stack_t: where, flags, size
+        syscall3(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0);
+        guest::sigaction(SIGUSR1, on_stack as *const () as u64, SA_ONSTACK);
+        syscall3(__NR_kill, syscall3(__NR_getpid, 0, 0, 0) as u64, SIGUSR1 as u64, 0);
+        guest::exit(1);
+    }
+    println!("a signal's frame far past the end: status {:#x}", guest::wait(child));
+    let flags = (CLONE_CHILD_SETTID | SIGCHLD) as u64;
+    let child = guest::syscall6(__NR_clone, flags, 0, 0, far as u64, 0, 0);
+    if child == 0 {
+        guest::exit(7);
+    }
+    println!("a child's tid far past the end: status {:#x}", guest::wait(child));
+}
+
+extern "C" fn on_stack() {}
