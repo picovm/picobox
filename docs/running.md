@@ -80,7 +80,11 @@ program of ours, which nook carries (`kernook::INIT`, built for the
 bare-metal target as the kernel is) in the boot block, and the kernel
 writes to `/.kernook/init` and boots as pid 1 with no arguments (as
 `ps` and /proc/1/cmdline show it; an orphan's new parent, which it
-reaps). Its fds are the VM's channels from boot, as sockets: 0 CONTROL
+reaps). Every boot pays for init, about 28k guest instructions
+(the measurements, "Costs kept on purpose", have the parts); its memory
+is in its .bss, and what RUN touches starts in the page tables of its
+code, since RUN's exec walks and frees each page table init made,
+about 1.1k instructions a table. Its fds are the VM's channels from boot, as sockets: 0 CONTROL
 (channel 0), 1 and 2 stdout and stderr, 3 EVENTS (channel 4); 0 and 3
 close-on-exec, and /proc/<pid>/fd is the caller's alone, so no other
 process can reach CONTROL or EVENTS. CONTROL brings frames (a type byte, a u32 length, the payload;

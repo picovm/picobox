@@ -103,16 +103,20 @@ extern "C" fn main() -> ! {
     };
     let boot = parse(payload, argv, envp);
     let envp = envp.as_ptr();
-    // The environment's directory, made if missing, as Docker's WORKDIR.
+    // The environment's directory, made if missing, as Docker's WORKDIR
+    // (most images' is there: one chdir).
     let cwd = cstr(boot.0);
-    let mut parent = [0u8; 4096];
-    for i in (1..cwd.len().min(parent.len())).filter(|&i| cwd[i] == b'/') {
-        parent[..i].copy_from_slice(&cwd[..i]);
-        parent[i] = 0;
-        syscall(__NR_mkdir, [parent.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
+    let mut cd = syscall(__NR_chdir, [boot.0 as usize, 0, 0, 0, 0, 0]);
+    if cd == -(ENOENT as isize) {
+        let mut parent = [0u8; 4096];
+        for i in (1..cwd.len().min(parent.len())).filter(|&i| cwd[i] == b'/') {
+            parent[..i].copy_from_slice(&cwd[..i]);
+            parent[i] = 0;
+            syscall(__NR_mkdir, [parent.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
+        }
+        syscall(__NR_mkdir, [boot.0 as usize, 0o755, 0, 0, 0, 0]);
+        cd = syscall(__NR_chdir, [boot.0 as usize, 0, 0, 0, 0, 0]);
     }
-    syscall(__NR_mkdir, [boot.0 as usize, 0o755, 0, 0, 0, 0]);
-    let cd = syscall(__NR_chdir, [boot.0 as usize, 0, 0, 0, 0, 0]);
     if cd < 0 {
         say_no_directory(cwd, -cd as u32);
         exit(125) // as Docker's run refusing a bad workdir

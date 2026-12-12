@@ -271,6 +271,14 @@ fn working_directory() {
     assert_eq!(nook(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
 }
 
+/// A working directory that is missing is made, its parents too, as
+/// Docker's WORKDIR.
+#[test]
+fn a_missing_working_directory_is_made() {
+    let run = ["run", "-w", "/made/on/start", &pinned("busybox"), "pwd"];
+    assert_eq!(nook(&run), "/made/on/start\n");
+}
+
 /// A working directory through a file, or at one, ends the run as
 /// Docker's does (125), saying why, not with a kernel panic.
 #[test]
