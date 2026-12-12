@@ -15,7 +15,7 @@ use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
-use picobox_image::meta::Meta;
+use picobox_image::meta::{Dirent, Meta};
 use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 
 // ## Devices
@@ -131,22 +131,22 @@ pub fn proc_which(ino: u64) -> Option<usize> {
     PROC_INOS.get().iter().position(|&proc| proc == ino)
 }
 
-/// What the listing of /proc (`which` 0) or /proc/self (1) adds to its
-/// names in the metadata: in /proc, each process's directory; in
+/// The listing of /proc (`which` 0) or /proc/self (1): its names in the
+/// metadata (`image`) and what it adds to them: in /proc, each process's directory; in
 /// /proc/self, its files, each looked up to be listed (so its stat's text
 /// is made too; with RAM full, a file whose text can't be made isn't
 /// listed). It returns a `Dir`, not a `Result`, because getdents64's `?`
 /// on it cost every directory's listing (rm conda +0.20%).
-fn proc_entries(which: usize) -> Dir {
+fn proc_entries(which: usize, image: &'static [Dirent]) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
         let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
         // Their texts made only when looked up: ps lists /proc often.
         let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
-        return Dir::of(pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
+        return Dir::of(image, pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
     }
     let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
-    Dir::of(SELF_NAMES.iter().filter_map(file))
+    Dir::of(image, SELF_NAMES.iter().filter_map(file))
 }
 
 /// A name not in the metadata: in /proc (`which` 0), meminfo, uptime, or
@@ -197,9 +197,9 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
 /// (getdents64): /proc/self/fd's fds, /proc's and /proc/self's added
 /// names; None for any other vnode.
 pub fn listing(n: &Vnode) -> Option<Dir> {
-    match n.body {
+    match &n.body {
         Body::Proc(ProcNode::Fd) => Some(fd_entries()),
-        Body::Dir(_) => Some(proc_entries(proc_which(n.ino)?)),
+        Body::Dir(d) => Some(proc_entries(proc_which(n.ino)?, d.image)),
         _ => None,
     }
 }
@@ -217,7 +217,7 @@ pub fn proc_stat(file: ProcNode, st: &mut stat) {
 /// file (Chromium's crash reporter lists them).
 fn fd_entries() -> Dir {
     let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), fd_link(f)));
-    Dir::of(fds)
+    Dir::of(&[], fds)
 }
 
 /// Make /proc/self/maps' text at the first read of its open, turning the

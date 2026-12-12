@@ -117,13 +117,13 @@ enum Name {
 }
 
 /// A directory: its children in the metadata (sorted by name and read in
-/// place: `Vnode::image_dirents`; their vnodes, once made, are in
+/// place; their vnodes, once made, are in
 /// `Fs.image_vnodes`), and the program's changes, made only when first
 /// needed so that a vnode stays in a 128-byte block.
 #[derive(Default)]
 pub struct Dir {
     /// Its children in the metadata, read in place.
-    image: &'static [Dirent],
+    pub(crate) image: &'static [Dirent],
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
     changes: Option<Box<Changes>>,
@@ -198,13 +198,14 @@ impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
 }
 
 impl Dir {
-    /// A directory whose added names are `names` (/proc/self/fd's as it is
-    /// read; /proc's processes, beside its names in the metadata).
-    pub fn of(names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
+    /// A directory whose names are `image`'s and the added `names`
+    /// (/proc/self/fd's as it is read; /proc's processes, beside its names in
+    /// the metadata).
+    pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
         // Inserted one by one: `collect` sorts first, and its sort was 19 KB of text.
         let mut changes = Box::<Changes>::default();
         changes.added.extend(names.map(|(name, vnode)| ((key(&name), name), vnode)));
-        Dir { changes: Some(changes), ..Dir::default() }
+        Dir { image, changes: Some(changes), ..Dir::default() }
     }
 
     /// Mark the image name at `at` as removed, or as there again. It is
@@ -218,14 +219,14 @@ impl Dir {
         changes.gone[at] = gone;
     }
 
-    /// Its names in order, after `after` (`image` is its vnode's image
-    /// names): each one's name, number, and type (the mode's `S_IFMT`
-    /// bits). An image name's come from its dirent, so no vnode is made.
+    /// Its names in order, after `after`: each one's name, number, and type
+    /// (the mode's `S_IFMT` bits). An image name's come from its dirent, so
+    /// no vnode is made.
     pub fn list<'a>(
         &'a self,
-        image: &'static [Dirent],
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
+        let image = self.image;
         let meta: &'static Meta = &FS.get().image;
         let of_image = move |e: &'static Dirent| (meta.name(e), e.ino() as u64, e.ty());
         // The image's names past `after`: from the one after it, or from
@@ -428,17 +429,10 @@ impl Vnode {
         }
     }
 
-    /// A directory's children in the metadata (`Dir.image`); none for
-    /// anything else.
-    pub fn image_dirents(&self) -> &'static [Dirent] {
-        let Body::Dir(dir) = &self.body else { return &[] };
-        dir.image
-    }
-
     /// A directory with no names (rmdir's ENOTEMPTY otherwise).
     pub fn is_empty_dir(&self) -> bool {
         let Body::Dir(dir) = &self.body else { return false };
-        dir.list(dir.image, None).next().is_none()
+        dir.list(None).next().is_none()
     }
 
     /// Whether it is as the image has it: an image file's vnode that was
@@ -1403,7 +1397,7 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     let kept = |&at: &u32| d.changes.as_ref().is_none_or(|c| !c.is_gone(at as usize));
     let name = dirent.filter(kept).map(|at| FS.get().image.name(&d.image[at as usize]));
     // Named by the program, or that name gone: another name here for it.
-    let walk = || d.list(d.image, None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
+    let walk = || d.list(None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
     path.extend_from_slice(name.or_else(walk).unwrap_or(b"(deleted)"));
 }
 
