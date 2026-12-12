@@ -343,7 +343,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // arguments are ints, so their registers' upper halves are ignored.
         __NR_close_range if a2 as u32 != 0 => Err(missing!(EINVAL, "close_range's flags")),
         __NR_close_range => {
-            fd::close_from(a0 as u32, a1 as u32);
+            fd::close_range(a0 as u32, a1 as u32);
             Ok(0)
         }
         __NR_dup => fd::install(fd::hold(a0)?, 0, false),

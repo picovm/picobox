@@ -69,9 +69,9 @@ pub fn close(fd: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Close fds `first` through `last` (close_range). Python's subprocess
+/// Close fds `first` through `last`. Python's subprocess
 /// closes all but the child's fds this way, and a process's end closes all.
-pub fn close_from(first: u32, last: u32) {
+pub fn close_range(first: u32, last: u32) {
     let end = (last as usize + 1).min(fds().len());
     // Each file drops only once it is out of its slot, as in `install_at`,
     // and the table is taken afresh for each, because the drop may walk
@@ -148,7 +148,7 @@ pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> + Clone
     fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
 }
 
-/// Close the close-on-exec fds, each taken afresh, as in `close_from`.
+/// Close the close-on-exec fds, each taken afresh, as in `close_range`.
 pub fn close_on_exec() {
     for fd in 0..fds().len() {
         drop(fds()[fd].take_if(|f| f.cloexec));
