@@ -618,10 +618,10 @@ mod tests {
         dir
     }
 
-    /// A replay from an index (a checkpoint's) records on as a branch of
-    /// the journal replayed, its file holding none of it: read, the
-    /// journal's first bytes up to there, its header and that many
-    /// responses.
+    /// A recording from a replay's index (a checkpoint's, `Replay::end`)
+    /// goes on as a branch of the journal replayed, its file holding none
+    /// of it: read, the journal's first bytes up to there, its header and
+    /// that many responses.
     #[test]
     fn a_recording_goes_on_from_a_replays_position() {
         let journal = record();
@@ -629,10 +629,15 @@ mod tests {
         let parent = dir.join("p");
         fs::write(&parent, &journal).unwrap();
         for at in 0..=3 {
-            let replay = Replay::new(Fake::default(), &journal).unwrap().from(at).unwrap();
+            let end = Replay::new(Fake::default(), &journal).unwrap().from(at).unwrap().end();
+            let name = parent.to_str().unwrap().to_owned();
+            let out: Box<dyn Write> = Box::new(io::sink());
+            let host = Live::new(Fake::default());
+            let there = Some(Parent { name, end });
+            let mut rec = Record { host, out, header: header(), journal: there };
             let branch = dir.join(format!("p.{at}"));
-            let out = File::create(&branch).unwrap();
-            replay.record(Live::new(Fake::default()), out, parent.to_str().unwrap()).unwrap();
+            let name = branch.to_str().unwrap().to_owned();
+            rec.branch(Box::new(File::create(&branch).unwrap()), name).unwrap();
             assert_eq!(events(&own(&branch)).count(), 0);
             let read = read(&branch).unwrap();
             assert!(journal.starts_with(&read));

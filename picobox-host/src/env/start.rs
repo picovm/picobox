@@ -6,7 +6,7 @@ use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::server::{Held, Served, Server, exit, hold, serve};
 use crate::checkpoint;
-use crate::journal::{self, Header};
+use crate::journal::{self, Header, Parent};
 use crate::oci;
 use crate::record::Record;
 use crate::replay::Replay;
@@ -233,7 +233,7 @@ pub fn start(
 
 /// `pbox replay <journal> --at <index>`: a snapshot of the recorded
 /// environment as it was after its first n events (an index:
-/// `journal::events`), whatever the guest was doing (`snapshot_at`): from the
+/// `journal::events`), whatever the guest was doing (`resume`): from the
 /// nearest checkpoint of the journal at or before there (a file beside it
 /// named `<journal>.<anything>.checkpoint` pointing at this journal),
 /// or a boot, the journal replayed on to there. With `end_with`
@@ -244,14 +244,12 @@ pub fn replay(
     n: usize,
     end_with: Option<u32>,
 ) -> Result<Snapshot, Box<dyn Error>> {
-    let journal = journal::read(file.as_ref())?;
-    let (header, _) = journal::parse(&journal)?;
-    let image = store::local_layers(data, &header.image)?;
-    let mut nearest = None;
-    let dir = Path::new(file).parent().unwrap();
-    let name = format!("{}.", Path::new(file).file_name().unwrap().to_string_lossy());
-    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-    for entry in fs::read_dir(dir)? {
+    let n = n as u64; // an index, as a checkpoint's
+    let file = full(file)?;
+    let path = Path::new(&file);
+    let name = format!("{}.", path.file_name().unwrap().to_string_lossy());
+    let mut nearest: Option<Opened> = None;
+    for entry in fs::read_dir(path.parent().unwrap())? {
         let path = entry?.path();
         let found = path.file_name().unwrap().to_string_lossy();
         if !(found.starts_with(&name) && found.ends_with(".checkpoint")) {
@@ -259,42 +257,15 @@ pub fn replay(
         }
         let mut input = BufReader::new(File::open(&path)?);
         // One of another journal (a branch's, named so) is passed over.
-        let Ok((_, parent, at)) = checkpoint::header(&mut input) else { continue };
-        if parent.name != full(file)? {
+        let Ok((header, parent, at)) = checkpoint::header(&mut input) else { continue };
+        if parent.name != file {
             continue;
         }
-        let at = at as usize;
-        if at <= n && nearest.as_ref().is_none_or(|(_, near)| at > *near) {
-            nearest = Some((input, at));
+        if at <= n && nearest.as_ref().is_none_or(|(.., near)| at > *near) {
+            nearest = Some((input, header, parent, at));
         }
     }
-    let state = match nearest {
-        Some((mut input, at)) => Some((checkpoint::read(&mut input, &header, &image)?, at)),
-        None => None,
-    };
-    let file = full(file)?;
-    // In the snapshot's process: `state` at its index (or a boot), the
-    // journal replayed on to `n`.
-    let made = |mut kept: Live<Server>| -> Result<(Frozen, Served), Box<dyn Error>> {
-        kept.source.at = n as u64; // its responses so far, replayed
-        let (mut vm, at) = match state {
-            Some((state, at)) => (state.resume()?, at),
-            None => (crate::boot(&image, &header.run, false)?, 0),
-        };
-        let mut replay = Replay::new(Quiet, &journal)?.from(at)?.until(n);
-        if n > at {
-            match crate::run(&mut vm, &mut replay) {
-                Ok(Ran::Stopped) => {}
-                Ok(_) => return Err(format!("the journal has no event {n}").into()),
-                Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
-            }
-        }
-        let cpu = vm.save()?;
-        let frozen = vm.freeze(cpu);
-        // Its branches' recordings go on from what its VM was given.
-        Ok((frozen, replay.record(kept, self::journal(None)?, &file)?))
-    };
-    snapshot_at(data, &header, made, end_with)
+    resume(data, &file, nearest, n, end_with)
 }
 
 /// `path` in full: an environment's journal is named so, as a checkpoint
@@ -304,39 +275,56 @@ pub fn full(path: &str) -> io::Result<String> {
 }
 
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
-/// (`snapshot_at`), in the image it names (which must be in the store: it names
+/// (`resume`), in the image it names (which must be in the store: it names
 /// only the digest), at the end of the journal the checkpoint points at,
 /// which must be there (its branches' journals point at it) but isn't
 /// read: the checkpoint holds its index. With `end_with`, as `replay`'s.
 pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent, at) = checkpoint::header(&mut input)?;
-    fs::metadata(&parent.name).map_err(|e| format!("{}: {e}", parent.name))?;
-    let image = store::local_layers(data, &header.image)?;
-    let state = checkpoint::read(&mut input, &header, &image)?;
-    let made = |mut kept: Live<Server>| -> Result<(Frozen, Served), Box<dyn Error>> {
-        kept.source.at = at; // its responses so far
-        let (header, journal) = (header.clone(), Some(parent));
-        Ok((state, Record { host: kept, out: self::journal(None)?, header, journal }))
-    };
-    snapshot_at(data, &header, made, end_with)
+    let journal = parent.name.clone();
+    resume(data, &journal, Some((input, header, parent, at)), at, end_with)
 }
 
-/// A snapshot of a recorded environment, its VM and recording `made`
-/// from its server in the forked process that keeps it (`hold`), as
-/// `pbox snapshot`'s does; each branch of it journals to
-/// `<journal>.<name>`, a branch of the recording's journal there; it
-/// opens none itself. Its owner, if any, is `end_with` (a pidfd of it, as
+/// A checkpoint read as far as its header (`checkpoint::header`): its
+/// file, then its run, its journal so far and its index there.
+type Opened = (BufReader<File>, Header, Parent, u64);
+
+/// A snapshot of the recorded environment whose journal is `file` (its
+/// full path) as it was after its first `n` events, in a forked process
+/// that keeps it (`hold`), as `pbox snapshot`'s does: from `checkpoint`'s
+/// state, at or before `n`, or a boot, the journal replayed on to `n`.
+/// The journal is read only to replay it or for a boot's run: at a
+/// checkpoint's own index, the checkpoint holds all. Each branch of it
+/// journals to `<file>.<name>`, a branch of the journal there; it opens
+/// none itself. Its owner, if any, is `end_with` (a pidfd of it, as
 /// `Server::owner`).
-fn snapshot_at(
+fn resume(
     data: &Path,
-    header: &Header,
-    made: impl FnOnce(Live<Server>) -> Result<(Frozen, Served), Box<dyn Error>>,
+    file: &str,
+    checkpoint: Option<Opened>,
+    n: u64,
     end_with: Option<u32>,
 ) -> Result<Snapshot, Box<dyn Error>> {
+    // There, read or not: its branches' journals point at it.
+    fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
+    let at = checkpoint.as_ref().map_or(0, |(.., at)| *at);
+    let replayed = checkpoint.is_none() || n > at;
+    let recorded = replayed.then(|| journal::read(file.as_ref())).transpose()?;
+    let header = match &checkpoint {
+        Some((_, header, ..)) => header.clone(),
+        None => journal::parse(recorded.as_deref().expect("read for a boot"))?.0,
+    };
     if !header.run.serve {
         return Err("not a live environment's journal".into());
     }
+    let image = store::local_layers(data, &header.image)?;
+    let state = match checkpoint {
+        Some((mut input, _, parent, _)) => {
+            Some((checkpoint::read(&mut input, &header, &image)?, parent.end))
+        }
+        None => None,
+    };
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.snap", random_hex(6)?));
@@ -351,7 +339,30 @@ fn snapshot_at(
         // Its branches listen at addresses of their own; the guest's
         // listeners so far, never the host's here, are lost.
         kept.source.held = Held::Copied(Vec::new());
-        made(kept)
+        kept.source.at = n; // its responses so far
+        let (frozen, end) = match &recorded {
+            None => state.expect("a checkpoint at `n`"),
+            Some(recorded) => {
+                let mut vm = match state {
+                    Some((state, _)) => state.resume()?,
+                    None => crate::boot(&image, &header.run, false)?,
+                };
+                let mut replay = Replay::new(Quiet, recorded)?.from(at as usize)?.until(n as usize);
+                if n > at {
+                    match crate::run(&mut vm, &mut replay) {
+                        Ok(Ran::Stopped) => {}
+                        Ok(_) => return Err(format!("the journal has no event {n}").into()),
+                        Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
+                    }
+                }
+                let cpu = vm.save()?;
+                (vm.freeze(cpu), replay.end())
+            }
+        };
+        // Its branches' recordings go on from what its VM was given.
+        let journal = Some(Parent { name: file.to_owned(), end });
+        let header = header.clone();
+        Ok((frozen, Record { host: kept, out: self::journal(None)?, header, journal }))
     };
     forked(ready, |(frozen, host)| -> ! { exit(hold(frozen, host)) })?;
     Ok(Snapshot { socket: path })

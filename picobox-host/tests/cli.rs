@@ -2205,6 +2205,40 @@ fn replay_at_a_checkpoint() {
     }
 }
 
+/// `pbox replay <journal> --at` a checkpoint's own index is its state,
+/// the journal not read: it replays with the journal unreadable to its
+/// owner, and a branch of it records on from there; one past the index
+/// reads the journal, and fails.
+#[test]
+fn replay_at_a_checkpoints_index_reads_no_journal() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let journal = format!("{tmp}/unread-{pid}.pbox");
+    let checkpoint = format!("{journal}.kept.checkpoint");
+    let id = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    pbox(&["exec", &id, "sh", "-c", "echo kept > /f"]);
+    pbox(&["checkpoint", &id, &checkpoint]);
+    pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
+    pbox(&["stop", &id]);
+    let header = picobox_host::checkpoint::header(&mut std::fs::File::open(&checkpoint).unwrap());
+    let at = header.unwrap().2;
+    let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o200);
+    let past = pbox_command().args(["replay", &journal, "--at", &(at + 1).to_string()]).output();
+    let snapshot = Stopping::start(&["replay", &journal, "--at", &at.to_string()]);
+    mode(0o600);
+    assert!(!past.unwrap().status.success(), "replayed past the checkpoint unread");
+    let branch = Stopping::start(&["branch", &snapshot]);
+    assert_eq!(pbox(&["exec", &branch, "cat", "/f"]), "kept\n");
+    pbox(&["stop", &branch]);
+    let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
+    assert!(replayed.contains("kept\n") && !replayed.contains("changed"), "{replayed}");
+    pbox(&["stop", &snapshot]);
+    for branch in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
+    }
+    std::fs::remove_file(journal).unwrap();
+}
+
 /// Stdin arrives whole and in order, and ends, whether a program takes
 /// it a byte at a time (a shell's `read`, which must not take past the
 /// line) or in big reads (`cat`), across the kernel's reads of the

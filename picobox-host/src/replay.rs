@@ -6,17 +6,13 @@
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
-use crate::journal::{
-    Header, Parent, branch_header, call_name, diverged, field, parse, timeout_channels,
-    timeout_event,
-};
-use crate::record::Record;
+use crate::journal::{call_name, diverged, field, parse, timeout_channels, timeout_event};
 use picobox_abi::*;
 use picobox_vmm::live::Source;
 use picobox_vmm::{Responder, Then, check_response};
 use std::borrow::Cow;
 use std::error::Error;
-use std::io::{self, Write};
+use std::io;
 
 /// Replays a journal's events: input comes from them; output goes to
 /// `host` (a `Source` whose stdin is never read), unchecked.
@@ -24,7 +20,6 @@ pub struct Replay<'a, H> {
     pub(crate) host: H,
     /// The whole journal, its header first, and what is left of it.
     journal: &'a [u8],
-    header: Header,
     events: &'a [u8],
     /// The responses given so far: the index.
     at: usize,
@@ -34,8 +29,8 @@ pub struct Replay<'a, H> {
 
 impl<'a, H: Source> Replay<'a, H> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
-        let (header, events) = parse(journal)?;
-        Ok(Replay { host, journal, header, events, at: 0, until: None })
+        let (_, events) = parse(journal)?;
+        Ok(Replay { host, journal, events, at: 0, until: None })
     }
 
     /// The replay of a VM already at `index` (a checkpoint's): its
@@ -47,23 +42,11 @@ impl<'a, H: Source> Replay<'a, H> {
         Ok(Replay { at: index, ..self })
     }
 
-    /// A recording going on from here to `out`, a file beside the
-    /// journal `parent` (the one replayed), served by `host`: a branch of
-    /// it as far as the VM was given it, its header pointing there, then
-    /// `host`'s responses. Only a replay makes one, so a recording can't
-    /// go on from responses its VM wasn't given. Its journal, which its
-    /// branches point at, is `parent` there (a snapshot's: it runs
-    /// nothing).
-    pub fn record<L: Responder, W: Write>(
-        self,
-        host: L,
-        mut out: W,
-        parent: &str,
-    ) -> io::Result<Record<L, W>> {
-        let end = (self.journal.len() - self.events.len()) as u64;
-        out.write_all(&branch_header(&self.header, parent, end))?;
-        let journal = Some(Parent { name: parent.into(), end });
-        Ok(Record { host, out, header: self.header, journal })
+    /// The journal's length as far as the VM was given it, as `read`
+    /// gives it: a recording going on from here is a branch of the
+    /// journal there, so it can't go on from responses its VM wasn't given.
+    pub fn end(&self) -> u64 {
+        (self.journal.len() - self.events.len()) as u64
     }
 
     /// Stop the run after its `index`-th response (`Ran::Stopped`), at

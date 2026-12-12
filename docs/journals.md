@@ -141,8 +141,9 @@ moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
 `branches_point_at_their_parents`). `pbox replay`, `--at`, and `pbox
-journal` read through it (a restore reads no journal: the checkpoint
-holds its index). `pbox journal --flatten FILE` writes it out, a journal
+journal` read through it (a restore reads no journal, nor `--at` a
+checkpoint's own index: the checkpoint holds its index and the
+journal's end there). `pbox journal --flatten FILE` writes it out, a journal
 needing no other (to move a branch alone, or a checkpoint's journal to
 another machine). A parent missing fails at the read, naming its path;
 nothing compares the files (no validation between files pbox itself
@@ -173,7 +174,7 @@ another, a branch's named so, is passed over), or boots, replays the
 journal on (`Replay::from`, `Replay::until`),
 stops after that event, and is kept there; each branch of it journals to
 `<journal>.<name>`: a branch of the recording there, then its own events
-(`Replay::record`, which points as far as the VM was given it: a
+(as far as the VM was given it, `Replay::end`, or a checkpoint's at its own index: a
 recording can't go on from events its VM wasn't given), so it replays
 from the start and can be replayed `--at` in turn. At 0 it boots and
 replays nothing.

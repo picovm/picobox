@@ -578,7 +578,7 @@ KVM VM go (`Vm::freeze`), so it holds no VM and runs nothing. It
 serves `<name>.snap` beside the environment's API socket (`keep`), not a
 `.sock`, and drops a command (it runs nothing; above). A restore's or a
 replay's is the same server (`hold`), started on its own (`start.rs`'s
-`snapshot_at`) with no environment it came from. It answers three requests,
+`resume`) with no environment it came from. It answers three requests,
 a branch and a checkpoint each in a child it forks, so the snapshot
 stays for the next:
 
@@ -703,7 +703,7 @@ already pulled, and prints its name. It reads the file eagerly into a
 fresh VM's memory (`checkpoint::read`; mapping the file instead would
 split RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
 `picobox_vmm::Frozen`, which a forked process holds as `pbox snapshot`'s
-does (`snapshot_at`), reading no journal, only checking it is there:
+does (`resume`), reading no journal, only checking it is there:
 the checkpoint holds its
 index and its journal's end, all a branch's journal needs (so the
 snapshot, however long it is held, holds no copy of the journal).
@@ -720,7 +720,8 @@ without, it lives until it is stopped.
 A recorded environment is had again at any event of its journal, even
 once it is gone: `pbox replay <journal> --at <index>` replays the events
 up to the index, from the nearest checkpoint beside the journal at or
-before it, and keeps the VM there as a snapshot (`snapshot_at`, as Restore's),
+before it, and keeps the VM there as a snapshot (`resume`, as Restore's:
+at a checkpoint's own index it is that restore, the journal not read),
 printing its name; each branch of it records on in `<journal>.<name>`
 (`journals.md`, "Indexes, and replaying to one"). The index counts events; a harness takes the one
 after a command from `pbox exec --index` (above), and `pbox journal
