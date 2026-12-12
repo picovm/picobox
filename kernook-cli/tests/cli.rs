@@ -1277,8 +1277,15 @@ fn remove_an_image() {
     let said = String::from_utf8_lossy(&dry.stdout);
     assert!(dry.status.success() && said.contains("would go"), "{said}");
     assert_eq!(nook(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
-    assert!(nook(&["gc", "localhost/built"]).status.success());
+    // An older version's directory and meta/ are every image's, which only
+    // a bare gc removes (a Harbor job's cleanup once took the shared store's).
     let store = home.join(".local/share/kernook");
+    let old = [store.join("layers/1"), store.join("meta/1.2")];
+    for dir in &old {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    assert!(nook(&["gc", "localhost/built"]).status.success());
+    assert!(old.iter().all(|dir| dir.exists()), "gc of an image took older versions'");
     let left = |dir: std::path::PathBuf| -> Vec<String> {
         let files = std::fs::read_dir(dir).unwrap();
         let mut left: Vec<String> =
@@ -1292,6 +1299,8 @@ fn remove_an_image() {
     assert_eq!(left(cli::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["gc", "localhost/built"]).status.success(), "no such image, removed");
+    assert!(nook(&["gc"]).status.success());
+    assert!(old.iter().all(|dir| !dir.exists()), "a bare gc left older versions'");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
