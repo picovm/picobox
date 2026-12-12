@@ -18,7 +18,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, checked against the mappings | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `procfs.rs` | `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
+| `procfs.rs` | `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
 | `dev.rs` | devices: `/dev`'s files, and the program's stdin, stdout, and stderr | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |

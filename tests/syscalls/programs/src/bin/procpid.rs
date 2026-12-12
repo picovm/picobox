@@ -1,0 +1,147 @@
+//! /proc/<pid>, as procps's ps, pgrep, and pkill read it: a child's
+//! directory is listed in /proc, its stat names it and says whether it is
+//! a zombie (once it has exited, not yet reaped), its status its parent, its
+//! cmdline its arguments, and its exe its program; once reaped, its
+//! directory is gone, and the next child's is its own. /proc/self/stat
+//! is the running process's.
+
+#![no_std]
+#![no_main]
+
+use guest::linux::*;
+use guest::{path, println, syscall3, syscall4};
+
+guest::entry!(main);
+
+/// /proc/`pid`/`file`'s bytes, if it opens.
+fn read<'a>(pid: i64, file: &str, buf: &'a mut [u8; 512]) -> Option<&'a [u8]> {
+    let fd = guest::open(path!("/proc/{pid}/{file}").cstr(), O_RDONLY);
+    if fd < 0 {
+        return None;
+    }
+    let n = guest::read(fd as u64, buf);
+    guest::close(fd as u64);
+    Some(&buf[..n.max(0) as usize])
+}
+
+/// Whether /proc lists `pid`.
+fn listed(pid: i64) -> bool {
+    let fd = guest::open(c"/proc", O_RDONLY | O_DIRECTORY) as u64;
+    let mut buf = [0u8; 8192];
+    let name = path!("{pid}");
+    let name = name.cstr().to_bytes();
+    let mut found = false;
+    loop {
+        let n = syscall3(__NR_getdents64, fd, buf.as_mut_ptr() as u64, buf.len() as u64);
+        if n <= 0 {
+            break;
+        }
+        let mut at = 0;
+        while at < n as usize {
+            let len = u16::from_le_bytes([buf[at + 16], buf[at + 17]]) as usize;
+            let entry = &buf[at + 19..at + len];
+            found |= entry.split(|&b| b == 0).next() == Some(name);
+            at += len;
+        }
+    }
+    guest::close(fd);
+    found
+}
+
+/// The state letter in a stat line, after its name in parentheses.
+fn state(stat: &[u8]) -> char {
+    let end = stat.iter().rposition(|&b| b == b')').unwrap();
+    stat[end + 2] as char
+}
+
+/// Show what /proc says of `pid`.
+fn show(pid: i64, when: &str) {
+    let mut buf = [0u8; 512];
+    // This program's name, as it was run (the VM runs it as another).
+    let me = guest::args().next().unwrap().to_bytes();
+    let name = me.rsplit(|&b| b == b'/').next().unwrap();
+    // Its name only while it runs: nook's is its program file's, gone with
+    // its memory.
+    let stat = read(pid, "stat", &mut buf).map(|s| {
+        let named = path!("{pid} ({})", core::str::from_utf8(name).unwrap());
+        let zombie = state(s) == 'Z';
+        (
+            s.starts_with(path!("{pid} (").cstr().to_bytes()),
+            zombie,
+            zombie || s.starts_with(named.cstr().to_bytes()),
+        )
+    });
+    let status = read(pid, "status", &mut buf).map(|s| {
+        let parent = path!("PPid:\t{}\n", syscall3(__NR_getpid, 0, 0, 0));
+        s.windows(parent.cstr().to_bytes().len()).any(|w| w == parent.cstr().to_bytes())
+    });
+    let cmdline = read(pid, "cmdline", &mut buf).map(|s| s.ends_with(b"child\0"));
+    let mut link = [0u8; 256];
+    let exe = path!("/proc/{pid}/exe");
+    let n = syscall4(
+        __NR_readlinkat,
+        AT_FDCWD as u64,
+        exe.cstr().as_ptr() as u64,
+        link.as_mut_ptr() as u64,
+        256,
+    );
+    let exe = n > 0 && link[..n as usize].ends_with(name);
+    println!(
+        "{when}: listed {}, stat {stat:?}, parent {status:?}, cmdline {cmdline:?}, exe {exe}",
+        listed(pid)
+    );
+}
+
+fn main() -> u64 {
+    // The child, run again: until the pipe (fd 9) ends.
+    if guest::args().nth(1).is_some_and(|a| a.to_bytes() == b"child") {
+        guest::read(9, &mut [0]);
+        return 0;
+    }
+    let mut buf = [0u8; 512];
+    let me = syscall3(__NR_getpid, 0, 0, 0);
+    let mine = read(-1, "", &mut buf).is_none(); // no /proc/-1
+    let own = read(me, "stat", &mut [0; 512])
+        .is_some_and(|s| s.starts_with(path!("{me} (").cstr().to_bytes()));
+    let selfs = guest::open(c"/proc/self/stat", O_RDONLY) as u64;
+    let n = guest::read(selfs, &mut buf);
+    let selfs = buf[..n.max(0) as usize].starts_with(path!("{me} (").cstr().to_bytes());
+    println!("no /proc/-1 {mine}; its own {own}; /proc/self/stat its own {selfs}");
+    for round in ["first", "second"] {
+        let (r, w) = guest::pipe(0);
+        let child = guest::fork();
+        if child == 0 {
+            // Exec'd again as "procpid child", it waits for the pipe's end.
+            let me = guest::args().next().unwrap();
+            let argv = [me.as_ptr(), c"child".as_ptr(), core::ptr::null()];
+            let envp = [core::ptr::null::<u8>()];
+            syscall3(__NR_dup2, r, 9, 0);
+            guest::close(w);
+            syscall3(__NR_execve, me.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64);
+            guest::exit(1);
+        }
+        guest::close(r);
+        // Its exec done once its cmdline says so.
+        // Its exec done once its cmdline is its arguments (a while: if it
+        // never is, the lines below say so).
+        let me = guest::args().next().unwrap().to_bytes();
+        let argv =
+            |s: &[u8]| s.len() == me.len() + 7 && s.starts_with(me) && s.ends_with(b"\0child\0");
+        for _ in 0..100_000 {
+            if read(child, "cmdline", &mut buf).is_some_and(argv) {
+                break;
+            }
+            syscall3(__NR_sched_yield, 0, 0, 0);
+        }
+        show(child, round);
+        guest::close(w);
+        let mut info = [0u8; 128];
+        let (flags, id) = (WEXITED | WNOWAIT, child as u64);
+        syscall4(__NR_waitid, P_PID as u64, id, info.as_mut_ptr() as u64, flags as u64);
+        show(child, "exited");
+        guest::wait(child);
+        let gone = guest::stat(path!("/proc/{child}").cstr(), 0).is_err();
+        println!("reaped: /proc/<pid> gone {gone}, listed {}", listed(child));
+    }
+    0
+}

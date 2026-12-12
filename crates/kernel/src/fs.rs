@@ -433,7 +433,10 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
 }
 
 pub fn is_dir(node: &NodeRef) -> bool {
-    matches!(node.borrow().kind, Kind::Dir(_) | Kind::Proc(ProcFile::Fd | ProcFile::Task))
+    matches!(
+        node.borrow().kind,
+        Kind::Dir(_) | Kind::Proc(ProcFile::Fd | ProcFile::Task | ProcFile::Pid(_))
+    )
 }
 
 impl Node {
@@ -562,7 +565,12 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b".." => parent(&cur),
             _ if matches!(cur.borrow().kind, Kind::Proc(_)) => procfs::child(&cur, name)?,
             _ => {
-                let next = child(&cur, name)?;
+                let next = match child(&cur, name) {
+                    Err(ENOENT) if let Some(at) = procfs::which(cur.borrow().ino) => {
+                        procfs::pid(at, name)?
+                    }
+                    found => found?,
+                };
                 // A last component that is a symlink is itself the answer,
                 // unless asked to follow or a trailing slash wants a directory.
                 let follow_link = !last || follow || path.ends_with(b"/");

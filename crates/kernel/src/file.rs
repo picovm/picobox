@@ -313,6 +313,10 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
             links = procfs::fd_entries();
             &links
         }
+        Kind::Dir(_) if procfs::which(n.ino) == Some(0) => {
+            links = procfs::entries();
+            &links
+        }
         Kind::Dir(names) => names,
         _ => return Err(ENOTDIR),
     };

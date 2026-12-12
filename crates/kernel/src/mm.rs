@@ -60,8 +60,10 @@ impl Vma {
 /// and the last to let go frees it.
 pub struct Space {
     pml4: u64,
-    /// Its program's file (/proc/self/exe), as exec found it.
-    exe: Vec<u8>,
+    /// Its program's file (/proc/self/exe), as exec found it, and its
+    /// arguments (/proc/<pid>/cmdline), shared by a fork's copy.
+    pub(crate) exe: Vec<u8>,
+    pub(crate) argv: Rc<Vec<Vec<u8>>>,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
     brk_start: u64,
@@ -96,6 +98,7 @@ pub fn fork() -> SpaceRef {
     let new = Space {
         pml4: paging::new_page_table(),
         exe: cur.exe.clone(),
+        argv: cur.argv.clone(),
         vmas: cur.vmas.clone(),
         brk_start: cur.brk_start,
         brk: cur.brk,
@@ -109,10 +112,10 @@ pub fn fork() -> SpaceRef {
 
 /// A fresh space for exec, of the program file `exe`. The old one is
 /// freed, unless another process still uses it (a vfork parent).
-pub fn new_space(exe: Vec<u8>) {
+pub fn new_space(exe: Vec<u8>, argv: Rc<Vec<Vec<u8>>>) {
     let stack = Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, prot: RW, file: None };
     let pml4 = paging::new_page_table();
-    let new = Space { pml4, exe, vmas: vec![stack], brk_start: 0, brk: 0 };
+    let new = Space { pml4, exe, argv, vmas: vec![stack], brk_start: 0, brk: 0 };
     new.activate();
     *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
 }

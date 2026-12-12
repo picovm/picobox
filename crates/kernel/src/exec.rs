@@ -4,6 +4,7 @@
 use crate::arch::TrapFrame;
 use crate::fs::{self, Kind, NodeRef};
 use crate::{Result, frame, mm, proc};
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -54,7 +55,8 @@ pub fn exec(
 
     // Before the old program is gone: /proc/self/exe may be the path
     // (Chrome starts its helpers so).
-    mm::new_space(exe_path(found));
+    let argv = Rc::new(argv);
+    mm::new_space(exe_path(found), argv.clone());
     proc::exec_ids(&elf.node.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);

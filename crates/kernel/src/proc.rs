@@ -21,7 +21,7 @@ use linux_raw_sys::net::ucred;
 /// the mm and files its threads point to).
 pub(crate) struct Process {
     pub(crate) pid: u32,
-    ppid: u32,
+    pub(crate) ppid: u32,
     /// Its group (kill(-pgid)).
     pub(crate) pgid: u32,
     pub(crate) actions: SigActions,
@@ -187,7 +187,7 @@ pub(crate) fn processes() -> impl Iterator<Item = &'static mut Process> {
 }
 
 /// Process `pid`, live or a zombie.
-fn find(pid: u32) -> Option<&'static mut Process> {
+pub(crate) fn find(pid: u32) -> Option<&'static mut Process> {
     processes().find(|p| p.pid == pid)
 }
 

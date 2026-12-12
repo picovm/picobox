@@ -241,7 +241,23 @@ count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
 (`procfs::child`; Chrome's sandbox waits for a stopped thread's to
-go). `/proc/cpuinfo` is CPU 0 and, of its flags, only
+go). Each process has a directory, `/proc/<pid>`, made as it is looked up
+(a miss in /proc with the number of a process, running or exited but
+not yet reaped) or listed (/proc's listing adds each such process's),
+and in it, made as each is looked up, what procps's `ps`, `pgrep`, and
+`pkill` read (TUA-Bench's 034, 107, and 109 find Chrome and Thunderbird
+so): `exe`, a link to its program's file; `cmdline`, its arguments, each
+ended by a NUL (`pgrep -f`); `stat`, Linux's 52 fields with its pid,
+name, state, parent, its group as group and session, tpgid -1, priority
+20, and its count of threads, the rest 0; and `status`'s Name, State,
+Tgid, Pid, PPid, Uid, Gid, and Threads (`procfs::pid_file`). So a fork
+or an exit pays nothing for them, and no directory goes stale: a reaped
+process's is gone, and its number never names another (pids aren't
+reused); a file is the text of its lookup, and the directory itself
+lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self`'s
+`stat`, `status`, and `cmdline` are the running process's (`ps` checks
+`/proc/self/stat` before it lists). A process's arguments are kept with
+its space (`mm::Space`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); each, opened, is a file made then of
