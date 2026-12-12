@@ -789,10 +789,10 @@ pub struct WalkEnd<'a> {
 /// Linux), and hand where it ended to `last`. With `beneath` (openat2's
 /// RESOLVE_BENEATH), a walk that would leave that directory, by "..", an
 /// absolute path, or a symlink's, fails with EXDEV, as one into a
-/// process's /proc directory does (its magic links lead anywhere). This is the one walk, and the
-/// only place a symlink is followed. It takes a closure rather than
-/// returning a value, so that a lookup builds nothing it doesn't use, and
-/// a name in a symlink's target needs no copy.
+/// process's /proc directory does (its magic links lead anywhere). This
+/// is the one walk, and the only place a symlink is followed. It takes a
+/// closure rather than returning a value, so that a lookup builds nothing
+/// it doesn't use, and a name in a symlink's target needs no copy.
 pub fn walk<T>(
     start: VnodeRef,
     path: &[u8],
@@ -843,11 +843,7 @@ pub fn walk<T>(
                 // /proc/self/fd or /proc/self/task, whose names `proc_child`
                 // makes; or no directory at all.
                 None if is_dir(&dir) && beneath.is_some() => {
-                    return Err(missing!(
-                        EXDEV,
-                        "RESOLVE_BENEATH into /proc: {}",
-                        path.escape_ascii()
-                    ));
+                    return Err(missing!(EXDEV, "RESOLVE_BENEATH /proc: {}", path.escape_ascii()));
                 }
                 None if is_dir(&dir) => {
                     (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
@@ -886,9 +882,8 @@ pub fn walk<T>(
 }
 
 /// Walk a path argument relative to `dirfd` (`walk`), staying beneath it
-/// if `beneath`. A path in /proc,
-/// /sys, or /dev that a call fails with ENOENT is logged: a program may
-/// expect a file there that isn't here.
+/// if `beneath`. A path in /proc, /sys, or /dev that a call fails with
+/// ENOENT is logged: a program may expect a file there that isn't here.
 pub fn walk_at<T>(
     dirfd: u64,
     path: &[u8],

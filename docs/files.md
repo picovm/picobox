@@ -94,8 +94,8 @@ Pseudo-terminals (`pty.rs`: /dev/ptmx and /dev/pts/N) are two pipes and
 a line discipline: a typed `\r` reads as `\n`, what is typed echoes,
 ^C is a SIGINT to the foreground group, and `\n` shows as `\r\n`.
 There is no canonical mode (what is typed is readable at once) and one
-session: termios (`TCGETS2`'s too, with its two speeds, which glibc's
-`isatty` asks for) and the 24x80 window size are kept only to be read
+session: termios (`TCGETS2`'s too, which glibc's `isatty` asks for,
+its two speeds 38,400 always) and the 24x80 window size are kept only to be read
 back, and a resize signals no one. `/dev/tty` opens the controlling
 terminal (`ENXIO` with none). The terminal closed, the master reads
 `EIO`; the master closed, the terminal reads the end and writes `EIO`.

@@ -353,11 +353,8 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64, beneath: bool) -> Re
 /// refuses a mode without O_CREAT, as Linux's.
 pub fn openat2(dirfd: u64, path: u64, how: u64, size: u64) -> Result<u64> {
     let known = size_of::<open_how>() as u64;
-    if size < known {
-        return Err(EINVAL);
-    }
-    if size > known {
-        return Err(missing!(E2BIG, "openat2's open_how of {size} bytes"));
+    if size != known {
+        return Err(missing!(EINVAL, "openat2's open_how of {size} bytes"));
     }
     let how: open_how = uaccess::read_struct(how)?;
     let creates = how.flags & (O_CREAT | O_TMPFILE) as u64 != 0;
@@ -365,12 +362,10 @@ pub fn openat2(dirfd: u64, path: u64, how: u64, size: u64) -> Result<u64> {
     if how.flags > u32::MAX as u64 || how.mode > 0o7777 || stray_mode {
         return Err(EINVAL);
     }
-    let beneath = match how.resolve {
-        0 => false,
-        r if r == RESOLVE_BENEATH as u64 => true,
-        r => return Err(missing!(EINVAL, "openat2's resolve flags {r:#x}")),
-    };
-    openat(dirfd, path, how.flags, how.mode, beneath)
+    if how.resolve & !(RESOLVE_BENEATH as u64) != 0 {
+        return Err(missing!(EINVAL, "openat2's resolve flags {:#x}", how.resolve));
+    }
+    openat(dirfd, path, how.flags, how.mode, how.resolve != 0)
 }
 
 /// The backing an open of `vnode` with `flags` makes.

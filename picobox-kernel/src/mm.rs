@@ -558,7 +558,6 @@ pub fn shmctl(id: u64, cmd: u64, buf: u64) -> Result<u64> {
     match cmd as u32 {
         IPC_RMID => {
             s.removed = true;
-            live_segments(); // gone now if nothing has it attached
             Ok(0)
         }
         IPC_STAT => {
