@@ -327,9 +327,11 @@ VMM before the checks that are now `decode`, rewritten in the new format, with a
 which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
 `decode` and refuse each field out of its range, and `lib.rs`'s
-`free_ranges_are_whole_pages_of_ram` tries every way 12
+`free_ranges_are_whole_pages_of_ram` tries every way 13
 pages' counts can be (all `free_ranges` looks at is whether each is
-0), and `give_back_takes_only_pages_counted_all_free` madvises a VM's
+0), `free_ranges_of_runs` the ranges of all free, all taken,
+single taken pages and the most RAM's untouched middle, and
+`give_back_takes_only_pages_counted_all_free` madvises a VM's
 memory by them (no fuzz target reaches `give_back`: the fake host never
 calls it). Kani proves what `decode` samples
 for every request up to 64 bytes, op by op (that a decoded call's

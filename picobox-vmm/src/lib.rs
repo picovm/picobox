@@ -76,13 +76,20 @@ pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Resu
 /// The guest's 2 MiB pages its `counts` of frames taken (one a page of
 /// RAM, the guest's words) say are all free, 0, as byte ranges of adjacent free
 /// 2 MiB pages from RAM's start: whole pages of RAM, whatever the counts
-/// (`free_ranges_are_whole_pages_of_ram`).
+/// (`free_ranges_are_whole_pages_of_ram`). By runs of like counts, in one
+/// pass: RAM never touched counts 0, so most of a large VM is one run.
 fn free_ranges(counts: &[[u8; 2]]) -> Vec<std::ops::Range<usize>> {
-    let free = |&page: &usize| u16::from_le_bytes(counts[page]) == 0;
-    let free_pages: Vec<usize> = (0..counts.len()).filter(free).collect();
     let huge = HUGE_PAGE_SIZE as usize;
-    let adjacent = free_pages.chunk_by(|a, b| b - a == 1);
-    adjacent.map(|pages| pages[0] * huge..(pages[pages.len() - 1] + 1) * huge).collect()
+    let free = |count: &[u8; 2]| *count == [0, 0];
+    let mut ranges = Vec::new();
+    let mut page = 0;
+    for run in counts.chunk_by(|a, b| free(a) == free(b)) {
+        if free(&run[0]) {
+            ranges.push(page * huge..(page + run.len()) * huge);
+        }
+        page += run.len();
+    }
+    ranges
 }
 
 // ## The responder and the run loop
@@ -905,14 +912,15 @@ mod tests {
         assert!(request_len(short).is_err() && request_len(&long).is_err());
     }
 
-    /// For every way of 12 pages' counts being all free or not (all
+    /// For every way of 13 pages' counts (an odd number, so no size of
+    /// run divides them) being all free or not (all
     /// `free_ranges` looks at: a count is 0 or it isn't; the others here
     /// 1, 511, 512 and u16::MAX in turn), the ranges are each page counted
     /// free, exactly, as whole 2 MiB pages within RAM, and as few as can
     /// be (no two adjacent).
     #[test]
     fn free_ranges_are_whole_pages_of_ram() {
-        const PAGES: usize = 12;
+        const PAGES: usize = 13;
         let huge = HUGE_PAGE_SIZE as usize;
         let others = [1, 511, 512, u16::MAX];
         for free in 0..1u32 << PAGES {
@@ -930,6 +938,28 @@ mod tests {
             assert_eq!(given, expected, "{free:#b}");
             assert!(ranges.windows(2).all(|pair| pair[0].end < pair[1].start), "{free:#b}");
         }
+    }
+
+    /// The ranges of the counts a VM has: all free; all taken; a page
+    /// taken alone, at either end, and two side by side; and the most
+    /// RAM's, its middle never touched, as one range.
+    #[test]
+    fn free_ranges_of_runs() {
+        let huge = HUGE_PAGE_SIZE as usize;
+        let of = |pages: usize, taken: &[usize]| {
+            let mut counts = vec![[0, 0]; pages];
+            for &page in taken {
+                counts[page] = 1u16.to_le_bytes();
+            }
+            let ranges = free_ranges(&counts);
+            ranges.iter().map(|range| (range.start / huge, range.end / huge)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(7, &[]), [(0, 7)]);
+        assert_eq!(of(9, &[4]), [(0, 4), (5, 9)]);
+        assert_eq!(of(9, &[0, 8]), [(1, 8)]);
+        let most = (RAM_MAX / HUGE_PAGE_SIZE) as usize;
+        assert_eq!(of(most, &[0, 3, 4, most - 1]), [(1, 3), (5, most - 1)]);
+        assert_eq!(of(3, &[0, 1, 2]), []);
     }
 
     /// What `give_back` gives back is the 2 MiB pages of RAM with no frame
