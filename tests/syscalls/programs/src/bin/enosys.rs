@@ -46,6 +46,9 @@ fn main() -> u64 {
     let mut to = 0u64;
     let none = u64::MAX;
     let _ = guest::syscall6(__NR_copy_file_range, none, 0, none, &raw mut to as u64, 1, 0);
+    // Of no fd, so the host maps nothing.
+    let noreplace = (MAP_PRIVATE | MAP_FIXED_NOREPLACE) as u64;
+    let _ = guest::syscall6(__NR_mmap, 0x3000_0000_0000, 4096, PROT_READ as u64, noreplace, none, 0);
     let (old, new) = (c"/no-such-file", c"/no-such-file-either");
     let at = AT_FDCWD as u64;
     let exchange = RENAME_EXCHANGE as u64;

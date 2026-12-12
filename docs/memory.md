@@ -189,8 +189,9 @@ of the parent's tables that fills the child's a leaf table at a time; a write
 fault on a shared page copies it, or just makes it writable if no one
 else maps it any more (copy-on-write). `mmap` places mappings top-down
 below an 8 MiB stack that ends at `0x7fff_ffff_f000`, or at a fixed
-address (`MAP_FIXED_NOREPLACE`'s `EEXIST` if the range is taken; an
-address without either is not taken, a known difference from Linux); `munmap`, `mprotect`,
+address (`MAP_FIXED`; `MAP_FIXED_NOREPLACE` is unsupported, `EINVAL`, as
+no program in the study asks it; an address without `MAP_FIXED` is not
+taken, a known difference from Linux); `munmap`, `mprotect`,
 and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now

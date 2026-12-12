@@ -3,9 +3,8 @@
 //! mappings (glibc finds the main thread's stack there, GraalVM its image).
 //! Two processes mapping a file shared see each other's writes (mvnd's
 //! client and daemon meet so), and so do a process and its fork sharing
-//! anonymous memory. MAP_FIXED_NOREPLACE maps at a free range, and is
-//! EEXIST over a taken one. A file read into, or written from, a mapping
-//! of itself not touched yet faults it in from that same file.
+//! anonymous memory. A file read into, or written from, a mapping of
+//! itself not touched yet faults it in from that same file.
 
 #![no_std]
 #![no_main]
@@ -89,15 +88,6 @@ fn main() -> u64 {
     guest::syscall6(__NR_mmap, old, PAGES * 4096, prot as u64, fixed, u64::MAX, 0);
     let stale = (0..PAGES).filter(|&i| unsafe { page(i).read_volatile() } != 0).count();
     guest::println!("pages of a mapping gone, read again: {stale}");
-
-    // MAP_FIXED_NOREPLACE: at a free range, there; at a taken one, EEXIST.
-    let at = |addr: u64| {
-        let noreplace = (flags | MAP_FIXED_NOREPLACE) as u64;
-        guest::syscall6(__NR_mmap, addr, 4096, prot as u64, noreplace, u64::MAX, 0)
-    };
-    let free = 0x3000_0000_0000;
-    guest::println!("MAP_FIXED_NOREPLACE: {}", at(free) == free as i64);
-    guest::println!("over a mapping: EEXIST {}", -at(free) == EEXIST as i64);
 
     // MADV_DONTNEED drops a private page: it is gone (mincore) and reads
     // as zero again. Past a mapping, mincore is ENOMEM.
