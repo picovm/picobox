@@ -1,16 +1,17 @@
 //! A run's counts, from the host alone (`pbox run --stat`, `pbox replay
 //! --stat`, and a command's counts alone, `pbox exec --stat`'s, its
 //! server's; docs/running.md, "A run's counts"): the guest's instructions and
-//! branches (`trace::timed_counter` on the vCPU's thread), and when the run
+//! branches (`timed_counter` on the vCPU's thread), and when the run
 //! started, made its VM, first wrote to stdout, and ended. Nothing is read
 //! from guest memory and the guest runs the same: the counters are opened
 //! only under `--stat`, as opening them is a noticeable part of a cold
 //! start.
 
-use crate::trace::{self, TimedCounter};
+use crate::trace::{PERF_COUNT_HW_BRANCH_INSTRUCTIONS, PERF_COUNT_HW_INSTRUCTIONS, open};
 use picobox_abi::*;
 use picobox_vmm::{Responder, Then};
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::time::Instant;
 
 /// How `--stat` prints its fields: a line each, the value then the name
@@ -71,7 +72,7 @@ pub enum Count {
     Multiplexed,
 }
 
-/// A counted run's or command's guest counts (`trace::TimedCounter`'s).
+/// A counted run's or command's guest counts (`TimedCounter`'s).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Counts {
     pub instructions: Count,
@@ -82,9 +83,51 @@ impl Counts {
     /// What `counter` (a `timed_counter`, if this host has one) counted.
     pub fn read(counter: &Option<TimedCounter>) -> Counts {
         let unavailable = Counts { instructions: Count::Unavailable, branches: Count::Unavailable };
-        let read = counter.as_ref().and_then(|counter| trace::timed_count(counter).ok());
+        let read = counter.as_ref().and_then(|counter| timed_count(counter).ok());
         read.unwrap_or(unavailable)
     }
+}
+
+/// This thread's guest instructions and branches, one perf group whose
+/// read gives both counts, how long the group was enabled and how long it
+/// had the PMU's counters (`--stat`'s, read by `timed_count`).
+pub struct TimedCounter {
+    instructions: File,
+    /// The group's member, open so that it counts; none where the host
+    /// has no branch counter.
+    branches: Option<File>,
+}
+
+/// A `TimedCounter`, counting from now.
+pub fn timed_counter() -> io::Result<TimedCounter> {
+    const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
+    const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
+    const PERF_FORMAT_GROUP: u64 = 1 << 3;
+    let times = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+    let format = PERF_FORMAT_GROUP | times;
+    let instructions = open(PERF_COUNT_HW_INSTRUCTIONS, format, None)?;
+    let branches = open(PERF_COUNT_HW_BRANCH_INSTRUCTIONS, format, Some(&instructions)).ok();
+    Ok(TimedCounter { instructions, branches })
+}
+
+/// What a `timed_counter` counted. Each count is multiplexed if the group
+/// was without the PMU's counters for a while (more events on a CPU than
+/// it has counters), so its counts are short. Not pinned: a pinned one,
+/// once it lost its counters, would read nothing for the rest of the run.
+/// Branches are unavailable where the host has no branch counter.
+pub fn timed_count(counter: &TimedCounter) -> io::Result<Counts> {
+    // The group's read, a word each: its members' number, the time it was
+    // enabled, the time it ran, then each member's count.
+    const WORD: usize = 8;
+    let has_branches = counter.branches.is_some();
+    let words = if has_branches { 5 } else { 4 };
+    let mut read = [0; 5 * WORD];
+    (&counter.instructions).read_exact(&mut read[..words * WORD])?;
+    let word = |i: usize| u64::from_le_bytes(read[i * WORD..][..WORD].try_into().unwrap());
+    let ran_throughout = word(1) == word(2);
+    let count = |i| if ran_throughout { Count::Counted(word(i)) } else { Count::Multiplexed };
+    let branches = if has_branches { count(4) } else { Count::Unavailable };
+    Ok(Counts { instructions: count(3), branches })
 }
 
 /// `fields` to stderr in `form`, after a run or a command (`pbox exec
@@ -126,7 +169,7 @@ impl Stat {
     /// above 1, no PMU, a container without perf events) runs it the same.
     pub fn start(form: Form, started: Instant) -> Stat {
         let made = Instant::now();
-        let counter = trace::timed_counter().ok();
+        let counter = timed_counter().ok();
         Stat { form, started, made, counter }
     }
 

@@ -11,7 +11,6 @@
 mod symbols;
 
 use crate::Vm;
-use crate::counts::{Count, Counts};
 use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug};
 use picobox_abi::*;
 use std::error::Error;
@@ -190,54 +189,12 @@ pub fn counter() -> io::Result<File> {
     open(PERF_COUNT_HW_INSTRUCTIONS, count_alone, None)
 }
 
-/// This thread's guest instructions and branches, one perf group whose
-/// read gives both counts, how long the group was enabled and how long it
-/// had the PMU's counters (`--stat`'s, read by `timed_count`).
-pub struct TimedCounter {
-    instructions: File,
-    /// The group's member, open so that it counts; none where the host
-    /// has no branch counter.
-    branches: Option<File>,
-}
-
-/// A `TimedCounter`, counting from now.
-pub fn timed_counter() -> io::Result<TimedCounter> {
-    const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
-    const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
-    const PERF_FORMAT_GROUP: u64 = 1 << 3;
-    let times = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
-    let format = PERF_FORMAT_GROUP | times;
-    let instructions = open(PERF_COUNT_HW_INSTRUCTIONS, format, None)?;
-    let branches = open(PERF_COUNT_HW_BRANCH_INSTRUCTIONS, format, Some(&instructions)).ok();
-    Ok(TimedCounter { instructions, branches })
-}
-
-/// What a `timed_counter` counted. Each count is multiplexed if the group
-/// was without the PMU's counters for a while (more events on a CPU than
-/// it has counters), so its counts are short. Not pinned: a pinned one,
-/// once it lost its counters, would read nothing for the rest of the run.
-/// Branches are unavailable where the host has no branch counter.
-pub fn timed_count(counter: &TimedCounter) -> io::Result<Counts> {
-    // The group's read, a word each: its members' number, the time it was
-    // enabled, the time it ran, then each member's count.
-    const WORD: usize = 8;
-    let has_branches = counter.branches.is_some();
-    let words = if has_branches { 5 } else { 4 };
-    let mut read = [0; 5 * WORD];
-    (&counter.instructions).read_exact(&mut read[..words * WORD])?;
-    let word = |i: usize| u64::from_le_bytes(read[i * WORD..][..WORD].try_into().unwrap());
-    let ran_throughout = word(1) == word(2);
-    let count = |i| if ran_throughout { Count::Counted(word(i)) } else { Count::Multiplexed };
-    let branches = if has_branches { count(4) } else { Count::Unavailable };
-    Ok(Counts { instructions: count(3), branches })
-}
-
-const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
-const PERF_COUNT_HW_BRANCH_INSTRUCTIONS: u64 = 4;
+pub(crate) const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
+pub(crate) const PERF_COUNT_HW_BRANCH_INSTRUCTIONS: u64 = 4;
 
 /// perf_event_open of this thread's guest `event` (a hardware one), a read
 /// giving `read_format`'s fields; a member of `leader`'s group if given.
-fn open(event: u64, read_format: u64, leader: Option<&File>) -> io::Result<File> {
+pub(crate) fn open(event: u64, read_format: u64, leader: Option<&File>) -> io::Result<File> {
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below
     const EXCLUDE_HOST: u64 = 1 << 19;
     const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;

@@ -91,7 +91,7 @@ names its keys. Nothing is read from guest memory and the kernel has no
 part in it. The fields, in order:
 
 - `instructions`: the guest's, by the counter pbox opens on the vCPU's
-  thread (`trace::timed_counter`, the count perf's `instructions:G`
+  thread (`counts::timed_counter`, the count perf's `instructions:G`
   gives). Where it can't be opened
   (`kernel.perf_event_paranoid` above 1, no PMU, a container without
   perf events) the run is the same and it reads `unavailable` (JSON
