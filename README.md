@@ -22,7 +22,7 @@ A tiny Rust kernel (7.8k lines) and VMM (0.8k) that run unmodified container ima
 > [Remzi H. Arpaci-Dusseau](https://pages.cs.wisc.edu/~remzi/)<sup>1</sup><br>
 > <sup>1</sup>University of Wisconsin–Madison, <sup>2</sup>Deterministic Machines
 >
-> *Preprint, arXiv:2612.16603, 2026*
+> *Preprint, arXiv:2612.16603, Dec 2026*
 
 <details>
 <summary>BibTeX</summary>
