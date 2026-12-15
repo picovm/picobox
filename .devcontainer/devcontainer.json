@@ -3,8 +3,6 @@
 {
   "name": "picobox",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
-  // sshd, so `gh codespace ssh` reaches it.
-  "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
   // /dev/kvm needs it.
   "privileged": true,
   "postCreateCommand": "sudo chown \"$(id -un)\" /dev/kvm && mkdir -p ~/.local/bin && curl -fsSL https://github.com/picovm/picobox/releases/latest/download/pbox-x86_64-linux.tar.gz | tar xz -C ~/.local/bin"
