@@ -1,7 +1,8 @@
 # A release for each tag v*: pbox and pbox-oci (static, the kernel in
-# pbox) and the picovm wheel carrying both, the wheel uploaded to PyPI by
-# trusted publishing (no token: PyPI trusts this workflow), then all
-# attached to a GitHub release (which shows each file's SHA-256).
+# pbox) and the picovm wheel carrying both, the wheel uploaded to PyPI and
+# the crates to crates.io by trusted publishing (no token: both trust this
+# workflow), then the binaries and wheel attached to a GitHub release
+# (which shows each file's SHA-256).
 name: release
 on:
   push:
@@ -19,9 +20,14 @@ jobs:
       - run: sudo apt-get install -y musl-tools
       - run: cargo build --release --locked -p picobox --bins --target x86_64-unknown-linux-musl
       # The crates as a registry takes them, built from their packages on
-      # stable with the kernel and init prebuilt (.github/package.sh); published
-      # nowhere yet.
-      - run: rustup toolchain install stable --profile minimal && .github/package.sh
+      # stable with the kernel and init prebuilt (.github/package.sh), their
+      # staged workspace kept for the publish job, without its build.
+      - run: |
+          rustup toolchain install stable --profile minimal
+          .github/package.sh "$RUNNER_TEMP/crates"
+          mkdir -p dist/crates
+          cp -r "$RUNNER_TEMP"/crates/stage.*/. dist/crates
+          rm -r dist/crates/target
       # The binaries in a tarball, and in the wheel beside its module
       # (pyproject.toml), which, built on the runner, needs glibc 2.39
       # (Ubuntu 24.04, Debian 13); older hosts run the static binaries.
@@ -42,10 +48,10 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-24.04
-    environment: pypi
+    environment: release
     permissions:
       contents: write
-      id-token: write # PyPI's trusted publishing
+      id-token: write # PyPI's and crates.io's trusted publishing
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -54,7 +60,15 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/wheel
-      # After PyPI took the wheel, so a failed upload leaves no release.
+      # crates.io trusts this workflow too, for a token that lasts the job.
+      # The crates were built and checked as staged, so not again here; a
+      # rerun after a partial publish fails on the first already there.
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: crates-io
+      - run: cd dist/crates && cargo +stable publish --workspace --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
+      # After both registries took theirs, so a failed upload leaves no release.
       - run: gh release create "$GITHUB_REF_NAME" dist/bin/* dist/wheel/*.whl --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

@@ -11,7 +11,7 @@
 # is checked against the repository's: the same flat kernel, symbols,
 # digest, init and commit, and `cargo install picobox` installing both
 # commands. Needs jq, rustup's stable toolchain and a clean tree.
-# Publishing would be `cargo publish --workspace` in the staged workspace.
+# release.yml publishes the staged workspace with `cargo publish --workspace`.
 set -e
 dir=${1:-$(mktemp -d)}
 mkdir -p "$dir"
