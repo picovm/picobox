@@ -313,7 +313,8 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 /// image another, read-only, so that a guest write to it is an exit where
 /// the host would make a private copy (`docs/vmm.md` on a slot's cost).
 pub(crate) fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
-    let vm = Kvm::new()?.create_vm()?;
+    let kvm = Kvm::new().map_err(|e| format!("/dev/kvm: {e}"))?;
+    let vm = kvm.create_vm()?;
     // Before the slots: setting the filter waits out an SRCU grace period,
     // which is expedited only on a VM with no slots yet.
     msr_filter(&vm)?;
