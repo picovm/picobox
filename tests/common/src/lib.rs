@@ -311,6 +311,12 @@ pub fn vm_header(image: &[ImageFile], header: &Header, stdin: Option<&[u8]>) -> 
     first
 }
 
+/// Run the Python program `script` on the python image (`python3 -c`), as
+/// `vm` runs a command.
+pub fn python(script: &str) -> Outcome {
+    vm(image(&reference("python")), &["python3", "-c", script])
+}
+
 /// Run `cmd` on `image` once, with the host's trace (`picobox_runtime::run_with`'s): a line per
 /// syscall after the kernel's console: the outcome, and the console; None
 /// without a PMU (`has_pmu`).

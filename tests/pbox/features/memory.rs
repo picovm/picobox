@@ -7,9 +7,16 @@
 
 use picobox_runtime::{Exit, Ran, Run, Vm};
 use tests_common::{
-    Captured, Outcome, PATH, boot, data, image, place, record, reference, replay, smaps, test_run,
-    vm, vm_header,
+    Captured, Outcome, PATH, boot, data, image, place, python, record, reference, replay, smaps,
+    test_run, vm_header,
 };
+
+/// Python's `free()`: the free memory in KiB (MemFree less Slab) that the
+/// leak cases measure.
+const FREE: &str = "def free():
+    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
+    return int(m['MemFree:']) - int(m['Slab:'])
+";
 
 /// The kernel heap reuses what it frees: a thousand files and directories
 /// made and removed, again and again. Also prints what the first round
@@ -17,9 +24,6 @@ use tests_common::{
 #[test]
 fn the_heap_reuses_what_it_frees() {
     let script = "import os
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 def make(n):
     for i in range(n):
         os.mkdir(f'/tmp/d{i}')
@@ -34,7 +38,7 @@ a = free()
 for _ in range(3):
     make(1000); remove(1000)
 print(a - free(), z - a)";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert!(kib[1] > 256, "the first round took {} KiB: the measure sees nothing", kib[1]);
     assert!(kib[0] < kib[1] / 4, "the heap grew {} KiB in three rounds", kib[0]);
@@ -48,9 +52,6 @@ print(a - free(), z - a)";
 fn children_of_a_parent_ignoring_sigchld_are_reaped() {
     let script = "import os, signal
 signal.signal(signal.SIGCHLD, signal.SIG_IGN)
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 def forks(n):
     r, w = os.pipe()
     for _ in range(n):
@@ -64,7 +65,7 @@ a = free()
 for _ in range(3):
     forks(1000)
 print(a - free())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: i64 = out.output.trim().parse().unwrap();
     assert!(kib < 1024, "the kernel kept {kib} KiB for 3,000 ended children");
 }
@@ -75,9 +76,6 @@ print(a - free())";
 #[test]
 fn a_closed_socket_unbinds() {
     let script = "import os, socket
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 n = 0
 def binds(k):
     global n
@@ -93,7 +91,7 @@ a = free()
 for _ in range(3):
     binds(1000)
 print(a - free())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: i64 = out.output.trim().parse().unwrap();
     assert!(kib < 256, "the kernel kept {kib} KiB for 6,000 closed sockets");
 }
@@ -104,9 +102,6 @@ print(a - free())";
 #[test]
 fn a_pipe_gives_back_a_large_write() {
     let script = "import os
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 data = b'x' * (1 << 20)
 def burst():
     r, w = os.pipe()
@@ -119,7 +114,7 @@ burst()
 a = free()
 pipes = [burst() for _ in range(16)]
 print(a - free())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: i64 = out.output.trim().parse().unwrap();
     assert!(kib < 4096, "16 pipes once 1 MiB full kept {kib} KiB");
 }
@@ -147,7 +142,7 @@ for t in threads:
 for t in threads:
     t.join()
 print(before, maps())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     let lines: Vec<usize> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert!(lines[1] < lines[0] + 64, "{} mappings, {} before the threads", lines[1], lines[0]);
 }
@@ -159,9 +154,6 @@ print(before, maps())";
 #[test]
 fn an_epoll_set_lets_closed_files_go() {
     let script = "import os, select
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 sets = []
 def adds(k):
     for _ in range(k):
@@ -180,7 +172,7 @@ a = free()
 for _ in range(3):
     adds(4)
 print(a - free())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: i64 = out.output.trim().parse().unwrap();
     assert!(kib < 256, "the kernel kept {kib} KiB for 12 sets' closed files");
 }
@@ -191,9 +183,6 @@ print(a - free())";
 #[test]
 fn proc_reads_take_no_file_slots() {
     let script = "import os
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 def reads(k):
     for _ in range(k):
         with open('/proc/self/stat') as f:
@@ -205,7 +194,7 @@ a = free()
 for _ in range(3):
     reads(20000)
 print(a - free())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: i64 = out.output.trim().parse().unwrap();
     assert!(kib < 256, "the kernel kept {kib} KiB for 60,000 reads of /proc");
 }
@@ -217,9 +206,6 @@ print(a - free())";
 #[test]
 fn a_tree_is_freed_with_its_parents() {
     let script = "import os, shutil
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 def tree():
     for i in range(750):
         os.makedirs(f'/tmp/t/a{i}/b')
@@ -242,7 +228,7 @@ a = free()
 for _ in range(3):
     tree(); moved(); walk()
 print(a - free(), z - a)";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let kib: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert!(kib[1] > 256, "the first round took {} KiB: the measure sees nothing", kib[1]);
     assert!(kib[0] < kib[1] / 4, "memory fell {} KiB in three rounds", kib[0]);
@@ -254,9 +240,6 @@ print(a - free(), z - a)";
 #[test]
 fn a_removed_directory_takes_no_names() {
     let script = "import os
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:'])
 def rounds(n):
     refused = 0
     for i in range(n):
@@ -272,7 +255,7 @@ def rounds(n):
 rounds(200)
 a = free()
 print(rounds(2000), a - free())";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(&format!("{FREE}{script}"));
     let words: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert_eq!(words[0], 2000, "files made in a removed directory");
     assert!(words[1] < 64, "{} KiB lost in 2,000 rounds", words[1]);
@@ -291,7 +274,7 @@ os.remove(os.path.join(d, n))
 for _ in os.walk('/usr/share'):
     pass
 print(n in os.listdir(d))";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!(out.output, "False\n");
 }
 
@@ -334,7 +317,7 @@ run()
 z = free()
 held = max(run() for _ in range(200))
 print(z - free(), held)";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     let pages: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert!(pages[1] >= 8, "a child held {} pages: the measure sees nothing", pages[1]);
     assert!(pages[0] < 50, "200 children lost {} pages", pages[0]);
@@ -354,7 +337,7 @@ os.write(fd, b'x' * (16 << 20))
 held = before - free()
 os.close(fd)
 print(before - free(), held)";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     let kib: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert!(kib[1] >= 16 << 10, "the write took {} KiB: the measure sees nothing", kib[1]);
     assert!(kib[0] < 1 << 10, "{} KiB lost", kib[0]);
@@ -380,7 +363,7 @@ for i in range(1, 5000):
     libc.munmap(base + i * 8192, 4096)
 open('/tmp/q', 'wb').write(b'x' * (16 << 20))
 print(ctypes.string_at(base, 1))";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!(out.output, "b'k'\n");
 }
 
@@ -418,7 +401,7 @@ b = bytearray(b'x' * (16 << 20))
 del b
 ctypes.memset(p + 4096, 1, 1)
 print(ctypes.string_at(p + 4096, 4096).count(b'x'))";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!(out.output, "0\n");
 }
 
@@ -434,7 +417,7 @@ m = mmap.mmap(f.fileno(), 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mm
 print(m[0])
 m[0] = 1
 print(m[0], open('/usr/local/bin/python3', 'rb').read(1)[0])";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!((out.output.as_str(), out.exit), ("127\n1 127\n", Exit::Code(0)));
 }
 
@@ -455,7 +438,7 @@ try:
 except OSError as e:
     print(e.errno)
 print(os.pwrite(fd, b'x', 4096))";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!((out.output.as_str(), out.exit), ("28\n28\n1\n", Exit::Code(0)));
 }
 
@@ -470,7 +453,7 @@ try:
     os.pwrite(fd, b'x', 300 << 30)
 except OSError as e:
     print(e.errno)";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!((out.output.as_str(), out.exit), ("28\n", Exit::Code(0)));
 }
 
@@ -499,7 +482,7 @@ for i in range(2000):
 /// in debug too.
 #[test]
 fn more_than_a_gib_is_there() {
-    let out = vm(image(&reference("python")), &["python3", "-c", "b'x' * (5 << 28)"]);
+    let out = python("b'x' * (5 << 28)");
     assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
 }
 
@@ -660,7 +643,7 @@ tail = mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ, offset=a
 os.pwrite(fd, b'Z' if old != b'Z' else b'Y', at)
 after = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
 print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
-    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let out = python(script);
     assert_eq!(out.output, "True True True\n");
 }
 
@@ -684,37 +667,36 @@ fn a_hard_linked_image_file_is_freed() {
     layers.pop(); // its metadata (the last): with_meta makes one with ours
     layers.push(layer_of("linked", &files));
     let script = "import mmap, os
-def free():
-    m = dict(l.split()[:2] for l in open('/proc/meminfo'))
-    return int(m['MemFree:']) - int(m['Slab:']) >> 10
-before = free()
+mib = lambda: free() >> 10
+before = mib()
 os.remove('/u')
-print(free() - before)
+print(mib() - before)
 open('/a', 'r+b').write(b'y')
-before = free()
+before = mib()
 os.remove('/a')
 links = os.stat('/a2').st_nlink
 copy = open('/a2', 'rb').read(1) == b'y'
 os.remove('/a2')
-print(links, copy, free() - before)
+print(links, copy, mib() - before)
 open('/m', 'r+b').write(b'y')
 f = open('/m2', 'rb')
 m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
 m[:].count(b'x')
-before = free()
+before = mib()
 os.remove('/m')
 os.remove('/m2')
-mapped = free() - before
+mapped = mib() - before
 same = m[:1] == b'y' and m[1:].count(b'x') == len(m) - 1
 m.close()
 f.close()
-print(mapped, same, free() - before)";
+print(mapped, same, mib() - before)";
+    let script = format!("{FREE}{script}");
     // Python's copies of the file (its slices) are mapped, and unmapped
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
     let env = [PATH.as_str(), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
-    let out = vm_console(&image, &["python3", "-c", script], &env, "/", None).0;
+    let out = vm_console(&image, &["python3", "-c", &script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
     assert_eq!(words.len(), 7, "{}", out.output);
     let (unwritten, links, copy, freed) = (words[0], words[1], words[2], words[3]);

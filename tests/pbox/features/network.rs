@@ -10,8 +10,8 @@ use std::os::fd::AsRawFd;
 use std::thread;
 use std::time::Duration;
 use tests_common::{
-    Captured, LISTEN_AT, Outcome, PATH, free_port, host_address, image, record, reference, replay,
-    run_on, vm,
+    Captured, LISTEN_AT, Outcome, PATH, free_port, host_address, image, python, record, reference,
+    replay, run_on,
 };
 
 /// The network brings the host's time into a run (a receive's answer
@@ -29,7 +29,7 @@ print(time.time_ns())",
         server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || server.accept().unwrap().0.write_all(b"x").unwrap());
-    vm(image(&reference("python")), &["python3", "-c", &receive]);
+    python(&receive);
     serving.join().unwrap();
 }
 
@@ -65,7 +65,7 @@ print(socket.create_connection(('{host}', {})).recv(2))",
         server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || server.accept().unwrap().0.write_all(b"hi").unwrap());
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     let want = format!("ECONNREFUSED\nECONNREFUSED\n{}b'hi'\n", "EPERM EPERM\n".repeat(5));
     assert_eq!(got, Outcome { output: want, exit: Exit::Code(0) });
     serving.join().unwrap();
@@ -93,7 +93,7 @@ print('slept')",
         quiet.local_addr().unwrap().port()
     );
     let start = std::time::Instant::now();
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     assert_eq!(got, Outcome { output: "slept\n".into(), exit: Exit::Code(0) });
     // Before a real sleep would end, however loaded the host.
     let took = start.elapsed();
@@ -315,7 +315,7 @@ print(read, drain(b, lambda s: len(s.recvmsg(1 << 20)[0])))",
         let b = sending(server.accept().unwrap());
         (a.join().unwrap(), b.join().unwrap())
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     assert_eq!(got, Outcome { output: "1048576 1048576\n".into(), exit: Exit::Code(0) });
     drop(serving.join().unwrap());
 }
@@ -342,7 +342,7 @@ print([events for _, events in p.poll()])",
         thread::sleep(Duration::from_millis(500));
         close_with_reset(conn);
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     let hangup = libc::POLLERR | libc::POLLHUP;
     assert_eq!(got, Outcome { output: format!("[{hangup}]\n"), exit: Exit::Code(0) });
     serving.join().unwrap();
@@ -372,7 +372,7 @@ print([e & select.EPOLLOUT != 0 for _, e in ep.poll(2)])",
         quiet.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || (server.accept().unwrap().0, quiet.accept().unwrap().0));
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     assert_eq!(got, Outcome { output: "True True\n[True]\n".into(), exit: Exit::Code(0) });
     drop(serving.join().unwrap());
 }
@@ -408,7 +408,7 @@ print(got, time.monotonic() - start < 1)",
             echo.send_to(&buf[..n], from).unwrap();
         }
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     let want = "[b'ping', b'ping'] True\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
     echoing.join().unwrap();
@@ -437,7 +437,7 @@ print(s.recv(10))",
         thread::sleep(Duration::from_millis(100));
         peer.send_to(b"peer", from).unwrap();
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     let want = "b'peer'\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
     answering.join().unwrap();
@@ -466,7 +466,7 @@ print(len(first) == 65500, set(first), second)",
         peer.send_to(&[b'a'; 65_500], from).unwrap();
         peer.send_to(b"hello", from).unwrap();
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     let want = "True {97} b'hello'\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
     sending.join().unwrap();
@@ -497,7 +497,7 @@ ctypes.CDLL(None).connect(s.fileno(), bytes(16), 16)
 s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 3]), ('{host}', 0))
 print(s.recvfrom(100)[0][7])"
     );
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     let want = format!("0 b'\\x00\\x01picobox' {host}\n2\n3\n");
     assert_eq!(got, Outcome { output: want, exit: Exit::Code(0) });
 }
@@ -543,7 +543,7 @@ print(before - free())",
         server.accept().unwrap().0.read_to_end(&mut all).unwrap();
         all.len()
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     assert_eq!(serving.join().unwrap(), SIZE);
     let lines: Vec<&str> = got.output.lines().collect();
     assert_eq!((lines.len(), lines[0], got.exit), (2, "True", Exit::Code(0)), "{}", got.output);
@@ -569,7 +569,7 @@ print(s.sendmsg([b'x' * {SIZE}]))",
         server.accept().unwrap().0.read_to_end(&mut all).unwrap();
         all.len()
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let got = python(&script);
     assert_eq!(got, Outcome { output: format!("{SIZE}\n"), exit: Exit::Code(0) });
     assert_eq!(serving.join().unwrap(), SIZE);
 }
@@ -1106,7 +1106,7 @@ print('served')"
         first.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
         (status(first), second)
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &server]);
+    let got = python(&server);
     let (first, second) = clients.join().unwrap();
     assert_eq!((first.as_str(), second.as_str()), ("HTTP/1.0 200 OK", "HTTP/1.0 200 OK"));
     assert_eq!(got, Outcome { output: "served\n".into(), exit: Exit::Code(0) });
@@ -1144,7 +1144,7 @@ print('served')"
         let out = std::process::Command::new("curl").args(args).output().unwrap();
         String::from_utf8(out.stdout).unwrap()
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &server]);
+    let got = python(&server);
     assert_eq!(curl.join().unwrap(), "200");
     assert_eq!(got, Outcome { output: "served\n".into(), exit: Exit::Code(0) });
 }
@@ -1208,7 +1208,7 @@ print(a.recv(10).decode())"
         });
         conn.write_all(if bound { b"bound" } else { b"in use" }).unwrap();
     });
-    let got = vm(image(&reference("python")), &["python3", "-c", &server]);
+    let got = python(&server);
     host.join().unwrap();
     assert_eq!(got, Outcome { output: "bound\n".into(), exit: Exit::Code(0) });
 }
@@ -1323,7 +1323,7 @@ except OSError as e: print(e.strerror, 64 <= len(held) < 200)
 for l in held: l.close()
 socket.create_server(('', 0))
 print('room')";
-    let got = vm(image(&reference("python")), &["python3", "-c", script]);
+    let got = python(script);
     let want = "Too many open files True\nroom\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
 }
