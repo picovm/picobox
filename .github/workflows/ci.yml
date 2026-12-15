@@ -1,21 +1,30 @@
 # test.sh's lint, unit and syscalls tiers on each push and pull request
-# to main; the others need a host with the images and setup.sh's tools.
+# to main, a job each, so they run at once; the others need a host with
+# the images and setup.sh's tools.
 name: ci
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+# A pull request's newer push cancels its older run; main's runs all finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub's runners expose no PMU: the syscalls tests needing perf's
+        # instruction counter or the trace skip themselves (has_pmu).
+        tier: [lint, unit, syscalls]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: ./setup.sh
       - uses: Swatinem/rust-cache@v2
-      - run: ./test.sh lint
-      - run: ./test.sh unit
-      # GitHub's runners expose no PMU: the tests needing perf's
-      # instruction counter or the trace skip themselves (has_pmu).
-      - run: ./test.sh syscalls
+        with:
+          key: ${{ matrix.tier }}
+      - run: ./test.sh ${{ matrix.tier }}
