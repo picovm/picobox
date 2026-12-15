@@ -106,7 +106,7 @@ mod tests {
     };
     use crate::layer::Base;
     use picobox_abi::PAGE_SIZE;
-    use picobox_image::{
+    use picobox_abi::image::{
         Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
     };
     use picobox_runtime::ImageFile;

@@ -13,8 +13,9 @@
 
 #![no_std]
 // What both sides read and write, each field little-endian at its offset:
-// nothing here needs `unsafe`.
-#![forbid(unsafe_code)]
+// nothing here needs `unsafe` but `image`, which reads the image where it
+// is mapped.
+#![deny(unsafe_code)]
 
 extern crate alloc;
 
@@ -34,6 +35,10 @@ pub use memory::*;
 // own namespace, as its short names (HEAD, FILE, END) would read as the
 // calls' here.
 pub mod init;
+
+// Our image format: what the host writes and the VMM maps, and the kernel
+// reads in place. Its own namespace too (ROOT, Meta, Inode).
+pub mod image;
 
 #[cfg(kani)]
 mod proofs;

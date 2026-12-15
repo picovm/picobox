@@ -7,7 +7,7 @@ members = ["picobox", "picobox-*", "tests/*"]
 # only with their `programs` feature, which tests-common's artifact
 # dependency turns on; pbox embeds the kernel and the tests run the
 # programs.
-default-members = ["picobox", "picobox-abi", "picobox-image", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
+default-members = ["picobox", "picobox-abi", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
 resolver = "3"
 
 [workspace.package]
@@ -35,7 +35,6 @@ redundant_else = "warn"
 # change these with workspace.package's.
 [workspace.dependencies]
 picobox-abi = { path = "picobox-abi", version = "0.1.1" }
-picobox-image = { path = "picobox-image", version = "0.1.1" }
 picobox-vmm = { path = "picobox-vmm", version = "0.1.1" }
 picobox-runtime = { path = "picobox-runtime", version = "0.1.1" }
 picobox-oci = { path = "picobox-oci", version = "0.1.1" }

@@ -3,11 +3,11 @@
 //! tables made in memory and written out (`MetaBuilder`).
 
 use crate::builder::{Changeset, Kind, Node, parent};
-use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-use picobox_image::{
+use picobox_abi::image::{
     Dirent, Inode, Meta, NAME_BITS, Perm, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, fits,
     key,
 };
+use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::ops::Bound;
@@ -219,7 +219,7 @@ fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::builder::Node;
-    use picobox_image::ROOT;
+    use picobox_abi::image::ROOT;
 
     /// An image's metadata of the most inodes is written; one of one
     /// more is refused, saying why.
@@ -249,7 +249,7 @@ mod tests {
         assert!(why.contains("names past 16 MiB"), "{why}");
     }
 
-    /// `walk`'s rules (picobox-image's reader, here for `MetaBuilder`), on a tree of `/bin/sh` and, in the root, a file, a
+    /// `walk`'s rules (picobox-abi's `image` reader, here for `MetaBuilder`), on a tree of `/bin/sh` and, in the root, a file, a
     /// symlink to `bin` (relative), one to `/bin` (absolute), one to
     /// itself, and one to the file with a trailing slash.
     #[test]

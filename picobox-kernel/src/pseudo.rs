@@ -12,7 +12,7 @@ use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
-use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Dirent};
+use picobox_abi::image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Dirent};
 
 // ## Devices
 

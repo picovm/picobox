@@ -217,7 +217,7 @@ Recommended workflow ([environments.md](environments.md) covers costs):
 | [files.md](files.md) | Filesystem over images, fds, pipes, PTYs, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | [time.md](time.md) | Virtual clocks, real-time sync, deterministic RNG | `time.rs` |
 | [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
-| [images.md](images.md) | Pulling, layer conversion, image format | `picobox-image`, `picobox-runtime/src/store.rs`, `picobox-oci` |
+| [images.md](images.md) | Pulling, layer conversion, image format | `picobox-abi/src/image.rs`, `picobox-runtime/src/store.rs`, `picobox-oci` |
 | [journals.md](journals.md) | Record and replay format and verification | `picobox-runtime/src/journal.rs`, `record.rs`, `replay.rs` |
 | [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox`, `picobox-runtime`, `picobox-oci`, `picobox-py` |
 | [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/init.rs` |

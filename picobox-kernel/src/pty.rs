@@ -20,7 +20,7 @@ use core::cell::{Cell, RefCell};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
-use picobox_image::{DEV_PTMX, DEV_TTY, device};
+use picobox_abi::image::{DEV_PTMX, DEV_TTY, device};
 
 // ## A pseudo-terminal and its ends
 

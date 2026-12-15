@@ -2,7 +2,7 @@
 //! own (`layer`), kept once a pbox build's init (`file`).
 
 use crate::builder::{Changeset, Kind, LayerBuilder, Node};
-use picobox_image::{DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO};
+use picobox_abi::image::{DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO};
 use picobox_runtime::store::{layer_path, meta_path, ours_path};
 use picobox_runtime::{INIT, ImageFile};
 use std::error::Error;
@@ -158,6 +158,6 @@ fn layer(out: impl Write) -> io::Result<Changeset> {
     }
     let zeros = io::repeat(0).take((INIT_ROOM - INIT.len()) as u64);
     let kind = builder.file(INIT.chain(zeros))?;
-    builder.insert(picobox_image::INIT_NAME, Node::new(kind, 0o555));
+    builder.insert(picobox_abi::image::INIT_NAME, Node::new(kind, 0o555));
     builder.finish()
 }

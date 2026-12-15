@@ -4,7 +4,7 @@
 //! checked against its digest; the conversion of a layer to our format
 //! (`import`, writing it with `builder`), our own layer over every image
 //! (`ours`), and an image's metadata merged from its layers (`merge`): the
-//! format's writers, as picobox-image has its layout and reader; and an
+//! format's writers, as picobox-abi's `image` has its layout and reader; and an
 //! image built from a Dockerfile (`dockerfile`), its RUNs' changes made
 //! layers (`layer`). The `pbox-oci` binary
 //! (picobox/src/bin/pbox-oci.rs) runs them for `pbox`.
@@ -21,7 +21,7 @@ mod registry;
 
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 
-use picobox_image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
+use picobox_abi::image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
 use picobox_runtime::ImageFile;
 use picobox_runtime::oci::{
     Reference, Version, blob, digest, edit_names, is_complete, is_here, lock_names, name,

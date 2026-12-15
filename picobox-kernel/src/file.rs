@@ -33,7 +33,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::MSG_PEEK;
 use picobox_abi::PAGE_SIZE;
-use picobox_image::{DEV_PTMX, DEV_TTY, MINOR_BITS, Perm, Stat};
+use picobox_abi::image::{DEV_PTMX, DEV_TTY, MINOR_BITS, Perm, Stat};
 
 // ## Open files
 

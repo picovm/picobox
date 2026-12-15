@@ -4,9 +4,9 @@
 //! directory's names, `listings`), and a COPY's files.
 
 use crate::builder::{Kind, LayerBuilder, Node};
+use picobox_abi::image::{Inode, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_abi::init::{DIR, FILE, LINK, SYMLINK};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-use picobox_image::{Inode, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_runtime::ImageFile;
 use picobox_runtime::env::{Entry, Env, bytes, read_entry};
 use picobox_runtime::oci::{

@@ -8,7 +8,7 @@
 //!                 one after another, then its heap (`LAYOUT` below)
 //! RAM_START       RAM, Boot::ram long: its frames, the kernel's to hand
 //!                 out (docs/memory.md)
-//! META            the image's metadata (picobox-image), mapped read-only
+//! META            the image's metadata (`image`), mapped read-only
 //! LAYERS          the image's layers, each from a HUGE_PAGE_SIZE boundary
 //!                 (the gaps between never used), mapped read-only (a
 //!                 guest write ends the run); a file's first change copies

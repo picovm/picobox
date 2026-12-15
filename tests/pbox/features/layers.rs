@@ -3,7 +3,7 @@
 //! apart, Ubuntu 26.04's uutils coreutils, an image built from a
 //! Dockerfile (`pbox build`), and an image's USER.
 
-use picobox_image::{Meta, ROOT};
+use picobox_abi::image::{Meta, ROOT};
 use picobox_runtime::{Exit, ImageFile};
 use std::collections::HashMap;
 use std::fs;

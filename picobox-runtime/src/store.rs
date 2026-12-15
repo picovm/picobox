@@ -697,12 +697,12 @@ mod tests {
         // Our layer is kept under META (`ours`), so a change to it alone
         // needs `META`'s bump, not `CHANGESET`'s.
         let meta = [
-            include_str!("../../picobox-image/src/lib.rs"),
+            include_str!("../../picobox-abi/src/image.rs"),
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "bd03762ed3e90cea"));
-        assert_eq!((META, digest(&meta).as_str()), (41, "828b7c827394eec5"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "70b462a0251a3d5e"));
+        assert_eq!((META, digest(&meta).as_str()), (41, "9b781adca9cab3f2"));
     }
 
     /// A file a pull or build at once renames away while a gc sweeps is

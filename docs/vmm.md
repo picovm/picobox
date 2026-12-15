@@ -52,7 +52,7 @@ An I/O port is used rather than MMIO or `vmcall`: KVM delivers port-I/O metadata
 
 ### Unsafe code
 
-`picobox-abi` forbids `unsafe` outright. Every `unsafe` block in `picobox-vmm`, `picobox-image`, `picobox-runtime`, and `picobox` (`pbox`) carries a `// SAFETY:` comment. Each of their crate roots denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
+`picobox-abi` denies `unsafe` but in its `image` module, which reads the mapped image. Every `unsafe` block in `picobox-vmm`, `picobox-abi`'s `image`, `picobox-runtime`, and `picobox` (`pbox`) carries a `// SAFETY:` comment. Each of their crate roots denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
 
 - Hypercall headers (`Request`, `Response`, and `POLL` pairs) and the boot block are read and written field-by-field in little-endian order with no `unsafe`.
 - The remaining `unsafe` blocks cover guest memory access via `Mmap`, vCPU state serialization, and raw `libc` calls (sockets, `epoll`, `fork` and `clone`, stdio and the terminal, signal handlers, rlimits, pidfds, and `perf`).

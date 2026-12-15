@@ -17,7 +17,7 @@ use crate::layer::{
 };
 use crate::sha256;
 use parse::{Instruction, command, instructions, words};
-use picobox_image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
+use picobox_abi::image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
 use picobox_runtime::env;
 use picobox_runtime::journal;
 use picobox_runtime::oci::{forget, is_here, qualified};

@@ -1,6 +1,6 @@
 #!/bin/sh
 # .github/package.sh [dir], run by release.yml on a tag (and by hand, to
-# dry-run a release): the crates a registry takes (picobox-abi, picobox-image,
+# dry-run a release): the crates a registry takes (picobox-abi,
 # picobox-vmm, picobox-runtime, picobox-oci, picobox)
 # staged in a new workspace under dir (outside this repository; a new
 # temporary one by default) and packaged there, each built from its package
@@ -26,7 +26,7 @@ cd "$(dirname "$0")/.."
 # path of the registry it made for them, so a staged workspace used again
 # could be verified from old sources.
 stage=$(mktemp -d "$dir/stage.XXXXXX")
-crates="picobox-abi picobox-image picobox-vmm picobox-runtime picobox-oci picobox"
+crates="picobox-abi picobox-vmm picobox-runtime picobox-oci picobox"
 
 # The commands as the repository builds them; cargo's messages name the
 # kernel's and init's files and give the runtime's build script's out dir

@@ -179,10 +179,6 @@ name = "picobox-abi"
 version = "0.1.1"
 
 [[package]]
-name = "picobox-image"
-version = "0.1.1"
-
-[[package]]
 name = "picobox-init"
 version = "0.1.1"
 dependencies = [
@@ -196,7 +192,6 @@ version = "0.1.1"
 dependencies = [
  "linux-raw-sys",
  "picobox-abi",
- "picobox-image",
 ]
 
 [[package]]
@@ -205,7 +200,6 @@ version = "0.1.1"
 dependencies = [
  "flate2",
  "picobox-abi",
- "picobox-image",
  "picobox-runtime",
  "ring",
  "serde",
@@ -231,7 +225,6 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "picobox-abi",
- "picobox-image",
  "picobox-init",
  "picobox-kernel",
  "picobox-vmm",
@@ -496,7 +489,6 @@ version = "0.1.1"
 dependencies = [
  "libc",
  "picobox-abi",
- "picobox-image",
  "picobox-oci",
  "picobox-py",
  "picobox-runtime",

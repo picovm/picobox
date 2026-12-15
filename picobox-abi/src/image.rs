@@ -23,8 +23,8 @@
 //!
 //! An image's metadata is the image as the guest sees it, its layers merged
 //! as the OCI image spec merges them (a whiteout leaves no name). The
-//! layers' blocks lie oldest first from `picobox_abi::LAYERS`, each from a
-//! 2 MiB boundary; the metadata is at `picobox_abi::META`. Its parts are
+//! layers' blocks lie oldest first from `crate::LAYERS`, each from a
+//! 2 MiB boundary; the metadata is at `crate::META`. Its parts are
 //! views of the bytes, one cast each, on x86-64:
 //!
 //! ```text
@@ -38,9 +38,10 @@
 //! names     names and symlinks' targets, each once
 //! ```
 
-#![no_std]
-// Each unsafe block with a `// SAFETY:` comment saying why it holds
+// The one module of this crate with `unsafe`: casting the mapped bytes to
+// the tables. Each block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
+#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 use core::cmp::Ordering;

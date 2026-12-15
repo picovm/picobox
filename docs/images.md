@@ -59,7 +59,7 @@ stays until `pbox gc`).
 Two format version constants in `picobox-runtime/src/store.rs` govern cache
 invalidation:
 
-- **`META`:** The merged binary metadata format (`picobox-image/src/lib.rs`).
+- **`META`:** The merged binary metadata format (`picobox-abi/src/image.rs`).
   Bumping `META` only re-merges existing changesets (< 0.5 s per image) without
   re-reading layer blobs.
 - **`CHANGESET`:** The converted blocks and changeset format. Bumping
@@ -157,7 +157,7 @@ marks a completed conversion.
   paths or link targets, hard links to files in lower layers, GNU sparse files,
   and filenames exceeding 255 bytes (`NAME_MAX`) fail conversion.
 
-The binary formats' layout and reader are `picobox-image`'s (`src/lib.rs`),
+The binary formats' layout and reader are `picobox-abi`'s (`src/image.rs`),
 `no_std` for the kernel; their writers are `picobox-oci`'s,
 the host's only. The layout is an internal contract between the converter and
 kernel (built together), so it carries no magic bytes or version headers, and
@@ -192,7 +192,7 @@ them (`store::stored_files`, on run, replay, and restore):
 - Implied parent directories keep a lower layer's mode, owner, and mtime (e.g., adding a
   file under `/tmp` preserves mode `1777`).
 - The map is written breadth first as the metadata
-  (`picobox-image/src/lib.rs`): each directory's entries sorted by name
+  (`picobox-abi/src/image.rs`): each directory's entries sorted by name
   for binary search ([files.md](files.md)), and stable inode numbers by
   table index (hard links are multiple dirents referencing one inode).
 - Images exceeding 4 Mi inodes (`INODES_MAX`) or 16 MiB of filenames are

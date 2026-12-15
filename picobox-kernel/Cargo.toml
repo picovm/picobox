@@ -15,7 +15,6 @@ publish.workspace = true
 # rustflags in .cargo/config.toml, and its link layout in build.rs.
 
 [dependencies]
-picobox-image.workspace = true
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "elf_uapi", "errno", "general", "if_arp", "ioctl", "net", "netlink", "no_std", "prctl", "ptrace", "system"] }
 picobox-abi.workspace = true
 

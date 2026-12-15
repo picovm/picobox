@@ -66,7 +66,6 @@ tests-common = { path = "../common" }
 picobox-runtime.workspace = true
 picobox-oci.workspace = true
 picobox-abi.workspace = true
-picobox-image.workspace = true
 serde_json = "1.0.154"
 libc = "0.2"
 # The Python binding, built as the module features/python.rs imports.

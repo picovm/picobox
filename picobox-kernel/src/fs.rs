@@ -34,7 +34,7 @@ use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
-use picobox_image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
+use picobox_abi::image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
 
 // ## The tree's types
 
@@ -121,7 +121,7 @@ pub struct Dir {
 struct Delta {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, by their key (`picobox_image::key`), each key's names in
+    /// The names it added, by their key (`picobox_abi::image::key`), each key's names in
     /// byte order, so all are ordered as the metadata's dirents are: an
     /// image name here is gone from the image's, and names another vnode.
     added: BTreeMap<u64, Bucket>,
