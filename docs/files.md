@@ -294,9 +294,8 @@ masks as in [processes.md](processes.md)).
   with `EINVAL`.
 - `select` / `pselect6` cap bitsets at `FD_SETSIZE` (`1,024`; passing a larger
   `n` with an open fd past 1,024 returns `EINVAL` and logs missing) and do not
-  write back remaining timeout. When a `select` scan encounters its first host
-  socket, it batches a single non-blocking `poll_ready` query for all host
-  sockets in the sets.
+  write back remaining timeout. Like `poll`, `select` first batches a single
+  non-blocking `poll_ready` query for all host sockets in the sets.
 
 #### Edge-triggered epoll (`EPOLLET`)
 

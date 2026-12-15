@@ -101,29 +101,13 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         let write = if has(&want[1], fd) { POLLOUT } else { 0 };
         Some(Await { channel, events: read | write })
     };
-    let below = |&(fd, _): &(usize, _)| fd < n;
     let is_wanted = |fd: usize| want.iter().any(|s| has(s, fd));
-    // Each wanted fd is looked at once; the first host socket among them
-    // asks the host about all of them (`poll_ready`) before its own look.
-    let mut asked = false;
+    let open = fd::open_fds().take_while(|&(fd, _)| fd < n);
+    inet::poll_ready(open.filter(|&(fd, _)| is_wanted(fd)).filter_map(channel));
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let mut found = 0;
-    for fd in 0..n {
-        if !is_wanted(fd) {
-            continue;
-        }
-        let file = fd::file(fd as u64)?;
-        let mut f = file.borrow();
-        if !asked && f.channel().is_some() {
-            drop(f);
-            // The channels come from a walk of the open fds, not a lookup
-            // of each.
-            let open = fd::open_fds().take_while(below);
-            inet::poll_ready(open.filter(|&(fd, _)| is_wanted(fd)).filter_map(channel));
-            asked = true;
-            f = file.borrow();
-        }
-        let ready = f.ready();
+    for fd in (0..n).filter(|&fd| is_wanted(fd)) {
+        let ready = fd::file(fd as u64)?.borrow().ready();
         // A hangup or an error counts as ready to read, as on Linux (a
         // pipe's error is writable already).
         for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {
