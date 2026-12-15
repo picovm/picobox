@@ -226,7 +226,9 @@ impl std::ops::Deref for Mmap {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         // SAFETY: the mapping, `len` bytes, lives as long as self, and is
-        // readable: our callers map with PROT_READ.
+        // readable where it is dereferenced: guest RAM's and a file's
+        // mapping. The image's, with PROT_NONE gaps, and a test's or fuzz
+        // target's reserved page are only ever passed by address.
         unsafe { slice::from_raw_parts(self.ptr, self.len) }
     }
 }
