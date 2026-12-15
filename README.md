@@ -217,8 +217,7 @@ and need no disk blocks or crash consistency.
 
 <p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
 
-See [docs/design.md](docs/design.md) and the
-[preprint](https://arxiv.org/abs/2612.16603) for the full design and
+See the [paper](https://arxiv.org/abs/2612.16603) for the full design and
 evaluation.
 
 ## FAQ
