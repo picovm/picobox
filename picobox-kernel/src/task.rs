@@ -396,13 +396,15 @@ pub fn begin_new_exec() {
     // First, because an fd's `Drop` takes the process, so it must come
     // before `t` and `p` are taken.
     fd::close_on_exec();
-    let t = current();
-    let p = process();
     // Its other threads end, their waits stale, their own signals with
-    // them (the process's stay).
-    for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
+    // them (the process's stay). Before `t` is taken: `threads_of` takes
+    // `TASKS` again, and yields this thread too.
+    let (tid, pid) = (current().tid, process().pid);
+    for other in threads_of(pid).filter(|other| other.tid != tid) {
         other.run = Run::Exited;
     }
+    let t = current();
+    let p = t.process.get(); // not `process()`, which takes `TASKS` again
     // The new program's one thread has the pid as its tid (gettid,
     // tgkill(pid, pid)), whichever thread called exec.
     t.tid = p.pid;

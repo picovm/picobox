@@ -14,6 +14,7 @@ use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::wait::{Key, end_for_signal, interrupt, wait_on, wait_until, wake};
 use crate::{Result, time, uaccess};
+use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::*;
@@ -248,12 +249,16 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
 /// process).
 pub fn kill_group(group: u32, sig: u64) -> Result<u64> {
     let live = processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
-    let mut found = false;
-    for p in live {
-        signal_to(p.pid, sig, None)?;
-        found = true;
+    // Their pids first: `signal_to` takes `TASKS` again, so no iterator
+    // over it is held across.
+    let pids: Vec<u32> = live.map(|p| p.pid).collect();
+    if pids.is_empty() {
+        return Err(ESRCH);
     }
-    if found { Ok(0) } else { Err(ESRCH) }
+    for pid in pids {
+        signal_to(pid, sig, None)?;
+    }
+    Ok(0)
 }
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).
