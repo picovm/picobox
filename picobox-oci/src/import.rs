@@ -101,17 +101,23 @@ pub fn layer_from(
 /// (`crate::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
-    use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+    use crate::fixtures::{
+        CONFIG, GZIP, docker_save, file, header, manifest, plain_layer, put_image, store,
+    };
+    use crate::layer::Base;
+    use picobox_abi::PAGE_SIZE;
     use picobox_image::{
         Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
     };
+    use picobox_runtime::ImageFile;
+    use picobox_runtime::oci::{blob, resolve};
+    use picobox_runtime::store::{layer_path, meta_path, stored_files};
+    use serde_json::json;
     use std::collections::HashMap;
-
-    const PAGE: usize = PAGE_SIZE as usize;
     use std::fs;
     use std::io::Write;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const PAGE: usize = PAGE_SIZE as usize;
 
     /// `dir`'s child `name` in `meta`, which must be there.
     fn child<'a>(meta: &Meta<'a>, dir: &Inode, name: &[u8]) -> &'a Dirent {
@@ -119,38 +125,11 @@ mod tests {
         &children[meta.search(children, name).unwrap()]
     }
 
-    /// Where one test builds its layout.
-    fn scratch(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("pbox-import-{name}-{}", std::process::id()))
-    }
-
-    fn plain_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
-        let mut t = tar::Builder::new(Vec::new());
-        build(&mut t);
-        t.into_inner().unwrap()
-    }
-
     fn tar_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
         let tar = plain_layer(build);
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap()
-    }
-
-    fn header(ty: tar::EntryType, size: usize, mode: u32) -> tar::Header {
-        let mut h = tar::Header::new_gnu();
-        h.set_entry_type(ty);
-        h.set_size(size as u64);
-        h.set_mode(mode);
-        h.set_mtime(1000);
-        h.set_uid(0);
-        h.set_gid(0);
-        h
-    }
-
-    fn file(t: &mut tar::Builder<Vec<u8>>, path: &str, data: &[u8]) {
-        let mut h = header(tar::EntryType::Regular, data.len(), 0o644);
-        t.append_data(&mut h, path, data).unwrap();
     }
 
     fn dir(t: &mut tar::Builder<Vec<u8>>, path: &str) {
@@ -163,54 +142,14 @@ mod tests {
         t.append_link(&mut h, path, target).unwrap();
     }
 
-    /// Store a blob and return its digest's hex. The importer doesn't check
-    /// digests (the pull does), so any unique name will do.
-    fn blob(dir: &Path, data: &[u8]) -> String {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        fs::write(picobox_runtime::oci::blob(dir, &hex), data).unwrap();
-        hex
-    }
-
-    fn descriptor(media_type: &str, hex: &str) -> String {
-        format!(r#"{{"mediaType":"{media_type}","digest":"sha256:{hex}"}}"#)
-    }
-
-    const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
-
-    /// A data directory whose store holds one image of `layers` (of
-    /// `media_type`); returns its manifest digest.
-    fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
-        let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(picobox_runtime::oci::blob(dir, "")).unwrap();
-        let layers: Vec<String> =
-            layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
-        let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
-        let manifest =
-            format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{}]}}"#, layers.join(","));
-        blob(dir, manifest.as_bytes())
-    }
-
-    /// The layers' hex `manifest` names, in the store at `dir`.
-    fn layer_hexes(dir: &Path, manifest: &str) -> Vec<String> {
-        let named: serde_json::Value =
-            serde_json::from_slice(&fs::read(picobox_runtime::oci::blob(dir, manifest)).unwrap())
-                .unwrap();
-        let digests = named["layers"].as_array().unwrap().iter().map(|l| l["digest"].as_str());
-        digests.map(|d| d.unwrap().strip_prefix("sha256:").unwrap().to_owned()).collect()
-    }
-
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
     /// as the store converts them (`crate::layers`), then ours (`crate::ours`:
     /// /dev, /proc, and docker's /etc files), and its metadata, checked
     /// (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
-        let dir = scratch(name);
-        let manifest = layout(&dir, media_type, layers);
-        let view = crate::layers(&dir, &manifest).map(|mut files| {
-            let meta = files.pop().unwrap();
-            View(files, meta)
-        });
+        let dir = store(&format!("import-{name}"));
+        let manifest = put_image(&dir, layers, media_type);
+        let view = crate::layers(&dir, &manifest).map(View);
         fs::remove_dir_all(&dir).unwrap();
         let view = view.map_err(|e| e.to_string())?;
         let mut names = HashMap::new();
@@ -224,12 +163,16 @@ mod tests {
         Ok(view)
     }
 
-    /// An image's layers' blocks and its metadata.
-    struct View(Vec<picobox_runtime::ImageFile>, picobox_runtime::ImageFile);
+    /// An image's files: its layers' blocks and its metadata.
+    struct View(Vec<ImageFile>);
 
     impl View {
+        fn base(&self) -> Base<'_> {
+            Base::new(&self.0)
+        }
+
         fn meta(&self) -> Meta<'_> {
-            Meta::new(&self.1)
+            self.base().meta
         }
 
         /// The metadata has directory `ino` as the kernel reads it, and
@@ -251,7 +194,7 @@ mod tests {
                 match e.ty() {
                     S_IFDIR => reached += self.check(e.ino(), names),
                     S_IFREG => {
-                        self.data_of(e.ino()); // its bytes lie in one layer: it panics past them
+                        self.data_of(e.ino());
                         *names.entry(e.ino()).or_default() += 1;
                     }
                     _ => {}
@@ -277,19 +220,6 @@ mod tests {
             for (i, inode) in meta.inodes.iter().enumerate() {
                 assert_eq!(inode.parent, parent[i], "inode {i}'s parent");
             }
-        }
-
-        /// The layer byte `off` of the disk is in, and where in it.
-        fn layer_at(&self, off: usize) -> (&[u8], usize) {
-            let mut base = 0;
-            for layer in &self.0 {
-                let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
-                if off < base + span {
-                    return (layer, off - base);
-                }
-                base += span;
-            }
-            panic!("{off} is past the layers")
         }
 
         /// The inode at `path` from the root.
@@ -320,14 +250,9 @@ mod tests {
         fn data_of(&self, ino: u32) -> &[u8] {
             let meta = self.meta();
             let inode = &meta.inodes[ino as usize];
-            let len = inode.stat.size as usize;
             match meta.mode(ino) & S_IFMT {
                 S_IFLNK => meta.target(inode),
-                _ if len == 0 => &[], // an empty file's `off` may be its layer's end
-                _ => {
-                    let (layer, off) = self.layer_at(inode.off as usize * PAGE);
-                    &layer[off..][..len]
-                }
+                _ => self.base().data(inode), // its bytes lie in one layer: it panics past them
             }
         }
 
@@ -341,12 +266,13 @@ mod tests {
     /// image again.
     #[test]
     fn a_kept_layer_is_converted_and_its_blob_removed() {
-        let dir = scratch("blob-kept");
-        let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
-        let hex = &layer_hexes(&dir, &manifest)[0];
+        let dir = store("import-blob-kept");
+        let layer = tar_layer(|t| file(t, "a", b"x"));
+        let hex = &crate::sha256(&layer);
+        let manifest = put_image(&dir, &[layer], GZIP);
         crate::layers(&dir, &manifest).unwrap();
-        assert!(!picobox_runtime::oci::blob(&dir, hex).exists(), "the layer's blob kept");
-        fs::remove_file(picobox_runtime::store::layer_path(&dir, hex)).unwrap();
+        assert!(!blob(&dir, hex).exists(), "the layer's blob kept");
+        fs::remove_file(layer_path(&dir, hex)).unwrap();
         let error = crate::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull it again"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
@@ -356,10 +282,10 @@ mod tests {
     /// blobs gone once converted): made again (a `META` bump's), the same.
     #[test]
     fn a_tree_needs_no_blob() {
-        let dir = scratch("no-blob");
+        let dir = store("import-no-blob");
         let layers = [tar_layer(|t| file(t, "a", b"x")), tar_layer(|t| file(t, ".wh.a", b""))];
-        let manifest = layout(&dir, GZIP, &layers);
-        let meta = picobox_runtime::store::meta_path(&dir, &manifest);
+        let manifest = put_image(&dir, &layers, GZIP);
+        let meta = meta_path(&dir, &manifest);
         crate::layers(&dir, &manifest).unwrap();
         let first = fs::read(&meta).unwrap();
         fs::remove_file(&meta).unwrap();
@@ -372,17 +298,16 @@ mod tests {
     /// converts them or finds them converted.
     #[test]
     fn layers_the_same_converted_or_not() {
-        let dir = scratch("converted-or-not");
+        let dir = store("import-converted-or-not");
         let small = |name: &str| tar_layer(|t| file(t, name, name.as_bytes()));
-        let manifest = layout(&dir, GZIP, &[small("a"), small("b")]);
+        let tars = [small("a"), small("b")];
+        let manifest = put_image(&dir, &tars, GZIP);
         let opened = || {
             let layers = crate::layers(&dir, &manifest).unwrap();
             layers.iter().map(|l| (l.path.clone(), fs::read(&l.path).unwrap())).collect::<Vec<_>>()
         };
         let converting = opened();
-        let hexes = layer_hexes(&dir, &manifest);
-        let paths: Vec<_> =
-            hexes.iter().map(|hex| picobox_runtime::store::layer_path(&dir, hex)).collect();
+        let paths: Vec<_> = tars.iter().map(|tar| layer_path(&dir, &crate::sha256(tar))).collect();
         let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
         assert_eq!(opened(), converting);
@@ -409,9 +334,11 @@ mod tests {
         let layers = [lower, upper];
         let img = build("layers", GZIP, &layers).unwrap();
         let again = build("layers-again", GZIP, &layers).unwrap();
-        let bytes = |v: &View| v.0.iter().map(|l| l.to_vec()).collect::<Vec<_>>();
-        assert!(bytes(&img) == bytes(&again), "converting twice gives different layers");
-        assert!(*img.1 == *again.1, "writing the metadata twice gives different metadata");
+        let bytes = |files: &[ImageFile]| files.iter().map(|f| f.to_vec()).collect::<Vec<_>>();
+        let [(meta, layers), (meta_again, layers_again)] =
+            [&img, &again].map(|v| v.0.split_last().unwrap());
+        assert!(bytes(layers) == bytes(layers_again), "converting twice gives different layers");
+        assert!(meta[..] == meta_again[..], "writing the metadata twice gives different metadata");
         let root = ["bin", "dev", "etc", "opaque", "pbox-init", "proc", "sys"]; // and ours
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
@@ -430,9 +357,9 @@ mod tests {
         // guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
             let inode = img.meta().inodes[img.lookup(path) as usize];
-            let (bytes, off) = img.layer_at(inode.off as usize * PAGE);
-            let end = off + inode.stat.size as usize;
-            let rest = &bytes[end..end.next_multiple_of(PAGE)];
+            let from = img.base().at(inode.off as usize * PAGE);
+            let end = inode.stat.size as usize;
+            let rest = &from[end..end.next_multiple_of(PAGE)];
             assert!(rest.iter().all(|&b| b == 0), "{path:?} shares a page");
         }
         assert_eq!(img.shown(img.lookup(&["bin", "ls"])).0 & S_IFMT, S_IFLNK);
@@ -815,57 +742,15 @@ mod tests {
         assert_eq!(off(&own), 0x103);
     }
 
-    /// What `docker save` writes of an image of one layer (`wrote` in
-    /// place of its bytes, to cut it short) of `media_type`: an OCI layout
-    /// as a tar, its manifest's hex beside it; `attested`, as docker writes
-    /// one buildx built: its index names an index of the manifest and a
-    /// provenance attestation.
-    fn docker_save(
-        layer: &[u8],
-        wrote: &[u8],
-        media_type: &str,
-        attested: bool,
-    ) -> (String, Vec<u8>) {
-        let mut save = tar::Builder::new(Vec::new());
-        save.append_dir("blobs/sha256", ".").unwrap();
-        let mut blob = |bytes: &[u8], wrote: &[u8]| {
-            let hex = crate::sha256(bytes);
-            let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
-            save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
-            hex
-        };
-        let layer = descriptor(media_type, &blob(layer, wrote));
-        let config = "application/vnd.oci.image.config.v1+json";
-        let config = descriptor(config, &blob(b"{}", b"{}"));
-        let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
-        let hex = blob(manifest.as_bytes(), manifest.as_bytes());
-        let manifest_type = "application/vnd.oci.image.manifest.v1+json";
-        let mut manifest = descriptor(manifest_type, &hex);
-        if attested {
-            let image_platform = r#"{"architecture":"amd64","os":"linux"}"#;
-            let image = format!(
-                r#"{{"mediaType":"{manifest_type}","digest":"sha256:{hex}","platform":{image_platform}}}"#
-            );
-            let in_toto = br#"{"_type":"https://in-toto.io/Statement/v0.1"}"#;
-            let provenance = descriptor("application/vnd.in-toto+json", &blob(in_toto, in_toto));
-            let attestation =
-                format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{provenance}]}}"#);
-            let attestation = blob(attestation.as_bytes(), attestation.as_bytes());
-            let unknown = r#"{"architecture":"unknown","os":"unknown"}"#;
-            let attestation = format!(
-                r#"{{"mediaType":"{manifest_type}","digest":"sha256:{attestation}","platform":{unknown}}}"#
-            );
-            let index = format!(r#"{{"schemaVersion":2,"manifests":[{attestation},{image}]}}"#);
-            let index_type = "application/vnd.oci.image.index.v1+json";
-            manifest = descriptor(index_type, &blob(index.as_bytes(), index.as_bytes()));
-        }
-        let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
-        let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
-        save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
-        (hex, save.into_inner().unwrap())
-    }
-
     const DIFF_TAR: &str = "application/vnd.docker.image.rootfs.diff.tar";
+
+    /// What `docker save` writes of an image of one `layer` of
+    /// `media_type` (`cut` in place of its bytes, if given), and the
+    /// image's manifest's hex.
+    fn saved(layer: &[u8], media_type: &str, cut: Option<&[u8]>) -> (String, Vec<u8>) {
+        let manifest = manifest(&[layer.to_vec()], media_type);
+        (crate::sha256(&manifest), docker_save(&[layer, CONFIG, &manifest], cut))
+    }
 
     /// What `docker save` writes of an image docker built, loaded from the
     /// stream as `pbox load` reads it: named, its layer converted as it was
@@ -873,33 +758,30 @@ mod tests {
     /// nothing.
     #[test]
     fn a_docker_save_stream_loads() {
-        let dir = scratch("load");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = store("import-load");
         let layer = plain_layer(|t| file(t, "a", b"x"));
-        let (_, cut) = docker_save(&layer, &layer[..layer.len() / 2], DIFF_TAR, false);
+        let (_, cut) = saved(&layer, DIFF_TAR, Some(&layer[..layer.len() / 2]));
         let error = crate::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
-        assert_eq!(picobox_runtime::oci::resolve(&dir, "localhost/cut").unwrap(), None);
-        let left: Vec<_> =
-            [picobox_runtime::oci::blob(&dir, ""), picobox_runtime::store::layer_path(&dir, "")]
-                .iter()
-                .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
-                .collect();
+        assert_eq!(resolve(&dir, "localhost/cut").unwrap(), None);
+        let left: Vec<_> = [blob(&dir, ""), layer_path(&dir, "")]
+            .iter()
+            .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
+            .collect();
         assert!(left.is_empty(), "a cut stream left {left:?}");
         let gzip = tar_layer(|t| file(t, "a", b"x"));
         for (layer, media_type) in [(&layer, DIFF_TAR), (&gzip, GZIP)] {
-            let (hex, whole) = docker_save(layer, layer, media_type, false);
+            let (hex, whole) = saved(layer, media_type, None);
             crate::load(&dir, &whole[..], "localhost/built/one").unwrap();
-            let named = picobox_runtime::oci::resolve(&dir, "localhost/built/one").unwrap();
-            assert_eq!(named, Some(hex.clone()));
+            assert_eq!(resolve(&dir, "localhost/built/one").unwrap(), Some(hex.clone()));
             let layer_hex = crate::sha256(layer);
-            let converted = picobox_runtime::store::layer_path(&dir, &layer_hex);
+            let converted = layer_path(&dir, &layer_hex);
             assert!(converted.exists(), "{media_type}: not converted as it was read");
-            let blob = picobox_runtime::oci::blob(&dir, &layer_hex);
-            assert!(!blob.exists(), "{media_type}: a converted layer's blob kept");
-            let mut files = crate::layers(&dir, &hex).unwrap();
-            let meta = files.pop().unwrap();
-            assert_eq!(View(files, meta).data(&["a"]), b"x");
+            assert!(
+                !blob(&dir, &layer_hex).exists(),
+                "{media_type}: a converted layer's blob kept"
+            );
+            assert_eq!(View(crate::layers(&dir, &hex).unwrap()).data(&["a"]), b"x");
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -909,29 +791,35 @@ mod tests {
     /// choice is by platform) is skipped, as docker's own load skips it.
     #[test]
     fn an_attested_docker_save_loads_its_image() {
-        let dir = scratch("load-attested");
-        let _ = fs::remove_dir_all(&dir);
+        let dir = store("import-load-attested");
         let layer = plain_layer(|t| file(t, "a", b"x"));
-        let (hex, save) = docker_save(&layer, &layer, DIFF_TAR, true);
-        crate::load(&dir, &save[..], "localhost/attested").unwrap();
-        assert_eq!(
-            picobox_runtime::oci::resolve(&dir, "localhost/attested").unwrap(),
-            Some(hex.clone())
-        );
-        let mut files = crate::layers(&dir, &hex).unwrap();
-        let meta = files.pop().unwrap();
-        assert_eq!(View(files, meta).data(&["a"]), b"x");
+        let image = manifest(std::slice::from_ref(&layer), DIFF_TAR);
+        let hex = crate::sha256(&image);
+        let in_toto = br#"{"_type":"https://in-toto.io/Statement/v0.1"}"#;
+        let attestation = manifest(&[in_toto.to_vec()], "application/vnd.in-toto+json");
+        let platform = |manifest: &[u8], os: &str, architecture: &str| {
+            let digest = format!("sha256:{}", crate::sha256(manifest));
+            json!({ "digest": digest, "platform": { "os": os, "architecture": architecture } })
+        };
+        let platforms =
+            [platform(&attestation, "unknown", "unknown"), platform(&image, "linux", "amd64")];
+        let index = json!({ "schemaVersion": 2, "manifests": platforms }).to_string();
+        let blobs = [&layer[..], CONFIG, &image, in_toto, &attestation, index.as_bytes()];
+        crate::load(&dir, &docker_save(&blobs, None)[..], "localhost/attested").unwrap();
+        assert_eq!(resolve(&dir, "localhost/attested").unwrap(), Some(hex.clone()));
+        assert_eq!(View(crate::layers(&dir, &hex).unwrap()).data(&["a"]), b"x");
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A layer the stream's look doesn't take for a tar (a pre-POSIX tar)
-    /// is kept as its blob and converted from it before the load names the
-    /// image; one the converter refuses (a sparse file) fails the load,
-    /// which names nothing.
+    /// A load converts each layer before it names the image, its metadata
+    /// written, and keeps no layer's blob: one the stream's look doesn't
+    /// take for a tar (docker's empty one, 1024 zero bytes, which no header
+    /// marks a layer; a pre-POSIX tar) is kept as its blob and converted
+    /// from it by its media type; one the converter refuses (a name past
+    /// 255 bytes, a sparse file) fails the load, which names nothing.
     #[test]
-    fn a_layer_not_converted_as_read_converts_at_the_load() {
-        let dir = scratch("load-kept");
-        let _ = fs::remove_dir_all(&dir);
+    fn a_load_converts_its_layers_or_fails() {
+        let dir = store("import-load-kept");
         let old = plain_layer(|t| {
             let mut h = tar::Header::new_old();
             h.set_entry_type(tar::EntryType::Regular);
@@ -943,6 +831,7 @@ mod tests {
             h.set_cksum();
             t.append_data(&mut h, "a", &b"x"[..]).unwrap();
         });
+        let long = plain_layer(|t| file(t, &"x".repeat(300), b""));
         let sparse = plain_layer(|t| {
             let mut h = header(tar::EntryType::GNUSparse, 512, 0o644);
             let gnu = h.as_gnu_mut().unwrap();
@@ -952,22 +841,30 @@ mod tests {
             h.set_cksum();
             t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
         });
-        for (name, layer) in [("old", &old), ("sparse", &sparse)] {
-            let (hex, save) = docker_save(layer, layer, DIFF_TAR, false);
+        let loads = [
+            ("empty", vec![0; 1024], None),
+            ("old", old, None),
+            ("long", long, Some("past 255 bytes")),
+            ("sparse", sparse, Some("sparse file at s")),
+        ];
+        for (name, layer, refused) in loads {
+            let (hex, save) = saved(&layer, DIFF_TAR, None);
             let reference = format!("localhost/{name}");
             let loaded = crate::load(&dir, &save[..], &reference);
-            if name == "old" {
+            let layer_hex = crate::sha256(&layer);
+            assert!(!blob(&dir, &layer_hex).exists(), "{name}: its blob kept");
+            let Some(why) = refused else {
                 loaded.unwrap();
-                let layer_hex = crate::sha256(layer);
-                assert!(!picobox_runtime::oci::blob(&dir, &layer_hex).exists(), "its blob kept");
-                let mut files = picobox_runtime::store::stored_files(&dir, &hex).unwrap().unwrap();
-                let meta = files.pop().unwrap();
-                assert_eq!(View(files, meta).data(&["a"]), b"x");
-            } else {
-                let error = loaded.err().unwrap().to_string();
-                assert!(error.contains("sparse file at s"), "{error}");
-                assert_eq!(picobox_runtime::oci::resolve(&dir, &reference).unwrap(), None);
-            }
+                let files = stored_files(&dir, &hex).unwrap().expect("its files written");
+                if name == "old" {
+                    assert_eq!(View(files).data(&["a"]), b"x");
+                }
+                continue;
+            };
+            let error = loaded.unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+            assert!(!layer_path(&dir, &layer_hex).exists(), "{name}: converted");
+            assert_eq!(resolve(&dir, &reference).unwrap(), None);
         }
         fs::remove_dir_all(&dir).unwrap();
     }

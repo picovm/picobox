@@ -73,12 +73,18 @@ fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>
 /// The image a run started from (`crate::layers`'s: its layers' blocks, ours
 /// last, then its metadata), whose inode numbers are the guest's for what came
 /// from it unchanged.
-struct Base<'a> {
-    meta: Meta<'a>,
+pub(crate) struct Base<'a> {
+    pub meta: Meta<'a>,
     blocks: &'a [ImageFile],
 }
 
-impl Base<'_> {
+impl<'a> Base<'a> {
+    /// The image of `files`, as `crate::layers` gives them.
+    pub fn new(files: &'a [ImageFile]) -> Base<'a> {
+        let (meta, blocks) = files.split_last().unwrap();
+        Base { meta: Meta::new(meta), blocks }
+    }
+
     /// The inode `name` names in directory `dir`.
     fn child(&self, dir: u32, name: &str) -> Option<u32> {
         let children = self.meta.children(&self.meta.inodes[dir as usize]);
@@ -89,19 +95,24 @@ impl Base<'_> {
         self.meta.mode(ino) & S_IFMT == S_IFDIR
     }
 
-    /// A file's data, in the blocks: its first page counted from the first
-    /// layer's start, each layer from a 2 MiB boundary.
-    fn data(&self, inode: &Inode) -> &[u8] {
-        let len = inode.stat.size as usize;
-        let mut off = inode.off as usize * PAGE_SIZE as usize;
+    /// The blocks from byte `off` to its layer's end, counted from the
+    /// first layer's start, each layer from a 2 MiB boundary; none past the
+    /// last layer's end.
+    pub fn at(&self, mut off: usize) -> &'a [u8] {
         for layer in self.blocks {
             let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
             if off < span {
-                return &layer[off..][..len];
+                return &layer[off..];
             }
             off -= span;
         }
-        &[] // an empty file's place may be past the last layer's end
+        &[]
+    }
+
+    /// A file's data, in the blocks from its first page (an empty file's
+    /// may be past the last layer's end).
+    pub fn data(&self, inode: &Inode) -> &'a [u8] {
+        &self.at(inode.off as usize * PAGE_SIZE as usize)[..inode.stat.size as usize]
     }
 }
 
@@ -219,8 +230,7 @@ pub(crate) fn image_files(
     name: &str,
     layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
-    let (meta, blocks) = image.split_last().unwrap();
-    let base = Base { meta: Meta::new(meta), blocks };
+    let base = Base::new(image);
     let ino = base.meta.walk(ROOT, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
     let mut copied = HashMap::new();
     // A worklist, as `layer`'s: each inode, its name, and whether it is
@@ -299,8 +309,7 @@ fn run_changes(
     listing: &[u8],
     layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
-    let (meta, blocks) = image.split_last().unwrap();
-    let base = Base { meta: Meta::new(meta), blocks };
+    let base = Base::new(image);
     let changed = listings(listing)?;
     let todo = vec![(String::new(), ROOT, Some(ROOT))];
     let mut w = Changes { base, changed, layer, copied: HashMap::new(), todo };
@@ -508,6 +517,7 @@ impl<W: Write> Write for Hashing<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{TAR, file, plain_layer, put_image, store};
     use crate::sha256;
     use picobox_abi::init::{END, ENTRY, Head, OTHER};
     use picobox_runtime::env;
@@ -536,31 +546,11 @@ mod tests {
         image: Vec<ImageFile>,
     }
 
-    fn put(data: &Path, bytes: &[u8]) -> String {
-        let hex = sha256(bytes);
-        fs::write(blob(data, &hex), bytes).unwrap();
-        hex
-    }
-
     impl Store {
         fn new(test: &str) -> Store {
-            let data =
-                std::env::temp_dir().join(format!("pbox-layer-{test}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&data);
-            fs::create_dir_all(blob(&data, "")).unwrap();
-            let mut t = tar::Builder::new(Vec::new());
-            BASE.iter().for_each(|(path, data)| file(&mut t, path, data));
-            let layer = put(&data, &t.into_inner().unwrap());
-            let config =
-                json!({ "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{layer}")] } });
-            let config = put(&data, &serde_json::to_vec(&config).unwrap());
-            let manifest = json!({
-                "schemaVersion": 2,
-                "config": { "digest": format!("sha256:{config}") },
-                "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar",
-                    "digest": format!("sha256:{layer}") }],
-            });
-            let base = put(&data, &serde_json::to_vec(&manifest).unwrap());
+            let data = store(&format!("layer-{test}"));
+            let layer = plain_layer(|t| BASE.iter().for_each(|(path, data)| file(t, path, data)));
+            let base = put_image(&data, &[layer], TAR);
             let image = crate::layers(&data, &base).unwrap();
             Store { data, base, image }
         }
@@ -627,8 +617,7 @@ mod tests {
 
     impl Image {
         fn base(&self) -> Base<'_> {
-            let (meta, blocks) = self.0.split_last().unwrap();
-            Base { meta: Meta::new(meta), blocks }
+            Base::new(&self.0)
         }
 
         fn ino(&self, path: &str) -> Option<u32> {
@@ -640,22 +629,6 @@ mod tests {
             let base = self.base();
             Some(base.data(&base.meta.inodes[self.ino(path)? as usize]).to_vec())
         }
-    }
-
-    fn header(ty: tar::EntryType, size: usize, mode: u32) -> tar::Header {
-        let mut h = tar::Header::new_ustar();
-        h.set_entry_type(ty);
-        h.set_size(size as u64);
-        h.set_mode(mode);
-        h.set_mtime(1000);
-        h.set_uid(0);
-        h.set_gid(0);
-        h
-    }
-
-    fn file(t: &mut tar::Builder<Vec<u8>>, path: &str, data: &[u8]) {
-        let mut h = header(tar::EntryType::Regular, data.len(), 0o644);
-        t.append_data(&mut h, path, data).unwrap();
     }
 
     /// A stream as `dump --changed` writes it: each entry root's, of mtime 1000.

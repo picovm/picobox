@@ -11,6 +11,8 @@
 
 mod builder;
 pub mod dockerfile;
+#[cfg(test)]
+mod fixtures;
 mod import;
 mod layer;
 mod merge;
@@ -254,43 +256,17 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{CONFIG, TAR, docker_save, manifest, put, put_image, store};
     use picobox_runtime::oci::qualified;
     use picobox_runtime::store::stored_files;
-    use serde_json::json;
-    use std::process;
-
-    /// A plain tar layer's media type.
-    const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
-
-    /// What `docker save` writes: an OCI layout as a tar, `files` its
-    /// blobs (each its bytes, at `blobs/sha256/<its digest>`) and its index
-    /// naming the last of them, the manifest.
-    fn docker_save(files: &[&[u8]]) -> Vec<u8> {
-        let manifest = files.last().unwrap();
-        let descriptor = serde_json::json!({
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "digest": format!("sha256:{}", sha256(manifest)),
-            "size": manifest.len(),
-        });
-        let index = serde_json::json!({"manifests": [descriptor]}).to_string();
-        let blobs = files.iter().map(|bytes| (format!("blobs/sha256/{}", sha256(bytes)), *bytes));
-        let mut save = tar::Builder::new(Vec::new());
-        for (path, bytes) in blobs.chain([("index.json".into(), index.as_bytes())]) {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o644);
-            save.append_data(&mut header, path, bytes).unwrap();
-        }
-        save.into_inner().unwrap()
-    }
 
     /// A loaded image's manifest is checked as a pull checks one: one
     /// without layers or a config (here `{}`) fails the load with a
     /// message, and names nothing.
     #[test]
     fn a_bad_manifest_fails_the_load() {
-        let data = std::env::temp_dir().join(format!("pbox-bad-manifest-{}", process::id()));
-        let loaded = load(&data, &docker_save(&[b"{}"])[..], "localhost/bad");
+        let data = store("bad-manifest");
+        let loaded = load(&data, &docker_save(&[b"{}"], None)[..], "localhost/bad");
         let why = loaded.unwrap_err().to_string();
         assert!(why.contains("manifest without"), "{why}");
         assert_eq!(resolve(&data, "localhost/bad").unwrap(), None, "named");
@@ -301,12 +277,10 @@ mod tests {
     /// one of another fails and names nothing; the manifest's own is named.
     #[test]
     fn a_pinned_load_is_of_its_digest() {
-        let data = std::env::temp_dir().join(format!("pbox-pinned-load-{}", process::id()));
-        let config = br#"{"config":{}}"#;
-        let manifest =
-            format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
-        let hex = sha256(manifest.as_bytes());
-        let save = docker_save(&[config, manifest.as_bytes()]);
+        let data = store("pinned-load");
+        let manifest = manifest(&[], TAR);
+        let hex = sha256(&manifest);
+        let save = docker_save(&[CONFIG, &manifest], None);
         let other = format!("localhost/pinned@sha256:{}", sha256(b"other"));
         let why = load(&data, &save[..], &other).unwrap_err().to_string();
         assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
@@ -322,16 +296,8 @@ mod tests {
     /// metadata and our layer written first.
     #[test]
     fn pinned_and_here_pulls_offline() {
-        let data = std::env::temp_dir().join(format!("pbox-pinned-{}", process::id()));
-        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        let config = sha256(b"{}");
-        fs::write(blob(&data, &config), b"{}").unwrap();
-        let manifest = format!(
-            r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[],"config":{{"digest":"sha256:{config}"}}}}"#
-        );
-        let manifest = manifest.as_bytes();
-        let hex = sha256(manifest);
-        fs::write(blob(&data, &hex), manifest).unwrap();
+        let data = store("pinned");
+        let hex = put_image(&data, &[], TAR);
         let pinned = format!("busybox@sha256:{hex}");
         assert_eq!(pull(&data, &pinned).unwrap(), hex);
         assert!(stored_files(&data, &hex).unwrap().is_some(), "named without its files");
@@ -349,66 +315,22 @@ mod tests {
         );
     }
 
-    /// A manifest of `layers` and `config` (each a blob's hex).
-    fn manifest(layers: &[&str], config: &str) -> Value {
-        let layers: Vec<Value> = layers
-            .iter()
-            .map(|h| json!({ "mediaType": TAR, "digest": format!("sha256:{h}") }))
-            .collect();
-        json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
-    }
-
     /// A layer converted is here though its blob is gone: a pinned pull of
     /// an image whose layers are all ours stays offline, and one sharing a
     /// layer with it fetches only the layer neither has.
     #[test]
     fn converted_layers_need_no_blob() {
-        let data = std::env::temp_dir().join(format!("pbox-converted-{}", process::id()));
-        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        let data = store("converted");
         ours::file(&data).unwrap(); // makes the versions' directories
-        let config = sha256(b"{}");
-        fs::write(blob(&data, &config), b"{}").unwrap();
-        let (shared, own, other) = (sha256(b"shared"), sha256(b"own"), sha256(b"other"));
-        for hex in [&shared, &own] {
-            fs::write(layer_path(&data, hex), b"blocks").unwrap(); // mapped: not empty
+        put(&data, CONFIG);
+        let (shared, own) = (b"shared".to_vec(), b"own".to_vec());
+        for layer in [&shared, &own] {
+            fs::write(layer_path(&data, &sha256(layer)), b"blocks").unwrap(); // mapped: not empty
         }
-        let first = serde_json::to_vec(&manifest(&[&shared, &own], &config)).unwrap();
-        let hex = sha256(&first);
-        fs::write(blob(&data, &hex), &first).unwrap();
+        let hex = put(&data, &manifest(&[shared.clone(), own], TAR));
         fs::write(meta_path(&data, &hex), b"meta").unwrap();
         assert_eq!(pull(&data, &format!("busybox@sha256:{hex}")).unwrap(), hex);
-        assert!(is_here(&data, &shared) && !is_here(&data, &other));
-        fs::remove_dir_all(&data).unwrap();
-    }
-
-    /// A load converts each layer before it names the image, docker's
-    /// empty one (1024 zero bytes, which no header marks a layer) from its
-    /// blob by its media type, and writes the image's metadata; one the converter refuses (a name past 255 bytes) fails the
-    /// load, keeps no blob of it, and names nothing.
-    #[test]
-    fn a_load_converts_its_layers_or_fails() {
-        let data = std::env::temp_dir().join(format!("pbox-load-converts-{}", process::id()));
-        let config = br#"{"config":{}}"#.as_slice();
-        let image = |layer: &[u8]| {
-            let layers = manifest(&[&sha256(layer)], &sha256(config));
-            let manifest = serde_json::to_vec(&layers).unwrap();
-            (sha256(&manifest), docker_save(&[layer, config, &manifest]))
-        };
-        let (hex, save) = image(&[0; 1024]);
-        load(&data, &save[..], "localhost/empty").unwrap();
-        assert!(layer_path(&data, &sha256(&[0; 1024])).exists());
-        assert!(!blob(&data, &sha256(&[0; 1024])).exists(), "the layer's blob kept");
-        assert!(meta_path(&data, &hex).exists());
-        let mut refused = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_gnu();
-        header.set_size(0);
-        refused.append_data(&mut header, "x".repeat(300), &[][..]).unwrap();
-        let refused = refused.into_inner().unwrap();
-        let (_, save) = image(&refused);
-        let why = load(&data, &save[..], "localhost/refused").unwrap_err().to_string();
-        assert!(why.contains("past 255 bytes"), "{why}");
-        assert!(!is_here(&data, &sha256(&refused)));
-        assert_eq!(resolve(&data, "localhost/refused").unwrap(), None, "named");
+        assert!(is_here(&data, &sha256(&shared)) && !is_here(&data, &sha256(b"other")));
         fs::remove_dir_all(&data).unwrap();
     }
 }
