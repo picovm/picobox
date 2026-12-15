@@ -22,7 +22,7 @@ A build from the repository compiles the guest kernel and init with a pinned nig
 - `-e K=V` adds or overrides environment variables (init also sets Docker's defaults; see [environments.md](environments.md#init)).
 - The configured working directory is passed via the boot block and created if missing.
 
-VM teardown takes a few milliseconds, so `pbox run` exits as soon as the guest finishes and hands VM cleanup to a child process. This lets harnesses reading stdout/stderr proceed without waiting for teardown.
+VM teardown takes a few milliseconds, so `pbox run` exits as soon as the guest finishes and hands VM cleanup to a child process. This lets harnesses reading stdout/stderr proceed without waiting for teardown. A `pbox run -d` environment's server does the same once it has answered a stop.
 
 To remove images from the store, run `pbox gc <image>`. This forgets the image name and sweeps any unreferenced files (including older format versions; see [images.md](images.md)).
 

@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem;
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process;
@@ -477,8 +477,10 @@ pub(super) type Served = Recorder<Live<Server>, Box<dyn Write>>;
 /// (`branch_child`) or keeping a snapshot of it (`snapshot_child`) when one
 /// asks, each in a new process with a new name and socket beside ours. A
 /// copy journals to a branch of `host`'s journal as far as it is. Returns
-/// once the VM is gone, after answering the stop.
-pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
+/// the VM after answering the stop, for the caller to tear down: a
+/// server's process exits first (`exit_before_teardown`), so whoever
+/// waits for it (`pbox build`'s steps) waits no longer than for the answer.
+pub fn serve(mut vm: Vm, mut host: Served) -> Result<Vm, Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -505,10 +507,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
     if let Some(Asked::Stop(mut stopper)) = asked {
         let _ = stopper.write_all(&message(reply::STOPPED, &[]));
     } // the stop's connection ended: it returns
-    // KVM's teardown (closing the vCPU's fd waits for RCU) after the
-    // answer, as `pbox run` exits before it.
-    drop(vm);
-    Ok(())
+    Ok(vm)
 }
 
 /// Fork `copies` children: true in each, to answer and exit, never into
@@ -599,7 +598,7 @@ fn branch_child(
     if server.console.is_some() {
         server.console = Some(File::create(console)?);
     }
-    serve(vm, host)
+    serve(vm, host).map(exit_before_teardown)
 }
 
 /// A copy's listeners (`Held::Pending`), if any, the host's again at an
@@ -745,6 +744,70 @@ fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd
 /// `epoll_of`, its -errno an `io::Error`.
 fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
     epoll_of(fds, events).map_err(|e| io::Error::from_raw_os_error(-e as i32))
+}
+
+/// Destroying a VM takes ~10 ms (KVM waits for RCU grace periods), so a
+/// child sharing our memory (CLONE_VM, cheaper than a fork's page-table
+/// copy) holds the VM until every thread of ours, KVM's huge-page recovery
+/// thread among them, has exited, then exits.
+/// Our stdio is closed first: a harness reads output until it closes.
+pub fn exit_before_teardown(vm: Vm) {
+    // SAFETY: stdio, flushed, which nothing writes again: the process
+    // exits next.
+    (0..3).for_each(|fd| _ = unsafe { libc::close(fd) });
+    // Its number alone, open until we exit.
+    let Ok(pidfd) = super::pidfd(process::id()).map(IntoRawFd::into_raw_fd) else {
+        return;
+    };
+    extern "C" fn teardown(pidfd: *mut libc::c_void) -> libc::c_int {
+        let fd = pidfd as libc::c_int; // a number, not a pointer
+        let mut ended = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let priority: libc::c_int = 0; // the kernel's sched_param, whole
+        let every = [u64::MAX; 16]; // a cpu_set_t: 1024 cores
+        // SAFETY: bare system calls on this child's locals and stack. CLONE_VM
+        // shares the parent's thread pointer too, so a libc wrapper would
+        // read and write errno and cancellation state in the parent's
+        // thread while it exits.
+        unsafe {
+            // Idle, so it never runs before whoever waits for our exit.
+            let policy = libc::SCHED_IDLE as usize;
+            bare_syscall(libc::SYS_sched_setscheduler, 0, policy, &raw const priority as usize);
+            // Any core may run it, not only our caller's.
+            let cores = every.as_ptr() as usize;
+            bare_syscall(libc::SYS_sched_setaffinity, 0, size_of_val(&every), cores);
+            // poll never restarts after a signal; on any other error the
+            // teardown just comes early.
+            let forever = -1isize as usize;
+            let interrupted = -libc::EINTR as isize;
+            let fds = &raw mut ended as usize;
+            while bare_syscall(libc::SYS_poll, fds, 1, forever) == interrupted {}
+        }
+        0 // clone's trampoline passes it to the exit system call
+    }
+    let stack = Box::leak(vec![0u128; 1024].into_boxed_slice()); // 16 KiB
+    let top = stack.as_mut_ptr_range().end.cast();
+    let flags = libc::CLONE_VM | libc::SIGCHLD;
+    let arg = pidfd as *mut libc::c_void; // the pidfd's number
+    // SAFETY: `stack` is leaked, so lives as long as the child; `teardown`
+    // touches nothing else of the memory CLONE_VM shares.
+    if unsafe { libc::clone(teardown, top, flags, arg) } < 0 {
+        return;
+    }
+    std::mem::forget(vm); // the child's exit frees it
+}
+
+/// A system call's result, or its negated errno: no libc wrapper, so no
+/// errno written.
+unsafe fn bare_syscall(number: libc::c_long, a: usize, b: usize, c: usize) -> isize {
+    let result;
+    // SAFETY: the caller's, for the call; the instruction itself clobbers
+    // rcx and r11 alone and touches no stack.
+    unsafe {
+        std::arch::asm!("syscall", inlateout("rax") number as isize => result,
+            in("rdi") a, in("rsi") b, in("rdx") c,
+            lateout("rcx") _, lateout("r11") _, options(nostack));
+    }
+    result
 }
 
 #[cfg(test)]

@@ -185,35 +185,12 @@ fn a_killed_stop_fails_its_socket_swept() {
     std::fs::remove_file(&fifo).unwrap();
 }
 
-/// A stop answers once the journal is whole, before the VM's slow
-/// teardown (closing a KVM VM waits for RCU): when it returns, the server
-/// still maps the VM's RAM (over 1 GiB), which the teardown unmaps last.
-/// The name is free at once.
+/// A stop's name is free at once (the server's teardown after it exits:
+/// `teardown.rs`).
 #[test]
-fn stop_answers_before_the_teardown() {
-    use std::os::fd::AsRawFd;
+fn a_stopped_name_is_free_at_once() {
     let name = format!("teardown-{}", std::process::id());
-    let env = start(&["--name", &name, &reference("busybox")]);
-    let _env = Stopping(name.clone());
-    // The server, as `Env::stop` finds it; the connection, empty, it ignores.
-    let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
-    let mut server: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-    let opt = (&raw mut server).cast();
-    let fd = s.as_raw_fd();
-    let got = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) };
-    assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
-    drop(s);
-    env.stop().unwrap();
-    // Gone (its process exited too), it reads as empty.
-    let maps = std::fs::read_to_string(format!("/proc/{}/maps", server.pid)).unwrap_or_default();
-    let size = |line: &str| {
-        let range = line.split_whitespace().next().unwrap();
-        let (from, to) = range.split_once('-').unwrap();
-        u64::from_str_radix(to, 16).unwrap() - u64::from_str_radix(from, 16).unwrap()
-    };
-    let ram = maps.lines().any(|line| size(line) >= 1 << 30);
-    assert!(ram, "the VM was gone when the stop returned:\n{maps}");
+    start(&["--name", &name, &reference("busybox")]).stop().unwrap();
     start(&["--name", &name, &reference("busybox")]).stop().unwrap();
 }
 

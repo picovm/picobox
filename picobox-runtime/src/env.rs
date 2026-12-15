@@ -33,7 +33,7 @@ pub use client::{Env, Snapshot, api_socket, branches, stop};
 pub(crate) use list::gone;
 pub use list::{Listing, list};
 pub use protocol::{COUNTED, Exited};
-pub use server::{Server, serve};
+pub use server::{Server, exit_before_teardown, serve};
 pub use start::{Addr, Options, journal, plan, replay, restore, start};
 pub use transfer::{Entry, bytes, put, read_entry};
 
@@ -55,7 +55,7 @@ fn random_hex(bytes: usize) -> io::Result<String> {
 }
 
 /// A pidfd of process `pid`: readable once it has ended.
-pub fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     // SAFETY: no memory involved.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
     if fd < 0 {

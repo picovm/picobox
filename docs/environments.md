@@ -92,9 +92,9 @@ When a client stops an environment with `pbox stop`:
 2. Once accepted, `pbox stop` waits until `reply::STOPPED`, sent after the
    journal is finalized and the API socket is removed. Callers can immediately
    replay the journal or reuse the environment name.
-3. KVM VM teardown completes in the server process after `reply::STOPPED` is
-   sent, so callers that need the process to have exited should wait on its
-   pid.
+3. The server then exits, and a child sharing its memory tears the VM down
+   (KVM waits for RCU) once it has: a caller waiting on the server's pid
+   (`pbox build`'s steps) waits for the answer alone.
 
 If a server dies abruptly (`SIGKILL`, OOM killer, or `--end-with` owner exit),
 its socket and record remain on disk until the next client request (which

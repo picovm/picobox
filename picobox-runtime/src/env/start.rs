@@ -5,7 +5,8 @@
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::server::{
-    Held, Served, Server, exit, free_address, hold_address, serve, serve_snapshot,
+    Held, Served, Server, exit, exit_before_teardown, free_address, hold_address, serve,
+    serve_snapshot,
 };
 use super::{pidfd, private_file, random_hex};
 use crate::checkpoint;
@@ -164,7 +165,7 @@ pub fn start(
     };
     // A journal begun for a start that failed goes with it.
     let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
-    let served = |(vm, host)| -> ! { exit(serve(vm, host)) };
+    let served = |(vm, host)| -> ! { exit(serve(vm, host).map(exit_before_teardown)) };
     if let Some(starter) = opts.owner {
         end_with(starter)?;
         let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
