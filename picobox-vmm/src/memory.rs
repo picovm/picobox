@@ -54,25 +54,25 @@ impl Memory {
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
-        let m = reserve(ram_end, RW)?;
+        let map = reserve(ram_end, RW)?;
         let low = RAM_START as usize + huge;
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
-        unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
+        unsafe { libc::madvise(map.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         // The rest refuse them, else a host whose THP is "always" gives them
         // 2 MiB pages.
         for (at, len) in [(0, low), (high, huge)] {
             // SAFETY: as the hint above.
-            unsafe { libc::madvise(m.ptr.wrapping_add(at).cast(), len, libc::MADV_NOHUGEPAGE) };
+            unsafe { libc::madvise(map.ptr.wrapping_add(at).cast(), len, libc::MADV_NOHUGEPAGE) };
         }
         // The kernel in its slot, copy-on-write from its file: only its
         // writes (.data, .bss) copy a page.
         let (fd, kernel_len) = image.kernel;
-        let slot = m.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
+        let slot = map.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
         // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
         // touched: the kernel's bytes go where zeros were.
         mmap_result(unsafe { libc::mmap(slot, kernel_len, RW, FIXED, fd, 0) })?;
-        Ok(Memory::from_map(m, ram, map_image(image)?))
+        Ok(Memory::from_map(map, ram, map_image(image)?))
     }
 
     /// `map` as guest memory, the kernel's part and then `ram` bytes of
@@ -129,20 +129,22 @@ impl Memory {
     /// only frames of the guest's own top page.
     fn give_back_top(&mut self) {
         let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
-        // A u16 of the guest's, or a link's low half: a link is below 513.
         let record = HUGE_PAGES.0 as usize + top * HUGE_PAGE_BYTES as usize;
+        // A place is a frame's offset in the page plus one, 0 ending the list.
         let mut place = self.guest_u16(record + mem::offset_of!(HugePage, head)) as usize;
         for _ in 0..HUGE_PAGE_FRAMES {
-            let Some(offset) = place.checked_sub(1) else { break };
-            if offset >= HUGE_PAGE_FRAMES {
+            // The list's end, or a place past the page (a bad list's).
+            if place == 0 || place > HUGE_PAGE_FRAMES {
                 break;
             }
-            let index = top * HUGE_PAGE_FRAMES + offset;
+            let index = top * HUGE_PAGE_FRAMES + (place - 1);
             let at = RAM_START as usize + index * PAGE_SIZE as usize;
             let frame = self.map.ptr.wrapping_add(at).cast();
-            // SAFETY: a frame of RAM's top page (`offset` is within it), the
+            // SAFETY: a frame of RAM's top page (`place` is within it), the
             // guest's to give up.
             unsafe { libc::madvise(frame, PAGE_SIZE as usize, libc::MADV_DONTNEED) };
+            // A freed frame's count is its link, the next place: the low
+            // half of its u32, all of any link up to HUGE_PAGE_FRAMES.
             place = self.guest_u16(FRAMES.0 as usize + index * FRAME_BYTES as usize) as usize;
         }
     }
@@ -192,16 +194,16 @@ fn map_image(image: &Image) -> io::Result<Mmap> {
         files.push((end, file));
         end += file.1.next_multiple_of(huge);
     }
-    let m = reserve(end, libc::PROT_NONE)?;
+    let reserved = reserve(end, libc::PROT_NONE)?;
     for (at, (fd, len)) in files {
-        let to = m.ptr.wrapping_add(at).cast();
+        let to = reserved.ptr.wrapping_add(at).cast();
         // SAFETY: MAP_FIXED over the reservation's own range, which
         // nothing has touched.
         mmap_result(unsafe { libc::mmap(to, len, libc::PROT_READ, FIXED, fd, 0) })?;
         // SAFETY: a hint on the range just mapped.
         unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
     }
-    Ok(m)
+    Ok(reserved)
 }
 
 impl Mmap {

@@ -289,12 +289,16 @@ impl Net {
                 }
                 None => reset,
             },
-            // A direction: Read, Write, and Both are SHUT_RD, SHUT_WR, and SHUT_RDWR.
             Hypercall::Hangup { channel, how } => {
-                self.host_socket(channel).map_or(reset, |(fd, _)| {
-                    // SAFETY: no memory involved.
-                    (count_or_errno(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
-                })
+                let Some((fd, _)) = self.host_socket(channel) else { return reset };
+                let how = match how {
+                    How::Read => libc::SHUT_RD,
+                    How::Write => libc::SHUT_WR,
+                    How::Both => libc::SHUT_RDWR,
+                    How::All => unreachable!("the arm above"),
+                };
+                // SAFETY: no memory involved.
+                (count_or_errno(unsafe { libc::shutdown(fd, how) } as _), 0)
             }
         }
     }
@@ -327,9 +331,9 @@ impl Net {
                 let (socket, edges) = if channel == CONTROL {
                     (stdin, -1) // no edges
                 } else {
-                    let fds =
+                    let fd_pair =
                         |dialed: &HostSocket| (dialed.socket.as_raw_fd(), dialed.edges.as_raw_fd());
-                    self.channels.get(&channel).map_or((-1, -1), fds)
+                    self.channels.get(&channel).map_or((-1, -1), fd_pair)
                 };
                 let polled = (events & !EDGE) as i16; // the POLL* events awaited
                 // Awaiting only an edge, its socket's hangup is no response.
@@ -341,11 +345,11 @@ impl Net {
         // Not worked out from the fds, which are -1 for an edge alone too.
         // CONTROL with no fd to poll is answered at once, as a channel gone
         // is: ready for what it awaits.
-        let gone = |entry: &[u8; 8]| match unpair(entry) {
+        let is_gone = |entry: &[u8; 8]| match unpair(entry) {
             (CONTROL, _) => stdin < 0,
             (channel, _) => !self.channels.contains_key(&channel),
         };
-        let any_gone = listed.iter().any(gone);
+        let any_gone = listed.iter().any(is_gone);
         let ms = match timeout {
             _ if any_gone => 0,
             FOREVER => -1,
@@ -363,7 +367,8 @@ impl Net {
             let wait = give_back_at.map_or(left, |at| (at - passed).max(0));
             // SAFETY: the kernel reads and writes `all`'s pollfds, its length.
             let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, wait) };
-            if n == 0 && give_back_at.take().is_some() {
+            if n == 0 && give_back_at.is_some() {
+                give_back_at = None;
                 give_back();
                 continue;
             }
@@ -377,27 +382,26 @@ impl Net {
         }
 
         let (words, _) = out.as_chunks_mut::<4>();
-        for ((o, [socket, edges]), entry) in words.iter_mut().zip(&fds).zip(listed) {
+        for ((word, [socket, edges]), entry) in words.iter_mut().zip(&fds).zip(listed) {
             // A channel gone (EDGE too), or with an error or a hangup, is
             // ready for what it awaits: for its reader or writer to find;
             // the error and hangup said too (a refused connect's poll is
             // POLLOUT|POLLERR|POLLHUP: Rust's connect_timeout looks for them).
-            let (gone, edge) = (gone(entry), edges.revents != 0);
+            let (gone, had_edge) = (is_gone(entry), edges.revents != 0);
             let failed = gone || socket.revents & (libc::POLLERR | libc::POLLHUP) != 0;
-            let revents = socket.revents | if failed { socket.events } else { 0 };
+            let ready = socket.revents | if failed { socket.events } else { 0 };
             // Gone says so (POLLNVAL, which no socket of ours gives: a
             // POLLHUP is passed on): the kernel takes its EDGE, the reset, once.
-            let revents = revents | if gone { libc::POLLNVAL } else { 0 };
-            if edge {
+            let ready = ready | if gone { libc::POLLNVAL } else { 0 };
+            if had_edge {
                 // Taken: the epoll is readable again at the next edge.
                 let mut event = libc::epoll_event { events: 0, u64: 0 };
                 // SAFETY: the kernel writes at most one event, `event`.
                 unsafe { libc::epoll_wait(edges.fd, &mut event, 1, 0) };
             }
-            let edge = edge || (gone && edges.events != 0);
+            let edge = had_edge || (gone && edges.events != 0);
             let edge_bit = if edge { EDGE } else { 0 };
-            let word = revents as u16 as u32 | edge_bit;
-            *o = word.to_le_bytes();
+            *word = (ready as u16 as u32 | edge_bit).to_le_bytes();
         }
         (0, fds.len() * size_of::<u32>())
     }
@@ -483,14 +487,15 @@ fn connect_again(fd: i32, at: SocketAddr) -> i64 {
 /// datagram to `to`: what the socket takes now. No address is a null
 /// pointer: a UDP socket refuses one of no bytes (EINVAL).
 fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
-    let to = to.map(sockaddr);
+    // Kept alive past the call, which reads it through `to_ptr`.
+    let address = to.map(sockaddr);
     let none = (std::ptr::null(), 0);
-    let (to, to_len) = to.as_ref().map_or(none, |(to, len)| (to.as_ptr(), *len));
+    let (to_ptr, to_len) = address.as_ref().map_or(none, |(sa, len)| (sa.as_ptr(), *len));
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
-    // SAFETY: the kernel reads `bytes` and the sockaddr `to` (or none), by
-    // their lengths.
+    // SAFETY: the kernel reads `bytes` and the sockaddr at `to_ptr` (or
+    // none), by their lengths.
     count_or_errno(unsafe {
-        libc::sendto(fd, bytes, len, flags, to.cast(), to_len as libc::socklen_t)
+        libc::sendto(fd, bytes, len, flags, to_ptr.cast(), to_len as libc::socklen_t)
     })
 }
 

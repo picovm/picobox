@@ -39,9 +39,11 @@ use std::{error::Error, io, mem, ops::Range, os::fd::RawFd, ptr, slice};
 /// The request's length from the port write: 4 bytes, a head and at most
 /// the request area. Any other write (a taken-over kernel's) is refused.
 fn request_len(port: &[u8]) -> Result<usize, String> {
-    let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
-    let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
-    len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
+    let allowed = REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND;
+    match <[u8; 4]>::try_from(port).map(|bytes| u32::from_le_bytes(bytes) as usize) {
+        Ok(len) if allowed.contains(&len) => Ok(len),
+        _ => Err(format!("a hypercall write the kernel never makes: {port:?}")),
+    }
 }
 
 /// How the guest's halt ends the run, by `rax`: a program's exit code (a
