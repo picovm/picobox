@@ -2,6 +2,7 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
+use picobox_abi::init::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::Run;
 use picobox_runtime::checkpoint;
 use picobox_runtime::env::{Entry, Env, Server, Snapshot, read_entry};
@@ -174,11 +175,12 @@ fn too_many_arguments_fail_alone() {
 #[test]
 fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
-    // An EXEC (b'x') of no arguments whose argument count (at byte 6) says
-    // five, and an EXEC of three bytes, too short for its flags and counts.
+    // An EXEC of no arguments whose argument count (after its head and
+    // flags) says five, and an EXEC of three bytes, too short for its
+    // flags and counts.
     let mut counted = picobox_runtime::exec_message(0, "", "", &[], &[]);
-    counted[6] = 5;
-    let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
+    counted[HEAD + FLAGS] = 5;
+    let short = [&head(EXEC, 3)[..], &[0, 0, 0]].concat();
     for ask in [counted, short] {
         let socket = served.dir.join("env.sock");
         let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
@@ -245,7 +247,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s).0, b'x');
     let mut s = connected(&served);
     s.write_all(&picobox_runtime::exec_message(0, "", "", &["cat".to_owned()], &[])).unwrap();
-    s.write_all(&head(b'i', (64 << 10) + 1)).unwrap();
+    s.write_all(&head(STDIN, (64 << 10) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap(); // the server lets the client go
     assert_eq!(rest, b"", "a reply to an ask past its bound");
@@ -260,20 +262,14 @@ fn connected(served: &Served) -> std::os::unix::net::UnixStream {
 
 /// A STDIN message of `bytes`.
 fn stdin(bytes: &[u8]) -> Vec<u8> {
-    [head(b'i', bytes.len()), bytes.to_vec()].concat()
-}
-
-/// A message's head (picobox-init's): its type (b'i', STDIN), its
-/// length.
-fn head(kind: u8, len: usize) -> Vec<u8> {
-    [&[kind][..], &(len as u32).to_le_bytes()].concat()
+    [&head(STDIN, bytes.len())[..], bytes].concat()
 }
 
 /// The next reply message on `s`: its type and payload.
 fn next_reply(s: &mut impl Read) -> (u8, Vec<u8>) {
-    let mut head = [0u8; 5];
+    let mut head = [0u8; HEAD];
     s.read_exact(&mut head).unwrap();
-    let mut payload = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
+    let mut payload = vec![0; payload_len(&head)];
     s.read_exact(&mut payload).unwrap();
     (head[0], payload)
 }
@@ -311,7 +307,7 @@ fn an_ask_past_its_bound_is_dropped() {
     let mut s = connected(&served);
     // Its writing left open: a server that waited for the payload would
     // hold the connection, and the environment, for good.
-    s.write_all(&head(b'x', (4 << 20) + 1)).unwrap();
+    s.write_all(&head(EXEC, (4 << 20) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"", "a reply to an ask past its bound");

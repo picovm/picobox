@@ -565,10 +565,7 @@ fn freedfault() {
 /// (Linux writes none), without sending the whole gap as zeros.
 #[test]
 fn badptr_in_vm() {
-    // An image of its own: badptr's test makes one of that name at once.
-    let bytes = fs::read(program("badptr")).unwrap();
-    let image = image_of("badptr-in-vm", &[("badptr", Content::File(&bytes, 0o755))]);
-    let (out, log) = vm_console(&image, &["/badptr", "in-vm"], &[], "/", None);
+    let (out, log) = vm_console(image("badptr"), &["/badptr", "in-vm"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     assert!(out.output.len() < 1 << 20, "{} bytes out", out.output.len());
     let first = "stdout from a buffer into a gap: EFAULT true\n\
@@ -587,10 +584,7 @@ fn badptr_in_vm() {
 /// made after it, and each of those has its own.
 #[test]
 fn files_inodes() {
-    // An image of its own: files's test makes one of that name at once.
-    let bytes = fs::read(program("files")).unwrap();
-    let image = image_of("files-inodes", &[("files", Content::File(&bytes, 0o755))]);
-    let out = vm(&image, &["/files", "inodes"]);
+    let out = vm(image("files"), &["/files", "inodes"]);
     assert_eq!(
         out.output,
         "a pipe's /proc/self/fd/N takes 0 more; a new file's number its own: true\n\
@@ -603,10 +597,9 @@ fn files_inodes() {
 /// once, not a fault per page (counted in guest instructions, not timed).
 #[test]
 fn mmap_mincore() {
-    // An image of its own: mmap's test makes one of that name at once.
-    let bytes = fs::read(program("mmap")).unwrap();
-    let image = image_of("mmap-mincore", &[("mmap", Content::File(&bytes, 0o755))]);
-    let Some((out, instructions)) = vm_instructions(&image, &["/mmap", "mincore"]) else { return };
+    let Some((out, instructions)) = vm_instructions(image("mmap"), &["/mmap", "mincore"]) else {
+        return;
+    };
     assert_eq!(out.output, "mincore over 96 TiB into a page: EFAULT true\n", "{out:?}");
     assert!(instructions < 10_000_000, "{instructions} guest instructions");
 }
@@ -615,11 +608,9 @@ fn mmap_mincore() {
 /// kernel heap's layout, so journals don't and no kernel address shows.
 #[test]
 fn files_objects() {
-    // An image of its own: files's test makes one of that name at once.
-    let bytes = fs::read(program("files")).unwrap();
-    let image = image_of("files-objects", &[("files", Content::File(&bytes, 0o755))]);
-    let few = vm(&image, &["/files", "objects", "0"]);
-    let many = vm(&image, &["/files", "objects", "300"]);
+    let image = image("files");
+    let few = vm(image, &["/files", "objects", "0"]);
+    let many = vm(image, &["/files", "objects", "300"]);
     assert_eq!(few, many);
 }
 
@@ -627,9 +618,7 @@ fn files_objects() {
 /// its dirty pages.
 #[test]
 fn files_sync() {
-    let bytes = fs::read(program("files")).unwrap();
-    let image = image_of("files-sync", &[("files", Content::File(&bytes, 0o755))]);
-    let out = vm(&image, &["/files", "sync"]);
+    let out = vm(image("files"), &["/files", "sync"]);
     assert_eq!(out.output, "sync 0\n", "{out:?}");
 }
 

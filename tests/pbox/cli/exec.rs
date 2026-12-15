@@ -393,32 +393,30 @@ fn a_hung_up_command_is_cancelled() {
 /// as it came: the dropped bytes don't overwrite it.
 #[test]
 fn a_dropped_message_leaves_waiting_stdin_whole() {
+    use picobox_abi::init::{HEAD, SIGNAL, STDIN, head, payload_len};
     use std::io::Read;
     let name = Stopping::run(&[&reference("busybox")]);
     let socket = tests_common::data().join(format!("run/{}.sock", name.0));
     let argv = ["sh", "-c", "sleep 2; tr -d a | wc -c"].map(String::from);
     // Its head and payload, as it goes.
     let exec = picobox_runtime::exec_message(0, "", "", &argv, &[]);
-    let message = |kind: u8, payload: &[u8]| {
-        let len = (payload.len() as u32).to_le_bytes();
-        [&[kind][..], &len, payload].concat()
-    };
+    let message = |kind: u8, payload: &[u8]| [&head(kind, payload.len())[..], payload].concat();
     let stdin = vec![b'a'; 64 << 10];
     // The first fills the pipe; the second waits, as the SIGNAL comes.
     let request = [
         exec,
-        message(b'i', &stdin),
-        message(b'i', &stdin),
-        message(b'k', &vec![b'b'; 60 << 10]),
-        message(b'i', &[]),
+        message(STDIN, &stdin),
+        message(STDIN, &stdin),
+        message(SIGNAL, &vec![b'b'; 60 << 10]),
+        message(STDIN, &[]),
     ];
     let mut s = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     s.write_all(&request.concat()).unwrap();
     let mut out = Vec::new();
     loop {
-        let mut head = [0u8; 5];
+        let mut head = [0u8; HEAD];
         s.read_exact(&mut head).unwrap();
-        let mut payload = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
+        let mut payload = vec![0; payload_len(&head)];
         s.read_exact(&mut payload).unwrap();
         match head[0] {
             b'o' => out.extend(payload),

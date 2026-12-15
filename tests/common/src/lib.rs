@@ -736,7 +736,7 @@ mod tests {
     /// `command`.
     #[test]
     fn the_tests_never_reach_the_users_data_directory() {
-        let plain = ["\"sh\"", "\"sleep\"", "\"pkill\"", "\"pgrep\"", "\"kill\"", "\"ip\""];
+        let plain = ["\"sh\"", "\"sleep\"", "\"pkill\"", "\"ip\""];
         let plain = [&plain[..], &["\"cat\"", "\"chmod\"", "\"curl\"", "\"git\""]].concat();
         // A native test program, `command`'s own, and observe.rs's copy of
         // pbox, its environment cleared and XDG_DATA_HOME set by hand.

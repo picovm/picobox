@@ -107,12 +107,8 @@ fn inbound_only_at_an_environments_own_addr() {
             ),
         ],
     );
-    // docker0's address (Docker's default 172.17.0.1, unless the host moved it).
-    let ip =
-        std::process::Command::new("ip").args(["-4", "-o", "addr", "show", "docker0"]).output();
-    let ip = String::from_utf8(ip.unwrap().stdout).unwrap();
-    let bridge = ip.split_whitespace().skip_while(|w| *w != "inet").nth(1).unwrap();
-    let bridge = bridge.split('/').next().unwrap();
+    // The host's address a guest dials (docker0's, where the host has it).
+    let bridge = tests_common::host_address();
     let reach = format!(
         "import socket
 for at in ('127.0.0.1', '{b_at}', '{bridge}'):
