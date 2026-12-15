@@ -1,7 +1,7 @@
 //! The host's side, but for the VMM: the store of images (as picobox-oci
 //! pulls and converts them into the data directory), journals, live
 //! environments and their checkpoints, and the kernel a VM boots. The `pbox` command
-//! (bin/pbox/) runs them. What users need of the VMM, we re-export.
+//! (bin/pbox.rs) runs them. What users need of the VMM, we re-export.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").

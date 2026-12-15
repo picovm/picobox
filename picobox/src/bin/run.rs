@@ -1,4 +1,4 @@
-//! `run` and `replay`, which run a VM in the foreground, pbox's exit its
+//! `pbox run` and `replay`, which run a VM in the foreground, pbox's exit its
 //! exit (`run -d` starts an environment instead), and `journal`, which
 //! shows a journal.
 

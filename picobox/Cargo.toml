@@ -8,8 +8,9 @@ repository.workspace = true
 readme.workspace = true
 publish.workspace = true
 
-# The two commands, `pbox` (src/bin/pbox/) and `pbox-oci` (src/bin/pbox-oci.rs),
-# with what both parse their arguments with (src/bin/args.rs), in one
+# The two commands, `pbox` (src/bin/pbox.rs, with envs.rs, exec.rs and
+# run.rs, its modules) and `pbox-oci` (src/bin/pbox-oci.rs), with what
+# both parse their arguments with (src/bin/args.rs), in one
 # package so `cargo install picobox` puts them side by side, where `pbox`
 # looks for `pbox-oci`; and as a library, picobox-runtime's, for Rust
 # users. `pbox` names none of picobox-oci's code, so links none of it.
@@ -21,7 +22,7 @@ doctest = false
 
 [[bin]]
 name = "pbox"
-path = "src/bin/pbox/main.rs"
+path = "src/bin/pbox.rs"
 test = false
 
 [[bin]]

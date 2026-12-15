@@ -1,6 +1,6 @@
 //! The `pbox` command (`args::USAGE`; the README's Commands table says what
 //! each does, `docs/running.md` how), but for the commands of images,
-//! which it execs `pbox-oci` for (../pbox-oci.rs). It takes docker's
+//! which it execs `pbox-oci` for (pbox-oci.rs). It takes docker's
 //! arguments for `run`, `run -d`, `exec`, `stop`, and `rm -f`, so harnesses
 //! that drive docker's command line can drive this one.
 
@@ -8,7 +8,6 @@
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-#[path = "../args.rs"]
 mod args;
 mod envs;
 mod exec;

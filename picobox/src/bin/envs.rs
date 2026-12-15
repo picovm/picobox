@@ -1,4 +1,4 @@
-//! The commands of environments and snapshots but `run`, `exec`, and `stop`:
+//! `pbox`'s commands of environments and snapshots but `run`, `exec`, and `stop`:
 //! snapshot, branch, checkpoint, restore, `replay --at`, ps, and cp.
 
 use super::args::usage;
