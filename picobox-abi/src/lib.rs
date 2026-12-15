@@ -11,9 +11,9 @@
 //! means.
 
 #![no_std]
-// Each unsafe block with a `// SAFETY:` comment saying why it holds
-// (docs/vmm.md, "unsafe").
-#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+// What both sides read and write, each field little-endian at its offset:
+// nothing here needs `unsafe`.
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

@@ -11,10 +11,12 @@
 //! touch.
 
 use alloc::vec::Vec;
+use core::mem::offset_of;
 
 /// The boot information's fixed part, at HYPERCALL_AREA's start: below
 /// 2 MiB with the kernel, so that a run touches few of the host's 2 MiB
-/// pages, each of which the host zeroes on first touch.
+/// pages, each of which the host zeroes on first touch. Its fields lie
+/// little-endian at their offsets here (packed: none between them).
 #[repr(C, packed)]
 pub struct Boot {
     /// The wall clock at boot, in ns since 1970.
@@ -32,30 +34,29 @@ pub struct Boot {
 
 /// The boot block: `head`, then `control` (`head` gives its length).
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
+    let Boot { boot_time_ns, control: len, console, ram } = head;
     let mut block = alloc::vec![0; size_of::<Boot>()];
-    // SAFETY: a Boot is integers alone (packed: no padding; `console` a
-    // byte), written unaligned into the block, which is its size.
-    unsafe { block.as_mut_ptr().cast::<Boot>().write_unaligned(head) };
+    let mut put = |at: usize, field: &[u8]| block[at..][..field.len()].copy_from_slice(field);
+    put(offset_of!(Boot, boot_time_ns), &boot_time_ns.to_le_bytes());
+    put(offset_of!(Boot, control), &len.to_le_bytes());
+    put(offset_of!(Boot, console), &[console]);
+    put(offset_of!(Boot, ram), &ram.to_le_bytes());
     [&block[..], control].concat()
 }
 
 /// A boot block's head and CONTROL's first message.
 pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
-    // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
-    let head = unsafe { read_head::<Boot>(block) };
+    let u32_at = |at| u32::from_le_bytes(*block[at..].first_chunk().unwrap());
+    let u64_at = |at| u64::from_le_bytes(*block[at..].first_chunk().unwrap());
+    let head = Boot {
+        boot_time_ns: u64_at(offset_of!(Boot, boot_time_ns)),
+        control: u32_at(offset_of!(Boot, control)),
+        console: block[offset_of!(Boot, console)],
+        ram: u64_at(offset_of!(Boot, ram)),
+    };
     let rest = &block[size_of::<Boot>()..];
     let control = &rest[..head.control as usize];
     (head, control)
-}
-
-/// The head at the start of `buf`.
-///
-/// # Safety
-/// T is integers alone: no padding, bool, or references.
-pub unsafe fn read_head<T>(buf: &[u8]) -> T {
-    // SAFETY: the slice is `T`'s size (or the index panics), read
-    // unaligned; any bytes are a `T` (the caller's).
-    unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
 }
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
@@ -93,15 +94,28 @@ pub const GUEST_MSRS: [u32; 3] = [MSR_LSTAR, MSR_FS_BASE, MSR_GS_BASE];
 mod tests {
     use super::*;
 
-    /// A boot block reads back as written: its head and CONTROL's first
-    /// message.
+    /// A boot block is its head's fields little-endian in order, then
+    /// CONTROL's first message, and reads back as written.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot { boot_time_ns: 2, control: 2, console: 1, ram: 5 };
+        let head = Boot {
+            boot_time_ns: 0x0102_0304_0506_0708,
+            control: 2,
+            console: 1,
+            ram: 0x1112_1314_1516_1718,
+        };
         let block = boot_block(head, b"rx");
+        let fields = [
+            &0x0102_0304_0506_0708_u64.to_le_bytes()[..],
+            &2_u32.to_le_bytes(),
+            &[1],
+            &0x1112_1314_1516_1718_u64.to_le_bytes(),
+            b"rx",
+        ];
+        assert_eq!(block, fields.concat());
         let (boot, control) = read_boot(&block);
-        let (time, console, ram) = (boot.boot_time_ns, boot.console, boot.ram);
-        assert_eq!((time, console, ram), (2, 1, 5));
+        let (time, len, console, ram) = (boot.boot_time_ns, boot.control, boot.console, boot.ram);
+        assert_eq!((time, len, console, ram), (0x0102_0304_0506_0708, 2, 1, 0x1112_1314_1516_1718));
         assert_eq!(control, b"rx");
     }
 }

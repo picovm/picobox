@@ -204,9 +204,10 @@ fn parse(vnode: &VnodeRef) -> Option<Elf> {
 fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
     let mut bytes = [0; size_of::<elf64_hdr>()]; // the larger header read (phdr: 56)
     file.read(offset, &mut bytes[..size_of::<T>()]);
-    // SAFETY: `T` is an ELF header, integers alone: any bytes (a short
-    // file's zeros too) are one.
-    unsafe { picobox_abi::read_head(&bytes) }
+    // SAFETY: `T` is an ELF header, integers alone (no padding, bool, or
+    // reference): any bytes (a short file's zeros too) are one, read
+    // unaligned from the start of `bytes`, which is at least its size.
+    unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
 }
 
 /// Where `elf` loads, if Linux would map each of its segments: the offset
