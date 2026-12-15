@@ -22,8 +22,8 @@ impl User {
     /// Its ids taken, the group's first, as runc's: what a command then
     /// runs as. Root may take any, and init's children are root until then.
     pub fn take(&self) {
-        syscall(__NR_setgid, [self.gid, 0, 0, 0, 0, 0]);
-        syscall(__NR_setuid, [self.uid, 0, 0, 0, 0, 0]);
+        syscall!(__NR_setgid, self.gid);
+        syscall!(__NR_setuid, self.uid);
     }
 }
 
@@ -78,13 +78,12 @@ fn entry<'a>(
     key: &[u8],
     buf: &'a mut [u8],
 ) -> Option<(usize, [&'a [u8]; 7])> {
-    let flags = (O_RDONLY | O_CLOEXEC) as usize;
-    let fd = syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]);
+    let fd = syscall!(__NR_open, path.as_ptr(), O_RDONLY | O_CLOEXEC);
     if fd < 0 {
         return None;
     }
     // One read: a file's gives all it can hold of the head at once.
-    let n = syscall(__NR_read, [fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0]);
+    let n = syscall!(__NR_read, fd, buf.as_mut_ptr(), buf.len());
     close(fd as usize);
     let mut got = n.max(0) as usize;
     // A line the read cut is no line: its fields may be cut too.

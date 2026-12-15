@@ -50,26 +50,26 @@ pub fn spawn(spawn: &Spawn, stack: &mut [u8]) -> isize {
 /// Docker's code (2: the directory missing, as a shell's `cd`). Pid 1 too,
 /// becoming a foreground entrypoint.
 pub extern "C" fn child(spawn: &Spawn) -> ! {
-    syscall(__NR_setsid, [0, 0, 0, 0, 0, 0]);
+    syscall!(__NR_setsid);
     let (stdin, fds) = match spawn.stdio {
         Stdio::Null(null) => (null, 0..3),
         Stdio::Stdin(stdin) => (stdin, 0..1),
         Stdio::Terminal(pts) => {
             // Its group the terminal's foreground one: a typed ^C its SIGINT.
-            syscall(__NR_ioctl, [pts, TIOCSCTTY as usize, 0, 0, 0, 0]);
+            syscall!(__NR_ioctl, pts, TIOCSCTTY);
             (pts, 0..3)
         }
     };
     for fd in fds {
-        syscall(__NR_dup2, [stdin, fd, 0, 0, 0, 0]);
+        syscall!(__NR_dup2, stdin, fd);
     }
     let cwd = cstr(spawn.cwd);
-    if !cwd.is_empty() && syscall(__NR_chdir, [spawn.cwd as usize, 0, 0, 0, 0, 0]) < 0 {
+    if !cwd.is_empty() && syscall!(__NR_chdir, spawn.cwd) < 0 {
         exit(2)
     }
     spawn.user.take();
     let none: u64 = 0;
-    syscall(__NR_rt_sigprocmask, [SIG_SETMASK as usize, &raw const none as usize, 0, 8, 0, 0]);
+    syscall!(__NR_rt_sigprocmask, SIG_SETMASK, &raw const none, 0, 8);
     exit(exec_down_path(spawn.argv, spawn.envp))
 }
 
@@ -106,9 +106,9 @@ fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
         }
         // A name that isn't there is skipped by a walk alone: execve would
         // copy the arguments and environment first.
-        let there = syscall(__NR_access, [file.as_ptr() as usize, F_OK as usize, 0, 0, 0, 0]);
-        let args = [file.as_ptr() as usize, argv as usize, envp as usize, 0, 0, 0];
-        let e = if there < 0 { -there as u32 } else { -syscall(__NR_execve, args) as u32 };
+        let there = syscall!(__NR_access, file.as_ptr(), F_OK);
+        let e = if there < 0 { there } else { syscall!(__NR_execve, file.as_ptr(), argv, envp) };
+        let e = -e as u32;
         if e != ENOENT && e != ENOTDIR {
             failed = e;
         }
@@ -188,6 +188,6 @@ const UTS_FIELD: usize = 65;
 
 /// uname's nodename, `uts` its answer.
 fn nodename(uts: &mut [u8]) -> &[u8] {
-    syscall(__NR_uname, [uts.as_mut_ptr() as usize, 0, 0, 0, 0, 0]);
+    syscall!(__NR_uname, uts.as_mut_ptr());
     cstr(uts[UTS_FIELD..].as_ptr())
 }

@@ -47,13 +47,12 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
     // SIGPIPE a write to a pipe whose command has gone. Both blocked but
     // in ppoll; a child unblocks them before its exec.
     let blocked: u64 = 1 << (SIGCHLD - 1) | 1 << (SIGPIPE - 1);
-    syscall(__NR_rt_sigprocmask, [SIG_BLOCK as usize, &raw const blocked as usize, 0, 8, 0, 0]);
+    syscall!(__NR_rt_sigprocmask, SIG_BLOCK, &raw const blocked, 0, 8);
     let action =
         [nothing as *const () as usize, SA_RESTORER as usize, restorer as *const () as usize, 0];
-    syscall(__NR_rt_sigaction, [SIGCHLD as usize, action.as_ptr() as usize, 0, 8, 0, 0]);
-    syscall(__NR_fcntl, [CONTROL, F_SETFL as usize, O_NONBLOCK as usize, 0, 0, 0]);
-    let flags = (O_RDWR | O_CLOEXEC) as usize;
-    let null = syscall(__NR_open, [c"/dev/null".as_ptr() as usize, flags, 0, 0, 0, 0]) as usize;
+    syscall!(__NR_rt_sigaction, SIGCHLD, action.as_ptr(), 0, 8);
+    syscall!(__NR_fcntl, CONTROL, F_SETFL, O_NONBLOCK);
+    let null = syscall!(__NR_open, c"/dev/null".as_ptr(), O_RDWR | O_CLOEXEC) as usize;
     let (argv, base_env) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
     let cwd = c"".as_ptr().cast();
     let user = &memory.entry_user;
@@ -66,8 +65,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
     loop {
         let mut status = 0u32;
         loop {
-            let options = WNOHANG as usize;
-            let pid = syscall(__NR_wait4, [!0, &raw mut status as usize, options, 0, 0, 0]);
+            let pid = syscall!(__NR_wait4, !0, &raw mut status, WNOHANG);
             if pid <= 0 {
                 break;
             }
@@ -89,7 +87,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
         // take (the host sends the next STDIN only once this one is taken).
         let feeding = running.as_ref().is_some_and(|command| command.feeding.is_going());
         let mut head = [0u8; HEAD];
-        let got = syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]);
+        let got = syscall!(__NR_read, CONTROL, head.as_mut_ptr(), HEAD);
         if got == 0 {
             exit(0)
         }
@@ -126,7 +124,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
             pollfd(master.map_or(-1, |fd| fd as i32), POLLIN),
         ];
         let unmasked: u64 = 0;
-        syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 3, 0, &raw const unmasked as usize, 8, 0]);
+        syscall!(__NR_ppoll, fds.as_mut_ptr(), 3, 0, &raw const unmasked, 8);
         let Some(command) = &mut running else { continue };
         if fds[1].revents != 0 {
             feed(command, &memory.chunk);
@@ -140,9 +138,9 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
 /// `signal` to the process group `pid` leads, and to `pid` itself if it
 /// has left that group (once, so a handler runs once).
 fn signal_group(pid: isize, signal: usize) {
-    syscall(__NR_kill, [-pid as usize, signal, 0, 0, 0, 0]);
-    if syscall(__NR_getpgid, [pid as usize, 0, 0, 0, 0, 0]) != pid {
-        syscall(__NR_kill, [pid as usize, signal, 0, 0, 0, 0]);
+    syscall!(__NR_kill, -pid, signal);
+    if syscall!(__NR_getpgid, pid) != pid {
+        syscall!(__NR_kill, pid, signal);
     }
 }
 
@@ -220,7 +218,7 @@ fn start(
             let Some([master, pts]) = open_terminal() else {
                 return exited(126);
             };
-            let typed = syscall(__NR_fcntl, [master, F_DUPFD_CLOEXEC as usize, 0, 0, 0, 0]);
+            let typed = syscall!(__NR_fcntl, master, F_DUPFD_CLOEXEC);
             (Stdio::Terminal(pts), Some(pts), usize::try_from(typed).ok(), Some(master))
         }
         false => match stdin_pipe() {
@@ -246,12 +244,11 @@ fn start(
 /// shell's pipe is; the write end, init's, non-blocking.
 fn stdin_pipe() -> Option<[usize; 2]> {
     let mut ends = [0u32; 2];
-    let flags = (O_CLOEXEC | O_NONBLOCK) as usize;
-    if syscall(__NR_pipe2, [ends.as_mut_ptr() as usize, flags, 0, 0, 0, 0]) < 0 {
+    if syscall!(__NR_pipe2, ends.as_mut_ptr(), O_CLOEXEC | O_NONBLOCK) < 0 {
         return None;
     }
     let [read, write] = ends.map(|fd| fd as usize);
-    syscall(__NR_fcntl, [read, F_SETFL as usize, 0, 0, 0, 0]);
+    syscall!(__NR_fcntl, read, F_SETFL, 0);
     Some([read, write])
 }
 
@@ -259,12 +256,11 @@ fn stdin_pipe() -> Option<[usize; 2]> {
 /// end, /dev/pts/N; none if either can't be opened. Its size stays the
 /// kernel's default, 24x80.
 fn open_terminal() -> Option<[usize; 2]> {
-    let flags = (O_RDWR | O_NOCTTY | O_CLOEXEC) as usize;
-    let ptmx = c"/dev/ptmx".as_ptr() as usize;
-    let master = syscall(__NR_open, [ptmx, flags | O_NONBLOCK as usize, 0, 0, 0, 0]);
+    let flags = O_RDWR | O_NOCTTY | O_CLOEXEC;
+    let master = syscall!(__NR_open, c"/dev/ptmx".as_ptr(), flags | O_NONBLOCK);
     let master = usize::try_from(master).ok()?;
     let mut n = 0u32;
-    if syscall(__NR_ioctl, [master, TIOCGPTN as usize, &raw mut n as usize, 0, 0, 0]) < 0 {
+    if syscall!(__NR_ioctl, master, TIOCGPTN, &raw mut n) < 0 {
         close(master);
         return None;
     }
@@ -275,7 +271,7 @@ fn open_terminal() -> Option<[usize; 2]> {
     let mut path = [0u8; 32];
     path[..prefix.len()].copy_from_slice(prefix);
     path[prefix.len()..][..digits.len()].copy_from_slice(digits);
-    let pts = syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]);
+    let pts = syscall!(__NR_open, path.as_ptr(), flags);
     let Ok(pts) = usize::try_from(pts) else {
         close(master);
         return None;
@@ -289,7 +285,7 @@ fn open_terminal() -> Option<[usize; 2]> {
 fn show(command: &mut Child) -> bool {
     let Some(master) = command.master else { return false };
     let mut chunk = [0u8; 4096];
-    let n = syscall(__NR_read, [master, chunk.as_mut_ptr() as usize, chunk.len(), 0, 0, 0]);
+    let n = syscall!(__NR_read, master, chunk.as_mut_ptr(), chunk.len());
     if n > 0 {
         let _ = write_all(1, &chunk[..n as usize]);
     } else if n != -(EAGAIN as isize) {
@@ -307,7 +303,7 @@ fn feed(child: &mut Child, chunk: &[u8]) {
     let written = match child.stdin {
         Some(pipe) => {
             let rest = &chunk[feeding.at..feeding.end];
-            syscall(__NR_write, [pipe, rest.as_ptr() as usize, rest.len(), 0, 0, 0])
+            syscall!(__NR_write, pipe, rest.as_ptr(), rest.len())
         }
         None => -(EPIPE as isize),
     };

@@ -16,8 +16,7 @@ pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
     let (Some(dir), None) = (args.next(), args.next()) else { usage() };
     make_dirs(dir);
     let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-    let open = [dir.as_ptr() as usize, flags as usize, 0, 0, 0, 0];
-    let at = check(dir, syscall(__NR_open, open)) as usize;
+    let at = check(dir, syscall!(__NR_open, dir.as_ptr(), flags)) as usize;
     let mut path = [0u8; PATH_MAX + 1];
     let mut data = [0u8; 1 << 16];
     loop {
@@ -38,11 +37,11 @@ pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
         let path = path.as_ptr() as usize;
         match head.kind {
             FILE => {
-                syscall(__NR_unlinkat, [at, path, 0, 0, 0, 0]);
-                let flags = (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC) as usize;
-                let fd = check(name, syscall(__NR_openat, [at, path, flags, mode, 0, 0])) as usize;
+                syscall!(__NR_unlinkat, at, path);
+                let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC;
+                let fd = check(name, syscall!(__NR_openat, at, path, flags, mode)) as usize;
                 // Its mode whole, past the umask.
-                check(name, syscall(__NR_fchmod, [fd, mode, 0, 0, 0, 0]));
+                check(name, syscall!(__NR_fchmod, fd, mode));
                 let mut left = head.len;
                 while left > 0 {
                     let n = left.min(data.len() as u64) as usize;
@@ -53,11 +52,11 @@ pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
                 close(fd);
             }
             DIR => {
-                let made = syscall(__NR_mkdirat, [at, path, mode, 0, 0, 0]);
+                let made = syscall!(__NR_mkdirat, at, path, mode);
                 if made != -(EEXIST as isize) {
                     check(name, made);
                 }
-                check(name, syscall(__NR_fchmodat, [at, path, mode, 0, 0, 0]));
+                check(name, syscall!(__NR_fchmodat, at, path, mode));
             }
             SYMLINK => {
                 if head.len > PATH_MAX as u64 {
@@ -66,29 +65,22 @@ pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
                 let n = head.len as usize;
                 read_exact(&mut data[..n]);
                 data[n] = 0;
-                syscall(__NR_unlinkat, [at, path, 0, 0, 0, 0]);
-                let made = syscall(__NR_symlinkat, [data.as_ptr() as usize, at, path, 0, 0, 0]);
+                syscall!(__NR_unlinkat, at, path);
+                let made = syscall!(__NR_symlinkat, data.as_ptr(), at, path);
                 check(name, made);
             }
             _ => fail(name, EINVAL),
         }
         let mtime = timespec { tv_sec: head.mtime as _, tv_nsec: 0 };
         let times = [mtime, mtime];
-        let flags = AT_SYMLINK_NOFOLLOW as usize;
-        let set = [at, path, times.as_ptr() as usize, flags, 0, 0];
-        check(name, syscall(__NR_utimensat, set));
+        let set = syscall!(__NR_utimensat, at, path, times.as_ptr(), AT_SYMLINK_NOFOLLOW);
+        check(name, set);
     }
 }
 
 /// Stdin's next `buf.len()` bytes: a stream cut short fails.
 fn read_exact(buf: &mut [u8]) {
-    let mut got = 0;
-    while got < buf.len() {
-        let rest = &mut buf[got..];
-        let read = [0, rest.as_mut_ptr() as usize, rest.len(), 0, 0, 0];
-        match check(b"stdin", syscall(__NR_read, read)) {
-            0 => fail(b"stdin", EIO),
-            n => got += n as usize,
-        }
+    if let Err(e) = read_stdin(buf) {
+        fail(b"stdin", e)
     }
 }

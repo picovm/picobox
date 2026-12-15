@@ -96,10 +96,10 @@ extern "C" fn main(sp: *const usize) -> ! {
     // The environment's directory, made if missing, as Docker's WORKDIR
     // (most images' is there: one chdir).
     let dir = cstr(cwd);
-    let mut cd = syscall(__NR_chdir, [cwd as usize, 0, 0, 0, 0, 0]);
+    let mut cd = syscall!(__NR_chdir, cwd);
     if cd == -(ENOENT as isize) {
         make_dirs(dir);
-        cd = syscall(__NR_chdir, [cwd as usize, 0, 0, 0, 0, 0]);
+        cd = syscall!(__NR_chdir, cwd);
     }
     if cd < 0 {
         say_no_directory(dir, -cd as u32);
@@ -111,9 +111,8 @@ extern "C" fn main(sp: *const usize) -> ! {
     // In the foreground: its program in init's place, the rest of CONTROL
     // its stdin, opened again read-only, so a write to it fails (EBADF) as
     // one to a pipe's read end does.
-    let path = c"/proc/self/fd/0".as_ptr() as usize;
-    let flags = (O_RDONLY | O_CLOEXEC) as usize;
-    let stdin = syscall(__NR_open, [path, flags, 0, 0, 0, 0]) as usize;
+    let path = c"/proc/self/fd/0".as_ptr();
+    let stdin = syscall!(__NR_open, path, O_RDONLY | O_CLOEXEC) as usize;
     let (argv, cwd, user) = (memory.argv.as_ptr(), c"".as_ptr().cast(), &memory.entry_user);
     child(&Spawn { argv, envp, cwd, stdio: Stdio::Stdin(stdin), user })
 }

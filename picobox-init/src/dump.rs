@@ -47,8 +47,7 @@ pub fn tool(args: &[*const u8]) -> ! {
     }
     let (Some(path), None) = (path, args.next()) else { usage() };
     let flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    let links =
-        syscall(__NR_mmap, [0, LINKS, (PROT_READ | PROT_WRITE) as usize, flags as usize, 0, 0]);
+    let links = syscall!(__NR_mmap, 0, LINKS, PROT_READ | PROT_WRITE, flags);
     if links < 0 {
         fail(path, -links as u32)
     }
@@ -105,10 +104,7 @@ impl Dump {
         let at = if self.path[end - 1] == b'/' { end } else { end + 1 };
         let mut records = [0u8; 2048];
         loop {
-            let got = syscall(
-                __NR_getdents64,
-                [fd, records.as_mut_ptr() as usize, records.len(), 0, 0, 0],
-            );
+            let got = syscall!(__NR_getdents64, fd, records.as_mut_ptr(), records.len());
             let got = self.check(end, got) as usize;
             if got == 0 {
                 break;
@@ -235,7 +231,7 @@ impl Dump {
             let room = left.min((out.bytes.len() - out.used) as u64) as usize;
             let at = out.used;
             let into = out.bytes[at..].as_mut_ptr() as usize;
-            let got = match self.check(end, syscall(__NR_read, [fd, into, room, 0, 0, 0])) {
+            let got = match self.check(end, syscall!(__NR_read, fd, into, room)) {
                 0 => {
                     self.out.bytes[at..at + room].fill(0);
                     room
@@ -251,11 +247,9 @@ impl Dump {
     fn statx(&self, end: usize) -> statx {
         // SAFETY: a C struct of integers: all zeros is a value.
         let mut x: statx = unsafe { core::mem::zeroed() };
-        let path = self.path.as_ptr() as usize;
-        let flags = AT_SYMLINK_NOFOLLOW as usize;
-        let mask = STATX_BASIC_STATS as usize;
-        let got =
-            syscall(__NR_statx, [AT_FDCWD as usize, path, flags, mask, &raw mut x as usize, 0]);
+        let path = self.path.as_ptr();
+        let flags = AT_SYMLINK_NOFOLLOW;
+        let got = syscall!(__NR_statx, AT_FDCWD, path, flags, STATX_BASIC_STATS, &raw mut x);
         self.check(end, got);
         x
     }
@@ -264,7 +258,7 @@ impl Dump {
     /// or readlinkat's), its two arguments after the path.
     fn at(&self, end: usize, nr: u32, a: usize, b: usize) -> isize {
         let path = self.path.as_ptr() as usize;
-        self.check(end, syscall(nr, [AT_FDCWD as usize, path, a, b, 0, 0]))
+        self.check(end, syscall!(nr, AT_FDCWD, path, a, b))
     }
 
     fn check(&self, end: usize, got: isize) -> isize {
@@ -301,12 +295,10 @@ impl Out {
 /// file's too, whose size says 0), a symlink followed as open follows it.
 fn cat<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
     let (Some(path), None) = (args.next(), args.next()) else { usage() };
-    let flags = (O_RDONLY | O_CLOEXEC) as usize;
-    let fd = check(path, syscall(__NR_open, [path.as_ptr() as usize, flags, 0, 0, 0, 0]));
+    let fd = check(path, syscall!(__NR_open, path.as_ptr(), O_RDONLY | O_CLOEXEC));
     let mut data = [0u8; 1 << 16];
     loop {
-        let read = [fd as usize, data.as_mut_ptr() as usize, data.len(), 0, 0, 0];
-        let got = check(path, syscall(__NR_read, read)) as usize;
+        let got = check(path, syscall!(__NR_read, fd, data.as_mut_ptr(), data.len())) as usize;
         if got == 0 {
             exit(0)
         }

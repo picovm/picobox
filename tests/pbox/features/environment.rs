@@ -1084,6 +1084,17 @@ fn dump_writes_the_stream() {
     assert_eq!(mtimes["d/a"], 1_000_000_000);
 }
 
+/// `/pbox-init load` fails a stream cut short (EIO) rather than ending as
+/// if it were whole.
+#[test]
+fn load_fails_a_stream_cut_short() {
+    let served = Served::start("load-cut");
+    let load = ["/pbox-init", "load", "/up"];
+    let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
+    let (out, err, code) = streams(&served.env, "", &load, &[b'f'; 10]);
+    assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
+}
+
 /// `dump --changed` writes only what the run made or changed (what lacks
 /// NODUMP), and each changed directory's names, with their inodes, on
 /// stderr; a deleted file is in no listing.

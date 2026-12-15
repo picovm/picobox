@@ -3,6 +3,7 @@
 //! return take.
 
 use core::arch::{asm, global_asm};
+use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 pub const CONTROL: usize = 0;
@@ -13,29 +14,41 @@ pub fn cstr<'a>(s: *const u8) -> &'a [u8] {
     unsafe { core::ffi::CStr::from_ptr(s.cast()).to_bytes() }
 }
 
-/// Fill `buf` from CONTROL, waiting as it must (a non-blocking CONTROL's
-/// EAGAIN); CONTROL's end ends init, between messages only (the host sends
-/// them whole).
+/// Fill `buf` from CONTROL; its end ends init, between messages only (the
+/// host sends them whole). Nothing else fails a read of it: no handler
+/// runs outside ppoll.
 pub fn read_exact(buf: &mut [u8]) {
+    if read_stdin(buf).is_err() {
+        exit(0)
+    }
+}
+
+/// Fill `buf` from stdin (CONTROL, in serve), waiting out a non-blocking
+/// one's EAGAIN: the errno of a read that failed, EIO if the stream ends
+/// before `buf` is full.
+pub fn read_stdin(buf: &mut [u8]) -> Result<(), u32> {
     let mut got = 0;
     while got < buf.len() {
         let rest = &mut buf[got..];
-        match syscall(__NR_read, [CONTROL, rest.as_mut_ptr() as usize, rest.len(), 0, 0, 0]) {
-            0 => exit(0),
-            n if n > 0 => got += n as usize,
-            _ => {
-                let mut fds = [pollfd(CONTROL as i32, POLLIN)];
-                syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 1, 0, 0, 0, 0]);
+        let n = syscall!(__NR_read, 0, rest.as_mut_ptr(), rest.len());
+        match n {
+            0 => return Err(EIO),
+            n if n == -(EAGAIN as isize) => {
+                let mut fds = [pollfd(0, POLLIN)];
+                syscall!(__NR_ppoll, fds.as_mut_ptr(), 1);
             }
+            ..0 => return Err(-n as u32),
+            _ => got += n as usize,
         }
     }
+    Ok(())
 }
 
 /// `bytes` written to `fd`, or the errno of the write that failed (0 for
 /// one that wrote nothing).
 pub fn write_all(fd: usize, mut bytes: &[u8]) -> Result<(), u32> {
     while !bytes.is_empty() {
-        let n = syscall(__NR_write, [fd, bytes.as_ptr() as usize, bytes.len(), 0, 0, 0]);
+        let n = syscall!(__NR_write, fd, bytes.as_ptr(), bytes.len());
         if n <= 0 {
             return Err(n.unsigned_abs() as u32);
         }
@@ -62,15 +75,27 @@ pub fn pollfd(fd: i32, events: u32) -> pollfd {
 }
 
 pub fn close(fd: usize) {
-    syscall(__NR_close, [fd, 0, 0, 0, 0, 0]);
+    syscall!(__NR_close, fd);
 }
 
 pub fn exit(code: u64) -> ! {
-    syscall(__NR_exit_group, [code as usize, 0, 0, 0, 0, 0]);
+    syscall!(__NR_exit_group, code);
     unreachable!()
 }
 
-pub fn syscall(nr: u32, [a, b, c, d, e, f]: [usize; 6]) -> isize {
+/// The syscall `nr` on up to six arguments, each cast to a register's
+/// usize; those not given are 0.
+macro_rules! syscall {
+    ($nr:expr $(, $arg:expr)*) => {{
+        let given: &[usize] = &[$($arg as usize),*];
+        let mut args = [0; 6];
+        args[..given.len()].copy_from_slice(given);
+        $crate::sys::syscall6($nr, args)
+    }};
+}
+pub(crate) use syscall;
+
+pub fn syscall6(nr: u32, [a, b, c, d, e, f]: [usize; 6]) -> isize {
     let ret: isize;
     // SAFETY: a Linux syscall; those here read and write only what their
     // arguments point at.
@@ -127,7 +152,7 @@ pub fn make_dirs(dir: &[u8]) {
     for i in (1..dir.len().min(parent.len())).filter(|&i| dir[i] == b'/') {
         parent[..i].copy_from_slice(&dir[..i]);
         parent[i] = 0;
-        syscall(__NR_mkdir, [parent.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
+        syscall!(__NR_mkdir, parent.as_ptr(), 0o755);
     }
-    syscall(__NR_mkdir, [dir.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
+    syscall!(__NR_mkdir, dir.as_ptr(), 0o755);
 }
