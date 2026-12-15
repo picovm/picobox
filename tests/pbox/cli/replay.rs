@@ -40,7 +40,7 @@ fn replay_a_recording_at() {
     pbox(&["exec", name, "sh", "-c", "echo two >> /f"]);
     pbox(&["stop", name]);
     // The response at `one` is the read for the next command, none yet.
-    let shown = pbox(&["journal", "-v", &journal]);
+    let shown = pbox(&["journal", &journal]);
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
     assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");

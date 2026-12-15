@@ -1,7 +1,7 @@
 //! The image config, read on the host and passed in the boot block.
 
 use super::{config_blob, read_json};
-use crate::{RAM_SIZE, Run};
+use crate::{Exec, RAM_SIZE, Run};
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
@@ -46,7 +46,8 @@ impl Config {
     /// with the usual RAM.
     pub fn run(self, cmd: Vec<String>) -> Run {
         let Config { env, cwd, user, created, .. } = self;
-        Run { cmd, env, cwd, user, boot_time_ns: created, ram: RAM_SIZE, serve: false }
+        let exec = Exec { cwd, user, argv: cmd, env };
+        Run { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
     }
 }
 

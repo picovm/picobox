@@ -4,11 +4,12 @@
 
 use picobox_abi::*;
 use picobox_oci::{Changeset, Kind, LayerBuilder, Node};
+use picobox_runtime::counts::{Count, Counts, timed_counter};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::oci::EARLIEST;
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
-use picobox_runtime::{Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
+use picobox_runtime::{Exec, Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
@@ -261,14 +262,18 @@ pub fn boot(image: &[ImageFile], run: &Run) -> Vm {
 pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
     Run {
-        cmd: strings(cmd),
-        env: strings(env),
-        cwd: cwd.into(),
-        user: String::new(),
+        exec: Exec { cwd: cwd.into(), user: String::new(), argv: strings(cmd), env: strings(env) },
         boot_time_ns: EARLIEST,
         ram: picobox_runtime::RAM_SIZE,
         serve: false,
     }
+}
+
+/// An EXEC of `argv` as a client sends it: no flags, the environment's
+/// directory and user, no variables of its own.
+pub fn exec_message(argv: &[&str]) -> Vec<u8> {
+    let argv = argv.iter().map(|a| a.to_string()).collect();
+    Exec { argv, ..Exec::default() }.message(0)
 }
 
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must
@@ -298,7 +303,7 @@ pub fn vm_header(image: &[ImageFile], header: &Header, stdin: Option<&[u8]>) -> 
     let host = Captured { input, ..Captured::default() };
     let (first, journal) = record(image, header, host, true);
     let again = replay(image, &journal, true);
-    let cmd = header.run.cmd.join(" ");
+    let cmd = header.run.exec.argv.join(" ");
     assert_eq!(first, again, "{cmd}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
@@ -331,9 +336,11 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u6
     }
     let mut host = Live::new(Captured::default());
     let mut vm = boot(image, &test_run(cmd, &[&PATH], "/"));
-    let counter = picobox_runtime::trace::counter().expect("perf's counter (./setup.sh allows it)");
+    let counter = timed_counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_runtime::run(&mut vm, &mut host).unwrap());
-    Some((outcome(&host.source, exit).0, picobox_runtime::trace::count(&counter).unwrap()))
+    let count = Counts::read(&Some(counter)).instructions;
+    let Count::Counted(instructions) = count else { panic!("the guest's instructions: {count:?}") };
+    Some((outcome(&host.source, exit).0, instructions))
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
@@ -699,7 +706,7 @@ fn reap() {
 /// VM); any other error is a host not set up, which fails.
 pub fn has_pmu() -> bool {
     static OPENS: OnceLock<bool> = OnceLock::new();
-    let opens = *OPENS.get_or_init(|| match picobox_runtime::trace::counter() {
+    let opens = *OPENS.get_or_init(|| match timed_counter() {
         Ok(_) => true,
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => false,
         Err(error) => panic!("perf's counter (./setup.sh allows it): {error}"),

@@ -27,7 +27,7 @@ Snapshots and branches:
 Journals:
   pbox replay [--console] [--trace] [--stat[=json]] <journal>
   pbox replay <journal> --at <index>    its first events to a snapshot
-  pbox journal [-v] <file>
+  pbox journal <file>
 
 Images:
   pbox pull <image>

@@ -2,6 +2,7 @@
 //! are (picobox-abi's `init`: a type byte, a u32 length, then the payload,
 //! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
+use crate::Exec;
 use crate::counts::Counts;
 use picobox_abi::init::{HEAD, head, payload_len};
 use std::io::{self, Read};
@@ -12,18 +13,13 @@ use std::io::{self, Read};
 /// messages after it (at most `MOST_STDIN` bytes each, an empty one last);
 /// `flags`, `TERMINAL` and `COUNTED`, or 0. A NUL in a string is EINVAL,
 /// as execve has no way to pass one.
-pub(super) fn exec(
-    cwd: &str,
-    user: &str,
-    argv: &[String],
-    env: &[String],
-    flags: u8,
-) -> io::Result<Vec<u8>> {
-    let mut strings = [cwd, user].into_iter().chain(argv.iter().chain(env).map(String::as_str));
+pub(super) fn exec(exec: &Exec, flags: u8) -> io::Result<Vec<u8>> {
+    let Exec { cwd, user, argv, env } = exec;
+    let mut strings = [cwd, user].into_iter().chain(argv).chain(env);
     if strings.any(|s| s.contains('\0')) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(crate::exec_message(flags, cwd, user, argv, env))
+    Ok(exec.message(flags))
 }
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
@@ -173,9 +169,9 @@ mod tests {
     /// A counted EXEC, its flag taken off, is an uncounted one's bytes.
     #[test]
     fn a_counted_exec_reaches_init_as_an_uncounted_one() {
-        let argv = ["true".to_string()];
-        let mut counted = exec("/", "", &argv, &[], COUNTED).unwrap();
-        let plain = exec("/", "", &argv, &[], 0).unwrap();
+        let command = Exec { cwd: "/".into(), argv: vec!["true".into()], ..Exec::default() };
+        let mut counted = exec(&command, COUNTED).unwrap();
+        let plain = exec(&command, 0).unwrap();
         assert!(uncounted(&mut counted[HEAD..]));
         assert_eq!(counted, plain);
         assert!(!uncounted(&mut counted[HEAD..]));

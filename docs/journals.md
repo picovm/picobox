@@ -167,24 +167,8 @@ and removes the new branch journal.
 ## Reading a journal
 
 `pbox journal FILE` (`journal::show` over `journal::read`) inspects a journal
-without booting a VM.
-
-By default, it prints one summary line per human-meaningful item along with its
-event index (passing that index to `pbox replay FILE --at` stops right before
-that item):
-
-- Stdin inputs and their text (commands in live environments).
-- Stdin reads with no data yet (`-EAGAIN` waits and pause points).
-- Stdin close (`stdin closed`).
-- `DIAL` and `LISTEN` results.
-- Coalesced runs of reads on each dialed channel (count, total bytes, elapsed
-  time).
-
-`POLL` and other empty responses are omitted. Byte counts reflect what the
-guest received, including `MSG_PEEK` reads and the 28-byte sender prefix on
-datagrams.
-
-With `-v`, every event prints on its own line:
+without booting a VM, one line per event, starting with its index (passing that
+index to `pbox replay FILE --at` stops right before that event):
 
 - Event index
 - Seconds since the first host timestamp (`-` if none)

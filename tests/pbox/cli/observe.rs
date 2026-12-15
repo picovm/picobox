@@ -59,7 +59,7 @@ fn a_trace_line_joins_its_journal() {
     assert!(sendfiles.iter().all(|w| w[9] == "ins"), "{trace}");
     let spent: Vec<u64> = sendfiles.iter().map(|w| w[10].parse().unwrap()).collect();
     assert!(spent.iter().all(|&n| (1..100_000).contains(&n)), "{trace}");
-    let shown = pbox(&["journal", "-v", journal]);
+    let shown = pbox(&["journal", journal]);
     let responses: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
     let reads: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
     assert_eq!((responses[0][2], reads), ("RECV", vec![("0", "3"), ("1", "0")]), "{shown}");

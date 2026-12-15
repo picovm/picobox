@@ -792,8 +792,8 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
         let mut client = UnixStream::connect(&path).unwrap();
-        let argv = ["true".to_owned()];
-        client.write_all(&crate::exec_message(0, "", "", &argv, &[])).unwrap();
+        let exec = crate::Exec { argv: vec!["true".into()], ..Default::default() };
+        client.write_all(&exec.message(0)).unwrap();
         let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
         // SAFETY: the kernel reads `few`.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);

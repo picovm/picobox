@@ -178,7 +178,7 @@ fn a_malformed_exec_fails_alone() {
     // An EXEC of no arguments whose argument count (after its head and
     // flags) says five, and an EXEC of three bytes, too short for its
     // flags and counts.
-    let mut counted = picobox_runtime::exec_message(0, "", "", &[], &[]);
+    let mut counted = tests_common::exec_message(&[]);
     counted[HEAD + FLAGS] = 5;
     let short = [&head(EXEC, 3)[..], &[0, 0, 0]].concat();
     for ask in [counted, short] {
@@ -235,9 +235,8 @@ fn an_exec_without_input_makes_no_thread() {
 fn stdin_streams_as_it_comes() {
     let served = Served::start("streaming");
     let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
-    let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
     let mut s = connected(&served);
-    s.write_all(&picobox_runtime::exec_message(0, "", "", &argv, &[])).unwrap();
+    s.write_all(&tests_common::exec_message(&["sh", "-c", script])).unwrap();
     s.write_all(&stdin(b"a\n")).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
     s.write_all(&stdin(b"b\n")).unwrap();
@@ -246,7 +245,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
     assert_eq!(next_reply(&mut s).0, b'x');
     let mut s = connected(&served);
-    s.write_all(&picobox_runtime::exec_message(0, "", "", &["cat".to_owned()], &[])).unwrap();
+    s.write_all(&tests_common::exec_message(&["cat"])).unwrap();
     s.write_all(&head(STDIN, (64 << 10) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap(); // the server lets the client go
@@ -324,8 +323,7 @@ fn a_hung_up_client_kills_a_command_that_reads_nothing() {
     let mut s = connected(&served);
     // Its sleeps' clock jumps, so it ends only when killed; its stdin
     // held open.
-    let argv = ["sh", "-c", "while :; do sleep 1; done"].map(String::from);
-    s.write_all(&picobox_runtime::exec_message(0, "", "", &argv, &[])).unwrap();
+    s.write_all(&tests_common::exec_message(&["sh", "-c", "while :; do sleep 1; done"])).unwrap();
     let mut to = s.try_clone().unwrap();
     // 8 MiB, more than any pipe and buffer between holds: the writes block.
     let sending = thread::spawn(move || {
@@ -914,11 +912,7 @@ impl Served {
         fs::create_dir_all(&dir).unwrap();
         let header = Header {
             image: reference(image),
-            run: Run {
-                cmd: cmd.iter().map(|a| a.to_string()).collect(),
-                serve: true,
-                ..test_run(&[], &[&PATH], "/")
-            },
+            run: Run { serve: true, ..test_run(cmd, &[&PATH], "/") },
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }

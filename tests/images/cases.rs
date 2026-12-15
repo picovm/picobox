@@ -123,6 +123,6 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
         fs::write(file("want"), show(&case.want)).unwrap();
     }
     let result = if passed { "pass".into() } else { format!("FAIL: {got:?}") };
-    let command = header.run.cmd.join(" ").replace('|', "\\|").replace('\n', " ");
+    let command = header.run.exec.argv.join(" ").replace('|', "\\|").replace('\n', " ");
     (passed, format!("| {} | `{command}` | {result} | {} |", full_name(case), missing.join(" ")))
 }

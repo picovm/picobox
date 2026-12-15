@@ -397,9 +397,8 @@ fn a_dropped_message_leaves_waiting_stdin_whole() {
     use std::io::Read;
     let name = Stopping::run(&[&reference("busybox")]);
     let socket = tests_common::data().join(format!("run/{}.sock", name.0));
-    let argv = ["sh", "-c", "sleep 2; tr -d a | wc -c"].map(String::from);
     // Its head and payload, as it goes.
-    let exec = picobox_runtime::exec_message(0, "", "", &argv, &[]);
+    let exec = tests_common::exec_message(&["sh", "-c", "sleep 2; tr -d a | wc -c"]);
     let message = |kind: u8, payload: &[u8]| [&head(kind, payload.len())[..], payload].concat();
     let stdin = vec![b'a'; 64 << 10];
     // The first fills the pipe; the second waits, as the SIGNAL comes.

@@ -13,7 +13,7 @@
 //! file holds only its own events: its journal is its parent's up to the
 //! end, then them (`read`).
 
-use crate::Run;
+use crate::{Exec, Run};
 use picobox_abi::*;
 use std::error::Error;
 use std::fs;
@@ -134,16 +134,8 @@ fn header(bytes: &[u8]) -> Header {
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let (boot, control) = read_boot(&bytes[nul + 1..]);
     let (&flags, payload) = control[init::HEAD..].split_first().unwrap();
-    let (argc, envc, strings) = init::command(payload);
-    let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
-    let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
-    let cwd = take(1).concat();
-    let user = take(1).concat();
     let run = Run {
-        cmd: take(argc),
-        env: take(envc),
-        cwd,
-        user,
+        exec: Exec::parse(payload),
         boot_time_ns: boot.boot_time_ns,
         ram: boot.ram,
         serve: flags & init::BACKGROUND != 0,
@@ -176,12 +168,11 @@ pub(crate) fn event<'a>(events: &mut &'a [u8]) -> io::Result<Event<'a>> {
 }
 
 /// A journal as a person reads it (`pbox journal`), with no VM: a line
-/// per thing to recognize, each at its index (the events before it,
-/// as `--at` counts): stdin's inputs, a stdin with none yet, stdin's end,
-/// a DIAL's or LISTEN's result, and each run of reads on one dialed channel
-/// as one line; POLLs and other responses with no data left out. `verbose`: every response instead, a POLL's own timeout (its
-/// channel count, `is_timed_out`) as "timeout".
-pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
+/// per event, at its index (the events before it, as `--at` counts): the
+/// seconds since the first host time, the call, its result, its data's
+/// length and first bytes; a POLL's own timeout (its channel count,
+/// `is_timed_out`) as "timeout".
+pub fn show(journal: &[u8]) -> Result<String, Box<dyn Error>> {
     let (_, all) = parse(journal)?;
     let first = events(all)
         .find_map(|event| match event {
@@ -191,78 +182,21 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
         .unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let mut out = String::new();
-    let mut reads: Option<ReadRun> = None;
-    let flush = |reads: &mut Option<ReadRun>, out: &mut String| {
-        if let Some(ReadRun { at, channel, reads, bytes, first, last }) = reads.take() {
-            let span = secs(last) - secs(first);
-            *out +=
-                &format!("{at:>8}  RECV on {channel}: {reads} reads, {bytes} bytes, {span:.3} s\n");
-        }
-    };
     for (at, event) in events(all).enumerate() {
-        let (Response { op, channel, result, time }, data) = match event {
-            Event::Response(response, data) => (response, data),
+        out += &match event {
+            Event::Response(Response { op, channel, result, time }, data) => {
+                let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
+                let call = call_name(op, channel);
+                let head = data[..data.len().min(32)].escape_ascii();
+                format!("{at:>8} {t:>10} {call:<14} {result:>8} {:>6} {head}\n", data.len())
+            }
             Event::Timeout(channels) => {
-                if verbose {
-                    let len = channels as usize * size_of::<u32>();
-                    out += &format!(
-                        "{at:>8} {:>10} {:<14} {:>8} {len:>6} \n",
-                        "-", "POLL on 0", "timeout"
-                    );
-                }
-                continue;
+                let len = channels as usize * size_of::<u32>();
+                format!("{at:>8} {:>10} {:<14} {:>8} {len:>6} \n", "-", "POLL on 0", "timeout")
             }
         };
-        if verbose {
-            let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
-            let call = call_name(op, channel);
-            let head = data[..data.len().min(32)].escape_ascii();
-            out += &format!("{at:>8} {t:>10} {call:<14} {result:>8} {:>6} {head}\n", data.len());
-            continue;
-        }
-        let line = match (op, channel) {
-            (RECV, CONTROL) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
-            (RECV, CONTROL) if result == -libc::EAGAIN as i64 => {
-                "stdin none yet (a stop, or a wait)".into()
-            }
-            (RECV, CONTROL) if result == 0 => "stdin closed".into(),
-            (DIAL | LISTEN, _) => {
-                format!("{} on {channel}: {result}", OP_NAMES[op as usize])
-            }
-            (RECV | ACCEPT, _) if result > 0 => {
-                match &mut reads {
-                    Some(run) if run.channel == channel => {
-                        run.reads += 1;
-                        run.bytes += data.len();
-                        run.last = time;
-                    }
-                    _ => {
-                        flush(&mut reads, &mut out);
-                        let bytes = data.len();
-                        reads =
-                            Some(ReadRun { at, channel, reads: 1, bytes, first: time, last: time });
-                    }
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        flush(&mut reads, &mut out);
-        out += &format!("{at:>8}  {line}\n");
     }
-    flush(&mut reads, &mut out);
     Ok(out)
-}
-
-/// A run of reads on one channel, a line of `show`'s: its index, its
-/// count and bytes, and its first and last read's time.
-struct ReadRun {
-    at: usize,
-    channel: u32,
-    reads: usize,
-    bytes: usize,
-    first: u64,
-    last: u64,
 }
 
 /// A call as a person reads it: its op's name, and its channel.
@@ -362,15 +296,13 @@ mod tests {
     }
 
     fn header() -> Header {
-        let run = Run {
-            cmd: vec!["sh".into()],
-            env: vec!["A=b".into()],
+        let exec = Exec {
             cwd: "/".into(),
             user: "agent".into(),
-            boot_time_ns: 7,
-            ram: 1 << 30,
-            serve: true,
+            argv: vec!["sh".into()],
+            env: vec!["A=b".into()],
         };
+        let run = Run { exec, boot_time_ns: 7, ram: 1 << 30, serve: true };
         Header { image: "ab".into(), run }
     }
 
@@ -415,10 +347,10 @@ mod tests {
     /// No arguments, one empty one, and several read back as written.
     #[test]
     fn header_round_trips() {
-        let cmds = [vec![], vec![String::new()], vec!["a b".into(), String::new()]];
-        for cmd in cmds {
+        let argvs = [vec![], vec![String::new()], vec!["a b".into(), String::new()]];
+        for argv in argvs {
             let mut h = header();
-            h.run.cmd = cmd;
+            h.run.exec.argv = argv;
             let mut journal = Vec::new();
             Recorder::new(Live::new(Fake::default()), &mut journal, &h, None).unwrap();
             assert_eq!(parse(&journal).unwrap().0, h);
@@ -689,36 +621,20 @@ mod tests {
         assert!(err.to_string().contains("event 1: a response to Accept"), "{err}");
     }
 
-    /// What `pbox journal` shows of a journal: its lines (POLLs left out,
-    /// two reads on one channel one line); with -v, each response, here
-    /// indexes 2 and 3.
+    /// What `pbox journal` shows of a journal: each response, a line each
+    /// (a POLL's own timeout's: `timeouts_record_as_their_channel_count`).
     #[test]
     fn a_journal_shows() {
         let s = 1_000_000_000;
         let journal = [
             boot_frame(),
             response(RECV, CONTROL, 3, s, b"ls\n"),
-            response(DIAL, 4, 0, 0, b""),
             response(POLL, 0, 0, 2 * s, &[1, 0, 0, 0]),
-            response(RECV, 4, 5, 2 * s, b"hello"),
-            response(RECV, 4, 2, 3 * s, b"!!"),
-            response(RECV, CONTROL, -libc::EAGAIN as i64, 0, b""),
-            response(RECV, CONTROL, 0, 0, b""),
         ]
         .concat();
-        let shown = "       0  stdin \"ls\\n\"
-       1  DIAL on 4: 0
-       3  RECV on 4: 2 reads, 7 bytes, 1.000 s
-       5  stdin none yet (a stop, or a wait)
-       6  stdin closed
-";
-        assert_eq!(show(&journal, false).unwrap(), shown);
-        let every = "       2      1.000 POLL on 0             0      4 \\x01\\x00\\x00\\x00
-       3      1.000 RECV on 4             5      5 hello
-";
-        let verbose = show(&journal, true).unwrap();
-        let lines: String = verbose.lines().skip(2).take(2).map(|l| format!("{l}\n")).collect();
-        assert_eq!(lines, every);
+        let shown = "       0      0.000 RECV on 0             3      3 ls\\n
+       1      1.000 POLL on 0             0      4 \\x01\\x00\\x00\\x00\n";
+        assert_eq!(show(&journal).unwrap(), shown);
     }
 
     /// A journal's events, each a response with its data or a POLL's own
@@ -768,7 +684,7 @@ mod tests {
         assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
         let events = parse(&journal).unwrap().1;
         assert_eq!(events[..24], [4, 0, 0, 0, 1, 0, 0, 0].repeat(3));
-        let shown = show(&journal, true).unwrap();
+        let shown = show(&journal).unwrap();
         let line = "       0          - POLL on 0       timeout      4 \n";
         assert!(shown.starts_with(line), "{shown}");
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();

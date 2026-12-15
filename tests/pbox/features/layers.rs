@@ -601,7 +601,7 @@ fn journals_with(
         // A record or cache entry another build is writing at once may be cut short.
         let Ok(bytes) = picobox_runtime::journal::read(&file) else { continue };
         let Ok((header, _)) = picobox_runtime::journal::parse(&bytes) else { continue };
-        if header.run.env.contains(&var) {
+        if header.run.exec.env.contains(&var) {
             headers.push(header);
         }
     }
@@ -1021,8 +1021,11 @@ fn a_failing_run_keeps_its_journal() {
     let err = String::from_utf8_lossy(&built.stderr);
     let kept = err.split("its journal: ").nth(1).expect("the journal named").trim();
     assert!(err.contains("line 2: RUN: exit code 3"), "{err}");
-    let journal = pbox(&["journal", kept]);
-    assert!(journal.contains(&format!("echo {said} && exit 3")), "{journal}");
+    // It holds the step's command, and `pbox journal` reads it.
+    let step = format!("echo {said} && exit 3");
+    let journal = fs::read(kept).unwrap();
+    assert!(journal.windows(step.len()).any(|w| w == step.as_bytes()), "{kept}: no {step:?}");
+    pbox(&["journal", kept]);
     let failed = tests_common::data().join("builds/failed");
     assert!(Path::new(kept).starts_with(&failed), "kept in the failed builds' records: {kept}");
     assert!(pbox(&["replay", kept]).contains(&said), "the replay runs it again");

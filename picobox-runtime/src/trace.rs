@@ -122,7 +122,7 @@ struct Entry {
 }
 
 /// What `counter` counted so far.
-pub fn count(mut counter: &File) -> io::Result<u64> {
+fn count(mut counter: &File) -> io::Result<u64> {
     let mut count = [0; 8];
     counter.read_exact(&mut count)?;
     Ok(u64::from_le_bytes(count))
@@ -180,8 +180,8 @@ fn function(addr: u64) -> Option<&'static str> {
 }
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
-/// a read giving the count (tests bound a run's cost so).
-pub fn counter() -> io::Result<File> {
+/// a read giving the count.
+fn counter() -> io::Result<File> {
     let count_alone = 0;
     open(PERF_COUNT_HW_INSTRUCTIONS, count_alone, None)
 }

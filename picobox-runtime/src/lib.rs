@@ -66,21 +66,16 @@ const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
 /// What a VM runs: a command, as `docker run` gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
-    /// The command (argv), its environment, and its directory (created if
-    /// missing).
-    pub cmd: Vec<String>,
-    pub env: Vec<String>,
-    pub cwd: String,
-    /// Who it runs as, as docker's `--user` names one (the image's USER;
-    /// empty: root), and every later command unless it names its own.
-    pub user: String,
+    /// The command; its directory is made if missing, and its user is
+    /// every later command's unless that command names its own.
+    pub exec: Exec,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
-    /// A live environment's (`pbox run -d`): our init runs `cmd` in the
+    /// A live environment's (`pbox run -d`): our init runs `exec` in the
     /// background, its stdio /dev/null, and serves commands on CONTROL
-    /// (`env/`); else init execs `cmd` in its place, its stdin and output
+    /// (`env/`); else init execs it in its place, its stdin and output
     /// the run's.
     pub serve: bool,
 }
@@ -90,7 +85,7 @@ impl Run {
     /// says.
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
         let flags = if self.serve { init::BACKGROUND } else { 0 };
-        let entry = exec_message(flags, &self.cwd, &self.user, &self.cmd, &self.env);
+        let entry = self.exec.message(flags);
         let head = Boot {
             boot_time_ns: self.boot_time_ns,
             control: entry.len() as u32,
@@ -112,19 +107,43 @@ pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
     }
 }
 
-/// An EXEC for our init (picobox-init's): its `flags`, then a command's
-/// payload, its directory `cwd`, its `user`, `argv`, and its variables
-/// `env`.
-pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[String]) -> Vec<u8> {
-    let mut strings = Vec::new();
-    for s in [cwd, user].into_iter().chain(argv.iter().chain(env).map(String::as_str)) {
-        strings.extend(s.as_bytes());
-        strings.push(0);
+/// A command as our init's EXEC carries it (picobox-abi's `init`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Exec {
+    /// Its directory (empty: the environment's).
+    pub cwd: String,
+    /// Who it runs as, as docker's `--user` names one (empty: an image's
+    /// root, an environment's entrypoint's user).
+    pub user: String,
+    pub argv: Vec<String>,
+    pub env: Vec<String>,
+}
+
+impl Exec {
+    /// Its EXEC: `flags`, the counts, then the strings, each NUL-ended.
+    pub fn message(&self, flags: u8) -> Vec<u8> {
+        let Exec { cwd, user, argv, env } = self;
+        let mut strings = Vec::new();
+        for s in [cwd, user].into_iter().chain(argv).chain(env) {
+            strings.extend(s.as_bytes());
+            strings.push(0);
+        }
+        let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
+        let len = init::FLAGS + init::COUNTS + strings.len();
+        let head = init::head(init::EXEC, len);
+        [&head[..], &[flags], counts.as_flattened(), &strings].concat()
     }
-    let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
-    let len = init::FLAGS + init::COUNTS + strings.len();
-    let head = init::head(init::EXEC, len);
-    [&head[..], &[flags], counts.as_flattened(), &strings].concat()
+
+    /// An EXEC's payload (past its flags) back into its command.
+    pub(crate) fn parse(payload: &[u8]) -> Exec {
+        let (argc, envc, strings) = init::command(payload);
+        let mut strings =
+            strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
+        let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
+        let cwd = take(1).concat();
+        let user = take(1).concat();
+        Exec { cwd, user, argv: take(argc), env: take(envc) }
+    }
 }
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`

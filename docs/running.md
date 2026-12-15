@@ -73,7 +73,7 @@ Each line has the format:
 <index> <time> <thread> <name> <arg0> <arg1> <arg2> = <result> ins <n>
 ```
 
-- **`index`**: journal event count before syscall entry. A syscall that reads from the host receives the journal response at this index (inspect with `pbox journal -v`, or stop just before it with `pbox replay <journal> --at <index>`).
+- **`index`**: journal event count before syscall entry. A syscall that reads from the host receives the journal response at this index (inspect with `pbox journal`, or stop just before it with `pbox replay <journal> --at <index>`).
 - **`time`**: guest virtual time in nanoseconds ([time.md](time.md)).
 - **`thread`**: kernel thread slot (`tid - 1` until a slot is reused).
 - **`name`**: x86-64 syscall name (or numeric ID if unknown).

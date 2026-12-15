@@ -69,9 +69,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         // Journals
         ["replay", journal, "--at", n, owner @ ..] => envs::replay_at(data, journal, n, owner),
         ["replay", flags @ .., file] => run::replay(data, flags, file),
-        ["journal", flags @ .., file] if flags.iter().all(|f| *f == "-v") => {
-            run::journal(file, flags.contains(&"-v"))
-        }
+        ["journal", file] => run::journal(file),
         _ => images(),
     }
 }

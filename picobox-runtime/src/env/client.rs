@@ -4,6 +4,7 @@
 use super::list::{Listing, listed, remove_with_record};
 use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::{is_readable, name_of};
+use crate::Exec;
 use picobox_abi::init::{HEAD, MOST_STDIN, STDIN, head};
 use std::ffi::OsStr;
 use std::fs;
@@ -68,7 +69,8 @@ impl Env {
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
         let mut s = connect(&self.socket)?;
-        let mut request = protocol::exec(cwd, user, argv, env, flags)?;
+        let exec = Exec { cwd: cwd.into(), user: user.into(), argv: argv.into(), env: env.into() };
+        let mut request = protocol::exec(&exec, flags)?;
         // No input: its end, an empty STDIN, goes with the request, and the
         // command runs on this thread alone, as a thread is costly.
         if stdin.is_none() {

@@ -8,13 +8,13 @@ use super::server::{
     Held, Served, Server, exit, free_address, hold_address, serve, serve_snapshot,
 };
 use super::{pidfd, private_file, random_hex};
-use crate::ImageFile;
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::oci;
 use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::store;
+use crate::{ImageFile, VmState};
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
 use picobox_vmm::live::{HostIo, Live};
 use picobox_vmm::{Ran, Vm};
@@ -93,7 +93,7 @@ pub fn plan(
     let cmd = config.argv(args, opts.entrypoint);
     let mut run = config.run(cmd);
     if let Some(dir) = opts.workdir {
-        run.cwd = dir.into();
+        run.exec.cwd = dir.into();
     }
     if let Some(memory) = opts.memory {
         // Whole 2 MiB pages, the host's unit of RAM (`Memory::new`).
@@ -262,27 +262,34 @@ fn resume(
 ) -> Result<Snapshot, Box<dyn Error>> {
     // There, read or not: its branches' journals point at it.
     fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
-    let at = checkpoint.as_ref().map_or(0, |(.., at)| *at);
-    let replayed = checkpoint.is_none() || n > at;
-    let recorded = replayed.then(|| journal::read(file.as_ref())).transpose()?;
-    let header = match &checkpoint {
-        Some((_, header, ..)) => header.clone(),
-        None => journal::parse(recorded.as_deref().expect("read for a boot"))?.0,
-    };
-    if !header.run.serve {
-        return Err("not a live environment's journal".into());
-    }
-    let image = store::local_layers(data, &header.image)?;
-    let state = match checkpoint {
-        Some((mut input, _, parent, _)) => {
-            Some((checkpoint::read(data, &mut input, &header, &image, kept)?, parent.end))
+    let live_image = |header: &Header| {
+        if !header.run.serve {
+            return Err("not a live environment's journal".into());
         }
-        None => None,
+        store::local_layers(data, &header.image)
+    };
+    let (header, image, start) = match checkpoint {
+        None => {
+            let recorded = journal::read(file.as_ref())?;
+            let header = journal::parse(&recorded)?.0;
+            let image = live_image(&header)?;
+            (header, image, Start::Boot(recorded))
+        }
+        Some((mut input, header, parent, at)) => {
+            let recorded = if at < n { Some(journal::read(file.as_ref())?) } else { None };
+            let image = live_image(&header)?;
+            let state = checkpoint::read(data, &mut input, &header, &image, kept)?;
+            let start = match recorded {
+                Some(recorded) => Start::Before(state, at, recorded),
+                None => Start::At(state, parent.end),
+            };
+            (header, image, start)
+        }
     };
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.snap", random_hex(6)?));
-    let ready = || -> Result<(picobox_vmm::VmState, Served), Box<dyn Error>> {
+    let ready = || -> Result<(VmState, Served), Box<dyn Error>> {
         close_inherited()?;
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
@@ -294,25 +301,13 @@ fn resume(
         // listeners so far, never the host's here, are lost.
         kept.source.held = Held::Pending(Vec::new());
         kept.source.index = n; // its responses so far
-        let (snapshot, end) = match &recorded {
-            None => state.expect("a checkpoint at `n`"),
-            Some(recorded) => {
-                let mut vm = match state {
-                    Some((state, _)) => state.resume()?,
-                    None => crate::boot(data, &image, &header.run, false)?,
-                };
-                let mut replay =
-                    Replay::new(Quiet, recorded)?.starting_at(at as usize)?.until(n as usize);
-                if n > at {
-                    match crate::run(&mut vm, &mut replay) {
-                        Ok(Ran::Stopped) => {}
-                        Ok(_) => return Err(format!("the journal has no event {n}").into()),
-                        Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
-                    }
-                }
-                let cpu = vm.save_cpu()?;
-                (vm.into_state(cpu), replay.end())
+        let (snapshot, end) = match start {
+            Start::At(state, end) => (state, end),
+            Start::Boot(recorded) => {
+                let vm = crate::boot(data, &image, &header.run, false)?;
+                replay_to(vm, &recorded, 0, n)?
             }
+            Start::Before(state, at, recorded) => replay_to(state.resume()?, &recorded, at, n)?,
         };
         // Its branches' recordings go on from what its VM was given.
         let journal = Some(Prefix { name: file.to_owned(), end });
@@ -321,6 +316,37 @@ fn resume(
     };
     forked(ready, |(snapshot, host)| -> ! { exit(serve_snapshot(snapshot, host)) })?;
     Ok(Snapshot { socket: path })
+}
+
+/// Where `resume` starts from.
+enum Start {
+    /// A boot, its journal (read whole) replayed from the first event.
+    Boot(Vec<u8>),
+    /// A checkpoint's state at the index asked, its journal's end there.
+    At(VmState, u64),
+    /// A checkpoint's state at an index before the one asked, its journal
+    /// (read whole) replayed on from there.
+    Before(VmState, u64, Vec<u8>),
+}
+
+/// `vm`, at index `at` of the journal `recorded`, replayed to its first
+/// `n` events, stopped there: its state and the journal's end there.
+fn replay_to(
+    mut vm: Vm,
+    recorded: &[u8],
+    at: u64,
+    n: u64,
+) -> Result<(VmState, u64), Box<dyn Error>> {
+    let mut replay = Replay::new(Quiet, recorded)?.starting_at(at as usize)?.until(n as usize);
+    if n > at {
+        match crate::run(&mut vm, &mut replay) {
+            Ok(Ran::Stopped) => {}
+            Ok(_) => return Err(format!("the journal has no event {n}").into()),
+            Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
+        }
+    }
+    let cpu = vm.save_cpu()?;
+    Ok((vm.into_state(cpu), replay.end()))
 }
 
 /// In a grandchild process, `ready`, then once it is, `serve` what it made,

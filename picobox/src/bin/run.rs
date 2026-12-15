@@ -135,14 +135,14 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
     };
     let (image, mut header) = picobox_runtime::env::plan(data, image, args, &opts.env)?;
     // An environment (-d) with none runs none; a run needs one.
-    if header.run.cmd.is_empty() && !opts.detach {
+    if header.run.exec.argv.is_empty() && !opts.detach {
         eprintln!("pbox: the image has no command; give one");
         process::exit(2);
     }
     for var in opts.vars {
         let pair = var.split_once('=').filter(|(name, _)| !name.is_empty());
         let (name, value) = pair.ok_or(format!("-e {var}: not K=V"))?;
-        picobox_runtime::set_var(&mut header.run.env, name, value);
+        picobox_runtime::set_var(&mut header.run.exec.env, name, value);
     }
     if !matches!(opts.env.addr, Addr::Free) && !opts.detach {
         return Err("--publish and --no-publish are for an environment (-d)".into());
@@ -225,9 +225,9 @@ pub(super) fn replay(data: &Path, flags: &[&str], file: &str) -> Result<(), Box<
     looked(vm, host, observers, started, |host| host.finish().map(drop))
 }
 
-/// `pbox journal [-v] <file>`: the journal's events, a line each.
-pub(super) fn journal(file: &str, verbose: bool) -> Result<(), Box<dyn Error>> {
-    print!("{}", journal::show(&journal::read(file.as_ref())?, verbose)?);
+/// `pbox journal <file>`: the journal's events, a line each.
+pub(super) fn journal(file: &str) -> Result<(), Box<dyn Error>> {
+    print!("{}", journal::show(&journal::read(file.as_ref())?)?);
     Ok(())
 }
 
