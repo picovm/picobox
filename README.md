@@ -176,6 +176,24 @@ hypercalls, which are also what a journal records. An environment's whole
 state lives in guest memory, so branching is a copy-on-write fork of the
 VMM process.
 
+**Memory.** Guest RAM is backed by the host's demand-zeroed anonymous
+memory, so every metadata table encodes zero as empty and initialization
+takes O(1) time however much RAM is configured. Long-lived frames (written
+files) and short-lived ones (process memory) grow the frame pool from
+opposite ends, so whole 2 MB hugepages empty out when processes exit, and
+the VMM hands them back to the host directly, with no balloon driver.
+
+![Guest physical memory layout: kernel state, out-of-band metadata tables, a frame pool growing from both ends, and the read-only image](docs/memory-layout.png)
+
+**Files.** Instead of a virtual disk under OverlayFS, the container image is
+mapped read-only into guest memory and shared through the host's page
+cache. The guest reads its metadata and file data in place, with no guest
+page cache and no VM exits. Writes go to an in-memory upper layer that
+allocates state lazily, copying a file up on its first change, so files
+branch together with RAM and need no disk blocks or crash consistency.
+
+![Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer](docs/fs-layout.png)
+
 ![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
 
 Because the kernel runs one vCPU with virtual time and seeded randomness,
