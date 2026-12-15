@@ -82,8 +82,11 @@ core::arch::global_asm!(
     "ret",
 );
 
+/// `probe_read` or `probe_write`.
+type Probe = unsafe extern "C" fn(start: u64, end: u64) -> u64;
+
 unsafe extern "C" {
-    // Each, given a nonempty range in the program's half (`check`), where a
+    // Each, given a nonempty range in the program's half (`access_ok`), where a
     // byte either is mapped or faults and ends the probe; the program
     // doesn't run during it (one CPU).
     fn probe_read(start: u64, end: u64) -> u64;
@@ -111,10 +114,10 @@ pub fn fixup(rip: u64) -> Option<u64> {
 
 // ## The program's memory
 
-/// EFAULT unless [addr, addr + len) is in the program's half, past NULL
-/// (an empty range may come with a NULL pointer). Rust has no reference at
-/// NULL, and the kernel's own memory wouldn't fault.
-fn check(addr: u64, len: usize) -> Result<()> {
+/// Whether [addr, addr + len) is in the program's half, past NULL (an
+/// empty range may come with a NULL pointer): EFAULT if not. Rust has no
+/// reference at NULL, and the kernel's own memory wouldn't fault.
+fn access_ok(addr: u64, len: usize) -> Result<()> {
     let end = addr.checked_add(len as u64).filter(|&end| end <= TASK_SIZE_MAX);
     if len == 0 || (addr != 0 && end.is_some()) { Ok(()) } else { Err(EFAULT) }
 }
@@ -127,19 +130,19 @@ fn memory(addr: u64, len: usize) -> &'static mut [u8] {
 
 /// The program's memory, at an address it passed us.
 pub fn bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
-    check(addr, len)?;
-    // SAFETY: a checked range, nonempty.
-    if len > 0 && unsafe { probe_read(addr, addr + len as u64) } != 0 {
-        return Err(EFAULT);
-    }
-    Ok(memory(addr, len))
+    Ok(probed(addr, len, probe_read)?)
 }
 
 /// The program's memory to write, every page its own (copied on write).
 pub fn bytes_mut(addr: u64, len: usize) -> Result<&'static mut [u8]> {
-    check(addr, len)?;
+    probed(addr, len, probe_write)
+}
+
+/// [addr, addr + len), checked, then each page touched by `probe`.
+fn probed(addr: u64, len: usize, probe: Probe) -> Result<&'static mut [u8]> {
+    access_ok(addr, len)?;
     // SAFETY: a checked range, nonempty.
-    if len > 0 && unsafe { probe_write(addr, addr + len as u64) } != 0 {
+    if len > 0 && unsafe { probe(addr, addr + len as u64) } != 0 {
         return Err(EFAULT);
     }
     Ok(memory(addr, len))
@@ -198,10 +201,10 @@ pub fn path(addr: u64) -> Result<&'static [u8]> {
 /// `max` bytes, read where it is: `scan_user` finds its NUL, so every byte
 /// of it is mapped.
 pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
-    check(addr, 1)?;
+    access_ok(addr, 1)?;
     let room = (TASK_SIZE_MAX - addr).min(max as u64);
     let end = addr + room;
-    // SAFETY: a nonempty range in the program's half (`check`).
+    // SAFETY: a nonempty range in the program's half (`access_ok`).
     match unsafe { scan_user(addr, end) } {
         u64::MAX => Err(EFAULT),
         nul if nul < end => Ok(memory(addr, (nul - addr) as usize)),
