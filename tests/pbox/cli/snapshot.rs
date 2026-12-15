@@ -119,8 +119,9 @@ fn a_snapshot_out_of_fds_waits_idle() {
 }
 
 /// `pbox ps` (and `ls`) lists environments and snapshots a line each, a
-/// copy with its source and the index it was copied at; `--json` gives
-/// each record. Copies still name a stopped source.
+/// copy with its source and the index it was copied at, as the records
+/// `picobox_runtime::env::list` reads hold them. Copies still name a
+/// stopped source.
 #[test]
 fn ps_lists_each_with_its_source() {
     let _alone = sweeps_alone();
@@ -133,20 +134,19 @@ fn ps_lists_each_with_its_source() {
     let started = pbox(&["branch", &snapshot]).trim().to_owned();
     let _copies = [branch.clone(), snapshot.clone(), started.clone()].map(Stopping);
     // Ours, by name: other tests' run beside.
-    let records = || -> std::collections::HashMap<String, serde_json::Value> {
-        let lines = pbox(&["ps", "--json"]);
-        let records = lines.lines().map(|line| serde_json::from_str(line).unwrap());
-        records.map(|r: serde_json::Value| (r["name"].as_str().unwrap().to_owned(), r)).collect()
+    let records = || -> std::collections::HashMap<String, picobox_runtime::env::Listing> {
+        let all = picobox_runtime::env::list(tests_common::data()).unwrap();
+        all.into_iter().map(|listing| (listing.name.clone(), listing)).collect()
     };
     let listed = records();
-    assert!(listed[&env]["parent"].is_null(), "{}", listed[&env]);
-    assert_eq!(listed[&env]["image"], *image);
-    assert!(listed[&env]["memory"].as_u64().unwrap() > 0, "{}", listed[&env]);
+    assert!(listed[&env].parent.is_none());
+    assert_eq!(listed[&env].image, *image);
+    assert!(listed[&env].memory > 0);
     let copies = [(&branch, &env), (&snapshot, &env), (&started, &snapshot)];
     for (copy, source) in copies {
-        let parent = &listed[copy]["parent"];
-        assert_eq!(parent["name"], **source, "{copy}: {parent}");
-        assert!(parent["index"].as_u64().unwrap() > 0, "{copy}: {parent}");
+        let parent = listed[copy].parent.as_ref().unwrap();
+        assert_eq!(parent.name, **source, "{copy}");
+        assert!(parent.index > 0, "{copy}");
     }
     let lines = pbox(&["ps"]);
     let ls = pbox(&["ls"]);
@@ -156,20 +156,20 @@ fn ps_lists_each_with_its_source() {
     }
     assert!(line_of(&lines, &env).starts_with(&format!("{env}  {image}  ")), "{lines}");
     for (copy, source) in copies {
-        let index = &listed[copy]["parent"]["index"];
+        let index = listed[copy].parent.as_ref().unwrap().index;
         let from = format!("  from {source} at {index}");
         assert!(line_of(&lines, copy).ends_with(&from), "{lines}");
     }
     // Each environment at an address of its own, the snapshot at none.
-    let addrs = [&env, &branch, &started].map(|name| listed[name]["addr"].as_str().unwrap());
+    let addrs = [&env, &branch, &started].map(|name| listed[name].addr.unwrap());
     let distinct: std::collections::HashSet<_> = addrs.iter().collect();
     assert_eq!(distinct.len(), 3, "{addrs:?}");
-    assert!(listed[&snapshot]["addr"].is_null(), "{}", listed[&snapshot]);
+    assert!(listed[&snapshot].addr.is_none());
 
     pbox(&["stop", &env]);
     let listed = records();
     assert!(!listed.contains_key(&env), "a stopped environment listed");
-    assert_eq!(listed[&branch]["parent"]["name"], *env);
+    assert_eq!(listed[&branch].parent.as_ref().unwrap().name, *env);
     let lines = pbox(&["ps"]);
     assert!(line_of(&lines, &branch).contains(&format!("  from {env} at ")), "{lines}");
 }

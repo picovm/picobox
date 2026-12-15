@@ -92,7 +92,7 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 - `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, detach=False, timeout=None) -> Env`: starts a detached environment (mirroring `pbox run -d`). `memory` accepts bytes or size strings like `"8g"`. `publish` defaults to an auto-assigned loopback address, accepts an explicit address, or `False` for `--no-publish`. Pass `entrypoint=""` to skip the image's default command. If startup exceeds `timeout` seconds (when `detach=False`), the spawned `pbox` process is killed and `picobox.Timeout` is raised.
 - `picobox.restore(path) -> Snapshot`: restores a checkpoint file (`pbox restore <file>`).
 - `picobox.replay(journal, at=index) -> Snapshot`: replays a journal to `index` (`pbox replay <journal> --at <index>`).
-- `picobox.list() -> list[dict]`: lists all environments and snapshots on the host, matching `pbox ps --json` ([environments.md](environments.md)).
+- `picobox.list() -> list[dict]`: lists all environments and snapshots on the host, the records `pbox ps` lists ([environments.md](environments.md)).
 - `picobox.digest(image) -> str | None`: returns the stored manifest digest (`sha256:<hex>`) for `image`, or `None`.
 - `picobox.gc(image) -> int`: removes `image` and unreferenced files (`pbox gc <image>`), returning bytes reclaimed (raises `picobox.Error` if missing).
 - `picobox.__version__`: package version plus build commit as a PEP 440 local label (e.g., `0.1.0+g1a2b3c4`, with `.dirty` if uncommitted changes were present).

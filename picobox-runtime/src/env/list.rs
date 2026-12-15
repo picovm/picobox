@@ -35,7 +35,7 @@ pub struct Parent {
 
 /// An environment's or a snapshot's record, `<name>.json` beside its API
 /// socket (`write_record`), with its server's memory as it is listed
-/// (`list`): as its file holds it and `pbox ps --json` prints it.
+/// (`list`): as its file holds it.
 #[derive(Serialize, Deserialize)]
 pub struct Listing {
     pub name: String,

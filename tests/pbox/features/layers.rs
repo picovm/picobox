@@ -1194,9 +1194,8 @@ fn started(image: &str) -> String {
 fn a_large_stdin_leaves_its_server_no_bigger() {
     let id = started(&reference("busybox"));
     pbox(&["exec", &id, "true"]);
-    let listed = pbox(&["ps", "--json"]);
-    let mut lines = listed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
-    let pid = lines.find(|e| e["name"] == id.as_str()).unwrap()["pid"].as_u64().unwrap();
+    let env = picobox_runtime::env::Env::open(tests_common::data(), &id).unwrap();
+    let pid = env.status().unwrap().pid;
     let own = || {
         let (mut kb, mut guest) = (0, false);
         for line in fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap().lines() {

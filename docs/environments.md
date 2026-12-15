@@ -232,8 +232,7 @@ journal, shifting journal indexes. Records whose pid no longer matches
 automatically.
 
 `pbox ps` prints environments oldest first (`name`, `image`, `memory`, `addr`,
-and `from <source> at <index>` for copies); `pbox ps --json` prints one JSON
-record per line.
+and `from <source> at <index>` for copies).
 
 ## Branch (`Env::branch`, `pbox branch`)
 

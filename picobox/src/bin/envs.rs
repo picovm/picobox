@@ -87,14 +87,10 @@ pub(super) fn replay_at(
 /// `pbox ps` (or `ls`): the environments and snapshots there are
 /// (`picobox_runtime::env::list`), oldest first, a line each: its name,
 /// image, memory, address, and the source it was copied from and at what
-/// index. With `--json`, a record a line, as it is.
-pub(super) fn ps(data: &Path, json: bool) -> Result<(), Box<dyn Error>> {
+/// index.
+pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
     let mut all = picobox_runtime::env::list(data)?;
     all.sort_by_key(|status| status.started);
-    if json {
-        all.iter().for_each(|status| println!("{}", serde_json::to_string(status).unwrap()));
-        return Ok(());
-    }
     for status in all {
         let mib = status.memory as f64 / (1 << 20) as f64;
         let addr = status.addr.map_or(String::new(), |addr| format!("  {addr}"));

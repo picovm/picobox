@@ -15,7 +15,7 @@ Environments:
             [--stat[=json]] <name> <cmd>...
   pbox cp <name>:<path> <dest> | pbox cp <src> <name>:<path>
   pbox stop <name> | pbox rm -f <name>
-  pbox ps [--json]                      (or ls)
+  pbox ps                               (or ls)
 
 Snapshots and branches:
   pbox snapshot <name>                  a live environment, frozen in memory

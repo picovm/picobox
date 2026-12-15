@@ -57,8 +57,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["exec", rest @ ..] => exec::exec_command(data, rest),
         ["stop", name] | ["rm", "-f", name] => Ok(stop(&api_socket(data, name)?)?),
         ["cp", from, dest] => envs::cp(data, from, dest),
-        ["ps" | "ls"] => envs::ps(data, false),
-        ["ps" | "ls", "--json"] => envs::ps(data, true),
+        ["ps" | "ls"] => envs::ps(data),
         // Snapshots and branches
         ["snapshot", name] => envs::snapshot(data, name),
         ["branch", name] if let Ok(socket) = api_socket(data, name) => envs::branch(&socket),

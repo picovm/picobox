@@ -32,7 +32,6 @@ test = false
 
 [dependencies]
 libc = "0.2"
-serde_json = "1.0.154"
 picobox-abi.workspace = true
 picobox-runtime.workspace = true
 picobox-oci.workspace = true

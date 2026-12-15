@@ -66,9 +66,10 @@ struct Ran {
 }
 
 /// The environments and snapshots there are (`pbox ps`), live and
-/// detached, this process's and others': each one's record as `pbox ps
-/// --json` prints it, a dict (`started` in seconds since 1970, `parent`
-/// None or `{"name", "index"}`, `memory` its server's resident bytes).
+/// detached, this process's and others': each one's record
+/// (`picobox_runtime::env::Listing`), a dict (`started` in seconds since
+/// 1970, `parent` None or `{"name", "index"}`, `memory` its server's
+/// resident bytes).
 #[pyfunction]
 fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let loads = py.import("json")?.getattr("loads")?;
