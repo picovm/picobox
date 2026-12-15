@@ -3,13 +3,13 @@ cargo-features = ["profile-rustflags"]
 [workspace]
 # picobox-*/: the system. tests/: testing it, a crate a tier (tests/common:
 # what they share).
-members = ["picobox-*", "tests/*"]
+members = ["picobox", "picobox-*", "tests/*"]
 # The kernel builds for a bare-metal target, so plain `cargo build` and
 # `cargo test` skip it, and the guest test programs (tests/syscalls) build
 # only with their `programs` feature, which tests-common's artifact
 # dependency turns on; pbox embeds the kernel and the tests run the
 # programs.
-default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
+default-members = ["picobox", "picobox-abi", "picobox-image", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
 resolver = "3"
 
 [workspace.package]
@@ -74,19 +74,13 @@ codegen-units = 1
 rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
 # pbox and pbox-oci linked statically (static-pie), so a start loads no
-# libc or libgcc_s (what it means for name lookup: running.md). Their
-# packages' units alone (their libraries, `pbox`, `pbox-oci` and their
-# tests). The Python binding (picobox-py), a shared library loaded by
-# Python, is a package of its own, linked dynamically, which a
-# +crt-static unit can't be; the host's library in it was built so too,
-# which changes no code of it (none reads the feature).
-[profile.release.package.picobox-runtime]
+# libc or libgcc_s (what it means for name lookup: running.md): the
+# picobox package's units alone, its binaries and its library. The Python
+# binding (picobox-py), a shared library loaded by Python, links the
+# runtime's library dynamically, which a +crt-static unit can't be.
+[profile.release.package.picobox]
 rustflags = ["-Ctarget-feature=+crt-static"]
-[profile.dev.package.picobox-runtime]
-rustflags = ["-Ctarget-feature=+crt-static"]
-[profile.release.package.picobox-oci]
-rustflags = ["-Ctarget-feature=+crt-static"]
-[profile.dev.package.picobox-oci]
+[profile.dev.package.picobox]
 rustflags = ["-Ctarget-feature=+crt-static"]
 
 # The kernel and the test programs build as build dependencies (picobox-runtime's,

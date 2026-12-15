@@ -92,8 +92,8 @@ pub fn pbox() -> &'static Path {
         let dir = Path::new(env!("OUT_DIR")).join("pbox");
         fs::create_dir_all(&dir).unwrap();
         let bins = [
-            ("pbox", env!("CARGO_BIN_FILE_PICOBOX_RUNTIME_pbox")),
-            ("pbox-oci", env!("CARGO_BIN_FILE_PICOBOX_OCI_pbox-oci")),
+            ("pbox", env!("CARGO_BIN_FILE_PICOBOX_pbox")),
+            ("pbox-oci", env!("CARGO_BIN_FILE_PICOBOX_pbox-oci")),
         ];
         for (name, built) in bins {
             let aside = dir.join(format!("{name}.{}", std::process::id()));

@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// `pbox` is static-pie (picobox-runtime's profile links it with
+/// `pbox` is static-pie (the picobox package's profile links it with
 /// +crt-static, Cargo.toml; running.md): no program interpreter, so a
 /// start loads no libraries, and position-independent.
 #[test]

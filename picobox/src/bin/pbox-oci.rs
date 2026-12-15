@@ -4,7 +4,6 @@
 //! code: TLS, HTTP, archives (running.md).
 
 // `pbox`'s too: a user types `pbox` for either's commands.
-#[path = "../../picobox-runtime/src/bin/args.rs"]
 mod args;
 
 use args::{memory, reference, usage, value};

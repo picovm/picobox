@@ -1,0 +1,47 @@
+[package]
+name = "picobox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+# The two commands, `pbox` (src/bin/pbox/) and `pbox-oci` (src/bin/pbox-oci.rs),
+# with what both parse their arguments with (src/bin/args.rs), in one
+# package so `cargo install picobox` puts them side by side, where `pbox`
+# looks for `pbox-oci`; and as a library, picobox-runtime's, for Rust
+# users. `pbox` names none of picobox-oci's code, so links none of it.
+# The repository's tests/pbox/cli/ runs the binaries as commands.
+autobins = false
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "pbox"
+path = "src/bin/pbox/main.rs"
+test = false
+
+[[bin]]
+name = "pbox-oci"
+path = "src/bin/pbox-oci.rs"
+test = false
+
+[dependencies]
+libc = "0.2"
+serde_json = "1.0.154"
+picobox-abi.workspace = true
+picobox-runtime = { path = "../picobox-runtime" }
+picobox-oci = { path = "../picobox-oci" }
+
+# `cargo binstall picobox`: a release's static binaries in place of a
+# build, for the one target picobox runs on.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/pbox-x86_64-linux.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+
+[lints]
+workspace = true

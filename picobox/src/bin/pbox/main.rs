@@ -1,8 +1,8 @@
 //! The `pbox` command (`args::USAGE`; the README's Commands table says what
 //! each does, `docs/running.md` how), but for the commands of images,
-//! which it execs `pbox-oci` for (picobox-oci/src/main.rs). It takes docker's arguments for `run`,
-//! `run -d`, `exec`, `stop`, and `rm -f`, so harnesses that drive docker's
-//! command line can drive this one.
+//! which it execs `pbox-oci` for (../pbox-oci.rs). It takes docker's
+//! arguments for `run`, `run -d`, `exec`, `stop`, and `rm -f`, so harnesses
+//! that drive docker's command line can drive this one.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").

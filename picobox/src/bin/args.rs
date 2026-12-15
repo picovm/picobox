@@ -1,6 +1,6 @@
-//! What both binaries parse their arguments with, `pbox` and
-//! `pbox-oci` (picobox-oci/src/main.rs), and the usage of both: a user types `pbox`
-//! for either's commands.
+//! What both binaries parse their arguments with, `pbox` and `pbox-oci`
+//! (pbox-oci.rs), and the usage of both: a user types `pbox` for either's
+//! commands.
 
 use std::error::Error;
 use std::process;

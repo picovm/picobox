@@ -15,7 +15,7 @@ jobs:
       # The wheel's version is Cargo's: the tag must name it.
       - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # rustup reads rust-toolchain.toml and installs the pinned nightly.
-      - run: cargo build --release --locked -p picobox-runtime -p picobox-oci --bins
+      - run: cargo build --release --locked -p picobox --bins
       - run: |
           strip target/release/pbox target/release/pbox-oci
           mkdir -p dist/bin

@@ -10,20 +10,12 @@ publish.workspace = true
 
 # The host's side but for the VMM: the store (src/store.rs, and the OCI
 # images in it as `pbox` reads them, src/oci/), journals, live
-# environments, and the kernel a VM boots; and over them the `pbox`
-# command (src/bin/pbox/; src/bin/args.rs its and `pbox-oci`'s). Pulls,
-# loads and builds are picobox-oci's. The Python binding (picobox-py) is a
-# crate of its own. Unit tests sit with the code; the repository's
-# tests/pbox/cli/ runs the binaries as commands.
-autobins = false
-
+# environments, and the kernel a VM boots. The `pbox` command over them
+# is the picobox crate's; pulls, loads and builds are picobox-oci's. The
+# Python binding (picobox-py) is a crate of its own. Unit tests sit with
+# the code.
 [lib]
 doctest = false
-
-[[bin]]
-name = "pbox"
-path = "src/bin/pbox/main.rs"
-test = false
 
 [dependencies]
 libc = "0.2"

@@ -15,10 +15,11 @@ doctest = false
 
 [dependencies]
 serde_json = "1.0.154"
-# The library, and `pbox` (the Python binding's test spawns it).
-picobox-runtime = { path = "../../picobox-runtime", artifact = "bin:pbox", lib = true }
-# Its image commands, `pbox-oci`, which `pbox` execs, and their library.
-picobox-oci = { path = "../../picobox-oci", artifact = "bin:pbox-oci", lib = true }
+# The commands, `pbox` (the Python binding's test spawns it) and
+# `pbox-oci`, which `pbox` execs.
+picobox = { path = "../../picobox", artifact = ["bin:pbox", "bin:pbox-oci"] }
+picobox-runtime = { path = "../../picobox-runtime" }
+picobox-oci = { path = "../../picobox-oci" }
 picobox-abi.workspace = true
 libc = "0.2"
 
