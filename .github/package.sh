@@ -1,6 +1,6 @@
 #!/bin/sh
-# .github/package.sh [dir], run by the workflows (and by hand, to dry-run
-# a release): the crates a registry takes (picobox-abi, picobox-image,
+# .github/package.sh [dir], run by release.yml on a tag (and by hand, to
+# dry-run a release): the crates a registry takes (picobox-abi, picobox-image,
 # picobox-vmm, picobox-runtime, picobox-oci, picobox)
 # staged in a new workspace under dir (outside this repository; a new
 # temporary one by default) and packaged there, each built from its package
