@@ -21,6 +21,8 @@ A tiny Rust kernel (7.8k lines) and VMM (0.8k) that run unmodified container ima
 > [Andrea C. Arpaci-Dusseau](https://pages.cs.wisc.edu/~dusseau/)<sup>1</sup>, and
 > [Remzi H. Arpaci-Dusseau](https://pages.cs.wisc.edu/~remzi/)<sup>1</sup><br>
 > <sup>1</sup>University of Wisconsin–Madison, <sup>2</sup>Deterministic Machines
+>
+> *Preprint, arXiv:2612.16603, 2026*
 
 <details>
 <summary>BibTeX</summary>
@@ -166,12 +168,33 @@ use `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## How it works
 
+![Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal](docs/architecture.png)
+
 Picobox pairs its own small Linux-compatible kernel with a minimal VMM. The
 guest has no virtual devices: all I/O goes through a handful of synchronous
-hypercalls, which are also what a journal records. Because an environment's
-whole state lives in guest memory, branching is a copy-on-write fork of the
-VMM process, and because the kernel runs one vCPU with virtual time and
-seeded randomness, replaying the journal rebuilds any past state.
+hypercalls, which are also what a journal records. An environment's whole
+state lives in guest memory, so branching is a copy-on-write fork of the
+VMM process.
+
+![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
+
+Because the kernel runs one vCPU with virtual time and seeded randomness,
+each state follows from the one before and the next external event. Running
+the journal's events again rebuilds any past state, and branching from a
+snapshot sends the same state down a new path.
+
+![Containers, gVisor, microVMs, and picoVMs compared: Picobox keeps all environment state in guest RAM for in-memory copy-on-write branching and journal replay](docs/arch.png)
+
+Without devices or a Linux boot, a picoVM starts in 1.58 ms, against 156 ms
+for bare Firecracker and seconds for Kata:
+
+![Launch latency of a one-shot command, broken down per runtime](docs/launch.png)
+
+Most system calls, file operations, and network paths also run faster than
+under Kata on Firecracker; external bandwidth while journaling is the
+exception:
+
+![Microbenchmarks relative to Kata on Firecracker for Docker, gVisor, Kata-QEMU, and Picobox](docs/microbenchmarks.png)
 
 The [paper](https://arxiv.org/abs/2612.16603) has the full design and
 evaluation.
