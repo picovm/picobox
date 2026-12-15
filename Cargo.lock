@@ -165,7 +165,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "picobox"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "picobox-abi",
@@ -176,15 +176,15 @@ dependencies = [
 
 [[package]]
 name = "picobox-abi"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "picobox-image"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "picobox-init"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "linux-raw-sys",
  "picobox-abi",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "picobox-kernel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "linux-raw-sys",
  "picobox-abi",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "picobox-oci"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "picobox-abi",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "picobox-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "picobox-runtime",
  "pyo3",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "picobox-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kvm-bindings",
  "libc",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "picobox-vmm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
@@ -470,7 +470,7 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "tests-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "picobox",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "tests-images"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "picobox-runtime",
  "serde_json",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "tests-pbox"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "picobox-abi",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "tests-syscalls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "linux-raw-sys",
