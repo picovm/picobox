@@ -44,6 +44,13 @@ pub fn read_stdin(buf: &mut [u8]) -> Result<(), u32> {
     Ok(())
 }
 
+/// `parts` on stderr, one after another.
+pub fn say(parts: &[&[u8]]) {
+    for part in parts {
+        let _ = write_all(2, part);
+    }
+}
+
 /// `bytes` written to `fd`, or the errno of the write that failed (0 for
 /// one that wrote nothing).
 pub fn write_all(fd: usize, mut bytes: &[u8]) -> Result<(), u32> {

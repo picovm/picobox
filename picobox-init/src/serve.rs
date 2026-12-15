@@ -4,38 +4,22 @@
 use crate::Memory;
 use crate::spawn::*;
 use crate::sys::*;
+use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCGPTN;
 use picobox_abi::init::*;
 
-/// The strings of a command's payload before its arguments: the
-/// directory and the user.
-const LEADING_STRINGS: usize = 2;
-
 /// The command running: its pid, its stdin's pipe while it is open (a
-/// TERMINAL's: its terminal's master, a dup of it), the STDIN message on
-/// its way there, and a TERMINAL's master, what it shows read to fd 1,
+/// TERMINAL's: its terminal's master, a dup of it), what of the STDIN
+/// message on its way there (read whole into `chunk`) is still to write,
+/// and a TERMINAL's master, what it shows read to fd 1,
 /// until its end.
 struct Child {
     pid: isize,
     stdin: Option<usize>,
-    feeding: Feeding,
+    feeding: Range<usize>,
     master: Option<usize>,
-}
-
-/// A STDIN message on its way to a pipe, read whole into `chunk`: the
-/// part of it not yet written.
-#[derive(Clone, Copy, Default)]
-struct Feeding {
-    at: usize,
-    end: usize,
-}
-
-impl Feeding {
-    fn is_going(&self) -> bool {
-        self.at < self.end
-    }
 }
 
 /// `pbox run -d`'s pid 1: the entrypoint (if any) in the background, then each
@@ -85,7 +69,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
         // last response before the idle wait; read while a STDIN message is
         // fed too, so a SIGNAL never waits behind stdin a command doesn't
         // take (the host sends the next STDIN only once this one is taken).
-        let feeding = running.as_ref().is_some_and(|command| command.feeding.is_going());
+        let feeding = running.as_ref().is_some_and(|command| !command.feeding.is_empty());
         let mut head = [0u8; HEAD];
         let got = syscall!(__NR_read, CONTROL, head.as_mut_ptr(), HEAD);
         if got == 0 {
@@ -102,7 +86,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
                 }
                 (STDIN, Some(command)) if !feeding => {
                     read_exact(&mut memory.chunk[..len]);
-                    command.feeding = Feeding { at: 0, end: len };
+                    command.feeding = 0..len;
                     feed(command, &memory.chunk);
                 }
                 (SIGNAL, Some(command)) if len == 4 => {
@@ -164,18 +148,17 @@ fn start(
     }
     let terminal = memory.exec[0] & TERMINAL != 0;
     let payload = &memory.exec[FLAGS..len];
-    let (argc, envc, strings) = command(payload);
+    let (argc, envc, _) = command(payload);
     // More pointers than its arrays hold, the environment's variables, its
     // user's HOME and a terminal's TERM too.
     let most_envc = envc + base_envc + 1 + usize::from(terminal);
     let too_many = argc >= memory.argv.len() || most_envc >= memory.envp.len();
-    // Counts of more strings than it holds (each NUL-ended, the directory
-    // and the user first).
-    let nuls = strings.iter().filter(|&&b| b == 0).count();
-    if too_many || nuls < LEADING_STRINGS + argc + envc {
+    if too_many {
         return exited(126);
     }
-    let (cwd, user, envc) = parse(payload, &mut memory.argv, &mut memory.envp);
+    let Some((cwd, user, envc)) = parse(payload, &mut memory.argv, &mut memory.envp) else {
+        return exited(126);
+    };
     let mut n = envc;
     // Its user's, if it names one, else the entrypoint's; and that user's
     // HOME, unless its variables or the environment's set one.
@@ -186,12 +169,12 @@ fn start(
             return exited(1);
         };
         memory.user = found;
-        if !home_set && !has_var(&memory.envp[..envc], b"HOME=") {
-            memory.envp[n] = memory.user.home.as_ptr() as usize;
-            n += 1;
-        }
         &memory.user
     };
+    if !home_set && !has_var(&memory.envp[..envc], b"HOME=") {
+        memory.envp[n] = user.home.as_ptr() as usize;
+        n += 1;
+    }
     // Its variables, then the environment's it doesn't set.
     let own = n;
     for i in 0..base_envc {
@@ -231,7 +214,7 @@ fn start(
     if let Some(fd) = theirs {
         close(fd);
     }
-    let mut command = Child { pid, stdin, feeding: Feeding::default(), master };
+    let mut command = Child { pid, stdin, feeding: 0..0, master };
     if command.pid < 0 {
         end_input(&mut command);
         end_terminal(&mut command);
@@ -299,22 +282,21 @@ fn show(command: &mut Child) -> bool {
 /// if none can go (its reader gone, or no pipe), the pipe closed and the
 /// message's rest dropped.
 fn feed(child: &mut Child, chunk: &[u8]) {
-    let feeding = &mut child.feeding;
     let written = match child.stdin {
         Some(pipe) => {
-            let rest = &chunk[feeding.at..feeding.end];
+            let rest = &chunk[child.feeding.clone()];
             syscall!(__NR_write, pipe, rest.as_ptr(), rest.len())
         }
         None => -(EPIPE as isize),
     };
     if written > 0 {
-        feeding.at += written as usize;
+        child.feeding.start += written as usize;
     }
     if written < 0 && written != -(EAGAIN as isize) {
-        *feeding = Feeding::default();
+        child.feeding = 0..0;
         end_input(child);
     }
-    if !child.feeding.is_going() {
+    if child.feeding.is_empty() {
         taken();
     }
 }

@@ -119,25 +119,25 @@ fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
 /// A command's payload (lib.rs's `command`) as an exec takes it: its
 /// directory and user, `argv`'s and `envp`'s pointers (each array
 /// NULL-ended) into `payload`; the directory, the user (empty: the
-/// environment's), and the variables' count.
+/// environment's), and the variables' count. None if its counts promise
+/// more NUL-ended strings than it holds (the directory and the user first).
 pub fn parse<'a>(
     payload: &'a [u8],
     argv: &mut [usize],
     envp: &mut [usize],
-) -> (*const u8, &'a [u8], usize) {
+) -> Option<(*const u8, &'a [u8], usize)> {
     let (argc, envc, strings) = command(payload);
-    let base = strings.as_ptr() as usize;
-    let ends = strings.iter().enumerate().filter(|(_, b)| **b == 0);
-    let mut starts = core::iter::once(base).chain(ends.map(|(i, _)| base + i + 1));
-    let cwd = starts.next().unwrap() as *const u8;
-    let user = cstr(starts.next().unwrap() as *const u8);
+    let ended = strings.split_inclusive(|&b| b == 0).take_while(|s| s.ends_with(&[0]));
+    let mut starts = ended.map(|s| s.as_ptr() as usize);
+    let cwd = starts.next()? as *const u8;
+    let user = cstr(starts.next()? as *const u8);
     for (slots, count) in [(argv, argc), (envp, envc)] {
         for slot in &mut slots[..count] {
-            *slot = starts.next().unwrap();
+            *slot = starts.next()?;
         }
         slots[count] = 0;
     }
-    (cwd, user, envc)
+    Some((cwd, user, envc))
 }
 
 /// Whether variables `vars` (pointers to their strings) set `name`

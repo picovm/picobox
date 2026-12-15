@@ -72,7 +72,7 @@ pub fn tool(args: &[*const u8]) -> ! {
 }
 
 pub fn usage() -> ! {
-    let _ = write_all(2, b"usage: /pbox-init dump [--changed] <path> | load <dir> | cat <path>\n");
+    say(&[b"usage: /pbox-init dump [--changed] <path> | load <dir> | cat <path>\n"]);
     exit(2)
 }
 
@@ -318,9 +318,7 @@ pub fn write_or_fail(fd: usize, name: &[u8], bytes: &[u8]) {
 /// "/pbox-init: <path>: errno <e>" on stderr, and the end.
 pub fn fail(path: &[u8], e: u32) -> ! {
     let mut digits = [0; 20];
-    for part in [&b"/pbox-init: "[..], path, b": errno ", decimal(e as u64, &mut digits), b"\n"] {
-        let _ = write_all(2, part);
-    }
+    say(&[b"/pbox-init: ", path, b": errno ", decimal(e as u64, &mut digits), b"\n"]);
     exit(1)
 }
 

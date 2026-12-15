@@ -63,11 +63,7 @@ pub fn find(spec: &[u8], buf: &mut [u8]) -> Result<User, ()> {
 /// "unable to find <what><name>: no matching entries in <file> file", on
 /// stderr: docker's words.
 fn unknown(what: &[u8], name: &[u8], file: &[u8]) {
-    let parts =
-        [&b"unable to find "[..], what, name, b": no matching entries in ", file, b" file\n"];
-    for part in parts {
-        let _ = write_all(2, part);
-    }
+    say(&[b"unable to find ", what, name, b": no matching entries in ", file, b" file\n"]);
 }
 
 /// The fields of the first line of `path` (a passwd or group file, read

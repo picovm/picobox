@@ -169,19 +169,23 @@ fn too_many_arguments_fail_alone() {
     served.stop();
 }
 
-/// An EXEC message whose counts promise more strings than it carries, or
-/// one shorter than its counts (a client's bytes, which the server passes
-/// on unread), fails alone, 126; the environment goes on.
+/// An EXEC message whose counts promise more strings than it carries
+/// (or a last string with no NUL), or one shorter than its counts (a
+/// client's bytes, which the server passes on unread), fails alone, 126;
+/// the environment goes on.
 #[test]
 fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
     // An EXEC of no arguments whose argument count (after its head and
-    // flags) says five, and an EXEC of three bytes, too short for its
-    // flags and counts.
+    // flags) says five; one of `true` without its NUL; and an EXEC of
+    // three bytes, too short for its flags and counts.
     let mut counted = tests_common::exec_message(&[]);
     counted[HEAD + FLAGS] = 5;
+    let ended = tests_common::exec_message(&["true"]);
+    let payload = &ended[HEAD..ended.len() - 1];
+    let unended = [&head(EXEC, payload.len())[..], payload].concat();
     let short = [&head(EXEC, 3)[..], &[0, 0, 0]].concat();
-    for ask in [counted, short] {
+    for ask in [counted, unended, short] {
         let socket = served.dir.join("env.sock");
         let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
         s.write_all(&ask).unwrap();

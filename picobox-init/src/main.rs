@@ -82,7 +82,7 @@ extern "C" fn main(sp: *const usize) -> ! {
         let (argc, _, _) = command(payload);
         memory.argv.split_at_mut(argc + 1)
     };
-    let (cwd, user, envc) = parse(payload, argv, envp);
+    let (cwd, user, envc) = parse(payload, argv, envp).unwrap();
     // A user not found fails the start, as docker's run (125).
     let Ok(user) = user::find(user, &mut memory.chunk) else { exit(125) };
     memory.entry_user = user;
@@ -124,9 +124,7 @@ fn say_no_directory(cwd: &[u8], e: u32) {
         ENOENT => b"no such file or directory",
         _ => b"not one",
     };
-    for part in [&b"working directory "[..], cwd, b": ", why, b"\n"] {
-        let _ = write_all(2, part);
-    }
+    say(&[b"working directory ", cwd, b": ", why, b"\n"]);
 }
 
 // picobox-abi, init's protocol's crate, links `alloc` (`Hypercall::decode`'s
