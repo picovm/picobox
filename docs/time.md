@@ -1,108 +1,48 @@
 # Time and randomness
 
-Time inside the VM is virtual, so runs repeat. Real time enters only
-where it is needed (certificates, signed package lists): with the
-network's responses and stdin, journaled with them, so replays repeat
-too. Randomness is one stream from a fixed state. Why it is done this
-way, and what it costs, is in [design.md](design.md).
+Time inside the VM is virtual so runs repeat identically. Real timestamps enter only where needed—such as TLS certificates and signed package lists—alongside network responses and stdin, and are journaled with them so replays see the exact same clock. Randomness comes from a deterministic PRNG initialized from a fixed state. For the design rationale and trade-offs, see [design.md](design.md).
 
 ## How time works
 
-Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
-counter that advances 10 µs (`time::CHARGE`) as each syscall is done
-(`sched::after_syscall`) and at every emulated
-`rdtsc` and `rdtscp`; nothing inside a call moves it. A call that waits
-is charged once, as it is done, however many times the kernel ran it
-again meanwhile, so a program's clock doesn't depend on how it was
-woken. A program's work so takes time by its own calls, the same on
-every replay: a loop of syscalls (a zero-timeout `select`, as `spinsleeper.rs`
-does) lets a sleeper beside it wake, and work raced against a timer can
-lose, as on Linux. Work between syscalls (pure compute) still takes
-no time (below). A `sched_yield` with no other
-thread to run lets 1 ms pass (`sched::YIELD_WAIT`, or less, to the
-soonest deadline), waiting on the sockets other threads await, if any,
-that long ([processes.md](processes.md)): the charge alone would let 10 µs pass a
-yield, and no real time for the network's answers to come in. `clock_getres` says
-every clock reads to the nanosecond: asyncio fires each timer due within
-the resolution, so a wrong one fires every timeout at once. `rdtsc` (and `rdtscp`)
-adds seeded noise to it (see Randomness below). Sleeping
-(`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
-threads run, and when none can, the counter jumps to the earliest
-deadline: waits take no real time, but a wait for a host socket, which
-takes real time, and the counter moves on by as much. A wait of 292
-years or more (`sleep infinity` asks for i64::MAX seconds) has no
-deadline (`time::deadline`): it waits for good, as on Linux, and time
-never jumps there.
+### Monotonic (boot) clocks
 
-The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
-(`time::Clock.boot_time`): when the guest booted, on the wall clock. Both are
-virtual. The boot time starts at the image's creation (its config's `created`, but not before
-2026-01-01, which a `created` missing, unreadable, or past 2554 counts as; the boot block carries it), so no file in the image is from
-the future and a run with no network repeats exactly. Every response
-that brings something from outside carries the host's time
-(`Response::time`, only on a call that brings input: abi's `Response::to`): a POLL's (the network's, a look that doesn't wait
-too) but one that ended at its own timeout (picobox-vmm's live.rs, `is_timed_out`), and a stdin RECV's (below) or a RECV's of a connection's bytes or its
-end, or an ACCEPT's connection; the rest carry 0 (a DIAL's, SEND's, HANGUP's, a read's -errno). A POLL that waited out its timeout, or a zero one that
-looked, and found nothing ready brings nothing: it carries 0, the
-guest's clock moves by exactly the timeout, and the journal holds only
-its channel count ([journals.md](journals.md)). So the wall clock catches up to real time whenever a
-POLL finds something ready or something is read (journaled with the response, so a replay
-sees the same), and the boot time moves forward (never
-back) so that the wall clock reads it (`catch_up_boot_time`). A blocking
-connect's DIAL answers at once and carries no time (the host connects in
-the background), but the connect then waits in the idle POLL, whose
-response carries the host's time, so the wait moves the clock. What comes from outside has real dates (TLS certificates'
-validity, signed package lists, tokens, servers checking our clock), and
-by the time any of it is checked, the first DNS answer has set the clock.
-Input brings it too: a RECV on CONTROL on a host that keeps real time
-(`pbox run -i`, a live environment's commands) carries the host's time,
-so between an agent's commands the clock moves on as real time did
-(seconds of the model's thinking), and file times, `date`, and Python's
-cached bytecode behave across steps as under docker. Hosts that keep no
-real time (tests) give 0, and nothing moves. These responses and times
-are journaled, so a replay sees the same times. Only the
-wall clock steps; the boot clocks don't, so timeouts and durations in
-progress are untouched (as when NTP sets a Linux clock at boot). But
-between a live environment's commands the boot clocks move too: the
-guest waits for the next in a POLL, which takes real time
-([environments.md](environments.md)).
+`CLOCK_MONOTONIC` and the other boot clocks are backed by a virtual counter that advances by 10 µs (`time::CHARGE`) when each syscall finishes and on every emulated `rdtsc` or `rdtscp`. Nothing inside a syscall advances the counter; a syscall that blocks and retries is charged once when it completes, so a program's clock does not depend on wake-up mechanics.
 
-CPU time is not counted, only calls: a loop that makes no syscall and
-no `rdtsc` takes no time, and a timer never fires around it. There is no vDSO, so libc asks the kernel.
+- **Syscalls vs. pure compute:** syscall loops (such as polling with zero-timeout `select`) advance virtual time deterministically, letting sleeping threads wake and allowing work to race against timers as on Linux. Pure CPU loops without syscalls or `rdtsc` take zero virtual time, and in-guest timers never fire during them. There is no vDSO, so `libc` always enters the kernel for clock reads.
+- **`sched_yield`:** yielding when no other thread is runnable advances time by up to 1 ms (`sched::YIELD_WAIT`, capped at the soonest deadline) while polling any pending host sockets ([processes.md](processes.md)), giving external network responses time to arrive.
+- **Clock resolution:** `clock_getres` reports 1 ns resolution (runtimes like Python's `asyncio` fire every timer due within the reported resolution).
+- **Sleeps and timeouts:** `nanosleep`, `clock_nanosleep`, and timed waits yield to other runnable threads. When no thread can run, the counter jumps directly to the earliest deadline—unless waiting on a host socket, which waits in real time and advances the counter by the elapsed duration. Waits of 292 years or more (such as `sleep infinity`) have no deadline and block indefinitely without jumping time.
+
+### Wall clock (`CLOCK_REALTIME`)
+
+`CLOCK_REALTIME` is the monotonic counter plus a virtual boot timestamp (`time::Clock`).
+
+The boot timestamp starts at the OCI image's `created` field (passed via the boot block), clamped to at least `2026-01-01` (also used if `created` is missing, unreadable, or past year 2554). This guarantees no image file has a future mtime and offline runs repeat identically.
+
+Real wall-clock time enters through `Response::time` on hypercall responses that deliver external input:
+
+- **`POLL` with ready channels:** carries the host's current time. A `POLL` that times out (or a non-blocking poll that finds nothing ready) carries `0`, advances virtual time by exactly its timeout, and logs only its channel count in the journal ([journals.md](journals.md)).
+- **Network reads and accepts:** `RECV` returning bytes or EOF, and `ACCEPT` returning a new connection.
+- **Stdin and commands (`CONTROL`):** `RECV` on `CONTROL` (from `pbox run -i` or `pbox exec` in a live environment) carries the host's time, so the wall clock advances across agent steps as real time passes—keeping file mtimes, `date`, and Python bytecode caches consistent with Docker.
+- **Non-input responses:** `DIAL`, `SEND`, `HANGUP`, `-errno` results, and test hosts without real time carry `0`.
+
+Whenever a response carries a host timestamp ahead of the guest's wall clock, the virtual boot timestamp steps forward (never backward) to match it. Even a blocking `connect` (whose `DIAL` returns `0`) subsequently waits in `POLL`, so the first DNS exchange updates the wall clock before TLS certificates, signed package lists, or API tokens are validated.
+
+Stepping the wall clock leaves `CLOCK_MONOTONIC` untouched, so active timeouts and durations are unaffected (matching NTP stepping a Linux clock at boot). Between commands in a live environment, however, the guest waits in `POLL` in real time, so both monotonic and wall clocks advance ([environments.md](environments.md)).
 
 ## Randomness
 
-Every source a program can draw on gives the same values every run of
-the same inputs:
+Every entropy source available to guest programs produces the same sequence for the same inputs:
 
-- `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64
-  (`pseudo::random`, beside the devices it answers) from a fixed state,
-  so every run, and its replay, draws the same stream, each step's
-  eight bytes (a call's last step's leftover dropped). A write to
-  `/dev/random` or `/dev/urandom` mixes its bytes into the state, as
-  Linux's does (`pseudo::dev_write`: each byte XORed in, then a multiply
-  by the golden ratio; a state left at 0 is set to 1), so writing a number there gives a running
-  environment a stream of its own; the write is a program's like any
-  other, so a replay mixes the same bytes.
-- `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
-  guard from: the next 16 of the same stream, so each program has its own
-  (`exec.rs`).
-- `rdtsc` and `rdtscp`: virtual time plus noise from a second state
-  (`time::tsc`), kept apart so that how often a program reads the clock
-  doesn't change what `getrandom` gives. A write to `/dev/urandom`
-  doesn't reach it: its noise is the same in every run.
-- `RDRAND` and `RDSEED` are absent from the pinned CPUID ([vmm.md](vmm.md)), and
-  there is no address randomization.
+- **`getrandom`, `/dev/random`, and `/dev/urandom`:** backed by a seeded `xorshift64` stream (`pseudo::random`) generating 8 bytes per step (unused trailing bytes from the final step of a call are discarded). Writing to `/dev/random` or `/dev/urandom` mixes each byte into the state (XORing it in and multiplying by the golden ratio, replacing a zero state with `1`), so a program can deterministically reseed the stream.
+- **`AT_RANDOM`:** draws the next 16 bytes from the same stream for each launched program (used by `glibc` for stack canaries and pointer guards).
+- **`rdtsc` and `rdtscp`:** return virtual time plus seeded jitter from a separate PRNG (`time::tsc`), isolated so clock reads do not perturb `getrandom` and writes to `/dev/urandom` do not affect `rdtsc`. The jitter stays under the 10 µs per-read increment, keeping `rdtsc` strictly increasing. This satisfies libraries like `aws-lc` that seed from `rdtsc` timing jitter when `RDRAND` is unavailable and abort if successive deltas are constant or repeating.
+- **Hardware RNG and ASLR:** `RDRAND` and `RDSEED` are omitted from the fixed `CPUID` ([vmm.md](vmm.md)), and address space layout randomization is disabled.
 
-The noise on `rdtsc` is there because a steady clock is not enough: with
-RDRAND hidden, aws-lc seeds itself from CPU jitter, timing its own loops
-with `rdtsc`, and its health tests abort when successive differences are
-constant or repeat. The noise comes from a fixed state in guest memory,
-so a branch and a replay go on with it, and it stays under the 10 µs
-each read adds, so `rdtsc` still only rises.
+### Reseeding branches
 
-The cost: every environment draws the same stream, so N runs, or N
-branches from one point, make the same random choices unless their
-inputs differ (a branch goes on with its parent's state). A write to
-`/dev/urandom`, by a run's command or in each branch (`pbox exec <copy>
-sh -c 'echo N >/dev/urandom'`), gives each a stream of its own.
+Because every run—and every branch from a shared parent—starts with the same RNG state, identical branches make identical random choices unless their inputs differ. To give each branch its own random stream, write a distinct seed to `/dev/urandom`:
+
+```bash
+pbox exec <copy> sh -c 'echo N > /dev/urandom'
+```

@@ -1,479 +1,195 @@
 # Running: `pbox run`, the Python binding, files, images, and GUIs
 
-`pbox` runs images as `docker run` does. It also keeps environments
-alive for harnesses, as `docker run -d` and `docker exec` do, and
-branches a live environment, copy-on-write, between two commands. This
-page is how to use it. How a live environment and its branches work
-inside (its server and init, the API socket, branch, snapshot,
-checkpoint, restore, and replay to an index) is in
-[environments.md](environments.md).
+`pbox` runs OCI images like `docker run`, keeps detached environments alive for `pbox exec` like `docker run -d`, and branches live environments copy-on-write between commands. This document covers CLI usage, the Python binding, file transfers, image builds, and GUI access. For how live environments and branching work internally, see [environments.md](environments.md).
 
-`pbox` is two binaries of one build (`cargo install --path picobox-host`
-installs both, side by side): `pbox` runs, drives and reads
-environments and serves every VM; `pbox-images` beside it has the
-commands of images (pull, load, build, local, and gc), which `pbox`
-execs in its own place, as `pbox run` does for an image not here whole.
-So the process a guest talks to links no TLS, HTTP, archive, or build
-code. Both are linked statically and load no libraries, but
-`pbox-images`' name lookup (a pull's registry) loads the host's NSS
-modules, which must be of the glibc it was built with: on another host
-its name lookup needs a matching glibc.
+### Binaries
+
+`cargo install --path picobox-host` installs two statically linked binaries side by side:
+
+- **`pbox`** runs, drives, and inspects environments and serves every VM.
+- **`pbox-images`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary.
+
+Neither binary links shared libraries, except that `pbox-images` uses the host's NSS modules for DNS lookup during pulls, which requires a matching `glibc` version on the host.
 
 ## Running an image
 
-`pbox run` starts an image as `docker run` would: its config (read from
-the data directory by `oci::config`; the kernel never sees it) gives
-the entrypoint and command, which `--entrypoint` and the command line
-override (`Config::argv`), and the rest of the run (`Config::run`, which
-the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; the image's files are
-not in it, the files a run writes are), the
-environment (the image's, each `-e K=V` setting K; init adds Docker's
-defaults: [environments.md](environments.md#init)), and the working directory, which the boot block
-passes to the kernel (created if missing). Destroying a VM takes
-milliseconds, so `pbox run` exits first, a child tearing the VM down
-after, so a harness reading the output until it closes doesn't wait out
-the teardown.
+`pbox run` starts an OCI image using its stored configuration (entrypoint, command, environment, and working directory; see [images.md](images.md)).
 
-The data directory's images go by `pbox gc` alone, the Nix way: `pbox
-gc <image>` forgets the name, then sweeps the files no name reaches,
-older format versions' among them ([images.md](images.md)).
+- `--entrypoint` and positional arguments override the image's entrypoint and command.
+- `-m <size>` sets guest RAM (default `2g`, e.g., `512m` or `8g`). Image files are mapped read-only and do not count against this limit; files written during the run do.
+- `-e K=V` adds or overrides environment variables (init also sets Docker's defaults; see [environments.md](environments.md#init)).
+- The configured working directory is passed via the boot block and created if missing.
 
-`pbox --help` prints the commands, grouped; [environments.md](environments.md)
-says what each of snapshot, branch, checkpoint, restore, and replay
-makes. `pbox --version` prints the commit it was built from, `-dirty`
-after it if built with uncommitted changes.
+VM teardown takes a few milliseconds, so `pbox run` exits as soon as the guest finishes and hands VM cleanup to a child process. This lets harnesses reading stdout/stderr proceed without waiting for teardown.
+
+To remove images from the store, run `pbox gc <image>`. This forgets the image name and sweeps any unreferenced files (including older format versions; see [images.md](images.md)).
+
+Run `pbox --help` for the full command list, and `pbox --version` for the build commit (with `-dirty` if built with uncommitted changes).
 
 ## Commands in an environment (`pbox exec`)
 
-`pbox run -d` starts an environment and prints its name; it stays up
-when the image's command ends (to start without the image's command,
-e.g. a server's, pass `--entrypoint ''`); `pbox exec
-<name> <command>...` runs a command in it, its output and errors apart,
-and exits with the command's exit code (how it works:
-[environments.md](environments.md)). Its flags are docker's:
+`pbox run -d` starts a detached environment and prints its name. The environment stays alive after the image's initial command finishes; pass `--entrypoint ''` to start without running the image's command (for example, to skip a default server).
 
-- `-w <dir>`: the directory it runs in.
-- `-e K=V`: runs the command under `env`, adding the variable.
-- `-u <user>` (`--user`): runs it as that user, docker's syntax (`name`
-  or `uid`, then `:group` or `:gid`), found in the image's /etc/passwd;
-  one not found ends the command with 1 and docker's words.
-- `-i`: sends `pbox exec`'s own stdin as it reads it; without, the
-  command's stdin is empty.
-- `-t`: runs it on a terminal of 24x80, whatever the local terminal's
-  size (no workload resizes one), with TERM `xterm` unless the
-  environment or an `-e` sets one (the client's TERM is never passed, as
-  an image's terminfo may lack it). `-it` types on it from the local
-  tty, put in raw mode (each key sent as it is typed, the guest's
-  terminal echoing and making ^C a SIGINT) and restored on the way out,
-  an error's, a panic's, and a SIGTERM's or SIGHUP's too (a SIGKILL's
-  leaves it raw); with stdin no tty it fails as docker's, "the input
-  device is not a TTY", exit 1. Keystrokes are input, journaled as any,
-  so a terminal's session replays.
-- `--index <file>`: writes the journal index after the command to the
-  file (a decimal and a newline; nothing if pbox fails), not to the
-  command's output or errors, which stay docker's; `pbox replay
-  <journal> --at` that index is the environment as the command left it.
-  The index counts the run's responses, so the same command from two
-  clients may get different ones, each right for its journal.
-- `--stat[=json]`: the guest's instructions meanwhile (below).
+Run commands in a live environment with `pbox exec <name> <command>...`. Stdout and stderr are streamed separately, and `pbox exec` exits with the command's exit code.
 
-A command that can't start ends with Docker's codes
-([environments.md](environments.md)'s "init"). An exec whose server
-went away mid-command fails, "the command ended unfinished".
+Supported flags mirror `docker exec`:
 
-## A run's counts (`--stat`, `picobox-host/src/counts.rs`)
+- `-w <dir>`: working directory for the command.
+- `-e K=V`: adds an environment variable (runs the command under `env`).
+- `-u <user>` (`--user`): runs as `<user>` (`name` or `uid`, optionally `:group` or `:gid`), resolved via the image's `/etc/passwd`. An unknown user exits with code `1` and Docker's error message.
+- `-i`: forwards `pbox exec`'s stdin to the command (otherwise stdin is empty).
+- `-t`: allocates a 24x80 pseudo-terminal with `TERM=xterm` unless already set in the environment or via `-e` (the host's `TERM` is never forwarded). With `-it`, the local TTY is placed in raw mode so keystrokes (including `^C`) go straight to the guest, and restored on exit, error, panic, `SIGTERM`, or `SIGHUP` (`SIGKILL` leaves it raw). Passing `-it` without a TTY fails with `"the input device is not a TTY"` (exit `1`). Keystrokes are journaled like any other input, so interactive sessions replay.
+- `--index <file>`: writes the post-command journal index (decimal + newline) to `<file>` without altering stdout or stderr. `pbox replay <journal> --at <index>` restores the environment to that exact point.
+- `--stat[=json]`: prints guest instruction and branch counts for the command (see below).
 
-`pbox run --stat` and `pbox replay --stat` print, once the run is over,
-what the host saw of it, on stderr (stdout is the program's), a line a
-field, the value then its name, after a line `pbox stat:`, as `perf
-stat` does; `--stat=json` prints the same fields as one JSON line, the
-names its keys. Nothing is read from guest memory and the kernel has no
-part in it. The fields, in order:
+Commands that fail to start return Docker's standard exit codes ([environments.md](environments.md#init)). If the environment's server exits mid-command, `pbox exec` fails with `"the command ended unfinished"`.
 
-- `instructions`: the guest's, by the counter pbox opens on the vCPU's
-  thread (`counts::timed_counter`, the count perf's `instructions:G`
-  gives). Where it can't be opened
-  (`kernel.perf_event_paranoid` above 1, no PMU, a container without
-  perf events) the run is the same and it reads `unavailable` (JSON
-  `null`). It leads a perf group whose one read gives `branches` too,
-  and the time the group was enabled and the time it had the PMU's
-  counters; it is not pinned: with more
-  events on a CPU than it has counters (a host `perf stat` beside pbox)
-  the kernel takes turns among them, and a count that lost its counter
-  for a while reads `multiplexed` (JSON `null`, so a measurement
-  fails rather than keep it), never a scaled or short number (a
-  pinned one would read nothing once it lost its counter). It is opened
-  only under `--stat`, as opening and reading it adds to a short run's
-  time.
-- `wall_us`: from the command's start (before the image is read) to
-  the stat's printing (after the journal's flush).
-- `started_unix_us`: that start on the host's clock (µs since the
-  epoch, where other processes' logs are).
-- `vm_us`: from the start to the run's own start: the image read, the
-  VM made (its kernel copied in, KVM's VM, slots and vCPU), and the
-  journal opened, before the counter is opened.
-- `first_output_us`: from the start to the guest's first write to
-  stdout (`counts::Counting`, around the host), left out if it wrote none.
-- `branches`: the guest's retired branch instructions, the group's member
-  (perf's `branches:G`); `unavailable` where the host has no such counter,
-  and `multiplexed` with `instructions`.
+## Run statistics (`--stat`)
 
-Guest virtual time isn't among them: the host doesn't hold the guest's
-clock. A replay counts the instructions as its run did, to about 1 ppm
-(a host interrupt inside a `rep` string instruction counts it twice),
-its parent's prefix too for a branch's journal, which it replays from
-boot. `pbox
-run -d` refuses `--stat`; `pbox exec --stat[=json]` prints the
-`instructions` and `branches` lines alone, as above: the environment's
-server opens the counters on its thread, the vCPU's, as it takes a counted EXEC (a flag
-of the API socket's, `COUNTED`; init ignores it, and it is taken off
-before the guest is given the EXEC, so a counted command's journal is
-byte for byte an uncounted one's), and reads them once it has taken the
-EXITED, sending them after the journal index in `EXITED`; an uncounted
-exec opens none and its `EXITED` has no counts. They are the vCPU's guest
-instructions and branches from just before the EXEC is handed to the guest to once
-the host has taken the EXITED: everything the guest runs meanwhile, its
-kernel's own instructions too (init, the entrypoint, any background
-process), not the command's alone, and not the host's.
+`pbox run --stat` and `pbox replay --stat` print host-observed metrics to stderr after the run finishes (in `perf stat` style under a `pbox stat:` header). `--stat=json` prints the same fields as a single JSON object. Nothing is read from guest memory (`picobox-host/src/counts.rs`).
 
-## A line per syscall (`--trace`)
+| Field | Description |
+|---|---|
+| `instructions` | Retired guest instructions (`instructions:G`) measured on the vCPU thread. Prints `unavailable` (JSON `null`) if perf counters cannot be opened (e.g., `kernel.perf_event_paranoid > 1` or no PMU), or `multiplexed` (JSON `null`) if counters were multiplexed by the host kernel. |
+| `wall_us` | Total wall-clock microseconds from command start (before reading the image) to printing stats (after journal flush). |
+| `started_unix_us` | Host Unix timestamp (µs) at command start. |
+| `vm_us` | Microseconds from start to VM launch (image load, KVM setup, journal open), before opening perf counters. |
+| `first_output_us` | Microseconds from start to the guest's first write to stdout (omitted if no stdout was written). |
+| `branches` | Retired guest branch instructions (`branches:G`), read in the same perf group as `instructions` (`unavailable` or `multiplexed` under the same conditions). |
 
-`pbox run --trace` and `pbox replay --trace` print a line per syscall on
-stderr, read from outside the guest: the VMM stops the guest at the
-kernel's syscall entry and where it returns, and the host reads the line
-from guest memory (`picobox-host/src/trace.rs`). So the kernel runs and
-allocates the same traced or not: a journal recorded without it replays
-the same with it. A line:
+Guest virtual time is not included because the host does not track it. Replays reproduce `instructions` to within ~1 ppm (a host interrupt during a `rep` string instruction can double-count it); replaying a branch's journal includes its parent prefix from boot.
 
-    <index> <time> <thread> <name> <arg0> <arg1> <arg2> = <result> ins <n>
+`pbox run -d` rejects `--stat`. Instead, use `pbox exec --stat[=json]`, which prints `instructions` and `branches` for the duration of that command. Counters are opened on the vCPU thread only when requested, and the `COUNTED` flag is stripped before reaching the guest so counted and uncounted commands produce identical journals. Counts cover everything the guest runs between command dispatch and exit (including init and any background processes).
 
-- **index**: the journal's events before the syscall's entry. A syscall
-  that asks the host for something (a read of stdin, a socket's) gets
-  the journal's response at that index first, so a line joins its
-  journal (`pbox journal -v` prints each response at its index), and
-  `pbox replay <journal> --at <index>` stops just before that response.
-- **time**: virtual, in ns ([time.md](time.md)).
-- **thread**: the kernel's slot (its tid less one, until a slot is
-  reused).
-- **name**: x86-64's; a number with none prints as itself.
-- **arguments**: the first three, in hex.
-- **result**: in hex, an errno negative in decimal, or `wait` where the
-  syscall must wait: each retry is a line of its own.
-- **ins**: the guest's instructions from the entry to the line: the
-  kernel's work for the call; for a line written at a switch, up to the
-  switch.
+## Syscall tracing (`--trace`)
 
-A syscall that never returns (`exit_group`) has no line, and one that
-blocks is printed at the switch to another thread. `pbox run -d` refuses
-`--trace`: replay the environment's journal with it instead.
+`pbox run --trace` and `pbox replay --trace` print one line per syscall to stderr (`picobox-host/src/trace.rs`). The VMM intercepts syscall entry and return from outside the guest, so tracing does not change guest execution or memory layout—a journal recorded without `--trace` replays identically with it.
+
+Each line has the format:
+
+```text
+<index> <time> <thread> <name> <arg0> <arg1> <arg2> = <result> ins <n>
+```
+
+- **`index`**: journal event count before syscall entry. A syscall that reads from the host receives the journal response at this index (inspect with `pbox journal -v`, or stop just before it with `pbox replay <journal> --at <index>`).
+- **`time`**: guest virtual time in nanoseconds ([time.md](time.md)).
+- **`thread`**: kernel thread slot (`tid - 1` until a slot is reused).
+- **`name`**: x86-64 syscall name (or numeric ID if unknown).
+- **`arg0` `arg1` `arg2`**: first three arguments in hex.
+- **`result`**: return value in hex, negative decimal errno, or `wait` if the syscall blocked (each retry prints its own line).
+- **`ins`**: guest instructions executed between syscall entry and this line (or thread switch).
+
+Syscalls that never return (such as `exit_group`) emit no line, and blocking syscalls are printed when the scheduler switches away. `pbox run -d` rejects `--trace`; record a journal and replay it with `--trace` instead.
 
 ## Python (`picobox-py`)
 
-`picobox` is a Python module over `picobox_host::env` (PyO3, the stable
-ABI, one build for every Python from 3.9), so a Python harness drives
-environments with the client `pbox` is, no protocol of its own:
+The `picobox` Python module wraps `picobox_host::env` via PyO3 (stable ABI, Python 3.9+), giving Python harnesses direct access to the environment API socket without spawning `pbox exec` per command.
 
-- `picobox.run(image, args=[], *, memory=, publish=, journal=,
-  name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
-  run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
-  `publish` a free address by default, an address as `--publish` takes
-  it, `False` for `--no-publish`; to start without the image's
-  command, e.g. a server's, pass `entrypoint=""`); not up within `timeout` seconds, its `pbox` is killed and
-  `picobox.Timeout` raised (not with `detach`, whose `pbox` forks);
-  `picobox.restore(path)` (`pbox restore <file>`) and
-  `picobox.replay(journal, at=index)` (`pbox replay <journal>
-  --at`), each a `Snapshot`, which lives until dropped or until this
-  process ends;
-- `Env.open(name)`, `.name`; `.exec(argv, cwd=None, env=None, stdin=b"",
-  timeout=None, user=None, stat=False)` returns a `Result` (`stdout`, `stderr`, bytes;
-  `exit_code`, the low byte as `pbox exec` exits with it; `index`,
-  `--at`'s; `instructions`, with `stat`, `pbox exec --stat`'s count, an
-  int, or None without `stat`, or where the count is unavailable or
-  multiplexed); `.branch() -> Env` (a port its branch couldn't take on the host is
-  served guest-only; the reason is not printed, only in its record's
-  `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
-  (n branches at one pause), `.snapshot() -> Snapshot`,
-  `.checkpoint(name) -> path`, `.upload(local, path)`,
-  `.download(path, local)`, `.write(path, data)` and `.read(path) ->
-  bytes` (below, "Files in and out"), `.stop()`, and
-  `with ... as env:`, which stops it; `Snapshot.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, `.name`; `picobox.list()`,
-  every environment and snapshot there is, this process's or not, a
-  dict each: its record as `pbox ps --json` prints it ([environments.md](environments.md));
-  `picobox.digest(image)`, the manifest digest (`sha256:<hex>`) a start
-  of `image` runs, from the store's names, or None; `picobox.gc(image)
-  -> int` (`pbox gc <image>`: the name forgotten and the files no name
-  reaches removed, the bytes it removed; `Error` for an image not
-  there); `picobox.__version__`, the package's version and the commit
-  the module was built from (`pbox --version`'s) as a PEP 440 local
-  label, `0.1.0+g1a2b3c4`, `.dirty` after it if built with uncommitted
-  changes. `exec` with `env`
-  runs the command under `env K=V...`, as `pbox exec -e`; the guest's
-  execve refuses an argument of 128 KiB or more (E2BIG), and the command
-  exits 126 (as docker exec's), where `pbox exec`'s own execve on the
-  host refuses it; past `timeout` seconds the environment is stopped
-  (nothing ends a command alone) and `picobox.Timeout` raised, the limit
-  `Env::exec`'s deadline (its socket's read timeout, and checked
-  before each read, so a command that never stops writing ends too), on
-  the caller's thread. A start's
-  or (of an environment this process started) a command's `Timeout`
-  says what each thread of the `pbox` serving it was doing (its state,
-  kernel wait, and CPU ticks, from /proc), read before it is ended.
-- Errors: `picobox.Error` (a `RuntimeError`) for a start that failed
-  (`pbox`'s error), an environment not there or ended ("no such
-  environment", "the command ended unfinished"), and `picobox.Timeout`
-  (an `Error`); `OSError`, with its errno, for the rest of the socket's
-  and files' errors, but `read`'s, `write`'s, `upload`'s, `download`'s and
-  `gc`'s, which are `Error`s (a copy's with init's message). From `exec`, an `Error` (a `Timeout` too) carries
-  `stdout` and `stderr`, bytes, as far as the command's had come: what
-  an agent reads next.
+### Module functions
 
-A start spawns `pbox` (`pbox run -d`, `pbox branch`), never a fork: a
-fork inside a Python process of many threads could deadlock its child
-on a lock another thread held. The `pbox` is the one beside the
-module, else the PATH's. Unless `detach=True`, the start
-passes `--end-with` this process ([environments.md](environments.md)), so a Python process's
-environments, and their branches and snapshots, end when it does, a
-crash inside `with picobox.run(...)` too; `restore` and `replay` pass
-it as well, so their snapshots and their branches end with it; a detached one lives on, as
-`pbox run -d`'s does, until it is stopped. Copies outlive what they
-were copied from (a step back: branch the snapshot, then stop the old
-environment) and end with the Python process too. The kernel signals a
-server when the thread that spawned it ends, not the process, so every
-start is spawned by one thread of the module's that never ends
-(asyncio's pool threads do: the signal is what ends a server busy with
-a command, which its idle wait wouldn't see); the binding waits for an
-attached server once it is stopped. Everything else but `digest` and
-`gc` (the store's) is a request on the API socket,
-in the calling thread, with the GIL released.
+- `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, detach=False, timeout=None) -> Env`: starts a detached environment (mirroring `pbox run -d`). `memory` accepts bytes or size strings like `"8g"`. `publish` defaults to an auto-assigned loopback address, accepts an explicit address, or `False` for `--no-publish`. Pass `entrypoint=""` to skip the image's default command. If startup exceeds `timeout` seconds (when `detach=False`), the spawned `pbox` process is killed and `picobox.Timeout` is raised.
+- `picobox.restore(path) -> Snapshot`: restores a checkpoint file (`pbox restore <file>`).
+- `picobox.replay(journal, at=index) -> Snapshot`: replays a journal to `index` (`pbox replay <journal> --at <index>`).
+- `picobox.list() -> list[dict]`: lists all environments and snapshots on the host, matching `pbox ps --json` ([environments.md](environments.md)).
+- `picobox.digest(image) -> str | None`: returns the stored manifest digest (`sha256:<hex>`) for `image`, or `None`.
+- `picobox.gc(image) -> int`: removes `image` and unreferenced files (`pbox gc <image>`), returning bytes reclaimed (raises `picobox.Error` if missing).
+- `picobox.__version__`: package version plus build commit as a PEP 440 local label (e.g., `0.1.0+g1a2b3c4`, with `.dirty` if uncommitted changes were present).
 
-Installed with `pip install ./picobox-py`, which builds it with maturin
-(its pyproject.toml names the module `picobox`, the Rust lib being
-picobox_py beside the crate `picobox-host`), into the harness's
-environment; a harness can instead build it as an
-artifact of its own build and put it on the PYTHONPATH, beside the tree's
-`pbox`); `tests/pbox/features/python.rs` (the
-features tier) builds the module as an artifact of the test and runs
-each call against live environments, and a killed Python process's
-end of its environments.
+### `Env` and `Snapshot`
 
-## Files in and out (`Env::upload`, `Env::download`, `Env::write`, `Env::read`, `pbox cp`: `picobox-host/src/env/transfer.rs`)
+- `Env.open(name) -> Env`, `.name`: attaches to an existing environment by name.
+- `Env.exec(argv, cwd=None, env=None, stdin=b"", timeout=None, user=None, stat=False) -> Result`: executes a command and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` wraps the command in `env K=V...`; guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
+- `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only and is listed under `unreachable` in `picobox.list()`.
+- `Env.snapshot() -> Snapshot`, `Env.checkpoint(name) -> path`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit.
+- `Env.upload(local, path)`, `Env.download(path, local)`, `Env.write(path, data)`, `Env.read(path) -> bytes`: file transfers (see below).
+- `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, and `.name`.
 
-An assistant's uploads and results go over the command channel, with no
-host mount, as commands of init's own binary, its tool modes
-(`picobox-init/src/dump.rs` and `load.rs`: init sees its arguments,
-where as pid 1 it has its name alone), so an image without sh, cat or
-tar takes them (`files_in_and_out_without_the_image_s_tools`): `dump
-<path>` writes the path's files to its stdout, `load <dir>` reads them
-from its stdin into the directory, each an ordinary EXEC, its
-cancellation and errors an exec's. What goes in is a command's stdin,
-so the journal keeps it (a large upload, a large journal); what comes
-out is output, not kept. The command reads its stdin straight from the
-VM's, in large pieces; a small file in, by `write`, takes a fraction of
-what `sh -c 'cat > "$1"'` does.
+### Timeouts and errors
 
-Both speak a stream of entries, each a head (`picobox_init::Head`), its
-path, then its data, a head of zeros its end: our own format, as nothing
-but our code reads it.
+- `picobox.Error` (subclass of `RuntimeError`): raised for failed starts, missing or terminated environments (`"no such environment"`, `"the command ended unfinished"`), failed `gc`, and file transfer errors (`read`, `write`, `upload`, `download`).
+- `picobox.Timeout` (subclass of `picobox.Error`): raised when startup or `exec` exceeds `timeout` seconds. On an `exec` timeout, the environment is stopped (individual commands cannot be killed in isolation). Timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
+- `OSError`: raised with the underlying errno for other socket or host file errors.
+- Any `picobox.Error` (including `Timeout`) raised by `exec` carries `.stdout` and `.stderr` (`bytes`) with all output produced up to the failure.
 
-`load <dir>` makes the directory and its missing parents (as `mkdir
--p`), then each entry under it: a file or a symlink replaces what is at
-its path, a directory there keeps what is in it and takes the entry's
-mode; each of its entry's mode (whole, past the umask) and mtime, owned
-by whoever runs it, so root's unless the exec names a user (a name or
-`uid:gid`, found in the image's /etc/passwd as a USER is). Any other
-kind fails it. Either tool's error (a path that vanished, one past
-4,096 bytes, a stream cut short, a write that fails) ends it,
-`/pbox-init: <path>: errno <e>` on stderr and exit code 1; a bad usage,
-code 2.
+### Lifecycle and installation
 
-On the host, as docker cp copies but with no rule of its own for a
-destination that is a directory: `Env::upload(local, path)` copies the host's file to
-the file `path`, or a directory's contents into the directory `path`
-(each entry's mode and mtime the host's, a symlink as a link, never
-followed; a directory's own entry sent twice, first writable, so a user
-who isn't root fills even a read-only one, then of its mode and mtime);
-`Env::download(path, local)` the environment's file to the file
-`local`, or a directory's contents into the directory `local`, made if
-missing (a `path` ending in `/.` follows a symlink there to its directory) (`unpack`: modes and mtimes the entries', a directory's set once
-all in it is written, so one without write permission is filled first;
-symlinks and hard links as links; nothing goes outside `local`: an
-entry through a symlink the stream made, or with `..`, fails the copy).
-The dumps and loads run as root (uid 0, so an image with no
-/etc/passwd takes them). A device or fifo is
-skipped either way (on upload a socket too), an error naming it once the
-rest is copied; a socket in the environment is left out of the dump, as
-any is; a host's hard link is uploaded as a copy.
-`Env::write(path, data)` and `Env::read(path)` are the two in memory,
-with no host file: `write` loads one entry, the file `path`, root's,
-0644, its mtime the host's now, replacing what is there (a symlink
-too, not followed); `read` is init's third tool, `cat <path>`: the
-file opened as open does (a symlink followed) and read to its end, so
-a /proc file whole (`dump` sends a file by its size, which /proc's says
-is 0); a directory is its read's EISDIR.
-`pbox cp <name>:<path> <dest>` is `download`, into `<dest>` under the
-path's own name if `<dest>` is a directory (but a `<path>/.`'s contents
-into it), as `docker cp` out of a container.
+Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Unless `detach=True`, starts (including `restore` and `replay`) pass `--end-with` so environments, snapshots, and their branches terminate automatically if the Python process exits or crashes. Branches outlive the environment or snapshot they were branched from while still ending with the Python process.
 
-## Building an image (`pbox build`, `picobox-host/src/oci/dockerfile.rs`)
+Because Linux delivers parent-death signals when the spawning *thread* exits, the module runs all spawns from a single dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). All API socket calls release the GIL.
 
-`pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]...
-[--no-cache] [-m <size>] <context>` makes an image from a Dockerfile as `docker
-build` does, in pbox, with no docker. It prints the image's
-digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
-gives one; the Dockerfile is the context's unless `-f` names one. It
-takes the instructions and forms agent benchmarks' Dockerfiles use
-(multi-stage ones too) and refuses the rest with a message. `oci/dockerfile/parse.rs`
-reads a logical line an instruction (continuations joined, comments
-dropped), its words split at whitespace outside quotes (`'...'` as it
-is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
-the ARGs, the config's ENV over them); a RUN's heredocs after its
-command (`cat > f <<'EOF'`) go to the shell with it, a `<<` in quotes
-opening none (`python3 -c "print(1<<8)"`; `<<-`, which strips tabs, is
-refused). In order:
+Install with:
 
-- `FROM <image> [AS <name>]` (only ARGs before the first; a name used
-  twice is refused, as BuildKit's): each FROM
-  starts a stage, numbered from 0, a build of its own (its image so
-  far, ARGs and WORKDIRs), the last one the image. `<image>` is an
-  earlier stage's name (`AS` in any case, a name compared lowercased, as
-  docker's), whose image is the base; `scratch`, no layers and an empty
-  config; or else an image from the store, pulled if missing (as `pbox
-  run` finds one), refused if its config has ONBUILD triggers (docker
-  runs them). At the next FROM a stage's image is stored and converted;
-  each stage's image so far is named `localhost/pbox-build/<build>-<n>`
-  (below) until the build ends, so only `-t` names an image the build
-  made. Every stage is built, as docker's legacy builder does (BuildKit
-  skips those the last doesn't need); `--target` and BuildKit's platform
-  ARGs (`TARGETARCH`, ...) wait for a task that needs them.
-- `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
-  the image so far is stored and converted (as a pull's) and started as
-  an environment, the command run in it by an exec with the ARGs and the
-  config's environment, in WORKDIR (init makes it if missing), as the
-  Dockerfile's USER so far (the exec's user), with `-m`'s RAM (`pbox
-  run`'s; its default without), which holds the files it writes too: so
-  a RUN that writes more than it fails with ENOSPC (a large `apt-get
-  install` can need more than 2 GiB: `a_build_takes_its_runs_memory`); the
-  size is not in the cache's key, as BuildKit's isn't. A command that fails
-  ends the build, its exit code in the message, its journal named there:
-  the build's record is kept as `builds/failed/<build>/`, so the journal
-  replays (`pbox replay`), running the command that failed again
-  (`a_failing_run_keeps_its_journal`). Its changes are then the
-  next layer (`Env::changes_then_stop`): `dump --changed /` writes only
-  what lacks NODUMP ([files.md](files.md): what the run made or changed), and on
-  stderr each changed directory's names, with their inode numbers and
-  NODUMP; the host (`oci::changes`) makes the layer of them
-  ([images.md](images.md)): whiteouts for the image's names gone from a changed
-  directory, and, from its own copy of the image, what a rename or a
-  move put at a new path (a renamed inode keeps NODUMP, so the dump has
-  none of it): a file's data, or a directory and all the image has in
-  it. Its files' times are the build's own, as docker's. The environment stops; its
-  journal, `<line>.journal`, is in the build's record, a directory of
-  its own under `builds/` until the build ends. (`env::start` forks,
-  so no thread of the build's is left running: its execs have no
-  input, and `Env::exec` makes a thread only for input.)
-  A RUN is cached by BuildKit's rule: its key is the image so far (its
-  manifest's digest: every layer before it, a COPY's files among them,
-  and the config, so ENV, USER and WORKDIR), the command and its
-  variables (the ARGs and ENV), not what the command fetches; so, as
-  docker's, a cached step isn't run again when what it downloads has
-  changed upstream (`--no-cache` runs every RUN, its entries kept).
-  The cache is each build of pbox's own, `builds/cache/<b>/`, `<b>` its
-  kernel's and init's digests, so a new kernel or init runs each step
-  again, and a bare `pbox gc` removes other builds' caches.
-  `<b>/<key>/` holds
-  `entry`, the journal index after the command and the layer's digest
-  and size, and `journal`, written aside
-  and renamed once the layer is stored (one there stays). A hit runs
-  nothing (no guest starts): the layer is reused and the journal linked
-  into the record; if the layer has left the store (a gc, a `CHANGESET`
-  bump), it is made again from the journal: the image it ran on put back
-  in the store (`Building::cached`: a gc may have taken it, and a config
-  changed since the last layer, by ENV or WORKDIR, was never stored),
-  then its environment started from the journal replayed to the end of
-  the command (`replay_run`, by `env::replay` as `pbox replay --at`) and
-  its changes dumped again, the same digest, so the later steps' keys
-  still match; a replay that
-  fails fails the build (the cache lied): the journal is the cache, the
-  layer a cache of it, so a gc that takes a layer costs only a replay. A COPY is cached
-  by the image so far and its files' names, modes and contents (their
-  tar with every time 0), not their times, so a new checkout of the same
-  files is a hit, its layer the earlier one with the times its files had
-  then, as docker's; its `entry` is the layer's digest and size alone, and
-  one whose layer has left the store is made again from the context. So
-  Dockerfiles that share a prefix build it once.
-- `COPY <src>... <dest>`: a layer the host makes from the context
-  (`oci::host_files`), no guest; more than one `<src>` needs a `<dest>`
-  ending in `/`, as docker's. A directory's contents go into `<dest>`;
-  a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
-  WORKDIR or a directory of the image. A relative `<dest>` is from
-  WORKDIR, and is found through the image's symlinks, as docker's
-  (`/bin/` where `/bin` links to `usr/bin`, as a tool copied into
-  `/bin/` is; a file onto a link to a file is written through it;
-  `a_copy_through_a_symlink`);
-  directories made for it are 0755, root's. Entries are root's,
-  keep their file's mode and time, and go in name order; symlinks under
-  a directory stay symlinks, and a source must resolve inside the
-  context (a symlink is copied by its own name).
-- `COPY --from=<source> <src>... <dest>`: the same, from `<source>`'s
-  image: an earlier stage, by name or number (a number that is none is
-  an error, as docker's), its image as the stage ended; or else, as
-  docker treats a name that is no stage, an image from the store,
-  pulled if missing, in the record's `from`. Each `<src>` is a path from
-  the image's root (not its WORKDIR), its symlinks followed; the layer
-  is a tar the host writes from the image's blocks and metadata
-  (`oci::image_files`), each entry keeping its owner, mode and time
-  there, hard links within it links, symlinks under a directory
-  symlinks. A source through the init layer's files (`/dev`, `/proc`, `/sys`,
-  `/etc/hosts`, `/etc/resolv.conf`, `/pbox-init`, or a directory holding
-  one, `/etc` or `/`) is refused, and so is one with a `..`:
-  a stage's metadata has ours over the image's, where docker's has the
-  image's own. Cached by the image so far, the source image's manifest
-  digest (every layer of it) and what goes where, not the files'
-  contents (BuildKit's key, which would read the tree twice every
-  build: the digest is the same whenever the stage was itself a hit);
-  its `entry` as a COPY's, its layer made again from the source image if
-  the store lost it.
-- `ENV K=V...`, `ARG K[=V]...` (`--build-arg`'s value, else its default,
-  else empty; docker's scope: an ARG before the first FROM is global,
-  seen on FROM lines, and in a stage only once it declares the name,
-  given the global's value unless it has a default of its own; a
-  stage's ARGs end with it), `WORKDIR`, `USER`,
-  `ENTRYPOINT` (which drops the base image's CMD, as docker's does): the
-  config.
-- Refused with a message: FROM's flags (`--platform`), COPY's flags
-  but `--from` (`--chown`, `--chmod`, `--link`, `--parents`,
-  `--exclude`), wildcards in a COPY source, RUN's flags
-  (`--mount`), a heredoc alone or outside RUN, `${NAME:-word}` and other
-  `${...}` forms, a `.dockerignore`, and every other instruction (`ADD`,
-  `CMD`, `LABEL`, `HEALTHCHECK`, ...).
+```bash
+pip install ./picobox-py
+```
 
-As each step adds a layer, the stage's image so far (its config and
-manifest, its layers not yet converted) is named
-`localhost/pbox-build/<build>-<n>`, `<n>` the stage's number, so that no
-`pbox gc` at once takes what the build has made; every such name is
-forgotten as the build ends (the stages' manifests stay in the store,
-unnamed, until a gc). The config's `created` stays the base's; no
-history is written. Once the image is built its record goes (each RUN's
-journal is the step cache's); a failed build's stays as
-`builds/failed/<build>/`. Two builds of one Dockerfile differ in their
-RUNs' file times, as docker's do. `pbox gc` keeps the failed records
-and this build's step cache; it removes other builds' step caches
-(above).
+This builds the `picobox` wheel using `maturin`.
+
+## Files in and out (`pbox cp` and transfer APIs)
+
+File transfers run over the command channel with no host mounts (`picobox-host/src/env/transfer.rs`). They invoke Picobox's init binary (`/pbox-init`) directly in its tool modes (`dump`, `load`, and `cat`), so transfers work even in minimal images without `sh`, `cat`, or `tar`.
+
+Because transfers are ordinary `exec` requests, uploads travel over stdin and are recorded in the journal (large uploads produce large journals), whereas downloads travel over stdout and are not stored in the journal. Transfers run as root (UID 0), so images without `/etc/passwd` are supported.
+
+- **`Env::upload(local, path)`**: copies a host file to `path`, or a host directory's contents into `path` (creating missing parent directories). Preserves modes and mtimes; symlinks are copied as links (never followed); host hard links are uploaded as copies; existing files or symlinks at the target are replaced, while existing directories retain their other contents.
+- **`Env::download(path, local)`**: copies a guest file to `local`, or a guest directory's contents into `local` (creating `local` if missing). A `path` ending in `/.` follows a symlink at `path` to its directory. Preserves modes, mtimes, symlinks, and hard links, and rejects path traversal (`..` or writes through stream-created symlinks) outside `local`.
+- **`Env::write(path, data)`**: writes in-memory bytes directly to `path` (root-owned, mode `0644`, host current mtime, replacing any existing file or symlink without following it).
+- **`Env::read(path)`**: reads a guest file into memory via init's `cat` mode, following symlinks and reading to EOF (so `/proc` files with reported size `0` work; reading a directory fails with `EISDIR`).
+- **`pbox cp <name>:<path> <dest>`**: CLI wrapper around `download`. Copies into `<dest>` under the source basename if `<dest>` is an existing directory, or copies directory contents directly when `<path>` ends in `/.` (matching `docker cp`).
+
+Devices, FIFOs, and sockets are skipped (uploads report an error naming any skipped special file after copying the rest; guest sockets are omitted from dumps). Init tool errors exit with code `1` (`/pbox-init: <path>: errno <e>` on stderr); invalid usage exits with code `2`.
+
+## Building an image (`pbox build`)
+
+`pbox build` builds an OCI image directly in Picobox without Docker (`picobox-host/src/oci/dockerfile.rs`):
+
+```bash
+pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>] <context>
+```
+
+It prints the resulting image digest to stdout (`RUN` output goes to stderr) and tags it as `<image>` when `-t` is given. By default, it reads `Dockerfile` from `<context>`.
+
+### Parsing
+
+Each logical line is one instruction (backslash continuations joined, comments stripped). Words split on unquoted whitespace; `'...'` is literal, while `"..."` and bare words expand `$NAME` and `${NAME}` from `ARG` and `ENV` (with `ENV` taking precedence). `RUN` supports heredocs (`cat > f <<'EOF'`); `<<` inside quotes does not open a heredoc, and `<<-` (tab stripping) is rejected.
+
+### Supported instructions
+
+- **`FROM <image> [AS <name>]`**: starts a new build stage (numbered from `0`, each with its own image state, `ARG`s, and `WORKDIR`). Only `ARG` may appear before the first `FROM`; duplicate stage names are rejected. `<image>` may reference an earlier stage (case-insensitive), `scratch`, or an image from the store (pulled if missing). Images with `ONBUILD` triggers are rejected. Every stage is built in order, and the final stage becomes the output image.
+- **`RUN <command>`**: supports shell form (`/bin/sh -c`) and exec form. Starts the current stage image in a VM with `-m` RAM (default `pbox run` RAM), current `WORKDIR` (created if missing), `USER`, `ARG`s, and `ENV`. Guest RAM also holds written files, so large installs (such as `apt-get install`) may need a larger `-m` to avoid `ENOSPC`. After the command exits, only newly created or modified files (plus whiteouts for deleted entries and copies of renamed/moved image paths) are packaged into a new layer ([files.md](files.md), [images.md](images.md)). File timestamps come from the build clock, so two uncached builds differ in mtimes as in Docker.
+- **`COPY <src>... <dest>`**: creates a layer directly on the host without starting a VM. Multiple sources require a trailing `/` on `<dest>`. Relative destinations resolve from `WORKDIR` through existing image symlinks. All copied entries are owned by root with host modes and mtimes, ordered by name; symlinks inside copied directories remain symlinks, and sources must resolve inside `<context>`.
+- **`COPY --from=<source> <src>... <dest>`**: copies from an earlier stage (by name or index) or an external image (pulled if missing). Sources are relative to the source image's root (not `WORKDIR`), following symlinks, and preserve owners, modes, mtimes, hard links, and directory symlinks. Paths containing `..` or touching init-layer paths (`/dev`, `/proc`, `/sys`, `/etc/hosts`, `/etc/resolv.conf`, `/pbox-init`, or parent directories containing them such as `/etc` or `/`) are rejected.
+- **`ENV K=V...`**, **`ARG K[=V]...`**, **`WORKDIR`**, **`USER`**, **`ENTRYPOINT`**: update image configuration following Docker semantics. Global `ARG`s before the first `FROM` are visible on `FROM` lines and enter a stage only when redeclared there. `ENTRYPOINT` clears any inherited `CMD`.
+
+### Step caching and build records
+
+`pbox build` caches steps per `pbox` build under `builds/cache/<b>/` (keyed by kernel and init digests, so upgrading `pbox` invalidates old caches; bare `pbox gc` prunes caches from other builds):
+
+- **`RUN` cache key**: current manifest digest (all prior layers + config), command, `ARG`s, and `ENV` (not `-m` RAM size or upstream network changes; use `--no-cache` to bypass). Each cache entry stores the layer digest/size and the step's journal. If a cached layer was later garbage-collected, `pbox build` replays the cached journal to regenerate the identical layer rather than re-running against the live network.
+- **`COPY` cache key**: current manifest digest plus file names, modes, and contents (ignoring mtimes).
+- **`COPY --from` cache key**: current manifest digest, source image manifest digest, and source/destination paths.
+
+While a build is in progress, each stage's intermediate image is temporarily tagged `localhost/pbox-build/<build>-<n>` to protect it from concurrent `pbox gc`, then untagged when the build ends. If a `RUN` fails, the build stops with the exit code and preserves its record under `builds/failed/<build>/` so you can debug it with `pbox replay`. `pbox gc` preserves failed build records and the current build's step cache.
+
+### Unsupported Dockerfile features
+
+The following are rejected with an error message: `FROM` flags (`--platform`), `COPY` flags other than `--from` (`--chown`, `--chmod`, `--link`, `--parents`, `--exclude`), wildcards in `COPY` sources, `RUN` flags (`--mount`), standalone or non-`RUN` heredocs, parameter-expansion modifiers (`${NAME:-word}`), `.dockerignore`, `--target`, BuildKit platform `ARG`s (`TARGETARCH`, etc.), and other instructions (`ADD`, `CMD`, `LABEL`, `HEALTHCHECK`, etc.).
 
 ## Seeing a GUI program
 
-A GUI program's display lives in the guest: an X server and a VNC
-server in the image. A guest's TCP listener is also one on the host at
-its environment's address ([network.md](network.md)'s "Addresses on the
-host"), which `pbox ls` shows: with 127.0.81.1 there, from a laptop
-`ssh -L 5900:127.0.81.1:5900 <dev machine>` and a VNC client at
-localhost:5900 show the display. As every local user of the host
-reaches a guest's listeners, a VNC server should take a password, written into
-the guest from the host (`pbox exec -i`) before the server starts: a
-secret made inside a guest is predictable ([design.md](design.md)'s "Determinism by
-construction"). What comes in is input, kept in the journal, so
-`pbox` creates journals and checkpoints for their owner alone (0600,
-whatever the umask).
-A screenshot is taken in the guest and copied out:
-`pbox exec <name> sh -c 'xwd -root -display :0 | xwdtopnm | pnmtopng > /tmp/shot.png'`
-(the image's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`.
+GUI applications run inside the guest using an X server and a VNC server in the image. Because each guest TCP listener is also bound on the host at the environment's loopback address ([network.md](network.md)), you can view it from a remote machine via SSH port forwarding.
+
+Find the environment's address with `pbox ls` (for example, `127.0.81.1`), forward the VNC port, and connect your VNC client to `localhost:5900`:
+
+```bash
+ssh -L 5900:127.0.81.1:5900 <dev-machine>
+```
+
+Because any local user on the host can reach the environment's loopback listeners, protect the VNC server with a password injected from the host via `pbox exec -i` before starting the server—never generate a password inside the guest, as guest randomness is deterministic ([design.md](design.md#determinism-by-construction)). Since injected input is stored in the journal, `pbox` creates journals and checkpoints with mode `0600` regardless of umask.
+
+To capture a screenshot from the guest (using `netpbm` in the image):
+
+```bash
+pbox exec <name> sh -c 'xwd -root -display :0 | xwdtopnm | pnmtopng > /tmp/shot.png'
+pbox exec <name> cat /tmp/shot.png > shot.png
+```

@@ -1,355 +1,164 @@
 # The kernel
 
-`picobox-kernel` is a small kernel, written in `no_std` Rust, that runs
-unmodified Linux programs. It implements the system calls that real
-programs use, in the ways they use them, and nothing else. It trusts the
-program, which keeps it simple: the security boundary is the VMM
-([vmm.md](vmm.md)), not the kernel. The table below lists its files, in
-`picobox-kernel/src`, each with its job and the document that explains
-it.
+`picobox-kernel` is a small `no_std` Rust kernel that runs unmodified Linux programs. It implements only the system calls real programs use, in the ways they use them. Because the VMM is the security boundary ([vmm.md](vmm.md)), the kernel trusts user programs, which keeps its internals simple.
 
-| File | Job | Document |
+## Module layout
+
+All kernel source files live in `picobox-kernel/src`, organized into five layers:
+
+| File | Responsibility | Details |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the CPU's exceptions as they come (`handle_exception`: a page fault, rdtsc's emulation, a program's fault as a signal); what every file shares (`OneCpu`, `Unchecked`, `Result` and its `Errno`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
-| **The machine** | depends on nothing above it but `main.rs`'s `OneCpu`, `Unchecked`, `Result` and `Errno`, but the clocks and where the CPU enters the kernel, `main.rs`'s entry points (below) | |
-| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), entering and leaving the kernel (syscalls, faults, the saved registers), the kernel's direct map (`phys`), and its `memcpy` and `memset`; a leaf, calling nothing of the kernel's but `main.rs`'s entry points | here, [processes.md](processes.md) |
-| `paging.rs` | page tables | [memory.md](memory.md) |
-| `frame.rs` | physical frames | [memory.md](memory.md) |
-| `heap.rs` | the kernel heap, in the kernel's first GiB | [memory.md](memory.md) |
-| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, [vmm.md](vmm.md) |
-| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`task::mm_slot`), an fd's file to map (`file::mappable`), and a System V segment's owner (`task::process`) | |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; System V shared memory | [memory.md](memory.md) |
-| `uaccess.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
-| **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
-| `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | [processes.md](processes.md) |
-| `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | [processes.md](processes.md) |
-| `sched.rs` | the run queue (`enqueue`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | [processes.md](processes.md), [time.md](time.md) |
-| `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | [time.md](time.md), [processes.md](processes.md) |
-| `exec.rs` | starting a program: its ELF file and first stack, a set-user-ID program's ids; `execve` | here |
-| `signal.rs` | signals | [processes.md](processes.md) |
-| **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
-| `fs.rs` | the file tree over the image, and path lookup; the syscalls that change a file's names (`mkdir`, `link`, `rename`, ...) or metadata (`chmod`, `chown`, `utimensat`), and `readlink` | [files.md](files.md) |
-| `pseudo.rs` | the kernel's own answers, with no storage behind them: the devices (`/dev`'s, named by the init layer over the image's) and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c, on time.rs's `xorshift` and `GOLDEN`); `/proc`'s, every name made by the kernel at its lookup, /proc/self/maps' text from the address space (the init layer has only /proc, /proc/self, and their constant files: cpuinfo, version, stat, net/dev and net/route, filesystems, and the mount table); and the system's, `uname` (canned bytes, `data/uname.bin`: its release and version are /proc/version's too, as a test checks) and `sysinfo` | [files.md](files.md), [network.md](network.md) |
-| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file's metadata read (`stat`, `access`, `statfs`) | [files.md](files.md) |
-| `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | [files.md](files.md) |
-| `pipe.rs` | pipes, and the streams of sockets connected in the guest; `copy_front`, a read's copy out of a pipe's or stdin's bytes | [files.md](files.md) |
-| `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | [files.md](files.md) |
-| `poll.rs` | `poll`, `select`, `epoll`, `eventfd`, `inotify` | [files.md](files.md) |
-| **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
-| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket; `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | [network.md](network.md) |
-| `inet.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | [network.md](network.md) |
-| `netdev.rs` | the guest's network devices as programs ask about them: the route-netlink socket's canned answers (`route`, the dumps in `data/`), and the device ioctls (`device_ioctl`) | [network.md](network.md) |
+| `main.rs` | `kmain`, syscall dispatch (`handle_syscall`), exception dispatch (`handle_exception`: page faults, `rdtsc` emulation, program faults as signals), and shared core types (`OneCpu`, `Unchecked`, `Result`, `Errno`). Declares `hypercall.rs` first so `log!` and `missing!` are available everywhere. | here |
+| **The machine** | *Depends only on `main.rs`'s core types (plus clocks and `main.rs` entry points).* | |
+| `arch.rs` | x86-64 CPU setup (GDT, TSS, IDT, `syscall`, FPU/AVX state), kernel entry/exit, direct-map access (`phys`), `memcpy`/`memset`. Leaf module calling only `main.rs` entry points. | here, [processes.md](processes.md) |
+| `paging.rs` | Page tables. | [memory.md](memory.md) |
+| `frame.rs` | Physical frame allocation and reference counts. | [memory.md](memory.md) |
+| `heap.rs` | Kernel heap in the kernel's first GiB. | [memory.md](memory.md) |
+| `hypercall.rs` | VMM interface: hypercalls, output, exit, and logging (`log!`, `missing!`). Boot channels are exposed as sockets (`socket::boot_channel`, `inet::read_control`). | here, [vmm.md](vmm.md) |
+| **Memory** | *Depends on the machine and image files (`fs.rs`); queries `task::mm_slot`, `file::mappable`, and `task::process`.* | |
+| `mm.rs` | Process address spaces: VMAs, `mmap`, page faults, `brk`, and System V shared memory. | [memory.md](memory.md) |
+| `uaccess.rs` | In-place access to user memory; absorbs faults at bad addresses into `EFAULT`. | here |
+| **Processes** | *Depends on memory, the machine, and files (for `exec` and fd tables).* | |
+| `task.rs` | Threads and processes: `clone`, `exec`, `exit`, `wait`, PIDs/PGIDs, limits, usage, `prctl`, `arch_prctl`, UIDs/GIDs. | [processes.md](processes.md) |
+| `wait.rs` | Thread wait state (`Run`), wait keys (`Key`, `Waits`), blocking/waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), hashed wait lists, and futexes. | [processes.md](processes.md) |
+| `sched.rs` | Run queue (`enqueue`), scheduling and context switching, sleeps, `SIGALRM` delivery, single-CPU affinity/info, and virtual-time advancement when idle. | [processes.md](processes.md), [time.md](time.md) |
+| `time.rs` | Virtual and wall clocks (`clock_gettime`, `gettimeofday`, `time`, `tsc`), PRNG primitives (`xorshift`, `GOLDEN`), timeouts/deadlines, and interval timers (`setitimer`, `alarm`). | [time.md](time.md), [processes.md](processes.md) |
+| `exec.rs` | ELF loading, `#!` interpreters, set-user-ID handling, initial stack setup, and `execve`. | here |
+| `signal.rs` | Signal delivery, frames, and `rt_sigreturn`. | [processes.md](processes.md) |
+| **Files** | *Depends on processes (fds, cwd), memory (user buffers), and the machine.* | |
+| `fs.rs` | File tree over the read-only image, path lookup, `readlink`, and namespace/metadata mutations (`mkdir`, `link`, `rename`, `chmod`, `chown`, `utimensat`). | [files.md](files.md) |
+| `pseudo.rs` | Synthetic files and system info: `/dev` devices, PRNG (`/dev/urandom`, `getrandom`, `AT_RANDOM`), dynamic `/proc` entries (including `/proc/self/maps`), `uname` (`data/uname.bin`), and `sysinfo`. | [files.md](files.md), [network.md](network.md) |
+| `file.rs` | Open-file syscalls (`open`, `read`, `write`, `lseek`, `getdents64`, `splice`) and metadata queries (`stat`, `access`, `statfs`). | [files.md](files.md) |
+| `fd.rs` | Process fd table, working/root directories, `ioctl`, and `fcntl`. | [files.md](files.md) |
+| `pipe.rs` | Pipes, in-guest socket streams, and `copy_front`. | [files.md](files.md) |
+| `pty.rs` | Pseudo-terminals (two pipes plus a line discipline, e.g., for `tmux`). | [files.md](files.md) |
+| `poll.rs` | `poll`, `select`, `epoll`, `eventfd`, and `inotify`. | [files.md](files.md) |
+| **The network** | *Depends on files (sockets are files) and hypercalls.* | |
+| `socket.rs` | Socket syscalls, in-guest connections (loopback, Unix stream/datagram, socketpairs), route-netlink, `sendmsg`/`recvmsg` control messages, and `sockaddr` translation. | [network.md](network.md) |
+| `inet.rs` | External sockets (`Inet`) backed by VMM channels, and host polling. | [network.md](network.md) |
+| `netdev.rs` | Canned route-netlink responses (`route`, dumps in `data/`) and network device ioctls (`device_ioctl`). | [network.md](network.md) |
 
-The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`)
-call nothing above them but `main.rs`'s `OneCpu`, `Unchecked`, `Result` and `Errno`, except the clocks
-(`time.rs`'s: a response's time moves them on, `hypercall::call`).
-`arch.rs` calls none of the others: where the CPU enters the kernel it
-hands a syscall to `main.rs`'s `handle_syscall` and an exception to its
-`handle_exception`, which gives a page fault to `mm::page_fault` and a
-program's fault to `signal::fault`, reads the faulting instruction
-through `uaccess.rs`, and answers rdtsc from the clocks. Threads
-and processes (`TASKS`) are touched only in `task.rs`, `wait.rs`,
-`sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`,
-the waits' (`WAIT`) only in `wait.rs`;
-the rest go through their functions.
+### Architecture and design choices
 
-Shared kernel state is a table and a number where a thing's identity
-outlives its holders and something finds it by that identity (vnodes,
-processes, channels), and a counted reference (`Rc`) where its life is
-its holders (pipes, sockets, open file descriptions): there the count is
-the meaning, and `Rc` already keeps it, where an object table would
-count holds by hand.
+- **Strict layering**: Low-level modules (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`) do not call upward except for `time.rs` clock updates on hypercall responses (`hypercall::call`) and `main.rs` entry points (`handle_syscall`, `handle_exception`). Global tables are encapsulated: `TASKS` is touched only by `task.rs`, `wait.rs`, `sched.rs`, and `signal.rs`; `SCHED` only by `sched.rs`; `WAIT` only by `wait.rs`.
+- **Object ownership**: State whose identity outlives holders and is looked up by ID (vnodes, processes, channels) lives in tables indexed by number. State whose lifetime matches its holders (pipes, sockets, open file descriptions) uses `Rc`.
+- **Deliberate trade-offs**:
+  - **Rewind-and-retry blocking**: Blocked syscalls rewind `rip` and retry when woken (`SA_RESTART` requires rewinding anyway, and this avoids per-thread kernel stacks or per-syscall state machines).
+  - **Separate VMAs and page tables**: Runtimes like Go and V8 reserve hundreds of GiB of virtual space that cannot be pre-populated in page tables.
+  - **Linux signal frame and `ucontext`**: The layout is part of the userspace ABI (e.g., Go inspects it directly).
+  - **In-place user memory borrowing**: Syscalls borrow user buffers directly rather than copying them, keeping hot paths allocation-free.
 
-Kept on purpose: blocking by rewinding and retrying the
-syscall (SA_RESTART needs the rewind anyway; a kernel stack or a state
-machine per blocked call adds an allocation or a second code shape to
-every syscall); VMAs beside the page tables (Go's and V8's reservations
-of hundreds of GB can't be pre-marked in page tables); Linux's signal
-frame and ucontext (the layout is the interface, Go reads it); and a
-program's memory borrowed in place by a syscall rather than copied in and
-out (why hot paths don't allocate; its rule follows).
+### Core kernel invariants
 
-`Unchecked::get` hands out `&'static mut`, and `uaccess::bytes` `&'static`
-slices of the program's memory, on one rule the compiler doesn't check:
-no such reference is held across a call that can reach the same state,
-or across a copy to or from the program's memory (a fault there enters
-the kernel again, at a good address or a bad one, and reads the
-process's space: `mincore`, a read into the program's own mapping).
-Two live `&mut` to the same state are undefined behavior even when
-nothing goes wrong today; the places known to break it are in "Where state lives".
-The program's slices may cover memory no mapping allows (below), though
-Rust takes a reference to be readable: a load the compiler hoists faults
-and is absorbed like any, so at worst a syscall is `EFAULT` where its
-own code wouldn't have touched the bad bytes; NULL makes no slice. What
-an absorbed fault changes, the compiler doesn't see (no call reaches
-it), so the record of it is read behind a compiler barrier (`uaccess::fenced_record`):
-without one, clone3 read it before its arguments, and made a child from
-zeros. The same barrier follows the store that starts absorbing
-(`in_syscall`), so that no access moves before it and faults unabsorbed.
+Two rules are enforced by convention rather than the Rust compiler:
 
-A second rule, for waiting: a file's readiness (`ready`, a pipe's
-`room`, a host socket's `await_channel`) names its keys whatever it finds
-([processes.md](processes.md)'s wait lists; named before it tests, so a change
-between the test and the wait isn't lost), and which changes wake a key is the anon file's choice: a key named
-only while the thing was not ready lost a wake-up each time (four such were found). A listener names its own key, which a connect wakes; an
-unconnected socket names none, and is always ready (`POLLHUP`).
+1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` returns `&'static mut` and `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including any access to user memory, which can trigger a page fault and re-enter `mm()`. Because the compiler does not see fault-handler side effects, absorbed-fault state is read behind a compiler barrier (`uaccess::fenced_record`), and setting `in_syscall` is followed by the same barrier so accesses cannot hoist before it.
+2. **Waiting and readiness**: A file's readiness check (`ready`, a pipe's `room`, or a host socket's `await_channel`) must register its wait keys *before* testing readiness, regardless of whether it turns out to be ready ([processes.md](processes.md)). Naming keys only when not ready causes lost wake-ups. A listener registers its own key (woken by `connect`); an unconnected socket registers none and is always ready (`POLLHUP`).
 
 ## The kernel's words
 
-One word for one idea, across the modules:
+Consistent naming is used across all kernel modules:
 
-- A function that ends something is `end_*` (`exit` only for exit(2) and a
-  thread's or process's exit); a hook after an event is `after_*`.
-- The scheduler's: "runnable", a thread that may be picked (`can_run`);
-  "queued", in the run queue (`enqueue`); "yield", giving way (`yield_now`);
-  "ready" only for poll-style readiness and `Run::Ready`; "woken" only
-  `Woke::Woken`.
-- "poll" is the POLL hypercall and what makes one; "wait" is only a thread
-  blocking, or wait4.
-- `hold`/`release` take and drop a reference; a getter is a noun, and
-  `get_mut` when it returns `&mut`.
+- `end_*` ends an object or lifecycle (`exit` is reserved for `exit(2)` and thread/process exit); `after_*` is a post-event hook.
+- **Scheduler terms**: *runnable* means eligible to run (`can_run`); *queued* means in the run queue (`enqueue`); *yield* means giving up the CPU (`yield_now`); *ready* is reserved for poll-style readiness and `Run::Ready`; *woken* is reserved for `Woke::Woken`.
+- **Poll vs. wait**: *poll* refers to the `POLL` hypercall and what constructs it; *wait* refers only to a thread blocking or `wait4`.
+- **Accessors**: `hold`/`release` manage references; a getter is a noun, and `get_mut` returns `&mut`.
 
 ## Where state lives
 
-The kernel's state is its statics, each file's in one place (a struct a
-part where a file has several: `Frames`, `Fs`, `Clock`), and what they
-hold; "boot" is set at boot and never reset, only changed as the run
-goes. The statics are of two kinds, each meaning one thing. `OneCpu`
-holds `Cell`s, state read and written through `&` alone, safe with no
-rule to keep: the scalars (the random generator, the counters, the
-debug ones too, and /proc's numbers) and the structs of `Cell`s
-(`CLOCK`, `HEAP`), or of `Cell`s and `Unchecked`s (`SCHED`, `ABSORBED`, `CALLS`),
-whose `Unchecked` fields keep `Unchecked`'s rule. `Unchecked` holds the
-containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
-`FS`, `RAM`, `LOCKS`, `WHOLE_LOCKS`, `PASSED`, the network's and the
-sockets' tables. A `Cell` field in a container (`Tasks.current`) is still reached
-through its `get`. The CPU's
-tables (arch.rs) and the boot page tables (paging.rs) are `static mut`s.
+All global kernel state lives in statics—one struct per subsystem where a module has several (`Frames`, `Fs`, `Clock`). Statics fall into two categories:
 
-A state struct's fields carry their starting values (the unstable
-`default_field_values`: rust-toolchain.toml), so its static is
-`Unchecked::new(Tasks { .. })`; so do the fields of any struct whose start is
-constants (`AltStack`, its `Default` derived). What boot makes
-from the boot block and the image starts empty, a state the code
-handles as any other: `RAM` none (an allocation is out of memory),
-`FS` the empty tree (`Meta::EMPTY`) and an empty `image_vnodes`, /proc's numbers
-0 (no inode); boot replaces each whole (their empty slices given at the
-static: rustc refuses `&mut []` as a field's default). The root is no
-field: boot makes its vnode and holds it for good, so its slot in
-`Fs.image_vnodes` always has it (`tree_root`):
+- **`OneCpu`**: wraps `Cell`s (scalars, counters, `CLOCK`, `HEAP`) or structs mixing `Cell` and `Unchecked` (`SCHED`, `ABSORBED`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
+- **`Unchecked`**: wraps mutable containers (`TASKS`, `FS`, `RAM`, `LOCKS`, `WHOLE_LOCKS`, `PASSED`, socket and channel tables) whose `get` hands out `&mut`.
+- **`static mut`**: used only for the CPU hardware tables (`arch.rs`) and static boot page tables (`paging.rs`).
 
-| State | File | Holds | Reset |
+State structs use Rust's `default_field_values` so their statics initialize concisely (`Unchecked::new(Tasks { .. })`). Boot-populated tables (`RAM`, `FS`, `/proc` inode numbers) start empty in a valid state and are replaced whole during boot; boot creates and permanently holds the root vnode in `Fs.image_vnodes` (`tree_root`).
+
+| State | File | Holds | Lifecycle / Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals, and waits; each process's ids, handlers, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, what exec resets; at exit, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue, the soonest deadline, the slice's start | boot; the slice's start at each look at the host channels and after each idle |
-| The waits (`WAIT`) | `wait.rs` | the waiters' lists | boot |
-| Address spaces (`Mm`, a process's `Rc` of one) | `mm.rs` | VMAs and page tables | replaced at exec; freed by its last holder |
-| System V segments (`SEGMENTS`) | `mm.rs` | each segment's file and whether it was removed | boot; a removed one at the next shm call once unattached |
-| Fd tables (`Files`) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
-| Record and flock locks (`LOCKS`, `WHOLE_LOCKS`) | `fd.rs` | each lock's file, owner, range, and kind | boot; a lock at its unlock or its owner's close |
-| Absorbed faults (`ABSORBED`) | `uaccess.rs` | the pages a syscall absorbed, the scratch frame | as each syscall returns, and as a process ends |
-| Frames and the kernel heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | the frames and their counts ([memory.md](memory.md)); the heap's free lists | boot |
-| The file tree (`FS`) | `fs.rs` | the image's metadata, the next inode number, the live image vnodes (`image_vnodes`) | boot; a vnode with its last holder unless it changed |
-| `/proc` and pseudo-terminals | `pseudo.rs`, `pty.rs` | /proc's inode numbers and names; the next pty's number | boot |
-| Sockets inside the guest | `socket.rs` | the bound names (`NAMES`), the next ephemeral port | boot; a name with its socket |
-| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | each channel's readiness, the edges so far, stdin read ahead | a channel at its hangup |
-| Clocks (`CLOCK`) | `time.rs` | time since boot (first, `repr(C)`, which `picobox-host/src/trace.rs` reads), the boot time, each process's alarm | boot; an alarm at its process's exit |
-| The random generator (`RANDOM`) | `pseudo.rs` | its state | boot |
-| The hypercall's side (`CALLS`) | `hypercall.rs` | a POLL's pairs, whether it logs, what `missing` has logged | boot |
-| The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
+| Threads & processes (`TASKS`) | `task.rs` | Per-thread registers, FPU, signals, waits; per-process IDs, handlers, `Mm`, fds; current thread | PID 1 at boot; waits cleared per syscall try; reset at `exec`; zombie at `exit` until reaped |
+| Scheduler (`SCHED`) | `sched.rs` | Run queue, soonest deadline, slice start | Boot; slice start refreshed on host poll and after idle |
+| Wait lists (`WAIT`) | `wait.rs` | Hashed waiter lists | Boot |
+| Address spaces (`Mm`) | `mm.rs` | VMAs and page tables (held via `Rc` per process) | Replaced at `exec`; freed with last holder |
+| System V segments (`SEGMENTS`) | `mm.rs` | Backing file and removed flag per segment | Boot; removed segment freed on next `shm*` call once detached |
+| Fd tables (`Files`) | `fd.rs` | Open fds, close-on-exec flags, cwd, root dir, umask | Close-on-exec closed at `exec`; dropped at `exit` |
+| File locks (`LOCKS`, `WHOLE_LOCKS`) | `fd.rs` | Record (`fcntl`) and whole-file (`flock`) locks | Boot; cleared on unlock or owner close |
+| Absorbed faults (`ABSORBED`) | `uaccess.rs` | Absorbed page entries and scratch frame | Put back on every syscall return and process exit |
+| Frames & heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | Physical frames and counts ([memory.md](memory.md)); heap free lists | Boot |
+| File tree (`FS`) | `fs.rs` | Image metadata, next inode number, live `image_vnodes` | Boot; unmodified vnode dropped with last holder |
+| `/proc` & PTYs | `pseudo.rs`, `pty.rs` | `/proc` inode numbers/names; next PTY number | Boot |
+| In-guest sockets | `socket.rs` | Bound socket names (`NAMES`), next ephemeral port | Boot; name removed with socket |
+| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | Channel readiness, `EPOLLET` edges, stdin read-ahead | Cleared on channel hangup |
+| Clocks (`CLOCK`) | `time.rs` | Time since boot (`repr(C)` first field, read by `picobox-host/src/trace.rs`), boot wall time, per-process alarms | Boot; alarm cleared on process exit |
+| PRNG (`RANDOM`) | `pseudo.rs` | Random generator state | Boot |
+| Hypercall state (`CALLS`) | `hypercall.rs` | `POLL` pairs buffer, console flag, `missing` dedup hashes | Boot |
+| CPU tables | `arch.rs` | GDT, TSS, IDT | Boot |
 
-**unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
-comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
-and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it.
+Pipes, sockets, and open file descriptions are not stored in statics; their holders' `Rc`s keep them alive. Because all of this state lives in guest RAM, checkpoints and branches capture it automatically—the only external state is the host's sockets, which a branch starts without ([vmm.md](vmm.md)).
 
-What nothing checks, stated plainly:
+### Unsafe
 
-- `Unchecked`'s rule: one CPU, no preemption, no interrupts, and no `&mut`
-  from `get` held across a call that may `get` the same state again (a
-  page fault counts as such a call, as it takes the space, `mm()`, so no
-  syscall holds the space across an access to the program's memory:
-  `mincore` lets it go for each byte it writes). Every `Unchecked::get` and
-  every accessor built on one (`process()`, `files()`, `mm()`,
-  `current()`) relies on it, and rustc marks a `&mut` argument `noalias`
-  for LLVM, so a break is undefined behaviour the optimizer may act on.
-- The program's memory: a slice `uaccess` hands out may cover memory no
-  mapping allows, and two of one syscall may overlap (the rules above).
-- An `Fd`'s `Drop` (its record locks' release) calls `process()`, so no
-  fd is dropped while a `&mut` to its process or thread is held:
-  `end_process` closes its fds first and takes the process again after;
-  `begin_new_exec` closes them before taking either; a close from the
-  table takes it afresh.
+Every `unsafe` operation is wrapped in its own block with a `// SAFETY:` comment; `main.rs` denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
 
-Where the code breaks the rules, each found by reading, none by a
-failure. Each works as compiled because nothing the optimizer did with
-the pinned nightly happens to depend on the rule: luck, which a
-compiler update or an inlining change could end, not a guarantee.
+Unchecked invariants the kernel relies on:
 
-- `paging::move_pages` (mremap) holds `unmap`'s walk's `&mut` to a leaf
-  table while `entry_cursor` writes through another to the same table
-  when the source and destination share it; the entries written are
-  others than those read, so no value cached is stale. Left so, as one `&mut` at a time needs the moved entries buffered, an
-  allocation or a stack array per mremap on the path that moves a
-  program's heap.
-- Overlapping buffers of one syscall alias as `&'static mut` slices.
-  Sound only while each syscall reads its inputs
-  before it writes its outputs, a habit, not a check.
+- **`Unchecked` aliasing**: single CPU, no preemption, no interrupts, and no `&mut` from `Unchecked::get` (or helpers like `process()`, `files()`, `mm()`, `current()`) held across any call that could re-enter the same static—including user memory accesses that may fault into `mm()`.
+- **User memory slices**: `uaccess` slices may span unmapped memory, and two slices in one syscall may overlap.
+- **`Fd` drop ordering**: dropping an `Fd` releases record locks via `process()`, so fds are never dropped while holding `&mut` to a process or thread (`end_process` and `begin_new_exec` close fds first).
 
-Pipes, sockets, and open file descriptions are no static's: their
-holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
-being guest RAM; the one thing outside is the host's side of the
-channels, the VMM's sockets, which a branch's copy starts without
-([vmm.md](vmm.md)).
+Two known aliasing violations exist today and are kept deliberately:
+
+- `paging::move_pages` (`mremap`) holds an `&mut` to a leaf page table while `entry_cursor` writes to disjoint entries in the same table when source and destination share a leaf table. Avoiding this would require buffering moved entries per `mremap`.
+- Overlapping user buffers passed to a single syscall can alias as `&'static mut` slices; this relies on syscalls reading inputs before writing outputs.
 
 ## Syscalls (`main.rs`, `uaccess.rs`, `hypercall.rs`)
 
-`handle_syscall` dispatches on the number, in groups that each name the
-file handling them; x86-64's older calls (`open`, `creat`, `stat`,
-`fork`, `pipe`, ...) sit beside the calls that replaced them, calling
-their handlers (`epoll_create`, glibc's nginx's, is `epoll_create1`
-with a positive size), but those no program in use calls (`eventfd`:
-glibc and musl call `eventfd2`; `setrlimit`: they call `prlimit64`), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
-or else:
+`handle_syscall` dispatches by syscall number (definitions, errnos, and structs come from `linux-raw-sys`), grouped by subsystem. Legacy x86-64 syscalls (`open`, `creat`, `stat`, `fork`, `pipe`, `epoll_create`, etc.) forward to their modern handlers when programs use them; unused legacy variants (`eventfd`, `setrlimit`) are omitted.
 
-- a fixed answer (among them the dispatch's one-liners, `getpriority`,
-  `sched_getscheduler`): `uname`, `prlimit64` (and `getrlimit`),
-  `sysinfo` with the RAM and what is free, `getrusage` with nothing
-  counted, `prctl`'s settings accepted (EINVAL for an option not there),
-  `capget` a container's root's set, Docker's but `CAP_NET_RAW` (libcap's,
-  iputils' `ping`),
-  `sched_getparam` priority 0, `sched_getaffinity` one CPU, `getcpu` CPU
-  0, node 0 (without it the JVM calls the vsyscall page, which isn't
-  mapped), `statfs` a tmpfs's;
-- a no-op: `fsync`, `sync`, `syncfs`, `msync`, `fadvise64`, `capset` (Chromium's);
-- the error Linux would give in our situation, when programs cope with
-  it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls but
-  `removexattr` (which `shutil.copy2` never calls), as on a file system
-  without extended attributes.
+Every syscall returns a value, an `-errno`, or `BLOCK`. Beyond full implementations, syscalls fall into four categories:
 
-A bad pointer is `EFAULT` (below): Rust's standard library
-probes `statx` and `fstatat` with a NULL path, Chromium checks its
-protected memory is read-only by asking `prlimit64` for a limit into it,
-and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
-NULL. Any other syscall returns
-`ENOSYS` (programs often
-try one and fall back: solved tasks survived `pidfd_open`'s and
-`io_uring_setup`'s).
+- **Fixed answers**: `uname`, `prlimit64`/`getrlimit`, `sysinfo` (RAM and free memory), `getrusage` (zeros), `prctl` (accepted or `EINVAL`), `capget` (Docker root capabilities minus `CAP_NET_RAW`), `sched_getparam` (`0`), `sched_getaffinity` (1 CPU), `getcpu` (CPU 0, node 0—required by the JVM to avoid the unmapped vsyscall page), `statfs` (tmpfs), `getpriority`, `sched_getscheduler`.
+- **No-ops**: `fsync`, `sync`, `syncfs`, `msync`, `fadvise64`, `capset`.
+- **Linux-appropriate errors**: `rseq`, unsupported `socket` address families, and `*xattr` calls (returning `EOPNOTSUPP` as on a filesystem without extended attributes).
+- **Unimplemented**: return `ENOSYS` (programs commonly probe and fall back, e.g., `pidfd_open`, `io_uring_setup`).
 
-What a program asks for that isn't there fails as Linux would fail it
-(`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
-ignored; either way it is logged once (`hypercall::missing`), so a run's console
-says what to add next. The line names only what isn't there (`missing
-fcntl 9999`): the error the program gets is said once, in the code beside
-it (`missing!(EINVAL, ...)` logs and gives the errno), and each `missing!`
-in the code is one case; where nothing fails, a note says how the
-behavior differs (`(ignored)`, `(shares them)`). The kernel writes its console only
-when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
-for `pbox run --console` and the tests; otherwise
-`log!` and `missing` do nothing, not even format their message. The console
-takes nothing from the heap (`missing` keeps 256 hashes, not strings,
-and past them logs each line every time it comes), so
-it is no part of a run: a journal recorded with it or without replays
-the same either way (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per
-syscall is not the kernel's: `--trace` reads it from outside the guest
-([running.md](running.md)'s "A line per syscall").
+### Logging missing features
 
+Any unsupported syscall, flag, or option returns the error Linux would (`ENOSYS`, `EINVAL`) or is ignored if programs work without it, and logs once via `hypercall::missing` (`missing!(EINVAL, ...)`).
 
-Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory only through `uaccess.rs`
-(`uaccess::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
-which use it in place, with no copy and no look at the mappings: only
-NULL (Rust has no reference there) and a range past the program's half
-(the kernel's own memory, which wouldn't fault) are `EFAULT` at once. A
-bad address faults when the kernel touches it (a `PROT_NONE` page too:
-its entry isn't present, [memory.md](memory.md)), and in a syscall the fault is
-absorbed (`uaccess::absorb`): one the page fault handler refuses (it
-runs first, so copy-on-write and first touches are as before), in the
-program's half, maps a frame of the kernel's there for the kernel alone,
-the entry it replaced kept, and the copy goes on, reading zeros (or what
-the syscall wrote there). As it returns, a syscall's first page absorbed
-is logged (its number and the page), so a kernel bug's wild access shows
-in the run's console (not at the fault, which may come in the middle of a
-copy into the hypercall buffer, a write to stdout's), and
-the syscall tests fail on one but in the programs that probe on purpose. As
-the syscall returns (`uaccess::absorbing`, around every syscall: a result or
-a wait), and as a process ends (`task::end_process`, before its space
-is let go or handed back to a vfork parent), the entries are put back
-and the frame is zeroed (`uaccess::put_back`); as it returns, the syscall
-fails, `EFAULT`, however many pages
-it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
-buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
-mapped. An absorbed page is tolerated within one bounded
-copy, never iterated over: a syscall that copies from or to the program
-in a loop over a length the program chose checks `uaccess::has_absorbed` a page
-(or a chunk) at a time and stops at the first absorbed fault, or a huge
-buffer over a gap would grow the record until RAM ran out, or go out
-as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
-page at a time), a file's read (`fs::read_pages`, a page; a hole of a
-TiB too) and write (`fs::write`, a page), and a write to stdout or
-stderr (a SEND on STDOUT or STDERR, `MAX_SEND`); a pipe's or a socket's write, and every read
-but those, copy at most a buffer's or a SEND's worth, bounded already.
-A syscall about to act for good on what it read fails first:
-`read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
-absorbed (a signal mask, an action, an address, clone3's arguments, a
-sockaddr, exec's argv, a path cut short), and a file's write, its page
-holding zeros from the first bad byte, stops there; the rest may have acted before it fails,
-where Linux's fails first. A fault in the kernel outside a syscall, or at a kernel
-address, is a kernel bug, and panics, but for the accesses below that
-absorb their own. A signal frame the program's stack
-has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't
-be read, kills the process with SIGSEGV (Linux would run a SIGSEGV handler
-first), and the tid writes
-of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
-`CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
-(the child made all the same). These absorb their own faults, outside a
-syscall too (`uaccess::write_if_mapped`, `read_if_mapped`): each fault is
-put back at once and the access fails, so no syscall around them fails
-for it. A page no mapping gives (a shared mapping's far past its
-file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of seven kinds,
-each written by abi's `encode`,
-one per VM exit, a request and its response
-(`hypercall::call`), and over them output, the kernel's console,
-and waits (`hypercall::poll`); the run's end is a halt (`hypercall::exit`); CONTROL's reads,
-kept ahead of the reader (`inet::read_control`), and the network's calls are `inet.rs`'s ([network.md](network.md)).
+Console output is gated on the boot block's `console` flag (`hypercall::Calls.logging`, enabled by `pbox run --console`). When disabled, `log!` and `missing!` do not even format their messages. Deduplication uses a fixed table of 256 hashes with zero heap allocation, so enabling `--console` never perturbs guest memory or replay determinism. Per-syscall tracing (`--trace`) is performed externally by the VMM ([running.md](running.md)).
 
-`write_struct` copies a value's bytes, padding too, which Rust leaves
-unspecified (a zeroed struct's as well), so a program could read bytes
-that differ between builds: a struct with padding is written a field at
-a time instead (`offset_of!`). sysinfo's buffer is zeroed first, as
-Linux's memset; F_GETLK's fields go over the caller's flock, its padding
-left as the caller's bytes, as Linux's.
+### User memory access (`uaccess.rs`)
+
+Syscalls access user memory in place through `uaccess.rs` (`uaccess::bytes`, `read_struct`, `write_struct`, `cstr`, etc.) without checking page tables up front. Only `NULL` and addresses in the kernel half return `EFAULT` immediately.
+
+When a syscall touches an unmapped or `PROT_NONE` user page:
+
+1. The page fault handler runs first (handling demand paging and copy-on-write normally).
+2. If the fault is invalid and occurs inside a syscall (`uaccess::absorbing`), `uaccess::absorb` maps a kernel scratch frame at that user page (saving the replaced PTE), and the copy continues reading zeros or writing into the scratch frame.
+3. On syscall return (or `task::end_process`), `uaccess::put_back` restores every saved PTE, zeroes the scratch frame, logs the first absorbed page on the console, and makes the syscall return `EFAULT`.
+
+To prevent unbounded loops over huge bad buffers, any loop copying a user-supplied length checks `uaccess::has_absorbed` per page or chunk and stops at the first absorbed fault (`/dev/zero`, `getrandom`, `fs::read_pages`, `fs::write`, and `STDOUT`/`STDERR` writes). Helpers that read structured inputs (`read_struct`, `read_bytes`, `cstr`) return `EFAULT` immediately if a fault was absorbed, before the syscall acts on the data.
+
+Faults in kernel mode outside a syscall—or at any kernel address—panic, with two exceptions that use `uaccess::write_if_mapped` / `read_if_mapped`:
+
+- Signal frame setup (`signal.rs`) or `rt_sigreturn` on an unmapped stack kills the process with `SIGSEGV`.
+- Optional TID writes (`set_tid_address`, `CLONE_CHILD_SETTID`, `CLONE_PARENT_SETTID`) are silently skipped on bad addresses, matching Linux.
+
+**Padding determinism**: Because Rust leaves struct padding bytes unspecified, `write_struct` is used only on padding-free structs. Structs with padding are written field-by-field (`offset_of!`), `sysinfo` zeroes the destination buffer first, and `F_GETLK` overwrites only its fields while preserving the caller's padding.
+
+### Hypercall interface
+
+The kernel talks to the VMM through `hypercall.rs`: `hypercall::call` encodes and issues one of the seven hypercalls per VM exit, `hypercall::poll` waits on channels and timers, and `hypercall::exit` executes `hlt`. Stdin read-ahead (`inet::read_control`) and external sockets live in `inet.rs` ([network.md](network.md)).
 
 ## Programs (`exec.rs`)
 
-`exec` runs the program at the path it is given (at boot, init's, `/pbox-init`),
-follows a `#!`
-line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
-file and its interpreter can be loaded (`ENOEXEC` if not, before the old
-program is gone; another machine's too, and an interpreter's path past
-PATH_MAX, as Linux's), places them (`exec::load_range`: each
-segment's end in user space, as the file gives it, a shared object's too,
-as Linux checks it, and as loaded, its file part no longer than it nor
-ending past the largest file (i64::MAX), its offset
-its address's in a page; the interpreter in the room under the stack),
-where Linux's failing map past its point of no return kills the process
-with SIGSEGV, and so does ours (a crafted file was a kernel panic), and
-loads it: each segment is mapped
-from the file with its protections, like `mmap` (pages load on first touch,
-in place: the file's page on the disk), with the rest of its last file
-page zeroed when `.bss` starts there, but in a read-only segment (Linux's
-zeroing faults there, and it ignores the fault); a page two segments
-share is the later's, mapped over the earlier, as Linux's `MAP_FIXED`
-leaves it. If it names an interpreter (`PT_INTERP`, the image's own
-`ld.so`), that is loaded too and runs first, doing the dynamic linking with
-ordinary syscalls. The initial stack has argv, envp, and an auxv
-(`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, ...), with
-`AT_MINSIGSTKSZ`, the most a signal's frame takes of an alternate
-stack (`signal::MAX_FRAME_SIZE`, 1,362 bytes), which without it glibc's
-ld.so estimates from a CPUID exit (1,348, short of the frame). An
-argument or variable may be 128 KiB, as in Linux (paths stop at 4 KiB): an agent's
-command can be a whole file written with a heredoc. All of them
-together, with a pointer each, may be 2 MiB, a quarter of the 8 MiB stack
-rlimit (`E2BIG` past it, as in Linux, before the old program is gone):
-glibc's `ARG_MAX`, by which xargs sizes its batches.
+`exec` loads and runs the executable at a given path (at boot, `/pbox-init`):
+
+- **Shebang (`#!`) chaining**: follows interpreter lines up to 4 levels deep (`ELOOP` beyond that).
+- **Validation and placement**: checks ELF validity, architecture, and `PATH_MAX` on `PT_INTERP` before discarding the old address space (`ENOEXEC` on failure). `exec::load_range` validates segment bounds, file offsets, and alignment; a mapping failure past the point of no return kills the process with `SIGSEGV`, matching Linux.
+- **Demand-paged loading**: each `PT_LOAD` segment is mapped directly from the file with its permissions (pages fault in on first touch). Tail bytes of the last file page are zeroed when `.bss` starts mid-page (skipped on read-only segments). Overlapping pages take the later segment's mapping. If `PT_INTERP` is present (typically `ld.so`), it is mapped below the stack and runs first to perform dynamic linking with normal syscalls.
+
+The initial user stack contains `argv`, `envp`, and `auxv` (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, and `AT_MINSIGSTKSZ` set to `signal::MAX_FRAME_SIZE`, 1,362 bytes, so glibc's `ld.so` does not underestimate signal frame size from CPUID).
+
+Size limits match Linux: up to 128 KiB per argument or environment variable (4 KiB for paths), and up to 2 MiB total for `argv` + `envp` + pointers (`ARG_MAX`, one-quarter of the 8 MiB stack rlimit; exceeding it returns `E2BIG` before replacing the process).

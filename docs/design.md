@@ -1,547 +1,269 @@
 # Design
 
-This document says what Picobox is, how it differs from other sandboxes,
-and the ideas that make it work. Each part of the system has a document
-of its own, listed under "The parts" below. The README shows how to use
-Picobox, and "What it is for", below, says what it is for.
+This document explains what Picobox is, how it differs from other sandboxes, and the design ideas behind it. Each subsystem has its own document under [The parts](#the-parts). For CLI usage, see [running.md](running.md) and the repository README.
 
 ## The problem
 
-Agents run their commands in sandboxes. Personal-assistant agents, the
-main motivation, run in VMs with a shell, files, and a browser. Agent
-benchmarks and RL, the second, run in containers: a SWE-bench task is a
-Docker image, a repository, and a test command. That work needs three
-things that containers don't give:
+Agents run their commands in sandboxes. Personal-assistant agents—our primary motivation—run in VMs with a shell, files, and a browser. Agent benchmarks and RL—the second—typically run in containers: a SWE-bench task is a Docker image, a repository, and a test command.
 
-- **The same result every time.** Test outcomes depend on scheduling,
-  clocks, and random seeds, so an episode's reward is noisy, and a failure
-  seen once may never come back.
-- **A record of what happened** that can be rerun and checked, offline,
-  long after the network that answered is gone.
-- **Branching.** An assistant taking back a step, best-of-N, tree search, and RL
-  rollouts want to copy an environment between two steps and try
-  different actions from the same state, cheaply and many times.
+Standard containers fall short in three ways:
 
-And it has to run the images and harnesses as they are: SWE-bench's
-images, mini-swe-agent's `docker run -d` and `docker exec`.
+- **Determinism.** Test outcomes depend on scheduling, clocks, and random seeds. Episode rewards become noisy, and a failure seen once may never reproduce.
+- **Offline replay.** You want a record of what happened that can be rerun and verified long after the external network that answered is gone.
+- **Fast branching.** Undoing an assistant step, best-of-N search, tree search, and RL rollouts all need to copy a live environment between steps and try different actions from the same state, cheaply and repeatedly.
+
+At the same time, the sandbox has to run existing images and harnesses as they are—such as SWE-bench images and `docker run -d` / `docker exec` workflows.
 
 ## What Picobox is
 
-`pbox run` runs an OCI image in a picoVM: a micro-VM with no devices,
-whose kernel and VMM are made for each other. The kernel is a small
-Linux-compatible one, written for Picobox. The VMM's whole interface to
-the guest is seven hypercalls, each a write to one I/O port that carries
-bytes on numbered channels. Each call is synchronous, and a halt ends
-the run.
+`pbox run` executes an OCI image inside a **picoVM**: a micro-VM with no virtual devices, whose kernel and VMM are co-designed. The guest kernel is a small Linux-compatible kernel written for Picobox. The VMM's entire interface to the guest consists of seven synchronous hypercalls (I/O port writes carrying bytes on numbered channels) and a halt instruction to end the run.
 
-Inside, a run is deterministic: one vCPU, threads that switch only at
-system calls, virtual time, and randomness from a fixed state.
-Everything the run takes in from outside (stdin, the network, the host's
-time) comes in the responses to those calls. So a journal of the
-responses, its events, replays the run exactly.
+Inside the VM, execution is deterministic: one vCPU, cooperative thread switching at system calls, virtual time, and randomness from a fixed seed. Everything the guest receives from outside—stdin, network traffic, and host timestamps—arrives in hypercall responses. Recording those responses in a journal is enough to replay the run bit-for-bit.
 
-What `pbox run` starts is an environment: the VM and the host process
-that runs it. A live environment (`-d`) serves commands until it is
-stopped; one started without `-d` ends with its program. The journal
-belongs to the environment. A live environment can be branched: the
-whole VM is copied, copy-on-write, in milliseconds.
+`pbox run` creates an **environment**: the VM together with the host process serving it. A detached environment (`-d`) serves commands until stopped; a foreground run ends with its program. The journal belongs to the environment, and a live environment can be branched copy-on-write in milliseconds.
 
-Three interfaces cross the boundaries, each named for what it is:
+Three interfaces cross the system's boundaries:
 
-- **the hypercalls**: the guest kernel to the VMM, the machine's
-  boundary (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): DIAL to POLL on
-  numbered channels, those from boot (CONTROL, STDOUT, STDERR, CONSOLE) as
-  plain as the dialed ones, as Linux's system calls are a program's;
-- **the VM API**: a client to an environment's server, on its API
-  socket, for branch, snapshot, checkpoint, stop, and exec
-  (`picobox_host::env`, [environments.md](environments.md));
-- **the exec protocol**: the server to Picobox's init, on CONTROL, for what
-  runs (`picobox-init`, [environments.md](environments.md)).
+- **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
+- **The VM API** (`picobox_host::env`, [environments.md](environments.md)): the client-to-server interface over an environment's API socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
+- **The exec protocol** (`picobox-init`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
-The VM API and the exec protocol share one message format (a type
-byte, a u32 length, the payload), and an exec's messages go through the
-server to init as they are. The kernel's console, on CONSOLE, is output alone.
+The VM API and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
 
 ## The one cut: self-contained in-memory state
 
-Most of what Picobox does follows from one decision: **all of an
-environment's state is guest RAM and one vCPU's registers, and
-everything else crosses seven hypercalls.** Processes, files, sockets'
-guest side, the clock: all live in guest memory, in our kernel's data
-structures. So:
+Most of Picobox follows from a single architectural choice: **all environment state lives in guest RAM and one vCPU's registers, and everything external crosses seven hypercalls.** Processes, files, the guest side of sockets, and the clock all reside in guest memory inside the kernel's data structures.
 
-- **Determinism** needs only that the kernel be deterministic and that
-  what comes in through the hypercalls be recorded: there is nothing else.
-  `tests/pbox/features/layers.rs`'s `two_runs_are_the_same` checks it on a Python
-  program printing what differs between two runs under Linux (clocks,
-  randomness, hash seeds, addresses, temporary names, directory order,
-  threads' interleaving, children's exit order); every test's run is
-  also replayed from its journal and compared.
-- **A journal** is what came in (the calls' responses: stdin, the network,
-  the host's time): a run's complete record, small, written
-  at no cost per syscall.
-- **A branch** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
-  and of the registers: processes, open files, and the clock come along
-  without being named.
-- **The security boundary** is those hypercalls: the VMM responds to the seven
-  and the halt that ends a run, and no other exit, reads each request only as abi's `decode`
-  makes it a `Hypercall` (refusing any the kernel never makes), bounds
-  every number the guest gives before it addresses host memory, and
-  makes only internet sockets (every address a request names is an
-  internet one, which the host's sockets route as they are; a listen
-  names only its port, which the host binds at the environment's
-  address): a guest can reach nothing else (what it reaches through
-  them: "Limits").
+Four properties follow directly:
 
-And because the kernel is Picobox's own, virtual time makes runs faster, not
-only repeatable: a `sleep` or a test's timeout returns at once when
-nothing else is runnable, where a container waits it out.
+- **Determinism.** Only the kernel needs to be deterministic and hypercall responses recorded—there is no other hidden state. Clocks, randomness, hash seeds, memory addresses, temporary names, directory order, thread interleaving, and child exit order all repeat identically.
+- **Small journals.** A journal records only incoming hypercall responses (stdin, network data, host timestamps). It captures the entire run at zero per-syscall cost.
+- **Instant branching.** Branching is a host copy-on-write `fork(2)` of guest RAM plus vCPU registers. Running processes, open files, and the clock come along automatically with no serialization.
+- **Narrow security boundary.** The VMM handles only the seven hypercalls and halt; any other VM exit terminates the VM. It decodes requests strictly through `picobox-abi`, bounds-checks every guest-supplied address before touching host memory, and opens only internet sockets (listen requests name only a port, which the host binds on the environment's loopback address).
+
+Because the kernel is our own, virtual time also makes runs faster: a `sleep` or test timeout returns immediately when no other thread is runnable, rather than waiting out real wall-clock time.
 
 ## How it differs
 
-| | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
+| Feature | Containers (`runc`, `crun`) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
 |---|---|---|---|---|---|
-| Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | Picobox's own, in a VM |
-| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | seven hypercalls (I/O port writes), synchronous requests, and a halt to end |
-| Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
-| Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
-| Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes, in milliseconds |
-| Start (`busybox true`) | a runtime's setup | a sandbox's, and its Go runtime's | a Linux boot | — | milliseconds: no boot to speak of |
-| Overhead on real work | none (pip) | some (pip) | little | DetTrace: several times, on builds (ptrace) | none (pip) |
+| Kernel seen by program | Host Linux | Sentry (Go, userspace) | Full Linux guest | Host Linux (intercepted) | Picobox kernel in a VM |
+| Security boundary | Host kernel syscalls | Sentry + seccomp | VMM + virtio devices | None (debugger / test tool) | 7 synchronous hypercalls + halt |
+| Deterministic | No | No | No | Yes (via interception, with overhead) | Yes, by construction |
+| Record and replay | No | No | No | rr: yes (for debugging) | Yes: inputs only, offline |
+| Live branching | No (CRIU checkpoints) | Checkpoint/restore | Restore from snapshot | No | Yes, in milliseconds (CoW) |
+| Startup (`busybox true`) | Runtime setup | Sandbox + Go runtime | Linux boot | — | Milliseconds (no Linux boot) |
+| Overhead on real work | None (`pip`) | Moderate (`pip`) | Low | High (ptrace overhead on builds) | None (`pip`) |
 
-(From each system's papers and documentation, and pbox's own runs.)
+Each comparable system trades away something Picobox keeps:
 
-The closest systems each give up something we keep:
+- **gVisor** (and sandboxes built on it, such as Modal and Prime Intellect) also reimplements Linux for isolation, but runs on real threads and real time—so it is neither deterministic nor branchable per step. Picobox uses a smaller, single-vCPU kernel targeting a focused class of workloads.
+- **Firecracker and Kata** boot a full Linux kernel and run arbitrary workloads, but inherit Linux's nondeterminism and rely on heavier snapshot/restore rather than millisecond CoW branching.
+- **rr, Hermit, and DetTrace** achieve determinism or replay via syscall interception (`ptrace`), which adds significant overhead and provides no sandbox. **Antithesis** makes a full Linux VM deterministic in a modified hypervisor—the same goal, but with a full Linux guest and a much larger hypervisor.
 
-- **gVisor** (and the sandboxes built on it: Modal, Prime Intellect) also
-  reimplements Linux for isolation, but on real threads and real time: it
-  is not deterministic and can't replay or branch per step. We run a
-  smaller kernel, on one vCPU, for a narrower class of programs.
-- **Firecracker and Kata** boot a real Linux, so they run anything, but
-  that Linux is as nondeterministic as the host's, and a snapshot is a
-  restore, not a cheap branch.
-- **rr, Hermit, DetTrace** make Linux programs deterministic or
-  replayable by intercepting syscalls from outside (ptrace), slowly, and
-  are no sandbox. **Antithesis** makes a whole Linux VM deterministic in a
-  modified hypervisor: the same aim, with Linux inside and a much larger
-  hypervisor.
-
-The bet: agent workloads use a measurable slice of Linux (shells, Python,
-pip, git, compilers, test runners), so a kernel that implements that slice,
-and nothing else, can be small enough to make determinism, replay, and
-branching simple, while running unmodified images.
+The bet: agent workloads exercise a measurable slice of Linux (shells, Python, `pip`, `git`, compilers, test runners). A kernel implementing that slice—and nothing more—stays small enough to make determinism, replay, and branching straightforward while running unmodified OCI images.
 
 ## The ideas
 
-### Clean-slate kernel–VMM co-design: a kernel we own, behind a deviceless boundary
+### Clean-slate kernel–VMM co-design
 
-The guest kernel implements Linux's syscalls as programs need them, and
-returns `ENOSYS` (logged once) for the rest; which it implements is
-decided by real images (`tests/images/images.json`). It is not the
-security boundary: it trusts the program (its pointers are used
-unchecked, a bad one's fault absorbed for EFAULT: [kernel.md](kernel.md)), and runs
-in the same VM. The boundary is the VMM: the guest can send bytes
-(output, its console, a dialed channel's), dial and hang up connections, receive
-what came in (stdin, the network), and exit, and
-nothing else (the host takes free memory back by the kernel's counts,
-with the guest stopped);
-any other VM exit ends the VM. There are no devices, no
-host mounts, no shared directories: the image is the only host data the
-guest reads. A program that took over our kernel could break its own
-determinism, not the host. Programs still run in user mode (ring 3), for
-Linux's behavior rather than for safety: a wild write into the kernel
-gets `SIGSEGV`, as on Linux, rather than corrupting it.
+The guest kernel implements Linux syscalls as real images need them (`tests/images/images.json`) and returns `ENOSYS` (logged once) for the rest. The guest kernel is *not* the security boundary: it trusts userspace (bad user pointers trigger a fault that is absorbed into `EFAULT`; see [kernel.md](kernel.md)). Programs still execute in ring 3 for Linux semantics—a stray write into kernel memory raises `SIGSEGV` instead of corrupting kernel state.
 
-Owning the kernel is what makes the rest simple: the scheduler,
-the clock, the random source, the file system, and the address-space
-layout are ours, so each can be made deterministic by choice, not by
-interception.
+The VMM is the security boundary. A guest can send output, dial and close connections, receive stdin and network data, and exit. The host also reads the kernel's free-page accounting while the vCPU is stopped to reclaim memory. Any unexpected VM exit ends the VM. There are no virtual devices, host mounts, or shared directories—the OCI image is the only host data the guest reads. A compromised guest kernel can break its own determinism, not the host.
+
+Owning the kernel makes everything else simple: the scheduler, clock, RNG, filesystem, and address-space layout are deterministic by design rather than by interception.
 
 ### Determinism by construction
 
-- **One vCPU, switching only at syscalls.** A thread runs until it
-  blocks or exits; the next runnable one goes, round robin. Data races
-  resolve the same way every run, and so does the order threads print.
-- **No hidden sources.** `rdtsc` traps and reads virtual time; CPUID
-  describes a fixed x86-64-v3 CPU, not the host's, so programs that pick
-  code by it (glibc, numpy) pick the same on any host; it has no
-  `RDRAND` or `RDSEED` (which trap on Intel); `getrandom`,
-  `/dev/urandom`, and `AT_RANDOM` give the same bytes every run; there is
-  no address randomization; inode numbers, directory order, and page
-  frames are allocated in a fixed order. So a secret made inside a guest
-  (a key, a token, a password) is predictable to whoever knows the
-  image and the run's inputs; secrets a guest needs come in from the host.
-- **Inputs are explicit.** Everything nondeterministic enters through
-  the VMM, in the calls' responses: stdin, the network's bytes and
-  readiness, and the host's time. Only one call waits (POLL), for time
-  to pass or for a host channel; one that waited out its timeout with
-  nothing ready brought nothing, so its response carries no host time
-  and its event holds only its channel count ([journals.md](journals.md)): the journal holds what the
-  outside decided. A read of stdin with nothing read ahead
-  asks the host for the next input (a RECV on CONTROL); with none yet
-  (-EAGAIN), the thread waits as a host socket's reader does, other
-  threads running, and the idle wait's POLL awaits CONTROL among the
-  sockets. Nothing preempts the guest, so it takes an input
-  only at a kernel entry: where input arrives is a journaled response at
-  a call, exact on replay with no count of work. The guest is a function of
-  the image, the command, and those inputs.
+- **Single vCPU, syscall-level switching.** A thread runs until it blocks, yields, or exits; the next runnable thread runs round-robin. Data races and concurrent output resolve identically on every run.
+- **No hidden entropy sources.** `rdtsc` traps and returns virtual time. `CPUID` exposes a fixed `x86-64-v3` model rather than the host CPU, so libraries like `glibc` and `numpy` pick identical code paths across hosts. `RDRAND` and `RDSEED` are omitted; `getrandom`, `/dev/urandom`, and `AT_RANDOM` draw from a fixed seed; ASLR is disabled; inodes, directory entries, and page frames allocate in fixed order. Because guest-generated secrets are predictable to anyone who knows the image and inputs, secrets must be passed in from the host.
+- **Explicit inputs.** Everything nondeterministic enters via VMM hypercall responses: stdin, network bytes and readiness, and host timestamps. Only `POLL` blocks waiting for time or host channels; a `POLL` that times out with nothing ready carries no host timestamp and records only its channel count ([journals.md](journals.md)). Reading stdin when empty issues `RECV` on `CONTROL`; if `-EAGAIN`, the thread blocks like a socket reader while other threads run, and the idle `POLL` monitors `CONTROL` alongside sockets. Because nothing preempts the guest, inputs only arrive at kernel entry, making replay exact without instruction counting.
 
-What this costs: one core per environment, and cooperative scheduling:
-a thread switches only at a syscall (one that blocks or yields, or, while another
-can run, once 10 ms of virtual time has passed, of any threads, since the
-scheduler last looked at the host); one that spins without syscalls runs until it stops
-([processes.md](processes.md)).
+**Trade-off:** each environment uses one core and cooperative scheduling. A thread switches only at a syscall (blocking, yielding, or after 10 ms of virtual time has elapsed since the scheduler last checked the host while another thread is runnable). A pure CPU loop without syscalls runs until it finishes or is stopped from outside ([processes.md](processes.md)).
 
 ### Nothing in flight: every response is a quiescent point
 
-Every exchange between guest and host is a call the guest makes on the
-hypercall and waits on, stopped, until the host answers; the host never
-writes into a running guest, and there are no devices, queues, or
-interrupts. A VM stops only after a response: those are its quiescent
-points, as a context switch is RCU's quiescent state, a cancellation
-point POSIX's place to act on a cancel, and a safepoint the JVM's place
-to stop a thread. So a stopped VM has nothing in flight: its whole state is guest RAM and the vCPU's
-registers. Three things follow. A branch is a `fork(2)` of the VMM
-process and a checkpoint a copy of RAM and registers, with nothing to
-quiesce or serialize first (Firecracker and Kata pause the VM and
-serialize its devices' state, virtio queues included; gVisor stops every
-task and saves its Sentry's kernel objects). A journal needs only the responses,
-since each input arrives as the answer to a call at a known point. And
-a replay can stop, or a branch start, after any response; a live
-environment stops after a read of stdin that found nothing yet
-(-EAGAIN). The price is that the guest can't be told anything between
-calls: input waits for its next kernel entry.
+Every guest–host exchange is a synchronous hypercall: the guest stops and waits until the host responds. The host never writes into a running guest, and there are no virtual devices, virtqueues, or asynchronous interrupts.
+
+A VM only stops immediately after a hypercall response—its **quiescent points** (analogous to RCU quiescent states or JVM safepoints). Because nothing is in flight at a quiescent point, the VM's complete state is just guest RAM and vCPU registers. Three things follow:
+
+- **Zero-serialization branching and checkpointing.** A branch is a `fork(2)` of the VMM process, and a checkpoint writes RAM and registers directly—no device state or queues to quiesce or serialize.
+- **Response-only journals.** Inputs arrive strictly as answers to guest calls at known points.
+- **Arbitrary cut points.** Replay can stop—and a branch can start—after any response. A live environment pauses cleanly after a stdin read returns `-EAGAIN`.
+
+The trade-off is that the host cannot notify a guest between hypercalls; incoming data waits for the guest's next kernel entry.
 
 ### Answers, the guest's tables, and the host's policy
 
-What crosses between guest and host takes one of three ways, and which
-way decides whether a journal holds it:
+Guest–host interactions fall into three categories, which determine what enters the journal:
 
-| Way | Direction | What | In the journal |
+| Mechanism | Direction | Examples | Journaled? |
 |---|---|---|---|
-| A hypercall | the guest asks, the host answers | output, stdin, the network, waits, exit | the answers: they are the inputs |
-| A table the guest keeps | the guest writes, the host reads with the vCPU stopped | each 2 MiB page's frames allocated (`HUGE_PAGES`' `allocated`) | never: the guest doesn't read it back |
-| A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot | only what the guest can observe |
+| **Hypercall** | Guest asks, host answers | Output, stdin, network, waits, exit | Yes (responses are inputs) |
+| **Guest table** | Guest writes, host reads while vCPU is stopped | Per-2 MiB allocated frame counts | Never (guest never reads it back) |
+| **Host action** | Host acts while vCPU is stopped | Reclaiming free memory, forking a branch or snapshot | Only if observable by the guest |
 
-So the guest owns its state and keeps it where the host reads it, and the host owns policy:
-when to release memory (after 1 s with the guest waiting, and at once
-in a branch's pause), when to keep a snapshot. A release and a branch
-leave nothing the guest can see (a frame is zeroed before reuse), so
-they leave nothing in the journal. The host reads the guest's tables as it
-reads any request: as the guest wrote it, bounded before it names
-memory. A new mechanism picks its way by these questions: is it an input, a fact the guest
-keeps, or a host action; and if a host action, can the guest observe it?
+The guest owns its state and publishes metadata where the host can inspect it; the host owns policy (such as reclaiming free memory after 1 s of idle waiting or immediately on a branch pause). Because memory reclamation and branching leave no guest-visible effect (frames are zeroed before reuse), they add nothing to the journal. The host validates guest tables the same way it validates hypercall requests, bounding all indices before accessing memory.
 
 ### Time: virtual inside, real only through the network
 
-Programs read clocks constantly, and real time is the most common source
-of nondeterminism; but some things need real dates: a TLS certificate is
-valid from a date, apt rejects package lists signed "in the future", and
-cloud APIs reject requests whose clock is off. The resolution: everything
-that needs real time arrives over the network (or with stdin), so real
-time enters there and only there, in the calls' responses, journaled with
-what they bring. Inside, time is virtual: it advances as programs read it and jumps
-to the next deadline when every thread waits, so a `sleep` or a test's
-timeout costs nothing and durations repeat; the wall clock starts at the
-image's creation and only steps forward to the host's time a response
-carries ([time.md](time.md) has how).
+Real clocks are a major source of nondeterminism, yet real dates are required for TLS certificate validation, signed package lists (`apt`), and cloud APIs. Picobox resolves this by keeping time **virtual** inside the VM and bringing real timestamps in only through external responses (network and stdin), journaled alongside the data they accompany.
 
-What this costs: CPU work is not counted, but syscalls are: each, and
-each `rdtsc`, takes 10 µs of virtual time, so a program's calls move its clock, the same on
-every replay, and work raced against a timer can lose, as on Linux. A
-computation between syscalls still appears to take no time, and a timer
-in the guest (`timeout N`, SIGALRM, a watchdog) never fires around it;
-with no preemption, a pure CPU loop also starves the guest's other
-processes.
+Inside the guest, virtual time advances on syscalls and `rdtsc`, and jumps directly to the next timer deadline when all threads are waiting—so `sleep` and timeouts finish instantly. The wall clock starts at the image's creation timestamp and steps forward whenever a response carries a newer host timestamp ([time.md](time.md)).
+
+**Trade-off:** CPU instructions between syscalls are not timed. Each syscall and `rdtsc` adds 10 µs of virtual time, so syscall-heavy work progresses the clock deterministically and can race against timers as on Linux. Pure compute loops without syscalls appear to take zero time, so in-guest timers (`timeout N`, `SIGALRM`, watchdogs) will not fire during them.
 
 ### Journals hold inputs
 
-In state machine replication's terms, the guest is a deterministic state
-machine, the image and the boot block its initial state, and the journal
-its input log; replay is a replica rebuilt from the log, a checkpoint a
-snapshot with the log's suffix after it, and a branch a replica that
-forks. Restoring a checkpoint and replaying the journal's events after it
-is *rolling forward*, as a database repeats
-history from a checkpoint through its log (ARIES); but where a database's
-log must hold each change to its pages, ours holds only the inputs, and
-the machine recomputes the rest (piecewise determinism). One difference: the machine pulls its inputs. Each arrives as the
-response to the guest's own call, at a quiescent point, so the log needs
-no timestamps or instruction counts (rr's and QEMU's replay inject
-events into a running machine and must). The code says request and
-response; an input is what a response brings from outside.
+In state-machine replication terms, the guest is a deterministic state machine, the OCI image and boot block form its initial state, and the journal is its input log. Replay rebuilds the state from the log, a checkpoint is a saved state plus the log suffix, and a branch forks the state machine.
 
-So a journal holds the responses from outside, in order, and nothing
-from the guest: output is not stored, since replay produces it again. A
-run with no input journals in a few hundred bytes, however much it
-prints; a run that fetched from the internet replays offline, years
-later. The journal is written at the boundary, so it covers what the
-guest does in full, and costs nothing per syscall ([journals.md](journals.md)
-has the format and what a replay checks).
+Unlike database write-ahead logs (which record modified pages), Picobox logs only external inputs and recomputes everything else (piecewise determinism). Because the guest *pulls* inputs synchronously at quiescent points, the log needs no instruction counts or event timestamps.
+
+Guest output is never stored in the journal—replay reproduces it. A run with no external input produces a journal of a few hundred bytes regardless of output volume, and a run that downloaded from the internet replays completely offline ([journals.md](journals.md)).
 
 ### Branch the whole environment
 
-`pbox branch` copies a stopped environment's VMM process with `fork(2)`:
-guest RAM becomes the host's copy-on-write copy, and the copy makes its
-own KVM VM with the same vCPU state. Processes, files, and the clock come
-along, and each side pays only for the pages it writes
-([environments.md](environments.md)). A state is held in four forms:
-**live**, an environment running in its VM; a **snapshot**, its memory and
-vCPU kept in a process with no VM; a **checkpoint**, a snapshot written to
-a file beside its journal, which outlives the host; and a **recording**, a
-journal and an index in it, had again by replaying to it. The snapshot is
-the hub: every other form converts to or from it, and only a branch runs
-one. To take back a step, the snapshot taken before it is branched and the
-old environment stopped (there is no restore in place). Each branch's
-journal points at its parent's and holds its own responses, so every
-branch replays from boot; snapshots and checkpoints are a cache over
-replay. Determinism makes branching meaningful: two branches given the
-same command produce the same result.
+`pbox branch` forks a stopped environment's VMM process via `fork(2)`. Guest RAM becomes a host copy-on-write mapping, and the child creates its own KVM VM with the saved vCPU state. Processes, open files, and virtual clocks are preserved, and each side pays only for pages it modifies ([environments.md](environments.md)).
 
-Each pair is a form kept and its use; restore and replay each give back
-a snapshot:
+Environment state exists in four forms:
 
-| Pair | Keep | Use | Host (`picobox-host/src/env/`) | VMM |
+- **Live:** an environment actively running in a VM.
+- **Snapshot:** guest RAM and vCPU registers held in a stopped host process with no active KVM VM.
+- **Checkpoint:** a snapshot serialized to disk beside its journal, outliving the host process.
+- **Recording:** a journal and an event index, reconstructed on demand by replaying up to that index.
+
+The **snapshot** is the hub: every other form converts to or from a snapshot, and branching creates a live environment from one. Undoing a step means branching a prior snapshot and stopping the old environment (there is no in-place restore). Each branch's journal references its parent's journal and records only its own subsequent responses, so any branch can replay from boot; snapshots and checkpoints act as caches over replay.
+
+| Pair | Save | Use | Host (`picobox-host/src/env/`) | VMM |
 |---|---|---|---|---|
-| snapshot & branch | `pbox snapshot`: a live environment → a snapshot | `pbox branch`: a snapshot (or a live environment, a checkpoint, a journal `--at`) → a live environment | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save_cpu`, `Vm::into_state` → `VmState`; a branch forks, then `VmState::resume` |
-| checkpoint & restore | `pbox checkpoint`: a snapshot (or a live environment) → bytes | `pbox restore`: bytes → a snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | the same `VmState`, written and read |
-| record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>`: a journal's first events → a snapshot | `record::Recorder`; `replay::Replay`, `start::replay` → `Snapshot` | none |
-
-A branch is a fork of the VMM's process and then a resume, so the VMM's
-word is resume and the host's is branch (one word a layer).
+| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save_cpu`, `Vm::into_state` → `VmState`; fork, then `VmState::resume` |
+| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | Serializes and deserializes `VmState` |
+| Record & replay | Automatic (`--journal` keeps it) | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `start::replay` → `Snapshot` | None |
 
 ### Images mapped in place
 
-An image's layers are each converted once into a format whose files
-are page-aligned, and the host merges them once, when the image is
-imported, into the image's metadata (the newest layer's name wins, a
-whiteout hides older ones, rather than the kernel merging each
-directory as it reads it). Each VM maps the metadata and the
-layers privately, at fixed bases whatever its RAM, each layer from a
-2 MiB boundary: the kernel
-reads the metadata alone for the tree, maps the files' pages,
-in their layers, straight into programs (shared libraries, Python's
-standard library), and never writes them: a file from the image is
-copied whole into RAM's frames on its first change (a write, a truncate,
-which copies only what it keeps, or a write to a shared mapping), not at
-an open, as overlayfs copies up (rather than the host copying a page as
-it is written, for that VM alone), and the host
-maps the image read-only, so a stray write ends the run. So starting
-costs nothing per file, images share the layers they have in common, on
-disk and in the host's page cache, all a run changed is in its own
-frames, and the file system the guest sees is the image plus its own
-writes, in its memory, which branches with it.
+When an OCI image is imported, each layer is converted once into a page-aligned format, and the host merges the layer directory trees into a single metadata structure (resolving overrides and whiteouts upfront).
+
+Each VM maps the metadata and layer files privately and read-only at fixed 2 MiB-aligned addresses. The kernel reads the merged metadata for directory lookups and maps file pages directly from the layers into user processes (shared libraries, Python's standard library). On a file's first modification (write, truncate, or shared-mapping write), the kernel copies the file into guest RAM frames rather than copying on open.
+
+As a result, startup does no per-file work, environments share common layers on disk and in the host page cache, and all guest mutations stay in RAM—so they branch automatically with the VM.
 
 ### Docker's interface, kept outside the kernel
 
-Harnesses call `docker run -d` and `docker exec`; `pbox` takes the same
-arguments. A live environment's program is Picobox's init (`/pbox-init`), which
-runs each command the environment's server sends it on CONTROL (the
-exec protocol); `pbox exec` asks the server on its API socket.
-So the kernel knows nothing of environments, and a whole agent session is
-one run: journaled, replayable, and branchable like any other. Commands
-are the interface, as `docker exec`'s: each one a request, its output
-and exit code the answer, so a step is one
-request with a clear end, where branches, snapshots, and a journal's
-steps fall. An interactive terminal (`pbox exec -t`) is a command too, one request ending with its
-command: what is typed comes as its stdin, what the terminal shows as
-its output, its size fixed at its start.
-Inside, programs make their own pseudo-terminals, which is how an agent drives tmux: each
-`send-keys` and `capture-pane` is a command, a step with an end; the
-VM runs between commands, so what a step types into tmux runs
-while the model thinks.
+Existing harnesses invoke `docker run -d` and `docker exec`, and `pbox` mirrors those flags. A live environment runs Picobox's init (`/pbox-init`), which receives commands over `CONTROL` via the exec protocol; `pbox exec` talks to the environment's server over its API socket.
+
+The guest kernel knows nothing about environments or `exec`. An entire agent session is a single VM run—journaled, replayable, and branchable end to end. Each command is a discrete request with a clear boundary where snapshots, branches, and journal indices fall. Interactive terminals (`pbox exec -t`) follow the same model (with a fixed 24x80 terminal size). Inside the guest, programs can also create pseudo-terminals (for example, an agent driving `tmux` via `send-keys` and `capture-pane`), and the VM continues running background work between commands.
 
 ### The network at the socket level
 
-The guest has no network stack and no network card: an internet
-socket's connection is a byte channel the VMM dials on a host socket, so
-the host's TCP/IP does the protocol (as gVisor's host network and
-libkrun's TSI do). What a guest reaches, and where its listeners are on
-the host: [network.md](network.md).
+The guest has no TCP/IP stack and no virtual NIC. Each guest internet socket maps to a byte channel dialed by the VMM on a host socket, letting the host kernel handle TCP/IP. See [network.md](network.md) for loopback, host address binding, and DNS behavior.
 
 ## What it is for
 
-The main use is the sandbox a personal-assistant agent works in: a
-shell, files, a browser, documents. RL training and evaluation of agents
-come second, and agent benchmarks' tasks are how progress is checked.
+Picobox is designed primarily as a sandbox for personal-assistant agents (shell, files, browser, documents), and secondarily for RL training and agent evaluation.
 
-Each use draws on some of five properties:
+It combines five properties:
 
-- **D, deterministic.** The same image and inputs give the same run.
-  Randomness (hash seeds, temporary names, which of two racing threads
-  goes first) is fixed at one value, not removed: a patch that iterates
-  a set unordered passes in a container on some runs, and in Picobox
-  always or never.
-- **J, journaled.** A run that takes live input (stdin, the internet)
-  replays offline from its journal, given the same image and the same
-  `pbox` build.
-- **B, branchable.** A live environment, processes included, branches
-  in milliseconds, copy-on-write.
-- **V, virtual time.** `sleep` and timeouts cost nothing when nothing
-  else can run.
-- **S, small and fast.** An environment starts in milliseconds and
-  holds little memory idle, and its boundary is seven hypercalls.
+- **D — Deterministic:** identical image and inputs produce identical execution. Randomness is fixed rather than eliminated, so order-dependent bugs fail or pass consistently.
+- **J — Journaled:** runs taking live input (stdin, network) replay offline given the same image and `pbox` build.
+- **B — Branchable:** live environments—processes included—branch copy-on-write in milliseconds.
+- **V — Virtual time:** `sleep` and timeouts advance instantaneously when idle.
+- **S — Small and fast:** millisecond startup, low idle memory, and a seven-hypercall boundary.
 
-Picobox is meant for uses that need several of these at once. One that
-needs a single property usually has a better tool: a sandbox (gVisor,
-Firecracker), a snapshot (DeltaBox, CRIU), or a debugger (rr).
+Picobox shines when a workload needs several of these properties together. If you need only one, a specialized tool (gVisor, Firecracker, CRIU, rr) is often a better fit.
 
-| Use | Needs | What it gives |
+| Use case | Properties | Benefit |
 |---|---|---|
-| A personal assistant's sandbox (a shell, files, a browser, documents) | S B J | a small boundary; a step taken back by branching the snapshot taken before it, processes included; files in and out as commands, with no host mount; what the assistant took in, replayable |
-| RL rollouts and search (GRPO groups, best-of-N, tree search) | B D S | resets and branches in milliseconds; a reward computed twice is the same number |
-| Counterfactuals for training data | B D | a branch at step k tries another action and gets the real observation, not a model's guess |
-| Debugging an agent's failure | J D | the episode replayed exactly, and any event of it had again as a snapshot to branch (`pbox replay <journal> --at <index>`, [journals.md](journals.md)) |
-| Checkable benchmark results | J D | a submission carries its journals; anyone replays them to compute the rewards again and see every command |
-| A deterministic performance reward | D | guest instructions are the same every run, where time is noise |
-| Analyzing untrusted packages (`pip install`, `npm install`) | V J S | malware that sleeps to outwait a sandbox has its sleep returned at once; its journal holds every response it got |
-| A sandbox for generated code | S | a small boundary and no host mounts; where it may connect is the host firewall's to say |
-| An audit trail | J | a run replayable rather than only logged |
+| Personal-assistant sandbox | S, B, J | Small boundary; undo steps by branching prior snapshots (processes included); no host mounts; replayable inputs |
+| RL rollouts and search (GRPO, best-of-N, tree search) | B, D, S | Millisecond resets and branches; deterministic rewards |
+| Counterfactual training data | B, D | Branch at step *k* to try another action and observe the true outcome |
+| Debugging agent failures | J, D | Exact offline replay; branch from any point with `pbox replay <journal> --at <index>` ([journals.md](journals.md)) |
+| Verifiable benchmark results | J, D | Submissions ship journals; anyone can replay to verify rewards and inspect commands |
+| Deterministic performance rewards | D | Guest instruction counts repeat exactly, avoiding wall-clock noise |
+| Analyzing untrusted packages (`pip`, `npm`) | V, J, S | Sleep-evasion malware wakes immediately; every network response is captured |
+| Sandbox for generated code | S | Small boundary, no host mounts; egress controlled by host firewall |
+| Audit trails | J | Reproducible execution rather than logs alone |
 
 ### RL environments
 
-Agent RL resets an environment to a task's start, runs the policy's
-commands in it one step at a time, and ends each episode with a reward
-(the task's tests). Search methods branch the environment and try
-several actions from the same state. The environment is on the critical
-path of every rollout, and a trainer runs thousands at once.
+Agent RL resets an environment to a task's initial state, steps through policy commands, and computes a reward from tests. Tree search and rollouts branch mid-episode and run thousands of environments concurrently.
 
-| Need | Picobox | docker (a container per environment) |
+| Need | Picobox | Docker (container per environment) |
 |---|---|---|
-| Reset to a task's start | `pbox run -d`, or `pbox branch` of a warmed template: milliseconds | `docker run`, cold every time |
-| A step (one command) | a request on the environment's API socket | `docker exec`: a process and the runtime's setup |
-| Branch between steps | `pbox branch`: the whole VM, processes included, copy-on-write | `docker commit` and `run` (files only) or CRIU |
-| Undo a step | branch the snapshot taken before it and stop the old environment, even if the step never ends | `docker commit`, then a new container (files only) |
-| The same actions, the same reward | offline episodes repeat byte for byte | flaky tests, timing, random temporary names |
-| Explain a reward later | the journal replays the episode offline | logs, if any |
-| Many environments per machine | a branch of a template holds only the pages it writes | a container per episode, and its runtime |
+| Reset to task start | `pbox run -d` or `pbox branch` from a warm template (milliseconds) | Cold `docker run` each time |
+| Execute a step | Request on the environment's API socket | `docker exec` (new process + runtime overhead) |
+| Branch between steps | `pbox branch` (full VM + processes, CoW) | `docker commit` + `run` (files only) or CRIU |
+| Undo a step | Branch prior snapshot and stop old environment, even if hung | `docker commit` + new container (files only) |
+| Reproducible reward | Offline episodes repeat byte-for-byte | Flaky tests, timing, random temp names |
+| Post-hoc debugging | Replay journal offline | Logs, if captured |
+| Density per host | Branches share read-only memory and pay only for dirty pages | Full container and runtime per episode |
 
-How to use it ([environments.md](environments.md) has the costs):
+Recommended workflow ([environments.md](environments.md) covers costs):
 
-- **Drive it** with `picobox_host::env`'s `Env` and `Snapshot`, the
-  Python binding, or `pbox` from any language. A step is a request on
-  the environment's API socket, cheaper than a `pbox exec` process.
-- **Reset by branching a template.** Run a task's setup once (install,
-  import the heavy modules, even `pytest --collect-only` to fill
-  `__pycache__`), snapshot it, and branch the snapshot for every
-  episode. Each branch pays only for the pages it writes.
-- **Snapshot before a risky step.** If the step breaks the environment
-  or never ends, branch the snapshot and stop the old environment. A
-  recorded environment needs no snapshot: `pbox branch <journal> --at
-  <index>` starts again at any step's index, by replaying up to it.
-- **Train without the network** where possible: then nothing outside
-  the image comes in, and an episode repeats exactly, dates included
-  (the clock starts at the image's creation, [time.md](time.md)).
-- **Record episodes worth keeping** (`--journal`), to debug a reward or
-  audit a trajectory later.
+- **Drive via API:** use `picobox_host::env` (`Env`, `Snapshot`), the Python binding (`picobox-py`), or `pbox`. Driving the API socket directly avoids spawning a `pbox exec` process per step.
+- **Branch from warm templates:** run task setup once (installs, imports, `pytest --collect-only` to warm `__pycache__`), snapshot it, and branch that snapshot per episode.
+- **Snapshot before risky steps:** if a command breaks or hangs the environment, branch the prior snapshot and stop the old environment. Recorded runs can also resume at any step via `pbox branch <journal> --at <index>`.
+- **Train offline when possible:** without network input, episodes repeat identically, including dates ([time.md](time.md)).
+- **Keep journals (`--journal`)** for episodes you want to audit or debug later.
 
 ## The parts
 
-| Document | What | Code |
+| Document | Scope | Key code |
 |---|---|---|
-| [vmm.md](vmm.md) | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the trace reads, a panic's report | `picobox-vmm`, `picobox-abi` |
-| [kernel.md](kernel.md) | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
-| [memory.md](memory.md) | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
-| [processes.md](processes.md) | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
-| [files.md](files.md) | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
-| [time.md](time.md) | virtual time; real time from the network | `time.rs` |
-| [network.md](network.md) | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
-| [images.md](images.md) | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-host/src/oci/import.rs` |
-| [journals.md](journals.md) | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
-| [running.md](running.md) | using it: `pbox run` and its counts, tracing a run's syscalls, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
-| [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env.rs` and `env/`, `picobox-init` |
+| [vmm.md](vmm.md) | Hypercall boundary, memory map, boot, tracing, panic reports | `picobox-vmm`, `picobox-abi` |
+| [kernel.md](kernel.md) | Syscall dispatch and program startup | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
+| [memory.md](memory.md) | Frames, kernel heap, address spaces, page faults, CoW | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
+| [processes.md](processes.md) | Threads, cooperative scheduling, blocking, signals, IDs | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
+| [files.md](files.md) | Filesystem over images, fds, pipes, PTYs, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
+| [time.md](time.md) | Virtual clocks, real-time sync, deterministic RNG | `time.rs` |
+| [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
+| [images.md](images.md) | Pulling, layer conversion, image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-host/src/oci/import.rs` |
+| [journals.md](journals.md) | Record and replay format and verification | `picobox-host/src/journal.rs`, `record.rs`, `replay.rs` |
+| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox-host`, `picobox-py` |
+| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-host/src/env.rs`, `picobox-host/src/env/`, `picobox-init` |
 
 ## Limits
 
-In scope: daemons run for clients inside the
-environment, on loopback or Unix sockets (a mail system, sshd for git
-pushes, a web server the tests fetch from); and reaching them from the
-host: each environment and each branch on a
-loopback address of its own, a free one or `--publish`'s, where a guest's
-TCP listener is one on the host too, at the same port (a GUI through
-noVNC in the guest, a dev server, Jupyter; a port the host already uses
-there stays the guest's alone; at most 64 a VM, a listen past them
-`EMFILE`), a branch's listeners its own again at its address, its
-connections inputs a journal records; with `--no-publish`, an
-environment's servers are its own, so benchmark runs on a shared host
-stay apart. A
-daemon runs between commands too: while the server waits for the
-next command, its timers take real time, as beside any wait for a host
-socket; with nothing in the background, the VM sleeps in one POLL.
+### In scope
 
-Out of scope on purpose (a program that needs one stays unsupported):
-inbound
-connections from beyond the host's loopback and servers run for others,
-distributed training (not a target, though some runs), emulators and VMs
-run inside the environment (qemu's TCG), and architectures and hosts other than x86-64 no
-older than Intel's Haswell or AMD's Zen 3 (pbox refuses a host without the kernel's own POPCNT, LZCNT, BMI1, BMI2, or MOVBE; the rest unchecked). A
-failure ends the process that caused it, but for two: RAM's limit is the
-VM's (out of memory in the kernel ends the run: a fault in kernel mode,
-as a syscall's copy, the kernel's own memory, as page tables made
-outside a fault or the kernel heap's fixed room used up; a harness gives
-programs and files more with `-m`, which doesn't bound the heap; a
-program's own page fault that finds RAM all used ends that
-process, as SIGKILL would, and logs why: pid 1's too, whose end is the
-run's, with no case of its own; and a shared mapping's page the file
-can't be given is the process's SIGBUS, as Linux's past a file's end),
-and so is every thread blocked for good. The speed of preparing an image
-(pull, convert) is not a goal.
+- **Local daemons** serving clients inside the environment over loopback or Unix sockets (mail servers, `sshd`, local web servers for tests).
+- **Host access to guest TCP listeners.** Each environment and branch gets its own host loopback address (auto-assigned or set with `--publish`). Guest TCP listeners bind the same port on that host address (e.g., noVNC, dev servers, Jupyter). Ports already bound on that host address remain guest-only; a VM allows at most 64 listeners (exceeding this returns `EMFILE`). Branches rebind their listeners on their own addresses, and incoming connections are journaled. Pass `--no-publish` to keep listeners strictly guest-internal.
+- **Background daemons between commands.** While the environment waits for the next command, daemon timers advance in real time alongside socket polls. With nothing running in the background, the VM sleeps in a single `POLL`.
 
-Picobox implements what programs need, not all of Linux: a syscall, flag,
-or error case is there because a real image needed it. One that isn't
-fails as Linux would (`ENOSYS`, `EINVAL`), or is ignored if programs work
-without it, and is logged either way with `hypercall::missing`: `pbox run
---console` shows each once.
+### Out of scope
 
-What the system presents, and programs may rely on:
+Programs requiring any of the following are intentionally unsupported:
 
-- **One file system, no mounts**: `mount` is `ENOSYS`, and /dev and /proc
-  are the kernel's alone, as docker's mounts make them ([files.md](files.md)).
-- **No `/sys`** but the lists of CPUs.
-- **Pseudo-terminals** as tmux and ssh need them, with no canonical mode
-  or sessions ([files.md](files.md)).
-- **One user**: ids are kept and permission bits reported, but none
-  enforced but an execute bit.
-- **One CPU**: one vCPU per environment.
-- **Signals** as far as programs have needed ([processes.md](processes.md)).
-- **No preemption between syscalls**: a thread spinning without them is
-  stopped only from outside, and a command sent to a live environment
-  waits for it ([processes.md](processes.md)).
-- **x86-64 with KVM only**, on a host no older than Intel's Haswell or
-  AMD's Zen 3, of which the guest sees a fixed model, running Linux 6.8
-  or later ([vmm.md](vmm.md)).
+- Inbound connections from outside host loopback (public-facing servers).
+- Distributed multi-node training.
+- Nested VMs or emulators (e.g., QEMU TCG).
+- Multiple vCPUs, `timer_create`, lazy or shared image layers, an OCI runtime shim, or replaying a journal across incompatible CPU models.
+- Architectures other than `x86-64` with KVM, or hosts older than Intel Haswell / AMD Zen 3 (`pbox` checks for `POPCNT`, `LZCNT`, `BMI1`, `BMI2`, and `MOVBE`) or Linux older than 6.8 ([vmm.md](vmm.md)).
+- Optimizing image pull/convert speed, or sandboxing the image importer itself.
 
-Choices that bound what Picobox protects:
+### OOM and fatal errors
 
-- **Secrets are journaled**: a journal records every command, `exec -e`
-  values (an API key) included, and every network response.
-- **A guest's network is the host's, unfiltered**: the VMM dials every address a guest
-  names as it is, on the host's own sockets, as pbox's user. What the
-  host does for a guest is those socket calls (the VMM's `live.rs`,
-  behind its checks), its stdin and output, and its
-  clock; never a file or a command of the host's. So a guest reaches the
-  internet; the host's services on its addresses other than loopback
-  (Docker's bridge, 172.17.0.1, where a container reaches its host; the
-  LAN), as a container does; and, with no refusal kept, cloud metadata
-  (169.254.169.254, with the host's cloud
-  credentials where it has them) and other containers on 172.17/16, as
-  from a Docker container with no firewall. Not the host's 127.0.0.1: a
-  guest's loopback is its own, which its kernel answers and never sends
-  out; a kernel taken over could still ask the VMM for the host's
-  loopback, which nothing refuses. A host that runs untrusted code
-  firewalls what it must (a network namespace, egress rules for pbox's
-  user).
-- **The VMM is not confined** (no seccomp filter, no jail):
-  it runs as pbox's user, with every right that user
-  has. A host that runs untrusted code confines pbox's user itself.
-- **A command's output can be forged** by a process an earlier command
-  left behind: a leftover job holding stdout writes into later commands'
-  output. Its exit code can't be: Picobox's init sends it out of band, on
-  CONTROL, which no other process can open ([environments.md](environments.md)), where the sh command server's marker in the
-  output could be printed by any process that read its nonce. Guest
-  userspace is trusted, so nothing more is built for the output.
+Normally, a fault ends only the offending process. Two conditions end the entire VM:
 
-Not supported, beside what is out of scope above: multiple vCPUs;
-`timer_create`; lazy or shared image layers; an OCI runtime shim; a
-journal replayed on another kind of CPU. The importer is not
-sandboxed. What to support is ranked by traces of agent tasks, not by
-an outside compatibility suite (LTP, gVisor's syscall tests).
+1. **Kernel out-of-memory** (a fault during a kernel copy, page-table allocation outside a user fault, or exhausting the fixed kernel heap). Note that `-m` increases guest RAM for programs and files, not the fixed kernel heap. By contrast, a user page fault that hits the RAM limit kills only that process (like `SIGKILL`, logging the reason)—though if that process is PID 1, the run ends. A shared-mapping fault that cannot allocate a page delivers `SIGBUS`.
+2. **Global deadlock**, where every thread is blocked indefinitely with no pending external wakeups.
+
+### Linux compatibility
+
+Picobox implements syscalls, flags, and error cases driven by real agent workloads rather than compatibility test suites (such as LTP). Unsupported features return Linux error codes (`ENOSYS`, `EINVAL`) or are ignored when safe, logging once via `hypercall::missing` (visible with `pbox run --console`).
+
+Programs can expect:
+
+- **Single filesystem, no mounts:** `mount` returns `ENOSYS`; `/dev` and `/proc` are kernel-provided ([files.md](files.md)).
+- **Minimal `/sys`:** only CPU list files exist.
+- **Pseudo-terminals:** sufficient for `tmux` and `ssh`, without canonical mode or sessions ([files.md](files.md)).
+- **Single user:** UIDs/GIDs and permission bits are stored and reported, but only execute bits are enforced.
+- **Single vCPU** and **cooperative scheduling:** a thread spinning without syscalls must be stopped from outside, and incoming `pbox exec` commands wait for it ([processes.md](processes.md)).
+- **Signals:** implemented as needed by real workloads ([processes.md](processes.md)).
+
+### Security and isolation boundaries
+
+- **Secrets are journaled.** Journals record all commands, `exec -e` environment variables (including API keys), and network responses.
+- **Unfiltered host network egress.** The VMM dials guest-requested addresses directly on host sockets as `pbox`'s user. The guest can reach the internet, host non-loopback services (such as Docker's `172.17.0.1` bridge or the LAN), and cloud metadata (`169.254.169.254`), just like an unfirewalled Docker container. Guest `127.0.0.1` stays inside the guest kernel, though a compromised guest kernel could still request host loopback from the VMM. When running untrusted code, restrict egress with a network namespace or host firewall rules.
+- **Unconfined VMM.** The VMM has no seccomp filter or jail and runs with all privileges of `pbox`'s user. Confine that user on the host when running untrusted workloads.
+- **Forged command output.** A background process left behind by an earlier command and still holding stdout can write into a later command's output. Exit codes cannot be forged: Picobox's init sends them out of band over `CONTROL`, which no other process can open ([environments.md](environments.md)).

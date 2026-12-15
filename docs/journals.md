@@ -1,201 +1,195 @@
 # Journals: record and replay
 
-A journal records what an environment took in from outside: stdin, the
-network, and the host's time. Each input is an **event**, the response
-to one of the guest's calls, and has its own **index** in the journal.
-The journal holds no output, and not how the run exited. Since the
-guest is deterministic, its inputs are enough to run it again, offline.
+A journal records every external input an environment receives: stdin, network
+traffic, and host timestamps. Each input is an **event**—the host's response to
+one guest hypercall—identified by its sequential **index**.
+
+Journals store neither guest output nor exit codes. Because guest execution is
+deterministic, replaying the recorded inputs reproduces the entire run offline.
 
 ## How journals work
 
-A journal is the abi's messages to the guest, in order, and nothing from
-it. `pbox run --journal FILE` writes one (`record.rs`; replay is
-`replay.rs`, and the format `journal.rs`, whose module comment has the
-bytes): a header of where it starts, a length and the bytes, one of
-two kinds (`Origin`), a tag byte first. A run's from boot holds what
-ran: the image's manifest digest, then the boot block the guest is
-handed first, in abi's encoding ([vmm.md](vmm.md): the command and environment
-as resolved from its config, the directory, the wall clock at boot, and
-RAM's size; the program's path and the console flag, which aren't the run's, as
-empty or 0: a replay finds the path in the image again), read back by
-abi's decoder, so the journal has no encoding of its own (a checkpoint
-holds the same record, after a branch's header pointing at its journal). A branch's holds only its parent (below):
-its image and run are its chain's first journal's, so a branch can't
-name others;
-then the events: each response from outside, as written into the
-hypercall buffer, a length and the bytes (one kind for every call's,
-`Responder::respond`'s, [vmm.md](vmm.md): a RECV's (on CONTROL or a dialed channel), a
-DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and the host's time, 0
-where nothing came, [time.md](time.md)). A POLL's own timeout (it waited out
-its timeout, or a zero one looked, and nothing was ready) brings nothing
-from outside: the guest could predict it, so its response carries no
-host time and its event holds only the count of channels it awaited,
-a u32, shorter than any response's head (`live::is_timed_out`,
-`journal::timeout_channels`); a replay, at a POLL, makes that
-response again (the timeout passed, nothing ready on that many
-channels).
-An input not there yet when the guest reads it is recorded as such
-(-EAGAIN, then the POLL that waited for it), so a journal's events
-depend on when its input came, as for any channel's, and its replay is
-exact either way.
-Output, the calls' requests, and the exit aren't recorded, nor the
-host's give-backs, which the guest never sees ([memory.md](memory.md)). A journal
-replays under the build that recorded it: nothing marks a journal's
-build, and none is kept working across a change to the calls. It wraps the `Responder`, so it sees
-exactly what crosses the boundary. Each response is one writev (its
-length, head, and data, the data not copied; a timeout's, its
-length and channel count), made before the guest is
-handed it; nothing buffers or fsyncs a journal, so a VMM that dies loses
-no response its guest had (at most the one it was writing, cut short),
-and a host that crashes loses what writeback hadn't reached the disk. Output is not kept: the guest is
-deterministic, so the replay makes it again. A run with no input
-records only its header, a few hundred bytes however much it prints.
-Without `--journal`, `pbox` records the run to nowhere, so both run the
-same code. Journals (`--journal`'s, a branch's, a replay's recording) and
-checkpoints are created for their owner alone (0600, whatever the umask:
-env.rs's `private_file`), as they hold all that came in.
+Recording, replay, and the binary format live in `picobox-host/src/record.rs`,
+`picobox-host/src/replay.rs`, and `picobox-host/src/journal.rs`.
 
-`pbox replay FILE` boots the same image and command at the same time,
-responds to each such call from the journal in order, whatever it asks,
-dialing and sending nothing (so it runs offline), and checks what the
-journal can (`Replay`): that the guest asks for exactly the responses
-recorded, then exits by itself:
+### Structure
 
-- a call when the journal has no response left fails at once, "the
-  program asked for input past its end";
-- a call other than the one the next response names (each response's head
-  holds its call's op and channel) fails there, "event 2008: the run
-  asked RECV on 5, the recording's response was POLL on 0" (an empty
-  event names a POLL on 0);
-- an exit while responses are left fails there, "the program exited
-  early";
-- a response longer than the call's buffer fails, "a smaller buffer";
-- a response that doesn't fit its call (replay's `fits`: a RECV's count
-  past what it asked, which the kernel would copy past its buffer, an
-  accept onto another channel than it named, a POLL's words not one a
-  pair, the host's time on a call that brings no input) fails there,
-  "event 9: a response to Recv { channel: Channel(0), most: 2, peek:
-  false } the guest can't be handed: ..." (a diverged run's, or a corrupted journal's);
-- a recording whose live response didn't fit its call (the host's bug,
-  which the VMM, trusting the host, writes as it comes) fails at that
-  response with the same error: `record.rs` writes each response as it is
-  given, so the replay fails there, not past its end;
-- a journal cut short inside a response (a run killed as it wrote) fails
-  where it ends.
+`pbox run --journal FILE` writes a length-prefixed header followed by a stream
+of events:
 
-The exit code is the replay's own result (`pbox replay` exits with it,
-as `pbox run` does); nothing in the journal is compared with it. Who
-needs the original's outcome compares it outside: the tests' `vm`
-compares the replay's output, exit, and console with the run's. A journal the harness ended (the run killed) looks
-like any other: its replay goes on past its last response until the guest
-asks for one more, or, if it never does, until the harness's bound.
+1. **Origin header (`Origin`):** Tagged with one of two kinds:
+   - **Boot header:** The image manifest digest plus the ABI boot block handed
+     to the guest ([vmm.md](vmm.md): resolved command, environment, working
+     directory, boot wall-clock time, and RAM size). Host-local fields (the
+     resolved binary path and console flag) are zeroed and recomputed on
+     replay. Checkpoints store this same record after a branch header pointing
+     at their journal.
+   - **Branch header:** Points only to a parent journal and byte offset (see
+     [Branch journals](#branch-journals)). The image and boot parameters come
+     from the root journal of the chain.
+2. **Events:** Each host response written into the hypercall buffer
+   (`Responder::respond`, [vmm.md](vmm.md))—for `RECV`, `DIAL`, `LISTEN`,
+   `ACCEPT`, `SEND`, `POLL`, and `HANGUP`—along with the host timestamp (`0`
+   when no external input arrived; [time.md](time.md)).
 
-Nothing else is compared. A response goes to the next call only if that
-call is the one it names (its op and channel), and neither the request's
-arguments nor output is compared, so a replay that diverged (another
-kernel, a changed image, a bug) but makes the same calls on the same
-channels passes, and one that makes another call fails at the first,
-not necessarily where it went wrong; but a response must fit its call
-(replay's `fits`, above: an ACCEPT's the channel it named), or the
-replay fails at it (the journal holds no hash of the output to compare).
+A few special cases keep journals compact and exact:
 
-A replay's kernel logs as `--console` asks, whatever the run's did, and
-`--trace` adds no guest instruction, so either replays a journal exactly.
+- **Self-timed `POLL` timeouts:** When a `POLL` times out (or a zero-timeout
+  poll finds nothing ready), nothing arrived from outside. The event stores
+  only the `u32` channel count (no host time), and replay synthesizes the
+  timeout response (`live::is_timed_out`, `journal::timeout_channels`).
+- **Non-blocking reads:** When input is not yet available, both the `-EAGAIN`
+  response and the subsequent `POLL` are recorded, preserving exact arrival
+  timing on replay.
+- **Omitted data:** Guest output, hypercall request arguments, exit codes, and
+  host memory reclamation ([memory.md](memory.md)) are not recorded. A run with
+  no external input writes only its boot header (a few hundred bytes),
+  regardless of how much it prints.
 
-## A branch's journal points at its parent's
+### Durability, permissions, and compatibility
 
-Nothing is copied. A branch's journal (a live branch's, a snapshot's copy's, `--at`'s,
-a restored environment's) is the file `<parent>.<name>` beside its parent's
-journal, its header naming the parent (by its file name, so a directory
-moved whole still reads) and the parent's end: the byte offset in the
-parent's journal, read whole, where the branch's starts, and nothing
-of the run; then only its own responses. A checkpoint starts with the
-same header, pointing at its journal by its file name, then the run's: a
-checkpoint is the file
-`<journal>.<name>.checkpoint` beside it. The parent
-may go on growing (a live environment appends after a branch), and the
-prefix up to the end never changes, since a journal only appends. A
-branch's journal doesn't store the response count: it is the reading's
-(`journal::events`); a checkpoint does, its index.
+The recorder wraps `Responder` so it captures exactly what crosses the VM
+boundary. Each event is written in a single `writev` (length, header, and
+payload without copying) before returning to the guest. There is no user-space
+buffering and no `fsync`: if the VMM dies, at most the in-progress event is
+truncated; if the host crashes, unwritten page-cache data may be lost.
 
-One reader, `journal::read`, gives a journal's bytes as one file
-holding it all would: the parent's, read so in turn (a branch of a
-branch, and so on), up to its end, then the file's own responses; and
-`Replay` replays those, so a chain replays exactly the bytes a copy
-would have held (`a_branch_reads_as_its_copy`,
-`branches_point_at_their_parents`), starting with its chain's boot
-header, so what needs a branch's image or run reads it so
-(`a_branch_holds_its_parent_alone`). `pbox replay`, `--at`, and `pbox
-journal` read through it (a restore reads no journal, nor `--at` a
-checkpoint's own index: the checkpoint holds its index and the
-journal's end there). A branch moves with its parents: their directory
-moves whole. A parent missing fails at the read, naming its path;
-nothing compares the files (no validation between files pbox itself
-wrote), so a parent found shorter than the end is "cut short".
+Journals and checkpoints are created with mode `0600` (owner-only, ignoring
+umask) because they contain all inputs sent to the guest. Runs without
+`--journal` execute the same code path targeting a no-op sink.
 
-A journal is never written over: `pbox run --journal FILE` refuses a
-FILE that exists ("exists: a journal is recorded to a new name",
-`picobox_host::env::plan`; a FIFO can be recorded to, as it holds nothing to point
-at, but a journal recorded to one can't be branched), and a branch's journal takes a new name. So what points at a
-journal, a branch or a checkpoint beside it, finds its prefix
-as it was for as long as the journal is there
-(`a_journal_is_never_recorded_over`). Removed, its branches and
-checkpoints no longer read, so whoever removes a journal removes its
-branches (`<journal>.*`, beside it) with it; pbox removes no journal but a branch's own whose start failed.
-A live environment's journal is named in full (from `pbox run -d
---journal`'s and `--at`'s paths), as a checkpoint names it.
+Journals are tied to the build that recorded them: there are no format versions
+or compatibility checks across ABI changes.
 
-## Indexes, and replaying to one
+### Replay verification
 
-An index in a journal is a count of its events: a VM stops only
-after a response ([vmm.md](vmm.md)), so a replay can stop after any of them, at
-whatever call that was, mid-command too. `pbox replay <journal> --at
-<index>` (`picobox_host::env::replay`) makes a snapshot of the recorded
-environment as it was after that many events: its VM starts from the nearest
-checkpoint at or before there (by the index each holds; a file beside the journal named
-`<journal>.<anything>.checkpoint` pointing at this journal: one of
-another, a branch's named so, is passed over), or boots, replays the
-journal on (`Replay::starting_at`, `Replay::until`),
-stops after that event, and is kept there; each branch of it journals to
-`<journal>.<name>`: a branch of the recording there, then its own events
-(as far as the VM was given it, `Replay::end`, or a checkpoint's at its own index: a
-recording can't go on from events its VM wasn't given), so it replays
-from the start and can be replayed `--at` in turn. At 0 it boots and
-replays nothing.
-`pbox exec --index <file>` reports the index after its command
-(the events the VM had been given when the kernel sent the command's
-exit code on CONTROL: [environments.md](environments.md)),
-which a harness keeps for `--at` (the `cli` test does); a
-journal read after the command may hold more (the idle guest's waits),
-and a checkpoint or branch taken after it is always past it (the stop is
-a response), so `--at` that index starts from an earlier checkpoint. Replay waits for nothing
-recorded (a model's thinking, the network), so reaching an index
-costs only the compute before it. Connections the run had open there
-are channels the guest numbered, which the VMM never dialed: in the
-new environment a call on one is `ECONNRESET`, as a branch's copy's are
-([environments.md](environments.md)), and new ones take numbers the guest isn't using. The
-replay to the index is checked as any replay is (above): one that
-asks past the journal's end fails, and one that exits first is "no
-event n" (either fails the start, its `<journal>.<name>` removed); one
-that diverged but asks as often reaches the index in
-another state, and the new environment starts there unnoticed (not fixed; no
-state ids either).
+`pbox replay FILE` boots the recorded image and command at the recorded boot
+time, feeds each event in order without touching the host network, and checks
+(`Replay`) that the guest's calls match the journal:
+
+- **Past end of journal:** A guest call after the last event fails immediately
+  (`the program asked for input past its end`).
+- **Call mismatch:** A call whose op or channel differs from the next recorded
+  response fails at that index (e.g., `event 2008: the run asked RECV on 5, the
+  recording's response was POLL on 0`).
+- **Early exit:** Exiting with unread events remaining fails (`the program
+  exited early`).
+- **Buffer too small:** A recorded response larger than the guest's buffer
+  fails (`a smaller buffer`).
+- **Malformed response:** A response that violates its call's contract—such as
+  a `RECV` byte count exceeding what was requested, an `ACCEPT` on the wrong
+  channel, a `POLL` with mismatched word count, or a timestamp on a call that
+  carries no input—fails at that event.
+- **Truncated journal:** A journal cut short mid-event (e.g., from a killed
+  run) fails where it ends.
+
+`pbox replay` exits with the replayed guest's exit code. Because journals store
+no output hash or request arguments, a diverged run (e.g., from a different
+kernel or modified image) is only caught when a call's op, channel, or response
+fit disagrees with the recording. Callers that need to verify outputs or exit
+codes compare them externally.
+
+A journal from a killed run replays until the guest requests another input
+past the end (or hits an external limit). Passing `--console` or `--trace` on
+replay does not alter guest instruction flow, so traced or logged replays match
+the original run exactly.
+
+## Branch journals
+
+Branching an environment never copies its journal. A branch—whether from a live
+environment, a snapshot, `--at`, or a restored checkpoint—writes to
+`<parent>.<name>` beside its parent journal.
+
+The branch file starts with a header containing:
+
+- The parent's filename (relative, so moving a directory as a whole keeps the
+  chain readable).
+- The parent's `end` byte offset where the branch diverged.
+
+Only the branch's own events follow. Because journals are append-only, the
+parent can keep growing without affecting any branch's prefix. Branch journals
+do not store an event count (it is computed when reading); checkpoints store
+both the parent header and the exact event index.
+
+`journal::read` stitches a chain transparently from the root boot header
+through every parent prefix up to the branch's own events. `pbox replay`,
+`--at`, and `pbox journal` all read through it. If a parent file is missing,
+reading fails naming the missing path; if a parent is shorter than the recorded
+offset, reading fails as truncated.
+
+### Immutability and cleanup
+
+Journals are never overwritten: `pbox run --journal FILE` refuses an existing
+file (streaming to a FIFO is allowed, though a FIFO recording cannot be
+branched), and every branch uses a new filename.
+
+Deleting a parent journal breaks all branches and checkpoints that point to it,
+so removing a journal should remove its `<journal>.*` siblings as well. `pbox`
+never deletes journals itself except for a failed branch's own file.
+
+## Indexes and replaying to an index
+
+A journal **index** is the count of events delivered so far. Because a VM stops
+only after a hypercall response ([vmm.md](vmm.md)), replay can stop at any
+event—even mid-command.
+
+`pbox replay <journal> --at <index>` (`picobox_host::env::replay`) produces a
+snapshot of the environment as it stood after `<index>` events:
+
+1. It scans beside the journal for checkpoints named
+   `<journal>.<anything>.checkpoint` that point at this journal (ignoring
+   checkpoints belonging to other branches) and picks the one with the highest
+   index at or before `<index>`, or boots from scratch if none qualify.
+2. It replays events up to `<index>` (`Replay::starting_at`, `Replay::until`)
+   and stops as a snapshot. Index `0` boots and replays nothing.
+3. Branches created from the snapshot journal to `<journal>.<name>`, branching
+   at the exact byte offset the VM reached (`Replay::end` or the checkpoint's
+   offset), so they can be replayed and re-indexed in turn.
+
+Harnesses obtain the index after a command using `pbox exec --index <file>`,
+which records the event count when init sends the command's exit code on
+`CONTROL` ([environments.md](environments.md)). Note that subsequent idle waits
+advance the journal further, and any snapshot or checkpoint taken after the
+command sits at a higher index (since pausing is itself a response), so
+replaying `--at` the command's index starts from an earlier checkpoint.
+
+Replay skips all recorded real-time waits (model think time, network latency),
+so reaching an index costs only the guest compute before it. Open network
+channels from the recording are not redialed: in a branch from the snapshot,
+operations on those channels fail with `ECONNRESET`
+([environments.md](environments.md)), while new sockets allocate unused channel
+numbers.
+
+Replay-to-index enforces the same checks as full replay: running past the
+journal's end or exiting before reaching `<index>` (`no event n`) fails startup
+and removes the new branch journal.
 
 ## Reading a journal
 
-`pbox journal FILE` (`journal::show` of `journal::read`) reads a journal without a VM: a
-line per thing a person recognizes, each at its index (the
-events before it, what `--at` takes, so `pbox replay FILE --at` that
-index is just before it): stdin's inputs with their text (a live
-environment's commands), a stdin with none yet (where a stop or a wait
-came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
-reads on one dialed channel as one line (count, bytes, time). POLLs and
-other responses with no data are left out. The bytes are the responses' data as
-the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
-and a datagram's 28-byte sender before its bytes does too. `-v` shows
-them apart: every event on its own line (a peek is one, the read after
-it another), with its index, seconds since the first host time (`-`
-for none), its call (its op and channel: a read of stdin is "RECV on 0"), its result (a datagram's bytes alone) and its
-length (with the sender), and its first 32 bytes escaped; a POLL's own
-timeout shows "timeout" for its result, and its channels' words for its
-length.
+`pbox journal FILE` (`journal::show` over `journal::read`) inspects a journal
+without booting a VM.
+
+By default, it prints one summary line per human-meaningful item along with its
+event index (passing that index to `pbox replay FILE --at` stops right before
+that item):
+
+- Stdin inputs and their text (commands in live environments).
+- Stdin reads with no data yet (`-EAGAIN` waits and pause points).
+- Stdin close (`stdin closed`).
+- `DIAL` and `LISTEN` results.
+- Coalesced runs of reads on each dialed channel (count, total bytes, elapsed
+  time).
+
+`POLL` and other empty responses are omitted. Byte counts reflect what the
+guest received, including `MSG_PEEK` reads and the 28-byte sender prefix on
+datagrams.
+
+With `-v`, every event prints on its own line:
+
+- Event index
+- Seconds since the first host timestamp (`-` if none)
+- Call op and channel (e.g., `RECV on 0` for stdin)
+- Result (`timeout` for self-timed `POLL`s; payload bytes for datagrams)
+- Byte length (including datagram sender prefix, or channel words for a `POLL`
+  timeout)
+- First 32 payload bytes, escaped
