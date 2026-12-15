@@ -1,7 +1,7 @@
 //! The data directory (`data_dir`): images as their registries serve them,
-//! named by digest; our layers converted from them, each once; and each
-//! image's metadata, merged from its layers' changesets alone. A layer's
-//! blob is kept only if the converter refuses it, so a `CHANGESET` bump
+//! named by digest; our layers converted from them as they are pulled,
+//! loaded or built (no layer's blob is kept), each once; and each image's
+//! metadata, merged from its layers' changesets alone. A `CHANGESET` bump
 //! means pulling each image again; a `META` bump needs no blob.
 //!
 //! ```text
@@ -9,8 +9,8 @@
 //!   names                  a line per reference: it in full (docker.io/
 //!                          library/busybox:musl), a space, and its
 //!                          manifest's digest (hex)
-//!   blobs/sha256/<hex>     manifests, configs, and layers, by their
-//!                          digest
+//!   blobs/sha256/<hex>     manifests and configs, by their digest (a
+//!                          layer only until its load converts it)
 //! layers/<c>/<hex>         the blocks of the layer blob <hex>, as
 //!                          conversion version <c> (`CHANGESET`) writes them
 //! layers/<c>/<hex>.json    its changeset, written first, so blocks here
@@ -48,7 +48,6 @@ use crate::oci::{
     blob, digest, lock_names, named, names, qualified, read_json, resolve, sha256_hex, write_names,
 };
 use picobox_image::Changeset;
-use serde_json::Value;
 use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsString;
@@ -75,7 +74,7 @@ pub fn data_dir() -> PathBuf {
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
 /// `gc` leaves while it is young (`GRACE`: each write keeps it so) or
-/// locked (`create_aside`).
+/// locked (`write_aside`).
 pub fn aside(path: &Path) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut tmp = OsString::from(path);
@@ -83,23 +82,17 @@ pub fn aside(path: &Path) -> PathBuf {
     tmp.into()
 }
 
-/// A new file beside `path` of this writer's alone (`aside`), locked as
-/// long as it is open, so `gc` leaves it however long since its last
-/// write (a pull stalled on its registry).
-pub fn create_aside(path: &Path) -> io::Result<(PathBuf, File)> {
-    let tmp = aside(path);
-    let file = File::create(&tmp)?;
-    file.lock()?;
-    Ok((tmp, file))
-}
-
 /// Write `path` with `write`, into a file of this writer's alone beside it
-/// (`create_aside`) and then put in place (`install`).
+/// (`aside`) and then put in place (`install`).
 pub fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
-    let (tmp, mut file) = create_aside(path)?;
+    let tmp = aside(path);
+    let mut file = File::create(&tmp)?;
+    // Locked while open, so `gc` leaves it however long since its last
+    // write (a pull stalled on its registry).
+    file.lock()?;
     // A write that fails part way (a layer that can't be converted)
     // leaves no file beside its place.
     if let Err(e) = write(&mut file) {
@@ -114,7 +107,7 @@ pub fn write_aside(
 /// bytes; it stays, as a VM may map it, and is touched young (`GRACE`)
 /// before the link, so one a gc takes after the touch is linked again.
 /// `tmp` goes whatever fails.
-pub fn install(tmp: &Path, path: &Path) -> io::Result<()> {
+fn install(tmp: &Path, path: &Path) -> io::Result<()> {
     let touched = match if_there(File::open(path)) {
         Ok(Some(there)) => there.set_modified(SystemTime::now()),
         Ok(None) => Ok(()),
@@ -133,18 +126,17 @@ pub fn install(tmp: &Path, path: &Path) -> io::Result<()> {
 /// it, mapped (`layers`).
 pub type Stored = (String, Vec<ImageFile>);
 
-/// `image`, if `reference` is here and its layers converted
-/// (`converted_layers`): `pbox`'s, which pulls and converts nothing
+/// `image`, if `reference` is here with all our files of it
+/// (`stored_files`): `pbox`'s, which pulls, converts and writes nothing
 /// (`pbox-oci` does: running.md).
 pub fn local(data: &Path, reference: &str) -> Result<Option<Stored>, Box<dyn Error>> {
     let Some(hex) = resolve(data, reference)? else { return Ok(None) };
-    let manifest = read_json(data, &hex)?;
-    Ok(converted_layers(data, &hex, &manifest)?.map(|layers| (hex, layers)))
+    Ok(stored_files(data, &hex)?.map(|files| (hex, files)))
 }
 
 /// What conversion writes, a layer's blocks and its changeset: bump it
 /// when that changes, since layers are kept under it; every image is then
-/// pulled or loaded again, but for a layer whose blob is still here.
+/// pulled, loaded or built again (no layer's blob is kept).
 const CHANGESET: u32 = 15;
 
 /// What `write_meta` writes: bump it when that changes (the kernel's
@@ -167,41 +159,52 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
     data.join(format!("meta/{CHANGESET}.{META}/{hex}"))
 }
 
-/// Our files of the image of `manifest` (`hex`), mapped in the order the
-/// VMM lays them out: its layers' blocks, oldest first, ours
-/// (`ours::layer`), then its metadata, made unless there; None if a layer
-/// isn't converted.
-pub fn converted_layers(
-    data: &Path,
-    hex: &str,
-    manifest: &Value,
-) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
-    // First: it makes the versions' directories.
-    let ours = ours(data)?;
+/// The layers of the image of manifest `hex` as its metadata merges them:
+/// its layers' blocks, oldest first, then ours (`ours::layer`), mapped;
+/// None if one isn't here.
+pub fn layer_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
+    let manifest = read_json(data, hex)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let mut files = Vec::with_capacity(descriptors.len() + 2);
+    let mut paths = Vec::with_capacity(descriptors.len() + 1);
     for descriptor in descriptors {
-        let blocks = layer_path(data, sha256_hex(digest(descriptor)?)?);
-        let Some(layer) = if_there(ImageFile::open(&blocks))? else { return Ok(None) };
-        files.push(layer);
+        paths.push(layer_path(data, sha256_hex(digest(descriptor)?)?));
     }
-    files.push(ours);
-    let meta = meta_path(data, hex);
-    if !meta.exists() {
-        write_meta(&meta, &files)?;
+    paths.push(ours_path(data));
+    let mut files = Vec::with_capacity(paths.len() + 1);
+    for path in paths {
+        let Some(file) = if_there(ImageFile::open(&path))? else { return Ok(None) };
+        files.push(file);
     }
-    files.push(ImageFile::open(&meta)?);
     Ok(Some(files))
 }
 
-/// The image of manifest `hex`'s layers (`converted_layers`), or an error
+/// Our files of the image of manifest `hex`, mapped in the order the VMM
+/// lays them out: `layer_files`, then its metadata; None if one isn't
+/// here. A pull, load or build writes them all before it names the image
+/// (picobox-oci's `layers`); a format's bump or a new init leaves them to
+/// write again.
+pub fn stored_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
+    let Some(mut files) = layer_files(data, hex)? else { return Ok(None) };
+    let Some(meta) = if_there(ImageFile::open(&meta_path(data, hex)))? else { return Ok(None) };
+    files.push(meta);
+    Ok(Some(files))
+}
+
+/// The image of manifest `hex`'s files (`stored_files`), or an error
 /// saying to pull it: a replay's or a restore's, which names it by its
-/// digest alone, so `pbox` pulls nothing for it.
+/// digest alone, so `pbox` pulls nothing for it. The run that recorded a
+/// journal had them all; one missing (our layer after a new init) is a
+/// gc's, or a journal of another build's, which can't replay true anyway.
 pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
-    let pull_it = |why| format!("image sha256:{hex} (pbox pull it): {why}");
-    let layers = read_json(data, hex).and_then(|m| converted_layers(data, hex, &m));
-    let layers = layers.map_err(pull_it)?;
-    Ok(layers.ok_or_else(|| pull_it("a layer not converted".into()))?)
+    match stored_files(data, hex) {
+        Ok(Some(files)) => Ok(files),
+        Ok(None) => Err(format!(
+            "image sha256:{hex}'s files for this pbox build are missing: pbox pull it \
+             (a journal replays only on the pbox build that recorded it)"
+        )
+        .into()),
+        Err(e) => Err(format!("image sha256:{hex} (pbox pull it): {e}").into()),
+    }
 }
 
 /// Write to `path` the metadata of `layers` (their blocks, oldest first), from
@@ -265,9 +268,8 @@ pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
 /// versions' oci/, layers/, and meta/ that the remaining names don't reach.
 /// With no `images`, older versions' directories, other builds' kernels
 /// and step caches, and gone servers' files go too. Under the names' lock,
-/// so nothing gc takes is named meanwhile; a blob being converted
-/// (picobox-oci's `convert_layer`) stays, as does what no name reached before, written
-/// within `GRACE`. Returns each path removed and its size on disk.
+/// so nothing gc takes is named meanwhile; what no name reached before,
+/// written within `GRACE`, stays. Returns each path removed and its size on disk.
 pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
@@ -359,9 +361,9 @@ fn reached(data: &Path, names: &[(String, String)]) -> Result<HashSet<PathBuf>, 
 }
 
 /// Remove each of `entries` that isn't one of `dirs` (swept in turn), one
-/// `keeps` says stays, or a file whose lock another holds (picobox-oci's `convert_layer`), into
-/// `gone` with its size. One lock is held at a time, so a gc of more files
-/// than its fd limit works. A file gone meanwhile (a pull's or build's,
+/// `keeps` says stays, or a file whose lock another holds (a write aside:
+/// `write_aside`), into `gone` with its size. One lock is held at a time,
+/// so a gc of more files than its fd limit works. A file gone meanwhile (a pull's or build's,
 /// renamed into place) is passed over.
 fn sweep(
     entries: fs::ReadDir,
@@ -417,7 +419,7 @@ pub fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 mod tests {
     use super::*;
     use crate::oci::{edit_names, is_complete, name};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// FNV-1a of `bytes`.
     fn fnv(bytes: &[u8]) -> u64 {
@@ -444,8 +446,8 @@ mod tests {
         json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
     }
 
-    /// An image named here with a layer not converted is not `pbox`'s to
-    /// run (`local`: None, so a run has `pbox-oci` pull it), nor to
+    /// An image named here with a layer not converted, or without its
+    /// metadata, is not `pbox`'s to run (`local`: None, so a run has `pbox-oci` pull it), nor to
     /// replay or restore (`local_layers`: an error saying to pull it).
     #[test]
     fn a_layer_not_converted_is_not_local() {
@@ -459,11 +461,17 @@ mod tests {
         let hex = sha256(&bytes);
         fs::write(blob(&data, &hex), &bytes).unwrap();
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
-        let manifest = read_json(&data, &hex).unwrap();
-        assert!(converted_layers(&data, &hex, &manifest).unwrap().is_none());
+        assert!(layer_files(&data, &hex).unwrap().is_none());
         assert!(local(&data, "localhost/half").unwrap().is_none());
         let error = local_layers(&data, &hex).err().unwrap().to_string();
-        assert!(error.contains("(pbox pull it): a layer not converted"), "{error}");
+        assert!(error.contains("files for this pbox build are missing: pbox pull it"), "{error}");
+        // Its layers all converted, its metadata isn't written here.
+        fs::write(layer_path(&data, &blob_hex), b"blocks").unwrap();
+        assert!(layer_files(&data, &hex).unwrap().is_some());
+        assert!(local(&data, "localhost/half").unwrap().is_none());
+        assert!(!meta_path(&data, &hex).exists());
+        fs::write(meta_path(&data, &hex), b"meta").unwrap();
+        assert!(local(&data, "localhost/half").unwrap().is_some());
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -613,12 +621,11 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// A blob whose lock a conversion holds (picobox-oci's `convert_layer`) stays though no
-    /// name reaches it, until the conversion lets go; a named layer's blob
-    /// stays, converted or not, and a config's.
+    /// A named image's blobs stay, a layer's converted or not, and a
+    /// config's; an old one no name reaches goes.
     #[test]
-    fn gc_leaves_conversions_alone() {
-        let data = std::env::temp_dir().join(format!("pbox-gc-conversions-{}", process::id()));
+    fn gc_keeps_a_named_images_blobs() {
+        let data = std::env::temp_dir().join(format!("pbox-gc-blobs-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         ours(&data).unwrap();
         let store = |bytes: &[u8]| {
@@ -627,19 +634,15 @@ mod tests {
             hex
         };
         let (done, pending, config) = (store(b"done"), store(b"pending"), store(b"config"));
-        let converting = store(b"converting");
-        aged(&blob(&data, &converting));
+        let unnamed = store(b"unnamed");
+        aged(&blob(&data, &unnamed));
         fs::write(layer_path(&data, &done), b"").unwrap();
         fs::write(changeset(&layer_path(&data, &done)), b"").unwrap();
         let named = store(&serde_json::to_vec(&manifest(&[&done, &pending], &config)).unwrap());
         name_pinned(&data, &named);
-        let conversion = File::open(blob(&data, &converting)).unwrap();
-        conversion.lock().unwrap();
         let paths = |gone: Vec<(PathBuf, u64)>| gone.into_iter().map(|g| g.0).collect::<Vec<_>>();
-        assert!(paths(gc(&data, &[]).unwrap()).is_empty(), "a held blob went");
+        assert_eq!(paths(gc(&data, &[]).unwrap()), [blob(&data, &unnamed)]);
         assert!(is_complete(&data, &named).unwrap());
-        drop(conversion);
-        assert_eq!(paths(gc(&data, &[]).unwrap()), [blob(&data, &converting)]);
         let named_blobs = [&named, &done, &pending, &config];
         assert!(named_blobs.iter().all(|hex| blob(&data, hex).exists()));
         fs::remove_dir_all(&data).unwrap();
@@ -727,7 +730,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("store/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "38ba5e633eb14e2a"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "b0de5ef38df2441a"));
         assert_eq!((META, digest(&meta).as_str()), (40, "4d449fe2570e0d66"));
     }
 

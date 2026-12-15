@@ -362,7 +362,7 @@ impl Building<'_> {
 
     /// The image so far stored: its manifest's hex and its files, mapped.
     fn stored(&mut self) -> Result<(String, Vec<picobox_host::ImageFile>), Box<dyn Error>> {
-        let hex = self.image.store(self.data)?;
+        let hex = self.image.put(self.data)?;
         let layers = crate::layers(self.data, &hex)?;
         Ok((hex, layers))
     }
@@ -687,6 +687,8 @@ fn replay_run(
     layer: &str,
 ) -> Result<(String, u64), Box<dyn Error>> {
     let (header, _) = journal::parse(&journal::read(journal)?)?;
+    // The image it ran on with our files of it, which `pbox` writes none of.
+    crate::layers(data, &header.image)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     // Its server is the replay's fork; the `pbox` that made it has ended.
     let at = at.to_string();

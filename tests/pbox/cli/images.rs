@@ -101,19 +101,24 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     docker_save(&media_type, hex, size, &files.collect::<Vec<_>>())
 }
 
-/// A loaded image whose layer the load left a blob (docker's empty layer,
-/// 1024 zero bytes) runs: `pbox-oci local` converts it, pulling nothing.
+/// A loaded image with docker's empty layer (1024 zero bytes), which the
+/// load converts by its media type, runs, pulling nothing; with its
+/// metadata and our layer gone (a format's bump), a run has `pbox-oci local` write them
+/// again, pulling nothing.
 #[test]
-fn a_loaded_layer_left_a_blob_converts_at_its_run() {
+fn a_loaded_empty_layer_runs() {
     let store = own_store("converted");
     let save = program_image(&[vec![0; 1024]]);
     assert!(load(&store, "localhost/empty-layer", &save).status.success());
-    let mut run = on(&store, pbox_command());
-    run.env("ALL_PROXY", "http://127.0.0.1:9");
-    let ran = run.args(["run", "localhost/empty-layer", "/zeroread"]).output().unwrap();
-    let err = String::from_utf8_lossy(&ran.stderr);
-    assert_eq!(ran.stdout, b"a read of 0 bytes of stdin: 0\n", "{err}");
-    assert!(err.contains("converting a layer") && !err.contains("pulling"), "{err}");
+    for _ in 0..2 {
+        let mut run = on(&store, pbox_command());
+        run.env("ALL_PROXY", "http://127.0.0.1:9");
+        let ran = run.args(["run", "localhost/empty-layer", "/zeroread"]).output().unwrap();
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.stdout, b"a read of 0 bytes of stdin: 0\n", "{err}");
+        assert!(!err.contains("pulling"), "{err}");
+        std::fs::remove_dir_all(store.join("meta")).unwrap();
+    }
     std::fs::remove_dir_all(store.parent().unwrap()).unwrap();
 }
 

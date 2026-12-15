@@ -22,7 +22,7 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 
 | Path | Contents |
 |---|---|
-| `oci/blobs/sha256/` | Manifests, image configs, and any retained raw layer blobs |
+| `oci/blobs/sha256/` | Manifests and image configs (layers are kept only converted) |
 | `oci/names` | Reference-to-manifest-digest index (one `<ref> <digest>` line per image) |
 | `layers/<c>/` | Converted layers for `CHANGESET` version `<c>`: blocks (`<hex>`) and changeset (`<hex>.json`) |
 | `meta/<c>.<t>/` | Merged image metadata for `CHANGESET` `<c>` and `META` `<t>` |
@@ -45,12 +45,14 @@ every VM, builds and links no TLS, HTTP, or archive code:
 ### Streaming conversion and format versions
 
 Pulls and loads hash and convert each layer on the fly (`picobox_oci::store_blob`),
-writing the raw blob only to a temporary file that is unlinked as soon as
-conversion succeeds—so raw tarballs rarely hit disk. Because a stream's media
-type may appear after its blobs (as in `docker save`), layers are detected by
-header (gzip or `ustar`). Non-matching blobs (such as pre-POSIX tar, zstd
-layers, or Docker's 1024-byte empty layer) are kept in `oci/blobs/sha256/` and
-converted by media type via `picobox_oci::layers`.
+so a layer's raw tarball reaches disk only when no header marks it as one. Because a stream's media type may
+appear after its blobs (as in `docker save`), layers are detected by header
+(gzip or `ustar`). A blob that doesn't match (a pre-POSIX tar, or Docker's
+1024-byte empty layer) is kept in `oci/blobs/sha256/` until the image's
+manifest is read, then converted by its media type and removed
+(`picobox_oci::layers`). A layer the converter refuses (zstd, a sparse file)
+fails the pull or load, which names nothing (a refused blob no header marked
+stays until `pbox gc`).
 
 Two format version constants in `picobox-host/src/store.rs` govern cache
 invalidation:
@@ -59,14 +61,20 @@ invalidation:
   Bumping `META` only re-merges existing changesets (< 0.5 s per image) without
   re-reading layer blobs.
 - **`CHANGESET`:** The converted blocks and changeset format. Bumping
-  `CHANGESET` re-converts any retained blobs and requires re-pulling,
-  re-loading, or rebuilding layers whose raw blobs were not kept.
+  `CHANGESET` requires re-pulling, re-loading, or rebuilding images, since
+  layers are kept only converted.
 
-New version directories are populated lazily on first use; older directories
-remain until `pbox gc` removes them. A pull skips any layer that is already
-present as either a blob or a converted layer (`oci::is_here`). If an image is
-missing a layer in both forms, running, replaying, or restoring it fails and
-prompts you to pull it again.
+A pull, load, or build writes an image's converted layers, the init layer,
+and its metadata before naming it, so a named image is complete
+(`store::stored_files`). After a version bump or a new init, `pbox run` of an
+image whose files are missing has `pbox-oci local` write its metadata and the
+init layer again from the changesets, as it pulls an image not here; a missing
+converted layer fails the run, saying to pull the image again. Replaying or
+restoring one fails and prompts you to pull it again: the run that recorded a
+journal wrote all its files, and a journal replays only on the `pbox` build
+that recorded it ([journals.md](journals.md)). Older
+version directories remain until `pbox gc` removes them. A pull skips any
+layer already present as either a blob or a converted layer (`oci::is_here`).
 
 ## Pulling and loading images
 
@@ -166,12 +174,11 @@ Every image gets an extra top layer—the **init layer**—cached by the digest 
 
 ### Merging metadata
 
-`picobox_oci::layers` (used by `pbox-oci` for pulls and builds) converts any
-missing layers in parallel—one thread per layer under a per-blob `flock` so
-concurrent pulls convert each layer only once. `store::converted_layers` (used
-by `pbox` on run, replay, and restore) merges the image's changesets into a
-single binary metadata file (`picobox_image::write_meta`,
-`picobox-image/src/merge.rs`):
+`picobox_oci::layers` (run by pulls, loads, builds, and `pbox-oci local`,
+under the names' lock when it may convert) writes the init layer if missing
+and merges the image's changesets into a single binary metadata file
+(`picobox_image::write_meta`, `picobox-image/src/merge.rs`); `pbox` only opens
+them (`store::stored_files`, on run, replay, and restore):
 
 - Each changeset is converted to in-memory layer metadata
   (`picobox_image::layer_meta`) and merged according to the OCI spec

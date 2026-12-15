@@ -17,19 +17,19 @@ use picobox_host::oci::{
     read_json, resolve, sha256_hex,
 };
 use picobox_host::store::{
-    Stored, convert, converted_layers, create_aside, if_there, install, layer_path,
+    Stored, convert, if_there, layer_files, layer_path, meta_path, ours, write_aside, write_meta,
 };
 use registry::fetch;
 use ring::digest::SHA256;
 use serde_json::Value;
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::thread;
 
 /// Fetch `reference` (e.g. `busybox:musl`, or pinned: `busybox@sha256:...`)
-/// for linux/amd64, and return its manifest digest.
+/// for linux/amd64, our files of it written (`layers`) before it is named,
+/// and return its manifest digest.
 pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     let reference = Reference::parse(reference)?;
     eprintln!("pbox: pulling {}", reference.qualified());
@@ -40,6 +40,7 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
         // found here: then it fetches again.
         let _lock = lock_names(data)?;
         if is_complete(data, &hex)? {
+            layers(data, &hex)?;
             edit_names(data, |manifests| name(manifests, &reference.qualified(), &hex))?;
             return Ok(hex);
         }
@@ -93,6 +94,7 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
     if !is_complete(data, hex)? {
         return Err(gone.into());
     }
+    layers(data, hex)?;
     edit_names(data, |manifests| name(manifests, &reference, hex))
 }
 
@@ -111,8 +113,9 @@ pub(crate) fn amd64(manifest: &Value) -> Result<Option<&str>, Box<dyn Error>> {
 /// Blob `hex` into the store from `body`, if it is what its digest says
 /// (else an error: `from` other bytes). One that looks like a layer (gzip,
 /// or a tar: its media type may come after it) is converted as it is read,
-/// its blob kept only if the converter refuses it; anything else is kept
-/// as a blob, a layer to convert at its first run.
+/// and its blob not kept: one the converter refuses fails. Anything else
+/// (a config, a manifest, or a layer no header marks: docker's empty one,
+/// a pre-POSIX tar) is kept as it came, a layer until `layers` converts it.
 pub(crate) fn store_blob(
     data: &Path,
     hex: &str,
@@ -123,54 +126,30 @@ pub(crate) fn store_blob(
     (&mut body).take(512).read_to_end(&mut head)?;
     let gzip = head.starts_with(&[0x1f, 0x8b]);
     let tar = head.get(257..262) == Some(b"ustar");
-    let whole = io::Cursor::new(head).chain(body);
+    let mut read = Hashed { body: io::Cursor::new(head).chain(body), hash: layer::Hashing::new() };
+    if !gzip && !tar {
+        return write_aside(&blob(data, hex), |f| {
+            io::copy(&mut read, f)?;
+            read.rest_checked(hex, from)
+        });
+    }
     let blocks = layer_path(data, hex);
     fs::create_dir_all(blocks.parent().unwrap())?;
-    // The blob is written aside as it is read, and put in place
-    // unless it is a layer converted.
-    let (raw, file) = create_aside(&blob(data, hex))?;
-    // Its lock held until it is installed or removed, though `read` goes first.
-    let _locked = file.try_clone()?;
-    let mut read = Tee { body: whole, hash: layer::Hashing::new(), raw: file };
-    let keep = if gzip || tar {
-        // Set once the whole blob is read and is its digest's: an error
-        // after it (the converter's, or a write of our layer) keeps the blob.
-        let mut digest_checked = false;
-        let conversion = convert(&blocks, |f| {
-            let changeset = import::layer_from(&mut read, gzip, f);
-            read.rest_checked(hex, from)?;
-            digest_checked = true;
-            changeset
-        });
-        match conversion {
-            Ok(()) => Ok(false),
-            Err(refused) if digest_checked => {
-                eprintln!("pbox: a layer kept as it came, to convert at its first run: {refused}");
-                Ok(true)
-            }
-            Err(e) => Err(e),
-        }
-    } else {
-        read.rest_checked(hex, from).map(|()| true)
-    };
-    match keep {
-        Ok(true) => Ok(install(&raw, &blob(data, hex))?),
-        not_kept => {
-            let removed = fs::remove_file(&raw);
-            not_kept?;
-            Ok(removed?)
-        }
-    }
+    convert(&blocks, |f| {
+        let changeset = import::layer_from(&mut read, gzip, f);
+        // Other bytes than its digest's are the error, not what they made.
+        read.rest_checked(hex, from)?;
+        changeset
+    })
 }
 
-/// What a blob's reader reads, hashed and written to `raw` as it passes.
-struct Tee<R> {
+/// What a blob's reader reads, hashed as it passes.
+struct Hashed<R> {
     body: R,
     hash: layer::Hashing,
-    raw: File,
 }
 
-impl<R: Read> Tee<R> {
+impl<R: Read> Hashed<R> {
     /// Read what is left (all of it, or what a converter left unread: tar's
     /// end blocks, gzip's trailer), and check the whole is blob `hex`.
     fn rest_checked(mut self, hex: &str, from: &str) -> Result<(), Box<dyn Error>> {
@@ -182,11 +161,10 @@ impl<R: Read> Tee<R> {
     }
 }
 
-impl<R: Read> Read for Tee<R> {
+impl<R: Read> Read for Hashed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.body.read(buf)?;
         self.hash.write_all(&buf[..n])?;
-        self.raw.write_all(&buf[..n])?;
         Ok(n)
     }
 }
@@ -200,7 +178,8 @@ pub(crate) fn hex(digest: ring::digest::Digest) -> String {
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The image `reference`: pulled and converted on first use.
+/// The image `reference`: pulled unless named here, and our files of it
+/// (`layers`: after a format's bump or a new init, they are written again).
 pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
@@ -211,52 +190,39 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
-/// them (`converted_layers`), its layers converted first unless already
-/// there, a thread each.
+/// them (`store::stored_files`), each written unless there: a pull, load
+/// or build writes them before it names the image, under the names' lock
+/// (so no gc takes a blob meanwhile), and `local` after a format's bump or
+/// a new init.
+/// A layer kept as a blob (one no header marked: docker's empty one, a
+/// pre-POSIX tar) is converted by its media type, and its blob removed.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
+    ours(data)?;
     let manifest = read_json(data, hex)?;
-    if let Some(files) = converted_layers(data, hex, &manifest)? {
-        return Ok(files);
-    }
-    let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    // An error as a String: a Box<dyn Error> can't cross threads.
-    let convert = |descriptor| convert_layer(data, descriptor).map_err(|e| e.to_string());
-    thread::scope(|s| {
-        let threads: Vec<_> = descriptors.iter().map(|d| s.spawn(move || convert(d))).collect();
-        threads.into_iter().try_for_each(|thread| thread.join().unwrap())
-    })?;
-    Ok(converted_layers(data, hex, &manifest)?.ok_or("a layer converted is gone")?)
-}
-
-/// Our layer of the layer `descriptor` names converted, unless already
-/// there: under a lock on its blob, so that pulls at once (two trials'
-/// runs of a new image) convert it once.
-fn convert_layer(data: &Path, descriptor: &Value) -> Result<(), Box<dyn Error>> {
-    let hex = sha256_hex(digest(descriptor)?)?;
-    let path = layer_path(data, hex);
-    if !path.exists() {
-        let gone = || format!("layer {hex} gone: pull the image again (or load or build it)");
-        let lock = if_there(File::open(blob(data, hex)))?.ok_or_else(gone)?;
-        lock.lock()?;
-        // Converted by another while this one waited; or not, and its blob
-        // swept by a gc meanwhile (`sweep` holds the lock until it is gone).
-        if !path.exists() {
-            if !blob(data, hex).exists() {
-                return Err(gone().into());
-            }
-            eprintln!("pbox: converting a layer to our format (once per layer)");
+    for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
+        let layer = sha256_hex(digest(descriptor)?)?;
+        let (blocks, raw) = (layer_path(data, layer), blob(data, layer));
+        if !blocks.exists() && raw.exists() {
             let media_type = descriptor["mediaType"].as_str().unwrap_or("");
-            convert(&path, |f| import::layer(&blob(data, hex), media_type, f))?;
+            convert(&blocks, |f| import::layer(&raw, media_type, f))?;
+            fs::remove_file(&raw)?;
         }
     }
-    Ok(())
+    let gone = || format!("image sha256:{hex}: a layer is gone: pull it again");
+    let mut files = layer_files(data, hex)?.ok_or_else(gone)?;
+    let meta = meta_path(data, hex);
+    if !meta.exists() {
+        write_meta(&meta, &files)?;
+    }
+    files.push(ImageFile::open(&meta)?);
+    Ok(files)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use picobox_host::oci::qualified;
-    use picobox_host::store::ours;
+    use picobox_host::store::{ours, stored_files};
     use serde_json::json;
     use std::process;
 
@@ -316,7 +282,8 @@ mod tests {
     }
 
     /// A pull pinned to a manifest already stored names it without asking
-    /// the registry (a request would fail: the digest isn't there).
+    /// the registry (a request would fail: the digest isn't there), its
+    /// metadata and our layer written first.
     #[test]
     fn pinned_and_here_pulls_offline() {
         let data = std::env::temp_dir().join(format!("pbox-pinned-{}", process::id()));
@@ -331,6 +298,7 @@ mod tests {
         fs::write(blob(&data, &hex), manifest).unwrap();
         let pinned = format!("busybox@sha256:{hex}");
         assert_eq!(pull(&data, &pinned).unwrap(), hex);
+        assert!(stored_files(&data, &hex).unwrap().is_some(), "named without its files");
         assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex.clone()));
         let names = fs::read_to_string(data.join("oci/names")).unwrap();
         assert_eq!(names, format!("{} {hex}\n", qualified(&pinned).unwrap()));
@@ -347,8 +315,10 @@ mod tests {
 
     /// A manifest of `layers` and `config` (each a blob's hex).
     fn manifest(layers: &[&str], config: &str) -> Value {
-        let layers: Vec<Value> =
-            layers.iter().map(|h| json!({ "digest": format!("sha256:{h}") })).collect();
+        let layers: Vec<Value> = layers
+            .iter()
+            .map(|h| json!({ "mediaType": layer::TAR, "digest": format!("sha256:{h}") }))
+            .collect();
         json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
     }
 
@@ -364,39 +334,45 @@ mod tests {
         fs::write(blob(&data, &config), b"{}").unwrap();
         let (shared, own, other) = (sha256(b"shared"), sha256(b"own"), sha256(b"other"));
         for hex in [&shared, &own] {
-            fs::write(layer_path(&data, hex), b"").unwrap();
+            fs::write(layer_path(&data, hex), b"blocks").unwrap(); // mapped: not empty
         }
         let first = serde_json::to_vec(&manifest(&[&shared, &own], &config)).unwrap();
         let hex = sha256(&first);
         fs::write(blob(&data, &hex), &first).unwrap();
+        fs::write(meta_path(&data, &hex), b"meta").unwrap();
         assert_eq!(pull(&data, &format!("busybox@sha256:{hex}")).unwrap(), hex);
         assert!(is_here(&data, &shared) && !is_here(&data, &other));
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// A conversion that waited on a blob's lock while a gc swept the blob
-    /// fails "pull again" (not converting a file that is gone).
+    /// A load converts each layer before it names the image, docker's
+    /// empty one (1024 zero bytes, which no header marks a layer) from its
+    /// blob by its media type, and writes the image's metadata; one the converter refuses (a name past 255 bytes) fails the
+    /// load, keeps no blob of it, and names nothing.
     #[test]
-    fn a_conversion_after_a_sweep_says_pull_again() {
-        let data = std::env::temp_dir().join(format!("pbox-swept-{}", process::id()));
-        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap();
-        let hex = sha256(b"swept");
-        fs::write(blob(&data, &hex), b"swept").unwrap();
-        let sweep = File::open(blob(&data, &hex)).unwrap();
-        sweep.lock().unwrap();
-        let descriptor = json!({ "digest": format!("sha256:{hex}") });
-        let waited = std::thread::scope(|scope| {
-            let conversion =
-                scope.spawn(|| convert_layer(&data, &descriptor).map_err(|e| e.to_string()));
-            std::thread::sleep(std::time::Duration::from_millis(100)); // it waits on the lock
-            fs::remove_file(blob(&data, &hex)).unwrap();
-            drop(sweep);
-            conversion.join().unwrap()
-        });
-        let why = waited.unwrap_err();
-        assert!(why.contains("pull the image again"), "{why}");
-        assert!(!layer_path(&data, &hex).exists());
+    fn a_load_converts_its_layers_or_fails() {
+        let data = std::env::temp_dir().join(format!("pbox-load-converts-{}", process::id()));
+        let config = br#"{"config":{}}"#.as_slice();
+        let image = |layer: &[u8]| {
+            let layers = manifest(&[&sha256(layer)], &sha256(config));
+            let manifest = serde_json::to_vec(&layers).unwrap();
+            (sha256(&manifest), docker_save(&[layer, config, &manifest]))
+        };
+        let (hex, save) = image(&[0; 1024]);
+        load(&data, &save[..], "localhost/empty").unwrap();
+        assert!(layer_path(&data, &sha256(&[0; 1024])).exists());
+        assert!(!blob(&data, &sha256(&[0; 1024])).exists(), "the layer's blob kept");
+        assert!(meta_path(&data, &hex).exists());
+        let mut refused = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        refused.append_data(&mut header, "x".repeat(300), &[][..]).unwrap();
+        let refused = refused.into_inner().unwrap();
+        let (_, save) = image(&refused);
+        let why = load(&data, &save[..], "localhost/refused").unwrap_err().to_string();
+        assert!(why.contains("past 255 bytes"), "{why}");
+        assert!(!is_here(&data, &sha256(&refused)));
+        assert_eq!(resolve(&data, "localhost/refused").unwrap(), None, "named");
         fs::remove_dir_all(&data).unwrap();
     }
 }

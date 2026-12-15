@@ -23,7 +23,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// A layer's media type, as `import::layer` reads it: a plain tar.
-const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+pub(crate) const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
 
 /// A name in a changed directory, as `dump --changed` lists it.
 #[derive(Clone)]

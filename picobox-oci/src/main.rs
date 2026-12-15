@@ -28,13 +28,12 @@ fn images() -> Result<(), Box<dyn Error>> {
     match args.as_slice() {
         ["pull", image] => {
             let hex = picobox_oci::pull(data, reference(image))?;
-            picobox_oci::layers(data, &hex)?;
             println!("sha256:{hex}");
             Ok(())
         }
         // Not a user's: `pbox run`'s, for an image not here whole
-        // (`store::local`): pulled if not named here, else its layers
-        // converted from their blobs, as a load or build left them.
+        // (`store::local`): pulled if not named here, else our files of it
+        // written again (a format's bump, a new init).
         ["local", image] => {
             picobox_oci::image(data, reference(image))?;
             Ok(())

@@ -172,7 +172,7 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
 
 /// The image `reference` (`store::local`'s), made local first by
 /// `pbox-oci local`, a process of its own: pulled if not named here,
-/// else its layers not converted converted from their blobs.
+/// else our files of it written again (a format's bump, a new init).
 fn made_local(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Error>> {
     let status = pbox_oci()?.args(["local", reference]).status()?;
     if !status.success() {

@@ -1,5 +1,5 @@
-//! Convert an image's layers, pulled into the store (see `store`), one at a
-//! time, each into its blocks and its changeset, whiteouts kept in it for
+//! Convert an image's layers, as a pull or load streams them or from a
+//! file, one at a time, each into its blocks and its changeset, whiteouts kept in it for
 //! the image's metadata to merge them by (`crate::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
@@ -12,7 +12,7 @@ use std::path::Path;
 /// A second in ns, the format's times' unit (tar's are seconds).
 const SEC: i64 = 1_000_000_000;
 
-/// Write `out` the blocks of the layer in the file `blob` (a pulled one, of
+/// Write `out` the blocks of the layer in the file `blob` (a stored one, of
 /// `media_type`, a manifest's descriptor's), decompressed as read, file
 /// contents straight to `out`; returns its changeset.
 pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<Changeset, Box<dyn Error>> {
@@ -382,25 +382,24 @@ mod tests {
         }
     }
 
-    /// A layer's blob in the store stays once converted at a first run, so
-    /// a conversion version's bump converts again from it; with both gone,
-    /// it says to pull the image again.
+    /// A layer kept as a blob is converted, and its blob removed; with its
+    /// layer gone too (a conversion version's bump), it says to pull the
+    /// image again.
     #[test]
-    fn a_converted_layers_blob_is_kept() {
+    fn a_kept_layer_is_converted_and_its_blob_removed() {
         let dir = scratch("blob-kept");
         let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
         let hex = &layer_hexes(&dir, &manifest)[0];
         crate::layers(&dir, &manifest).unwrap();
-        assert!(picobox_host::oci::blob(&dir, hex).exists(), "the layer's blob is gone");
-        fs::remove_file(picobox_host::oci::blob(&dir, hex)).unwrap();
+        assert!(!picobox_host::oci::blob(&dir, hex).exists(), "the layer's blob kept");
         fs::remove_file(picobox_host::store::layer_path(&dir, hex)).unwrap();
         let error = crate::layers(&dir, &manifest).err().unwrap().to_string();
-        assert!(error.contains("pull the image again"), "{error}");
+        assert!(error.contains("pull it again"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An image's metadata is made from its layers' changesets alone: with the
-    /// blobs gone, it is made again (a `META` bump's) the same.
+    /// An image's metadata is made from its layers' changesets alone (their
+    /// blobs gone once converted): made again (a `META` bump's), the same.
     #[test]
     fn a_tree_needs_no_blob() {
         let dir = scratch("no-blob");
@@ -409,9 +408,6 @@ mod tests {
         let meta = picobox_host::store::meta_path(&dir, &manifest);
         crate::layers(&dir, &manifest).unwrap();
         let first = fs::read(&meta).unwrap();
-        for hex in layer_hexes(&dir, &manifest) {
-            fs::remove_file(picobox_host::oci::blob(&dir, &hex)).unwrap();
-        }
         fs::remove_file(&meta).unwrap();
         crate::layers(&dir, &manifest).unwrap();
         assert!(fs::read(&meta).unwrap() == first, "other metadata");
@@ -419,8 +415,7 @@ mod tests {
     }
 
     /// An image's layers, the same and in order whether `crate::layers`
-    /// converts them (in threads), finds them converted (opened in its
-    /// own), or both, one of each.
+    /// converts them or finds them converted.
     #[test]
     fn layers_the_same_converted_or_not() {
         let dir = scratch("converted-or-not");
@@ -437,38 +432,6 @@ mod tests {
         let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
         assert_eq!(opened(), converting);
-        fs::remove_file(&paths[1]).unwrap();
-        assert_eq!(opened(), converting);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Runs at once of an image not yet converted convert each layer once:
-    /// each one maps the file the others do, none written again after it.
-    #[test]
-    fn layers_at_once_convert_once() {
-        use std::os::unix::fs::MetadataExt;
-        let dir = scratch("at-once");
-        let big = |name: &str| tar_layer(|t| file(t, name, &[1; 8 << 20]));
-        let manifest = layout(&dir, GZIP, &[big("a"), big("b")]);
-        let hexes = layer_hexes(&dir, &manifest);
-        let paths: Vec<_> =
-            hexes.iter().map(|hex| picobox_host::store::layer_path(&dir, hex)).collect();
-        let inodes = || paths.iter().map(|p| fs::metadata(p).unwrap().ino()).collect::<Vec<_>>();
-        let start = std::sync::Barrier::new(8);
-        let seen: Vec<Vec<u64>> = std::thread::scope(|s| {
-            let runs: Vec<_> = (0..8)
-                .map(|_| {
-                    s.spawn(|| {
-                        start.wait();
-                        crate::layers(&dir, &manifest).unwrap();
-                        inodes()
-                    })
-                })
-                .collect();
-            runs.into_iter().map(|r| r.join().unwrap()).collect()
-        });
-        let last = inodes();
-        assert!(seen.iter().all(|s| *s == last), "a layer converted again: {seen:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -995,12 +958,12 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A layer that can't be converted as it is read keeps its blob, and
-    /// the load succeeds: one the stream's look doesn't take for a tar (a
-    /// pre-POSIX tar) converts from its blob at the first run; one the
-    /// converter refuses (a sparse file) fails there.
+    /// A layer the stream's look doesn't take for a tar (a pre-POSIX tar)
+    /// is kept as its blob and converted from it before the load names the
+    /// image; one the converter refuses (a sparse file) fails the load,
+    /// which names nothing.
     #[test]
-    fn a_layer_not_converted_on_load_keeps_its_blob() {
+    fn a_layer_not_converted_as_read_converts_at_the_load() {
         let dir = scratch("load-kept");
         let _ = fs::remove_dir_all(&dir);
         let old = plain_layer(|t| {
@@ -1025,18 +988,20 @@ mod tests {
         });
         for (name, layer) in [("old", &old), ("sparse", &sparse)] {
             let (hex, save) = docker_save(layer, layer, DIFF_TAR, false);
-            crate::load(&dir, &save[..], &format!("localhost/{name}")).unwrap();
-            let layer_hex = crate::sha256(layer);
-            assert!(picobox_host::oci::blob(&dir, &layer_hex).exists(), "{name}: its blob is gone");
-            let files = crate::layers(&dir, &hex);
+            let reference = format!("localhost/{name}");
+            let loaded = crate::load(&dir, &save[..], &reference);
             if name == "old" {
-                let mut files = files.unwrap();
+                loaded.unwrap();
+                let layer_hex = crate::sha256(layer);
+                assert!(!picobox_host::oci::blob(&dir, &layer_hex).exists(), "its blob kept");
+                let mut files = picobox_host::store::stored_files(&dir, &hex).unwrap().unwrap();
                 let meta = files.pop().unwrap();
                 let tables = tables_of(&files);
                 assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
             } else {
-                let error = files.err().unwrap().to_string();
+                let error = loaded.err().unwrap().to_string();
                 assert!(error.contains("sparse file at s"), "{error}");
+                assert_eq!(picobox_host::oci::resolve(&dir, &reference).unwrap(), None);
             }
         }
         fs::remove_dir_all(&dir).unwrap();

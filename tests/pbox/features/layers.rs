@@ -561,8 +561,9 @@ fn a_dockerfile_builds() {
     let context = dir.to_str().unwrap();
     let first = pbox(&["build", "-t", &image, context]);
     // Each layer the build made kept once, converted, with no tar blob
-    // beside it; the image runs from those alone.
+    // beside it; the image runs from those alone, all there as named.
     let data = tests_common::data();
+    assert!(picobox_host::store::local(data, &image).unwrap().is_some(), "named incomplete");
     let layers = |hex: &str| -> Vec<String> {
         let manifest = fs::read(picobox_host::oci::blob(data, hex)).unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
