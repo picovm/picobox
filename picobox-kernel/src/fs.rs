@@ -294,7 +294,8 @@ pub fn init() {
     *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes, .. };
     // Held for good, so that its slot always has it (`tree_root`).
     core::mem::forget(from_image(ROOT, Name::Root));
-    pseudo::PROC_INO.set(image.walk(ROOT, b"proc").unwrap().into());
+    let names = image.children(&image.inodes[ROOT as usize]);
+    pseudo::PROC_INO.set(names[image.search(names, b"proc").unwrap()].ino().into());
 }
 
 pub fn tree_root() -> VnodeRef {

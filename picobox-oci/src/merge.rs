@@ -5,8 +5,8 @@
 use crate::builder::{Changeset, Kind, Node, parent};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use picobox_image::{
-    Dirent, Inode, Meta, NAME_BITS, Perm, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat,
-    fits, key,
+    Dirent, Inode, Meta, NAME_BITS, Perm, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, fits,
+    key,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
@@ -145,12 +145,11 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
     // Each file's inode, by its layer and blob: a hard link's names, one
     // inode, counted as they show.
     let mut inodes = HashMap::new();
-    // The paths breadth first, each with its directory's inode (the root's
-    // is itself): a directory's children follow, together and in order of
-    // name, so its dirents are a range.
-    let mut order = vec![("", image[""], ROOT)];
+    // The paths breadth first: a directory's children follow, together
+    // and in order of name, so its dirents are a range.
+    let mut order = vec![("", image[""])];
     let mut i = 0;
-    while let Some(&(path, (layer, node), parent)) = order.get(i) {
+    while let Some(&(path, (layer, node))) = order.get(i) {
         i += 1;
         let name = name_of(path).as_bytes();
         if let Kind::File(b) = node.kind
@@ -161,30 +160,27 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
             continue;
         }
         let ino = fits(t.inodes.len());
-        // A directory's parent alone is kept (0 for anything else's).
-        let (ty, nlink, off, size, parent) = match &node.kind {
+        let (ty, nlink, off, size) = match &node.kind {
             Kind::File(b) => {
                 inodes.insert((layer, b.id), ino);
-                (S_IFREG, 1, fits(bases[layer] + b.off / PAGE_SIZE), b.len, 0)
+                (S_IFREG, 1, fits(bases[layer] + b.off / PAGE_SIZE), b.len)
             }
-            Kind::Symlink(target) => {
-                (S_IFLNK, 1, t.name(target.as_bytes()), target.len() as u64, 0)
-            }
+            Kind::Symlink(target) => (S_IFLNK, 1, t.name(target.as_bytes()), target.len() as u64),
             // A device: its number, the kernel's.
-            &Kind::Device(number) => (S_IFCHR, 1, number, 0, 0),
+            &Kind::Device(number) => (S_IFCHR, 1, number, 0),
             Kind::Dir { .. } => {
                 let under = children.remove(path).unwrap_or_default();
                 let dirs = under.iter().filter(|(_, (_, node))| node.is_dir()).count();
                 let first = order.len();
-                order.extend(under.iter().map(|&(path, shown)| (path, shown, ino)));
-                (S_IFDIR, 2 + fits(dirs), fits(first), under.len() as u64, parent)
+                order.extend(under.iter().copied());
+                (S_IFDIR, 2 + fits(dirs), fits(first), under.len() as u64)
             }
             Kind::Whiteout => unreachable!("a whiteout shows"),
         };
         let mode = ty | (node.mode & 0o7777);
         let perm_index = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
         let stat = Stat { perm_index, nlink, mtime: node.mtime, size };
-        t.inode(Inode { stat, off, parent });
+        t.inode(Inode { stat, off, pad: 0 });
         t.dirent(name, ino);
     }
     write_tables(&t, out)
@@ -223,6 +219,7 @@ fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::builder::Node;
+    use picobox_image::ROOT;
 
     /// An image's metadata of the most inodes is written; one of one
     /// more is refused, saying why.
@@ -253,7 +250,7 @@ mod tests {
     }
 
     /// `walk`'s rules (picobox-image's reader, here for `MetaBuilder`), on a tree of `/bin/sh` and, in the root, a file, a
-    /// symlink to `bin` (relative), one to `/bin/sh` (absolute), one to
+    /// symlink to `bin` (relative), one to `/bin` (absolute), one to
     /// itself, and one to the file with a trailing slash.
     #[test]
     fn a_walk_s_rules() {
@@ -261,49 +258,51 @@ mod tests {
         let mut perm = |mode| t.perm(Perm { mode, uid: 0, gid: 0 });
         let (dir, file, link) =
             (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));
-        let node = |perm, off, size, parent| {
+        let node = |perm, off, size| {
             let stat = Stat { perm_index: perm, nlink: 1, mtime: 0, size };
-            Inode { stat, off, parent }
+            Inode { stat, off, pad: 0 }
         };
         // The root's six names, then bin's one, each directory's in order.
         let root_names: [(&[u8], &[u8]); 6] = [
-            (b"abs", b"/bin/sh"),
+            (b"abs", b"/bin"),
             (b"bin", b""),
             (b"file", b""),
             (b"link", b"bin"),
             (b"loop", b"loop"),
             (b"slash", b"file/"),
         ];
-        assert_eq!(t.inode(node(dir, 0, 6, ROOT)), ROOT);
+        assert_eq!(t.inode(node(dir, 0, 6)), ROOT);
         let mut inos = Vec::new();
         for (name, target) in root_names {
             let inode = match name {
-                b"bin" => node(dir, 6, 1, ROOT),
-                b"file" => node(file, 0, 0, 0),
-                _ => node(link, t.name(target), target.len() as u64, 0),
+                b"bin" => node(dir, 6, 1),
+                b"file" => node(file, 0, 0),
+                _ => node(link, t.name(target), target.len() as u64),
             };
             inos.push((name, t.inode(inode)));
         }
-        let sh = t.inode(node(file, 0, 0, 0));
+        let sh = t.inode(node(file, 0, 0));
         inos.iter().for_each(|&(name, ino)| t.dirent(name, ino));
         t.dirent(b"sh", sh);
         let meta = t.meta();
         let bin = inos[1].1;
-        let walk = |dir, path: &str| meta.walk(dir, path.as_bytes());
+        let walk = |path: &str| crate::walk(meta, path.as_bytes());
 
-        assert_eq!(walk(ROOT, "/bin/sh"), Some(sh));
-        assert_eq!(walk(ROOT, "//bin//./sh"), Some(sh));
-        assert_eq!(walk(ROOT, ".."), Some(ROOT)); // the root's parent is the root
-        assert_eq!(walk(bin, "../bin/sh"), Some(sh)); // relative, from `dir`
-        assert_eq!(walk(ROOT, "link/sh"), Some(sh)); // a symlink on the way
-        assert_eq!(walk(bin, "../abs"), Some(sh)); // and at the end, absolute
-        assert_eq!(walk(ROOT, "link/../file"), Some(inos[2].1)); // `..` of where it led
-        assert_eq!(walk(ROOT, "bin/"), Some(bin));
-        assert_eq!(walk(ROOT, ""), None);
-        assert_eq!(walk(ROOT, "nothing"), None);
-        assert_eq!(walk(ROOT, "file/sh"), None); // no directory
-        assert_eq!(walk(ROOT, "file/"), None); // a trailing slash wants one
-        assert_eq!(walk(ROOT, "slash"), None); // in a symlink's target too
-        assert_eq!(walk(ROOT, "loop"), None); // MAX_SYMLINKS
+        assert_eq!(walk("/bin/sh"), Some(sh));
+        assert_eq!(walk("//bin//./sh"), Some(sh));
+        assert_eq!(walk(".."), Some(ROOT)); // the root's parent is the root
+        assert_eq!(walk("bin/../bin/sh"), Some(sh)); // `..` of where it went
+        assert_eq!(walk("link/sh"), Some(sh)); // a symlink on the way
+        assert_eq!(walk("bin/abs/sh"), None); // abs is the root's, not bin's
+        assert_eq!(walk("bin/../abs/sh"), Some(sh)); // an absolute one
+        assert_eq!(walk("abs/../file"), Some(inos[2].1)); // `..` of where it led
+        assert_eq!(walk("link/../file"), Some(inos[2].1)); // `..` of where it led
+        assert_eq!(walk("bin/"), Some(bin));
+        assert_eq!(walk(""), None);
+        assert_eq!(walk("nothing"), None);
+        assert_eq!(walk("file/sh"), None); // no directory
+        assert_eq!(walk("file/"), None); // a trailing slash wants one
+        assert_eq!(walk("slash"), None); // in a symlink's target too
+        assert_eq!(walk("loop"), None); // MAX_SYMLINKS
     }
 }

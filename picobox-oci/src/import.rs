@@ -203,23 +203,11 @@ mod tests {
             reached
         }
 
-        /// Nothing points at inode 0, empty, but as none: no name has it,
-        /// and a `parent` is a directory's alone (the directory of its one
-        /// name, the root's itself).
+        /// Nothing points at inode 0, empty, but as none: no name has it.
         fn check_inodes(&self) {
             let meta = self.meta();
             assert!(meta.inodes[0] == Inode::default(), "inode 0 is empty");
             assert!(meta.dirents.iter().all(|e| e.ino() != 0), "a name of inode 0");
-            let mut parent = vec![0; meta.inodes.len()];
-            parent[ROOT as usize] = ROOT;
-            let dirs = meta.inodes.iter().enumerate();
-            for (dir, inode) in dirs.filter(|&(dir, _)| meta.mode(dir as u32) & S_IFMT == S_IFDIR) {
-                let subdirs = meta.children(inode).iter().filter(|e| e.ty() == S_IFDIR);
-                subdirs.for_each(|e| parent[e.ino() as usize] = dir as u32);
-            }
-            for (i, inode) in meta.inodes.iter().enumerate() {
-                assert_eq!(inode.parent, parent[i], "inode {i}'s parent");
-            }
         }
 
         /// The inode at `path` from the root.

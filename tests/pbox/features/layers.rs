@@ -122,7 +122,7 @@ fn busybox_files() {
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
     // busybox's /etc/passwd, in its one layer, the first on the disk, beneath ours.
-    let passwd = meta.inodes[meta.walk(ROOT, b"/etc/passwd").unwrap() as usize];
+    let passwd = meta.inodes[picobox_oci::walk(meta, b"/etc/passwd").unwrap() as usize];
     let passwd = &layers[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));

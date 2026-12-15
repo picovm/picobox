@@ -231,7 +231,7 @@ pub(crate) fn image_files(
     layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     let base = Base::new(image);
-    let ino = base.meta.walk(ROOT, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
+    let ino = crate::walk(base.meta, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
     let mut copied = HashMap::new();
     // A worklist, as `layer`'s: each inode, its name, and whether it is
     // `path` itself.
@@ -549,7 +549,7 @@ mod tests {
 
         /// The base image's inode at `path`, as the guest numbers it.
         fn ino(&self, path: &str) -> u32 {
-            self.meta().walk(ROOT, path.as_bytes()).unwrap()
+            crate::walk(self.meta(), path.as_bytes()).unwrap()
         }
 
         /// Into `out`, the listing of changed directory `dir`: the names of
@@ -609,7 +609,7 @@ mod tests {
         }
 
         fn ino(&self, path: &str) -> Option<u32> {
-            self.base().meta.walk(ROOT, path.as_bytes())
+            crate::walk(self.base().meta, path.as_bytes())
         }
 
         /// The file at `path`'s data, if there is one.

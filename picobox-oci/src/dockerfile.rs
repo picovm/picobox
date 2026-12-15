@@ -495,7 +495,7 @@ impl Building<'_> {
         let meta = Meta::new(layers.last().unwrap());
         let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
         let named_dir = slash || self.workdirs.contains(&at);
-        let ino = meta.walk(ROOT, at.as_bytes());
+        let ino = crate::walk(meta, at.as_bytes());
         let image_dir = ino.is_some_and(|ino| meta.mode(ino) & S_IFMT == S_IFDIR);
         let into = !dir && (named_dir || image_dir);
         let real = real(&meta, &at)?;
@@ -564,7 +564,7 @@ impl Building<'_> {
         let meta = Meta::new(image.last().unwrap());
         let mut copies = Vec::new();
         for path in paths {
-            let ino = meta.walk(ROOT, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
+            let ino = crate::walk(meta, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
             let dir = meta.mode(ino) & S_IFMT == S_IFDIR;
             let name = path.rsplit('/').next().unwrap_or_default().to_owned();
             let target = self.target(dest, &name, dir)?;
@@ -666,7 +666,7 @@ fn pbox(data: &Path, args: &[&str]) -> Result<(process::Child, env::Env), Box<dy
 
 /// Layer path `path` with each symlink on it in `meta`'s image
 /// followed, as docker copies through one (`/bin/` where `/bin` links to
-/// `usr/bin`); past the image's names, as it is. Not `Meta::walk`, which
+/// `usr/bin`); past the image's names, as it is. Not `walk`, which
 /// gives none past a name the image lacks, where a COPY makes the rest.
 fn real(meta: &Meta, path: &str) -> Result<String, Box<dyn Error>> {
     // Names left to resolve, a stack: the first last.
@@ -681,8 +681,11 @@ fn real(meta: &Meta, path: &str) -> Result<String, Box<dyn Error>> {
             real.pop();
             continue;
         }
-        let dir =
-            if real.is_empty() { Some(ROOT) } else { meta.walk(ROOT, real.join("/").as_bytes()) };
+        let dir = if real.is_empty() {
+            Some(ROOT)
+        } else {
+            crate::walk(*meta, real.join("/").as_bytes())
+        };
         let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
         let children = dir.map_or_default(|dir| meta.children(&meta.inodes[dir as usize]));
         let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);

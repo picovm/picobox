@@ -21,6 +21,7 @@ mod registry;
 
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 
+use picobox_image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
 use picobox_runtime::ImageFile;
 use picobox_runtime::oci::{
     Reference, Version, blob, digest, edit_names, is_complete, is_here, lock_names, name,
@@ -251,6 +252,56 @@ pub fn convert(
         let json = serde_json::to_vec(&write(f)?)?;
         write_aside(&changeset(blocks), |f| Ok(f.write_all(&json)?))
     })
+}
+
+/// The inode `path` names from the root of `meta`, as the kernel's
+/// `fs::walk` finds it: symlinks followed, `MAX_SYMLINKS` at most; a name under
+/// a non-directory, or a trailing slash on one, names nothing. For the
+/// host, to find paths in an image.
+pub fn walk(meta: Meta, path: &[u8]) -> Option<u32> {
+    walk_from(meta, &mut vec![ROOT], path, &mut 0)
+}
+
+/// `walk` from where `passed` ends, `passed` the inodes from the root
+/// there (`..` goes back one, the root's own parent being itself);
+/// `links` symlinks followed so far.
+fn walk_from(meta: Meta, passed: &mut Vec<u32>, path: &[u8], links: &mut u32) -> Option<u32> {
+    if path.is_empty() {
+        return None;
+    }
+    for name in path.split(|&b| b == b'/').filter(|name| !name.is_empty()) {
+        let dir = *passed.last().unwrap();
+        if meta.mode(dir) & S_IFMT != S_IFDIR {
+            return None;
+        }
+        match name {
+            b"." => {}
+            b".." => {
+                if passed.len() > 1 {
+                    passed.pop();
+                }
+            }
+            _ => {
+                let children = meta.children(&meta.inodes[dir as usize]);
+                let found = children[meta.search(children, name).ok()?];
+                if found.ty() != S_IFLNK {
+                    passed.push(found.ino());
+                } else if *links == MAX_SYMLINKS {
+                    return None;
+                } else {
+                    *links += 1;
+                    let target = meta.target(meta.inode(&found));
+                    if target.starts_with(b"/") {
+                        passed.truncate(1);
+                    }
+                    walk_from(meta, passed, target, links)?;
+                }
+            }
+        }
+    }
+    let end = *passed.last().unwrap();
+    let is_dir = meta.mode(end) & S_IFMT == S_IFDIR;
+    (is_dir || !path.ends_with(b"/")).then_some(end)
 }
 
 #[cfg(test)]

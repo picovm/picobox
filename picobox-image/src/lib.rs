@@ -145,10 +145,9 @@ pub struct Inode {
     /// the names, a directory's first child dirent, a device's number
     /// (`st_rdev`).
     pub off: u32,
-    /// A directory's one parent (the root's is itself), by its place in
-    /// the inodes; 0, no inode, for anything else. Only
-    /// `walk`'s `..` reads it.
-    pub parent: u32,
+    /// Always 0: the 4 bytes `off` leaves before the next inode, written
+    /// so an image's every byte is defined.
+    pub pad: u32,
 }
 
 /// What stat(2) says of a file but its number and device: an image inode's,
@@ -293,47 +292,6 @@ impl<'a> Meta<'a> {
     /// Inode `ino`'s mode, its type and permissions.
     pub fn mode(&self, ino: u32) -> u32 {
         self.perm(&self.inodes[ino as usize]).mode
-    }
-
-    /// The inode `path` names from the directory `dir`, as the kernel's
-    /// `fs::walk` finds it: symlinks followed, `MAX_SYMLINKS` at most; a
-    /// name under a non-directory, or a trailing slash on one, names
-    /// nothing. For the host, to find paths in an image.
-    pub fn walk(&self, dir: u32, path: &[u8]) -> Option<u32> {
-        self.walk_from(dir, path, &mut 0)
-    }
-
-    /// `walk`, `links` symlinks followed so far.
-    fn walk_from(&self, mut dir: u32, path: &[u8], links: &mut u32) -> Option<u32> {
-        if path.is_empty() {
-            return None;
-        }
-        for name in path.split(|&b| b == b'/').filter(|name| !name.is_empty()) {
-            if self.mode(dir) & S_IFMT != S_IFDIR {
-                return None;
-            }
-            let inode = &self.inodes[dir as usize];
-            dir = match name {
-                b"." => dir,
-                b".." => inode.parent,
-                _ => {
-                    let children = self.children(inode);
-                    let found = children[self.search(children, name).ok()?];
-                    if found.ty() != S_IFLNK {
-                        found.ino()
-                    } else if *links == MAX_SYMLINKS {
-                        return None;
-                    } else {
-                        *links += 1;
-                        let target = self.target(self.inode(&found));
-                        let from = if target.starts_with(b"/") { ROOT } else { dir };
-                        self.walk_from(from, target, links)?
-                    }
-                }
-            };
-        }
-        let is_dir = self.mode(dir) & S_IFMT == S_IFDIR;
-        (is_dir || !path.ends_with(b"/")).then_some(dir)
     }
 }
 
