@@ -6,7 +6,7 @@ use super::args::{memory, reference, usage, value};
 use super::{pbox_images, pid, print_name, stat_form};
 use picobox_abi::*;
 use picobox_host::counts::{self, Stat};
-use picobox_host::env::{Addr, Owner, is_readable};
+use picobox_host::env::{Addr, is_readable};
 use picobox_host::journal;
 use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
@@ -52,7 +52,7 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
             Some("-w") => opts.env.workdir = Some(value(&mut args)),
             Some("-e") => opts.vars.push(value(&mut args)),
             Some("-m") => opts.env.memory = Some(memory(value(&mut args))?),
-            Some("--end-with") => opts.env.owner = Some(Owner::Pid(pid(value(&mut args))?)),
+            Some("--end-with") => opts.env.owner = Some(pid(value(&mut args))?),
             Some(image) => break reference(image),
             None => usage(),
         }
