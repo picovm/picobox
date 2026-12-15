@@ -4,7 +4,7 @@
 //! construction and pbox needs no file but itself. A package from
 //! crates.io, which builds no artifact dependency and has no git
 //! repository, carries the kernel, init and the commit in prebuilt/
-//! instead (../package.sh puts them there).
+//! instead (.github/package.sh puts them there).
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").

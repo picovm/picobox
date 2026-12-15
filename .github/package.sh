@@ -1,6 +1,7 @@
 #!/bin/sh
-# ./package.sh [dir]: the crates a registry takes (picobox-abi,
-# picobox-image, picobox-vmm, picobox-runtime, picobox-oci, picobox)
+# .github/package.sh [dir], run by the workflows (and by hand, to dry-run
+# a release): the crates a registry takes (picobox-abi, picobox-image,
+# picobox-vmm, picobox-runtime, picobox-oci, picobox)
 # staged in a new workspace under dir (outside this repository; a new
 # temporary one by default) and packaged there, each built from its package
 # on stable Rust. A registry builds no artifact dependency and no nightly
@@ -18,9 +19,9 @@ dir=$(cd "$dir" && pwd)
 # Inside a repository, cargo would package git's files and read its
 # .cargo/config.toml.
 if git -C "$dir" rev-parse 2>/dev/null; then
-	echo "package.sh: $dir is in a git repository" >&2 && exit 1
+	echo "$0: $dir is in a git repository" >&2 && exit 1
 fi
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 # A new one each time: cargo keeps a package's unpacked sources by the
 # path of the registry it made for them, so a staged workspace used again
 # could be verified from old sources.
@@ -42,7 +43,7 @@ built() { # messages, jq path: of picobox-runtime's build script's run
 }
 commit=$("$(artifact pbox)" --version)
 case $commit in
-*-dirty) echo "package.sh: commit the tree first ($commit)" >&2 && exit 1 ;;
+*-dirty) echo "$0: commit the tree first ($commit)" >&2 && exit 1 ;;
 esac
 
 cp -r $crates README.md LICENSE Cargo.lock "$stage"

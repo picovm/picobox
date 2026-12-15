@@ -40,4 +40,4 @@ jobs:
         with:
           key: package
       - run: rustup toolchain install stable --profile minimal
-      - run: ./package.sh
+      - run: .github/package.sh

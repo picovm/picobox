@@ -17,9 +17,9 @@ jobs:
       # rustup reads rust-toolchain.toml and installs the pinned nightly.
       - run: cargo build --release --locked -p picobox --bins
       # The crates as a registry takes them, built from their packages on
-      # stable with the kernel and init prebuilt (package.sh); published
+      # stable with the kernel and init prebuilt (.github/package.sh); published
       # nowhere yet.
-      - run: rustup toolchain install stable --profile minimal && ./package.sh
+      - run: rustup toolchain install stable --profile minimal && .github/package.sh
       - run: |
           strip target/release/pbox target/release/pbox-oci
           mkdir -p dist/bin
