@@ -153,6 +153,14 @@ fn fresh(path: &str) -> &str {
     path
 }
 
+/// A busybox environment recording to a `fresh` journal named after
+/// `tag` in the tests' directory, and that journal's path.
+fn recorded(tag: &str) -> (Stopping, String) {
+    let journal = format!("{}/{tag}-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let env = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    (env, journal)
+}
+
 /// `bytes` as a stdin all there before the run reads it (a file), so no
 /// read finds it not there yet (`journals.md`).
 fn ready_stdin(bytes: &[u8]) -> Stdio {

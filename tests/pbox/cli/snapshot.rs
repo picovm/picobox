@@ -185,9 +185,7 @@ fn line_of<'a>(lines: &'a str, name: &str) -> &'a str {
 /// since, even once the environment is stopped.
 #[test]
 fn snapshot_journals() {
-    let journal = format!("{}/snapshot-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
+    let (name, journal) = recorded("snapshot");
     let name: &str = &name;
     pbox(&["exec", name, "echo", "before"]);
     let snapshot = Stopping::start(&["snapshot", name]);
@@ -212,9 +210,7 @@ fn snapshot_journals() {
 /// parent gone it fails, naming it.
 #[test]
 fn branches_point_at_their_parents() {
-    let journal = format!("{}/chain-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
+    let (name, journal) = recorded("chain");
     let name: &str = &name;
     pbox(&["exec", name, "echo", "one"]);
     let a = Stopping::start(&["branch", name]);
@@ -254,9 +250,7 @@ fn branches_point_at_their_parents() {
 /// or journal is an error, and an unrecorded environment has no checkpoint.
 #[test]
 fn restore_a_checkpoint() {
-    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/checkpointed-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    let (name, journal) = recorded("checkpointed");
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let file = pbox(&["checkpoint", name, "kept"]).trim().to_owned();
@@ -322,9 +316,7 @@ fn restore_a_checkpoint() {
 /// copy's command before the checkpoint and not the one after.
 #[test]
 fn a_copys_checkpoint_is_of_its_journal() {
-    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/copied-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    let (name, journal) = recorded("copied");
     let copy = Stopping::start(&["branch", &name]);
     pbox(&["exec", &copy, "echo", "before-it"]);
     let file = pbox(&["checkpoint", &copy, "of-copy"]).trim().to_owned();
@@ -349,8 +341,7 @@ fn a_copys_checkpoint_is_of_its_journal() {
 #[test]
 fn a_restores_checkpoint_is_the_one_it_restored() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/remapped-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    let (name, journal) = recorded("remapped");
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "head -c 3000000 /dev/urandom > /f; md5sum /f > /sum"]);
     let file = pbox(&["checkpoint", name, "mapped"]).trim().to_owned();
@@ -444,9 +435,7 @@ fn a_checkpoint_moves_with_its_journal() {
 /// the live environment's taken at that point, whatever it did after.
 #[test]
 fn a_snapshots_checkpoint_is_its_environments() {
-    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/snapshotted-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    let (name, journal) = recorded("snapshotted");
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let snapshot = Stopping::start(&["snapshot", name]);
@@ -482,9 +471,7 @@ fn a_snapshots_checkpoint_is_its_environments() {
 /// <checkpoint>` reads it in and maps none of it.
 #[test]
 fn only_a_kept_restore_maps_its_checkpoint() {
-    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/only-kept-{pid}.pbox");
-    let name = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    let (name, journal) = recorded("only-kept");
     pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
     let file = pbox(&["checkpoint", &name, "kept"]).trim().to_owned();
     let path = std::fs::canonicalize(&file).unwrap().to_string_lossy().into_owned();

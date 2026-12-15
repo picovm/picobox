@@ -158,9 +158,7 @@ fn exec_options() {
 /// host tty is restored, and the session replays.
 #[test]
 fn exec_on_a_terminal() {
-    let journal = format!("{}/terminal-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
+    let (name, journal) = recorded("terminal");
     let name: &str = &name;
     let script = "tty; stty size; read line; echo \"got $line\"; exit 3";
     let terminal = Terminal::new(&["exec", "-it", name, "sh", "-c", script], [30, 100]);

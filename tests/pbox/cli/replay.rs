@@ -27,9 +27,7 @@ fn exec_at(name: &str, cmd: &str) -> String {
 /// is an error, and a `pbox run` without -d can't go on live.
 #[test]
 fn replay_a_recording_at() {
-    let journal = format!("{}/branch-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    fresh(&journal);
-    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
+    let (name, journal) = recorded("branch");
     let name: &str = &name;
     let one = exec_at(name, "echo one > /f");
     // A live copy counts on from its original's, as its journal does.
@@ -89,14 +87,10 @@ fn replay_a_recording_at() {
 /// branches from the journal prefix it was taken at.
 #[test]
 fn a_journal_is_never_recorded_over() {
-    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/kept-{pid}.pbox");
-    let again = format!("{tmp}/kept-{pid}-again.pbox");
-    for file in [&journal, &again] {
-        fresh(file);
-    }
-    let name = Stopping::run(&["--journal", &journal, &reference("busybox")]);
+    let (name, journal) = recorded("kept");
     let name: &str = &name;
+    let again = format!("{}/kept-{}-again.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    fresh(&again);
     pbox(&["exec", name, "sh", "-c", "echo one > /f"]);
     let checkpoint = pbox(&["checkpoint", name, "one"]).trim().to_owned();
     let onto = pbox_command().args(["checkpoint", name, "one"]).output().unwrap();
@@ -124,9 +118,7 @@ fn a_journal_is_never_recorded_over() {
 /// the checkpoint starts from it, passing over one past the index.
 #[test]
 fn replay_at_a_checkpoint() {
-    let journal = format!("{}/recorded-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    fresh(&journal);
-    let id = Stopping::run(&["--journal", &journal, &reference("busybox")]);
+    let (id, journal) = recorded("recorded");
     let id: &str = &id;
     let one = pbox(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
     let checkpoint = format!("{journal}.one.checkpoint");
@@ -183,9 +175,7 @@ fn replay_at_a_checkpoint() {
 /// works with the journal unreadable; one past the index reads it.
 #[test]
 fn replay_at_a_checkpoints_index_reads_no_journal() {
-    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let journal = format!("{tmp}/unread-{pid}.pbox");
-    let id = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
+    let (id, journal) = recorded("unread");
     pbox(&["exec", &id, "sh", "-c", "echo kept > /f"]);
     let checkpoint = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
     pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
