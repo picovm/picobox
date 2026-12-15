@@ -431,18 +431,25 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // (`uaccess::absorb`) if it came during a syscall (the fault is then the
     // kernel's, as no program code runs during one) or `uaccess::on_its_own`.
     let write = regs.error & PF_WRITE != 0;
-    let paged = (regs.vector == PAGE_FAULT).then(|| mm::page_fault(cr2, write));
+    // Why a page fault's page can't be mapped; None for any other vector.
+    let fault = if regs.vector == PAGE_FAULT {
+        match mm::page_fault(cr2, write) {
+            Ok(()) => return,
+            Err(why) => Some(why),
+        }
+    } else {
+        None
+    };
     // RAM can't hold the page. In a syscall, which can't be abandoned half
     // done, the run ends; otherwise the process is killed below (and pid
     // 1's end is the run's end), with the log saying why.
-    if paged == Some(Err(Fault::OutOfMemory)) {
+    if fault == Some(Fault::OutOfMemory) {
         if !regs.is_in_user_mode() {
             frame::out_of_memory();
         }
         log!("out of memory: pid {} killed", task::process().pid);
     }
-    let absorbed = matches!(paged, Some(Err(_))) && uaccess::absorb(cr2);
-    if paged == Some(Ok(())) || absorbed {
+    if fault.is_some() && uaccess::absorb(cr2) {
         return;
     }
     if regs.is_in_user_mode() {
@@ -488,8 +495,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             }
             STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if paged == Some(Err(Fault::Bus)) => Some((SIGBUS, BUS_ADRERR, cr2)),
-            PAGE_FAULT if paged == Some(Err(Fault::OutOfMemory)) => Some((SIGKILL, SI_KERNEL, 0)),
+            PAGE_FAULT if fault == Some(Fault::Bus) => Some((SIGBUS, BUS_ADRERR, cr2)),
+            PAGE_FAULT if fault == Some(Fault::OutOfMemory) => Some((SIGKILL, SI_KERNEL, 0)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,

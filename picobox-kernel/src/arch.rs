@@ -408,11 +408,12 @@ impl Regs {
     /// change comes back.
     pub fn set_sigcontext(&mut self, r: [u64; 18]) {
         let s = self;
+        let rflags;
         [
             s.r8, s.r9, s.r10, s.r11, s.r12, s.r13, s.r14, s.r15, s.rdi, s.rsi, s.rbp, s.rbx,
-            s.rdx, s.rax, s.rcx, s.rsp, s.rip,
-        ] = r[..17].try_into().unwrap();
-        s.rflags = (s.rflags & !FIX_EFLAGS) | (r[17] & FIX_EFLAGS);
+            s.rdx, s.rax, s.rcx, s.rsp, s.rip, rflags,
+        ] = r;
+        s.rflags = (s.rflags & !FIX_EFLAGS) | (rflags & FIX_EFLAGS);
         s.rip = canonical_or_zero(s.rip);
     }
 

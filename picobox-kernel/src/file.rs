@@ -176,13 +176,13 @@ impl OpenFile {
     }
 
     /// A pipe's read that leaves what it read there (MSG_PEEK), for splice,
-    /// which takes only what it wrote; None for any other file.
-    fn peek(&self, out: &mut [u8]) -> Option<Result<u64>> {
-        let Backing::Pipe(ends) = &self.backing else { return None };
+    /// which takes only what it wrote.
+    fn peek(&self, out: &mut [u8]) -> Result<u64> {
+        let Backing::Pipe(ends) = &self.backing else { unreachable!("splice peeks only a pipe") };
         if !self.is_readable() {
-            return Some(Err(EBADF));
+            return Err(EBADF);
         }
-        Some(ends.recv(out, self.is_nonblocking(), MSG_PEEK, false).map(|r| r.len))
+        Ok(ends.recv(out, self.is_nonblocking(), MSG_PEEK, false)?.len)
     }
 
     /// Write `bytes` at `at`, or else at its position, which moves on past
@@ -570,20 +570,20 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let most = if regular { MAX_RW_COUNT } else { PAGE_SIZE };
     let limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE_SIZE as usize];
-    let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
-    let pos = if in_off == 0 { at(&input) } else { offset(uaccess::read_struct(in_off)?)? };
-    let mut end = if out_off == 0 { at(&out) } else { offset(uaccess::read_struct(out_off)?)? };
+    let pos_of = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
+    let pos = if in_off == 0 { pos_of(&input) } else { offset(uaccess::read_struct(in_off)?)? };
+    let mut end = if out_off == 0 { pos_of(&out) } else { offset(uaccess::read_struct(out_off)?)? };
     // Only a stream out may take less than it is given (a file or
     // /dev/null takes all), so only then is a pipe in peeked at first.
-    let may_cut = out.borrow().is_stream();
+    let is_pipe_in = matches!(input.borrow().backing, Backing::Pipe(_));
+    let peeks = is_pipe_in && out.borrow().is_stream();
     let mut written = 0;
     while written < limit {
         let len = (limit - written).min(PAGE_SIZE) as usize;
-        let peeked = if may_cut { input.borrow().peek(&mut buf[..len]) } else { None };
-        let peeks = peeked.is_some();
-        let read = match peeked {
-            Some(read) => read,
-            None => input.borrow_mut().read_at(&mut buf[..len], Some(pos + written)),
+        let read = if peeks {
+            input.borrow().peek(&mut buf[..len])
+        } else {
+            input.borrow_mut().read_at(&mut buf[..len], Some(pos + written))
         };
         // A read or a write error, once some bytes moved, is the next
         // call's, as a writev's.
@@ -781,7 +781,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
         missing!("faccessat2's flags {flags:#x}");
     }
     let m = lookup_at(dirfd, uaccess::path(path)?, true)?.borrow().mode();
-    if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
+    if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & (S_IXUSR | S_IXGRP | S_IXOTH) == 0 {
         return Err(EACCES);
     }
     Ok(0)

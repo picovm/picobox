@@ -155,10 +155,13 @@ pub fn missing(what: fmt::Arguments) {
     let mut hash = Hash(0xcbf2_9ce4_8422_2325);
     let _ = hash.write_fmt(what);
     let hash = hash.0 | 1; // an empty slot is 0
-    let slot = CALLS.logged.iter().find(|s| s.get() == 0 || s.get() == hash);
-    if slot.is_none_or(|slot| slot.replace(hash) != hash) {
-        log!("missing {what}");
+    // Once the table is full, every message not in it is logged each time.
+    match CALLS.logged.iter().find(|s| s.get() == 0 || s.get() == hash) {
+        Some(slot) if slot.get() == hash => return,
+        Some(empty) => empty.set(hash),
+        None => {}
     }
+    log!("missing {what}");
 }
 
 pub struct LogWriter;

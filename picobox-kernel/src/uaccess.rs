@@ -104,12 +104,12 @@ pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
 /// outside a syscall (a signal's frame, a new thread's tid), and where a
 /// syscall skips a bad address rather than failing (`CLONE_PARENT_SETTID`).
 pub fn write_if_mapped<T: ?Sized>(addr: u64, value: &T) -> bool {
-    matches!(on_its_own(|| write_struct(addr, value)), Some(Ok(())))
+    on_its_own(|| write_struct(addr, value)).is_some()
 }
 
 /// A `T` from `addr` if a mapping gives it, as `write_if_mapped` writes one.
 pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
-    on_its_own(|| read_struct(addr))?.ok()
+    on_its_own(|| read_struct(addr))
 }
 
 /// Each of the `count` struct iovecs (a buffer's address and length) at
@@ -260,10 +260,10 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
 }
 
 /// Run `access` with its faults absorbed, in a syscall or not, and put
-/// back what it absorbed at once. Returns None if it absorbed any (a page
-/// no mapping allows, or one a shared mapping can't give, whose fault is
-/// SIGBUS).
-fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
+/// back what it absorbed at once. Returns None if it failed or absorbed any
+/// (a page no mapping allows, or one a shared mapping can't give, whose
+/// fault is SIGBUS).
+fn on_its_own<T>(access: impl FnOnce() -> Result<T>) -> Option<T> {
     let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.saved.get().len());
     ABSORBED.in_syscall.set(true);
     fenced_record(); // set before the access, which may fault
@@ -272,7 +272,7 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
     if put_back(before) {
         return None;
     }
-    Some(result)
+    result.ok()
 }
 
 /// Whether the syscall has had a fault absorbed so far. A syscall about to

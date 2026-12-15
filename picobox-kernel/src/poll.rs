@@ -70,8 +70,12 @@ fn fd_and_events(&[a, b, c, d, e, f, ..]: &[u8; size_of::<pollfd>()]) -> (i32, u
 /// pselect6: select with a struct timespec's timeout and a signal mask,
 /// which it takes as a struct: the sigset's address, then its size.
 pub fn pselect6(n: u64, sets: [u64; 3], timeout: u64, mask_arg: u64) -> Result<u64> {
-    let sigmask = if mask_arg == 0 { Ok(0) } else { uaccess::read_struct::<u64>(mask_arg) };
-    unmasked(sigmask.and_then(|set| select(n, sets, time::timeout(timeout)?, set)))
+    // The arguments read and the wait, as one result for `unmasked`.
+    let wait = || {
+        let sigmask = if mask_arg == 0 { 0 } else { uaccess::read_struct::<u64>(mask_arg)? };
+        select(n, sets, time::timeout(timeout)?, sigmask)
+    };
+    unmasked(wait())
 }
 
 /// select and pselect6: three fd sets, bitmaps of `n` bits (to read, to

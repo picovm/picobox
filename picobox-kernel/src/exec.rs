@@ -72,15 +72,21 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
         found = interp.to_vec();
     }
     let elf = parse(&program.file).ok_or(ENOEXEC)?;
-    let interp = |path| parse(&fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
-    let ld = elf.interp.as_deref().map(interp).transpose()?;
+    let ld = match elf.interp.as_deref() {
+        Some(path) => Some(parse(&fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC)?),
+        None => None,
+    };
     // Placed before the old space goes. The interpreter, a shared object,
     // goes in the highest room under the stack, above the program and its
     // heap (where `mm::find_gap` would find room).
     let Some((base, end)) = load_range(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
     let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= end);
-    let Some((ld_base, _)) = ld.as_ref().map_or(Some((0, 0)), |ld| load_range(ld, room)) else {
-        return Ok(None);
+    let ld_base = match &ld {
+        Some(ld) => {
+            let Some((base, _)) = load_range(ld, room) else { return Ok(None) };
+            base
+        }
+        None => 0, // AT_BASE 0: no interpreter
     };
 
     let argv = Rc::new(argv);
@@ -134,7 +140,7 @@ fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
 fn program_file(path: &[u8]) -> Result<Program> {
     let program = fs::program_at(path)?;
     let mode = program.file.borrow().mode();
-    let ok = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
+    let ok = mode & S_IFMT == S_IFREG && mode & (S_IXUSR | S_IXGRP | S_IXOTH) != 0;
     ok.then_some(program).ok_or(EACCES)
 }
 
@@ -331,8 +337,8 @@ fn build_stack(
         (AT_MINSIGSTKSZ, crate::signal::MAX_FRAME_SIZE),
         (AT_NULL, 0),
     ];
-    let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
-    let sp = (str_at - slots as u64 * 8) & !15;
+    let slots = 1 + (argv.len() + 1) + (envp.len() + 1) + 2 * auxv.len();
+    let sp = (str_at - slots as u64 * 8) & !15; // 16-byte aligned, as the ABI starts a program
     // The stack just mapped: writable.
     let words = uaccess::bytes_mut(sp, slots * 8).unwrap();
     let mut slot = 0;

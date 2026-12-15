@@ -285,7 +285,8 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         // A negative group is EINVAL, as on Linux; 0 sets no group.
         TIOCSPGRP => {
             let group: i32 = uaccess::read_struct(arg)?;
-            p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);
+            let group = u32::try_from(group).map_err(|_| EINVAL)?;
+            p.pgrp = (group != 0).then_some(group);
         }
         _ => return Err(missing!(ENOTTY, "terminal ioctl {req:#x}")),
     }

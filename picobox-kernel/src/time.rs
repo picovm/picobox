@@ -172,13 +172,19 @@ pub fn timeout_ms(ms: u64) -> Option<u64> {
 /// The timeout in the timespec at `addr`, or none (NULL means wait for
 /// good).
 pub fn timeout(addr: u64) -> Result<Option<u64>> {
-    (addr != 0).then(|| timespec(addr)).transpose()
+    if addr == 0 {
+        return Ok(None);
+    }
+    timespec(addr).map(Some)
 }
 
 /// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
 /// none (NULL means wait for good).
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
-    (addr != 0).then(|| uaccess::read_struct(addr).and_then(timeval_ns)).transpose()
+    if addr == 0 {
+        return Ok(None);
+    }
+    timeval_ns(uaccess::read_struct(addr)?).map(Some)
 }
 
 /// `t` in nanoseconds; microseconds past a second are seconds, as on Linux.
@@ -210,8 +216,12 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     // struct itimerval: the interval, then the value, as timevals. As on
     // Linux, the new one is read and checked first and the old written
     // last: they may be one buffer, or either unusable.
-    let times = |t: itimerval| Ok((timeval_ns(t.it_interval)?, timeval_ns(t.it_value)?));
-    let new = (new != 0).then(|| uaccess::read_struct(new).and_then(times)).transpose()?;
+    let new = if new == 0 {
+        None
+    } else {
+        let t: itimerval = uaccess::read_struct(new)?;
+        Some((timeval_ns(t.it_interval)?, timeval_ns(t.it_value)?))
+    };
     let left = alarm_left(pid);
     if let Some((interval, value)) = new {
         if interval != 0 {

@@ -59,9 +59,9 @@ pub(crate) fn route(sent: &[u8]) -> Vec<u8> {
     // rtgenmsg's family (rtmsg's too): IPv6 has no addresses or routes
     // here, so NLMSG_DONE alone.
     let ipv6 = request.get(NLMSG_HDRLEN) == Some(&(AF_INET6 as u8));
-    let of_family = |dump: &[u8]| {
-        let done = &dump[dump.len() - DONE_LEN..];
-        if ipv6 { done.to_vec() } else { dump.to_vec() }
+    let of_family = |messages: &[u8]| {
+        let done = &messages[messages.len() - DONE_LEN..];
+        if ipv6 { done.to_vec() } else { messages.to_vec() }
     };
     let mut answer = if dump && ty == RTM_GETLINK as u32 {
         LINKS.to_vec()
@@ -69,7 +69,10 @@ pub(crate) fn route(sent: &[u8]) -> Vec<u8> {
         of_family(ADDRS)
     } else if dump && ty == RTM_GETROUTE as u32 {
         of_family(ROUTES)
-    } else if let Some(one) = link(request).filter(|_| !dump && ty == RTM_GETLINK as u32) {
+    } else if !dump
+        && ty == RTM_GETLINK as u32
+        && let Some(one) = link(request)
+    {
         // A message alone, not a dump's part.
         let mut one = one.to_vec();
         one[NLMSG_FLAGS].fill(0);
@@ -79,9 +82,9 @@ pub(crate) fn route(sent: &[u8]) -> Vec<u8> {
         // struct nlmsghdr (no flags; the sequence and port set below), then
         // struct nlmsgerr: the error and the request echoed.
         let error = (-(EOPNOTSUPP as i32)).to_le_bytes();
-        let len = (NLMSG_HDRLEN + error.len() + len) as u32;
-        let ty = (NLMSG_ERROR as u16).to_le_bytes();
-        [&len.to_le_bytes()[..], &ty, &[0; 10], &error, request].concat()
+        let error_len = (NLMSG_HDRLEN + error.len() + len) as u32;
+        let error_type = (NLMSG_ERROR as u16).to_le_bytes();
+        [&error_len.to_le_bytes()[..], &error_type, &[0; 10], &error, request].concat()
     };
     let mut at = 0;
     while at < answer.len() {

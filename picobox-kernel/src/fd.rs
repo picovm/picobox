@@ -66,7 +66,9 @@ pub fn init() -> Files {
 }
 
 pub fn close(fd: u64) -> Result<u64> {
-    fds().get_mut(number(fd)).and_then(Option::take).ok_or(EBADF)?;
+    let entry = fds().get_mut(number(fd)).ok_or(EBADF)?;
+    // Taken out before it drops, as in `install_at`.
+    entry.take().ok_or(EBADF)?;
     Ok(0)
 }
 

@@ -157,7 +157,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
 /// The thread's own mask back after a wait with a mask (`rt_sigsuspend`).
 pub fn unmask() {
     let t = current();
-    t.signals.mask = t.sigmask_to_save();
+    t.signals.mask = t.take_mask_to_save();
 }
 
 /// A process's handlers after exec: the default, except for ignored signals.
@@ -220,7 +220,7 @@ impl Thread {
     /// The mask that a handler's return brings back (Linux's
     /// sigmask_to_save): the one from before a wait's mask
     /// (rt_sigsuspend's), which is cleared, or else the thread's own.
-    fn sigmask_to_save(&mut self) -> u64 {
+    fn take_mask_to_save(&mut self) -> u64 {
         self.signals.saved_mask.take().unwrap_or(self.signals.mask)
     }
 }
@@ -372,7 +372,8 @@ const MC_SEGMENTS: usize = UC_MCONTEXT + MC_REGS;
 const MC_ERR: usize = MC_SEGMENTS + 1;
 const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
-const UCONTEXT_SIZE: u64 = (UC_SIGMASK as u64 + 1) * 8;
+const UCONTEXT_WORDS: usize = UC_SIGMASK + 1;
+const UCONTEXT_SIZE: u64 = UCONTEXT_WORDS as u64 * 8;
 /// The handler's return address (the restorer), as a call would push it.
 const RETURN_ADDRESS: u64 = 8;
 const SIGINFO_SIZE: u64 = size_of::<siginfo_t>() as u64;
@@ -407,7 +408,7 @@ const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 /// process with SIGSEGV, as on Linux.
 pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     let uc = regs.rsp; // the handler returned, so sp is at uc
-    let Some(ucontext) = uaccess::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
+    let Some(ucontext) = uaccess::read_if_mapped::<[u64; UCONTEXT_WORDS]>(uc) else {
         end_process(SIGSEGV); // as for a frame that can't be written
         return 0;
     };
@@ -507,7 +508,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
         regs.end_rewound_syscall(Err(EINTR));
         time::advance_clock();
     }
-    let old_mask = t.sigmask_to_save();
+    let old_mask = t.take_mask_to_save();
     t.context.save_fpu();
     // The frame goes on the alternate stack if the handler asks
     // (SA_ONSTACK) and there is one (Go's handlers insist), unless the
@@ -522,13 +523,12 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
         regs.rsp.wrapping_sub(RED_ZONE)
     };
     let fp = top.wrapping_sub(FPSTATE_SIZE as u64) & !(FPSTATE_ALIGN - 1);
-    let aligned = fp.wrapping_sub(SIGFRAME_SIZE) & !(STACK_ALIGN - 1);
-    let sp = aligned.wrapping_sub(RETURN_ADDRESS);
-    let uc = sp.wrapping_add(RETURN_ADDRESS);
+    let uc = fp.wrapping_sub(SIGFRAME_SIZE) & !(STACK_ALIGN - 1);
+    let sp = uc.wrapping_sub(RETURN_ADDRESS);
     let info = uc.wrapping_add(UCONTEXT_SIZE);
     let mut words = [0u64; SIGFRAME_SIZE as usize / 8];
     words[0] = restorer;
-    let ucontext = &mut words[1..];
+    let (ucontext, info_words) = words[1..].split_at_mut(UCONTEXT_WORDS);
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
     ucontext[UC_MCONTEXT..][..MC_REGS].copy_from_slice(&regs.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
@@ -539,7 +539,6 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     ucontext[MC_ERR..][..4].copy_from_slice(&[regs.error, regs.vector, old_mask, cr2]);
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
-    let info_words = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
     info_words[..4].copy_from_slice(&siginfo(sig, code, addr));
     // If the frame can't go on the stack (overflowed, or never set up),
     // the process is killed by SIGSEGV, as Linux's force_sigsegv does.

@@ -365,16 +365,17 @@ impl Inet {
         if let Some(e) = channel.error.take() {
             return Err(e);
         }
-        let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
+        // A datagram's response starts with its sender, in this many bytes.
+        let sender_size = if stream { 0 } else { SOCKADDR_IN6_SIZE };
         loop {
             let most = (out.len() - got).min(MAX_RECV);
             let n = match hypercall::call(&Hypercall::Recv { channel: channel.id, most, peek }) {
                 (Ok(n), data) => {
-                    let (from, bytes) = data.split_at(from_len);
+                    let (sender, bytes) = data.split_at(sender_size);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
                     if !stream {
-                        let (from, from_len) = picobox_abi::sockaddr(inet_addr(from).unwrap());
-                        let from = from[..from_len].to_vec();
+                        let (sockaddr, len) = picobox_abi::sockaddr(inet_addr(sender).unwrap());
+                        let from = sockaddr[..len].to_vec();
                         return Ok(Received { len: n as u64, from, ..Default::default() });
                     }
                     n
@@ -419,7 +420,9 @@ impl Inet {
         nonblock: bool,
         ino: u64,
     ) -> Result<u64> {
-        if let Some(e) = self.channel().and_then(|c| c.error.take()) {
+        if let Some(channel) = self.channel()
+            && let Some(e) = channel.error.take()
+        {
             return Err(e);
         }
         let to = match self {

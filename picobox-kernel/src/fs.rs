@@ -186,25 +186,28 @@ impl Dir {
         let of_image = move |e: &'static Dirent| (meta.name(e), e.ino() as u64, e.ty());
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
-        let skip = match after.map(|name| meta.search(image, name)) {
+        let skip = match after {
             None => 0,
-            Some(Ok(at)) => at + 1,
-            Some(Err(at)) => at,
+            Some(name) => match meta.search(image, name) {
+                Ok(at) => at + 1,
+                Err(at) => at,
+            },
         };
         // With no changes, the image's names alone, as one slice, rather than
         // each passing through a merge with nothing.
         let unchanged = if self.delta.is_none() { &image[skip..] } else { &[] };
         // Else the image's names not gone, merged with the added names past
         // `after`: from its key, less those up to it in that key's names.
-        let mut merged = self.delta.as_deref().map(|c| {
-            let kept = (skip..image.len()).filter(move |&i| !c.is_gone(i));
+        let mut merged = self.delta.as_deref().map(|delta| {
+            let kept = (skip..image.len()).filter(move |&i| !delta.is_gone(i));
             let from = after.map_or(0, key);
-            let given = |after: &[u8]| {
-                let names = c.added.get(&from).map_or(&[][..], Vec::as_slice);
+            // Of `after`'s key, the names up to it, which the listing passed.
+            let passed = |after: &[u8]| {
+                let names = delta.added.get(&from).map_or(&[][..], Vec::as_slice);
                 names.partition_point(|(n, _)| **n <= *after)
             };
             let of_key = |(&key, names): (&u64, &'a Bucket)| names.iter().map(move |n| (key, n));
-            let added = c.added.range(from..).flat_map(of_key).skip(after.map_or(0, given));
+            let added = delta.added.range(from..).flat_map(of_key).skip(after.map_or(0, passed));
             (kept.map(move |i| &image[i]).peekable(), added.peekable())
         });
         let merged = core::iter::from_fn(move || {
@@ -318,11 +321,11 @@ pub fn perm_at(at: u32) -> Perm {
 /// The index of `perm` in `Fs.perms`, added if new: a scan, as there are few.
 pub fn intern_perm(perm: Perm) -> u32 {
     let perms = &mut FS.get().perms;
-    let at = perms.iter().position(|&p| p == perm).unwrap_or_else(|| {
-        perms.push(perm);
-        perms.len() - 1
-    });
-    at as u32
+    if let Some(at) = perms.iter().position(|&p| p == perm) {
+        return at as u32;
+    }
+    perms.push(perm);
+    (perms.len() - 1) as u32
 }
 
 /// A directory, of the tree or of /proc: its mode says (every directory
@@ -671,20 +674,30 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 
 // ## Lookup
 
-/// `dir`'s entry `name` and its spot: its place among the metadata's names,
-/// found by binary search there, its vnode made if none lives; or none, for
-/// a name the program added or no name. None if `dir` is no directory of
-/// the tree (a /proc one the kernel makes, or no directory). Inlined into
-/// the walk, so its answer isn't returned through memory; not in a debug
-/// build, whose kernel has little room.
+/// What `lookup_one` finds of a name in a directory. A spot is the name's
+/// place among the metadata's names, found by binary search there; none for
+/// a name the program added or no name.
+enum Lookup {
+    /// The entry, its vnode made if none lives.
+    Found { spot: Option<u32>, vnode: VnodeRef },
+    /// No entry of that name.
+    Absent { spot: Option<u32> },
+    /// The directory is none of the tree's (a /proc one the kernel makes,
+    /// or no directory).
+    NotTreeDir,
+}
+
+/// `dir`'s entry `name`. Inlined into the walk, so its answer isn't
+/// returned through memory; not in a debug build, whose kernel has little
+/// room.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeRef>)> {
+fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Lookup {
     let key = key(name);
     let mut n = dir.borrow_mut();
-    let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
+    let Vnode { body: Body::Dir(d), .. } = &mut *n else { return Lookup::NotTreeDir };
     let added = d.delta.as_ref().and_then(|c| c.added(key, name));
     if let Some(vnode) = added {
-        return Some((None, Some(vnode.clone())));
+        return Lookup::Found { spot: None, vnode: vnode.clone() };
     }
     let Dir { image: children, hint, delta } = d;
     let meta: &'static Meta = &FS.get().image;
@@ -699,10 +712,10 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
     } else {
         meta.search(children, name)
     };
-    let Ok(at) = at else { return Some((None, None)) };
+    let Ok(at) = at else { return Lookup::Absent { spot: None } };
     let spot = Some(at as u32);
     if delta.as_ref().is_some_and(|c| c.is_gone(at)) {
-        return Some((spot, None));
+        return Lookup::Absent { spot };
     }
     *hint = at as u32;
     let ino = children[at].ino();
@@ -711,7 +724,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
         Some(p) => slot_vnode(p),
         None => from_image(ino, Name::In { dir: dir.clone(), dirent: spot }),
     };
-    Some((spot, Some(vnode)))
+    Lookup::Found { spot, vnode }
 }
 
 /// Give `vnode` the name `bytes` in `dir`, free at `spot`. `dir` is now its
@@ -812,8 +825,8 @@ pub fn walk<T>(
     loop {
         // The next name, and what follows it past its slashes: the path
         // split by one scan, so the last name is known as it is taken.
-        let (name, after) =
-            rest.split_at(rest.iter().position(|&b| b == b'/').unwrap_or(rest.len()));
+        let name_len = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
+        let (name, after) = rest.split_at(name_len);
         rest = skip_slashes(after);
         let end = rest.is_empty();
         let (spot, found) = match name {
@@ -832,27 +845,30 @@ pub fn walk<T>(
             // A process's names in /proc: none to make (ENOENT) or remove
             // (EPERM), as Linux.
             _ => match lookup_one(&dir, name) {
-                Some((spot, Some(found))) => (Ok(spot), Some(found)),
+                Lookup::Found { spot, vnode } => (Ok(spot), Some(vnode)),
                 // Not there: in /proc, self or a process's directory
                 // (`lookup_proc`; the guard's borrow of /proc ends before it).
-                Some((_, None)) if dir.borrow().ino == pseudo::PROC_INO.get() => {
+                Lookup::Absent { .. } if dir.borrow().ino == pseudo::PROC_INO.get() => {
                     (Err(EPERM), Some(pseudo::lookup_proc(name)?))
                 }
-                Some((spot, None)) => (Ok(spot), None),
-                // None: `dir` is no `Body::Dir`: a process's directory,
+                Lookup::Absent { spot } => (Ok(spot), None),
+                // `dir` is no `Body::Dir`: a process's directory,
                 // /proc/self/fd or /proc/self/task, whose names `proc_child`
                 // makes; or no directory at all.
-                None if is_dir(&dir) && beneath.is_some() => {
+                Lookup::NotTreeDir if is_dir(&dir) && beneath.is_some() => {
                     return Err(missing!(EXDEV, "RESOLVE_BENEATH /proc: {}", path.escape_ascii()));
                 }
-                None if is_dir(&dir) => {
+                Lookup::NotTreeDir if is_dir(&dir) => {
                     (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
                 }
-                None => return Err(ENOTDIR),
+                Lookup::NotTreeDir => return Err(ENOTDIR),
             },
         };
         // A symlink is followed on the way, and at the end if asked.
-        let target = found.as_ref().filter(|_| !end || follow).and_then(|f| f.borrow().target());
+        let target = match &found {
+            Some(f) if !end || follow => f.borrow().target(),
+            _ => None,
+        };
         if let Some(target) = target {
             if *links == MAX_SYMLINKS {
                 return Err(ELOOP);
@@ -1012,7 +1028,8 @@ pub fn remove(w: &WalkEnd, want_dir: bool) -> Result<()> {
     n.stat.nlink = if dir { 0 } else { n.stat.nlink - 1 };
     if n.stat.nlink > 0 {
         n.pin();
-    } else if core::mem::take(&mut n.pinned) {
+    } else if n.pinned {
+        n.pinned = false;
         // SAFETY: the count `pin` added; `vnode` holds another, so this
         // doesn't free it.
         unsafe { Rc::decrement_strong_count(Rc::as_ptr(vnode)) };

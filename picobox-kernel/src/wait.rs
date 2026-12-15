@@ -452,10 +452,12 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_key(addr, op), val)),
         FUTEX_WAKE_OP => {
-            // val3 (`bitset`) packs the op, its argument, the test, and the
-            // test's argument; the arguments are signed 12-bit numbers.
+            // val3 (`bitset`) packs, from its top: the op (4 bits), the test
+            // (4), the op's argument (12), and the test's (12).
             let wake_op = bitset >> 28;
-            let arg = (bitset << 8) as i32 >> 20;
+            let compare = (bitset >> 24) & 0xf;
+            let arg = (bitset << 8) as i32 >> 20; // sign-extended, as is the test's
+            let test = (bitset << 20) as i32 >> 20;
             let arg = if wake_op & FUTEX_OP_OPARG_SHIFT != 0 { 1 << (arg & 31) } else { arg };
             let old = uaccess::read_struct::<i32>(addr2)?;
             let new = match wake_op & 7 {
@@ -467,8 +469,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
                 _ => return Err(ENOSYS),
             };
             uaccess::write_struct(addr2, &new)?;
-            let test = (bitset << 20) as i32 >> 20;
-            let passes = match bitset >> 24 & 0xf {
+            let passes = match compare {
                 FUTEX_OP_CMP_EQ => old == test,
                 FUTEX_OP_CMP_NE => old != test,
                 FUTEX_OP_CMP_LT => old < test,

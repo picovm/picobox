@@ -249,13 +249,17 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let conn = if let Some(conn) = queue.pop_front() {
         conn
     } else {
-        let accepted = host.as_ref().ok_or(would_block(nonblock))?.accept();
-        // A branch's copy: the host's listener is gone, the guest's stays.
-        if matches!(accepted, Err(ECONNRESET)) {
-            *host = None;
-        }
-        let none_yet = |e| if matches!(e, EAGAIN | ECONNRESET) { would_block(nonblock) } else { e };
-        let (channel, peer) = accepted.map_err(none_yet)?;
+        let Some(listener) = host.as_ref() else { return Err(would_block(nonblock)) };
+        let (channel, peer) = match listener.accept() {
+            Ok(accepted) => accepted,
+            // A branch's copy: the host's listener is gone, the guest's stays.
+            Err(ECONNRESET) => {
+                *host = None;
+                return Err(would_block(nonblock));
+            }
+            Err(EAGAIN) => return Err(would_block(nonblock)),
+            Err(e) => return Err(e),
+        };
         // An IPv6 socket's IPv4 peer is IPv4-mapped, as Linux gives it.
         let peer = match peer {
             SocketAddr::V4(v4) if s.family == AF_INET6 => {
@@ -363,8 +367,8 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
         // Closing a direction drops that half of the connection, held as
         // `PipeEnds` of its own, whose drop counts that end closed.
         State::Connected { ends, .. } | State::Datagram { ends, .. } => {
-            let rx = ends.rx.take_if(|_| how != SHUT_WR);
-            let tx = ends.tx.take_if(|_| how != SHUT_RD);
+            let rx = if how != SHUT_WR { ends.rx.take() } else { None };
+            let tx = if how != SHUT_RD { ends.tx.take() } else { None };
             drop(PipeEnds { rx, tx });
         }
         State::Host(host) => host.shutdown(how)?,
@@ -936,10 +940,10 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     let mut buf = vec![0; room.min(MAX_RECV)];
     let peek = flags & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
-    let whole = flags | MSG_TRUNC;
-    let Received { len, from, files, cred } = recv(&socket, &mut buf, nonblock, whole)?;
-    let cut = len as usize > buf.len();
-    let mut full = len as usize == buf.len();
+    let recv_flags = flags | MSG_TRUNC;
+    let Received { len, from, files, cred } = recv(&socket, &mut buf, nonblock, recv_flags)?;
+    let data_cut = len as usize > buf.len();
+    let mut filled = len as usize == buf.len();
     buf.truncate(len as usize);
     // A host stream may hold more than the buffer took, so receive more
     // while each part comes back full: an edge-triggered reader (tokio)
@@ -947,22 +951,22 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     // one RECV's, and receiving more would take the next one.
     let stream = socket.borrow().ty == SOCK_STREAM;
     let ino = socket.borrow().ino;
-    while full && buf.len() < room && !peek && stream {
+    while filled && buf.len() < room && !peek && stream {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
         buf.resize(room.min(at + MAX_RECV), 0);
         // Non-blocking: only what is there now.
-        let len = host.recv(&mut buf, true, 0, at, ino)?.len as usize;
-        full = len == buf.len();
-        buf.truncate(len);
+        let got = host.recv(&mut buf, true, 0, at, ino)?.len as usize;
+        filled = got == buf.len();
+        buf.truncate(got);
     }
     // What was copied, or a datagram's whole length, past it (MSG_TRUNC).
     let n = if flags & MSG_TRUNC != 0 { (buf.len() as u64).max(len) } else { buf.len() as u64 };
     let mut rest = &buf[..];
-    for b in bufs {
-        let k = rest.len().min(b.len());
-        b[..k].copy_from_slice(&rest[..k]);
-        rest = &rest[k..];
+    for iov in bufs {
+        let part = rest.len().min(iov.len());
+        iov[..part].copy_from_slice(&rest[..part]);
+        rest = &rest[part..];
     }
     if !m.msg_name.is_null() {
         let name_len = msg + offset_of!(msghdr, msg_namelen) as u64;
@@ -971,7 +975,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     let control = uaccess::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
     let cloexec = flags & MSG_CMSG_CLOEXEC != 0;
     let (used, control_cut) = put_control(control, cred, files, cloexec);
-    let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
+    let msg_flags = control_cut | if data_cut { MSG_TRUNC } else { 0 };
     uaccess::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
     uaccess::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
     Ok(n)
@@ -994,16 +998,16 @@ fn put_control(
     }
     let sent = files.len();
     let fit = (control.len().saturating_sub(used + CMSG_HEAD) / FD_SIZE).min(sent);
-    let mut fds = Vec::new();
+    let mut fd_bytes = Vec::new();
     for file in files.into_iter().take(fit) {
         // No fd left for one (EMFILE): it and the rest are dropped.
         let Ok(fd) = fd::install(file, 0, cloexec) else { break };
-        fds.extend((fd as u32).to_le_bytes());
+        fd_bytes.extend((fd as u32).to_le_bytes());
     }
-    if !fds.is_empty() {
-        put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
+    if !fd_bytes.is_empty() {
+        put_cmsg(control, &mut used, SCM_RIGHTS, &fd_bytes);
     }
-    let control_cut = if truncated || fds.len() / FD_SIZE < sent { MSG_CTRUNC } else { 0 };
+    let control_cut = if truncated || fd_bytes.len() / FD_SIZE < sent { MSG_CTRUNC } else { 0 };
     (used, control_cut)
 }
 

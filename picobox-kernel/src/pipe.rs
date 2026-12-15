@@ -388,11 +388,13 @@ impl PipeEnds {
     /// (POLLOUT), now. Each side is waited on whatever it finds, as an
     /// EPOLLET entry that reported it waits for its next write (or room).
     pub fn ready(&self) -> u32 {
-        let has_bytes = self.rx.as_ref().is_some_and(|p| {
+        let mut read = 0;
+        if let Some(p) = &self.rx {
             wait::wait_on(p.borrow().read_side());
-            !p.borrow().buf.is_empty()
-        });
-        let read = if has_bytes { POLLIN } else { 0 };
+            if !p.borrow().buf.is_empty() {
+                read = POLLIN;
+            }
+        }
         // With no reader left or no write half (EPIPE), a write goes ahead,
         // to fail.
         let write = if self.room().map_or(true, |room| room >= PIPE_BUF) { POLLOUT } else { 0 };

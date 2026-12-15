@@ -237,7 +237,8 @@ fn maps() -> Vec<u8> {
                     // memory's (never named), and Linux names it so.
                     _ => b"/dev/zero (deleted)".to_vec(),
                 };
-                (*offset, vnode.borrow().ino, &last.insert((vnode, path)).1)
+                let (_, path) = last.insert((vnode, path));
+                (*offset, vnode.borrow().ino, &path[..])
             }
         };
         let s = if v.map.is_shared() { 's' } else { 'p' };
