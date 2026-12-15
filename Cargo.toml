@@ -30,9 +30,15 @@ map_unwrap_or = "warn"
 manual_let_else = "warn"
 redundant_else = "warn"
 
+# Our published crates (each `publish = true` in its own manifest), with
+# the version a registry's copy needs beside the path: release bumps
+# change these with workspace.package's.
 [workspace.dependencies]
-picobox-abi = { path = "picobox-abi" }
-picobox-image = { path = "picobox-image" }
+picobox-abi = { path = "picobox-abi", version = "0.1.1" }
+picobox-image = { path = "picobox-image", version = "0.1.1" }
+picobox-vmm = { path = "picobox-vmm", version = "0.1.1" }
+picobox-runtime = { path = "picobox-runtime", version = "0.1.1" }
+picobox-oci = { path = "picobox-oci", version = "0.1.1" }
 # The VMM's, and the trace's (picobox-runtime/src/trace.rs) on the `Vm`'s `vcpu`.
 kvm-bindings = "0.14.2"
 

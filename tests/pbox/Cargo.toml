@@ -63,8 +63,8 @@ path = "fuzz/kernel.rs"
 
 [dev-dependencies]
 tests-common = { path = "../common" }
-picobox-runtime = { path = "../../picobox-runtime" }
-picobox-oci = { path = "../../picobox-oci" }
+picobox-runtime.workspace = true
+picobox-oci.workspace = true
 picobox-abi.workspace = true
 picobox-image.workspace = true
 serde_json = "1.0.154"

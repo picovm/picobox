@@ -6,7 +6,7 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 readme.workspace = true
-publish.workspace = true
+publish = true
 
 # The host's side but for the VMM: the store (src/store.rs, and the OCI
 # images in it as `pbox` reads them, src/oci/), journals, live
@@ -20,11 +20,11 @@ doctest = false
 [dependencies]
 libc = "0.2"
 # A record's JSON (env/list.rs's `Listing`).
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 picobox-abi.workspace = true
 picobox-image.workspace = true
-picobox-vmm = { path = "../picobox-vmm" }
+picobox-vmm.workspace = true
 # The vCPU's debug registers (trace.rs), through the `Vm`'s `vcpu`.
 kvm-bindings.workspace = true
 # Our init (/pbox-init), a file of our layer (`INIT`), built for the

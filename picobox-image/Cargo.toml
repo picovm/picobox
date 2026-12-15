@@ -6,7 +6,7 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 readme.workspace = true
-publish.workspace = true
+publish = true
 
 # The layout and its reader, `no_std`: the guest kernel reads images in
 # place. The writers, which need an allocator, are picobox-oci's.

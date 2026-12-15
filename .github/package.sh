@@ -27,9 +27,6 @@ cd "$(dirname "$0")/.."
 # could be verified from old sources.
 stage=$(mktemp -d "$dir/stage.XXXXXX")
 crates="picobox-abi picobox-image picobox-vmm picobox-runtime picobox-oci picobox"
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
-# A path dependency with a version, as a registry needs.
-versioned="s|^\(picobox-[a-z]*\) = { path = \"\([^\"]*\)\" }|\1 = { path = \"\2\", version = \"$version\" }|"
 
 # The commands as the repository builds them; cargo's messages name the
 # kernel's and init's files and give the runtime's build script's out dir
@@ -47,20 +44,16 @@ case $commit in
 esac
 
 cp -r $crates README.md LICENSE Cargo.lock "$stage"
-# The workspace's manifest without the repository's builds' profiles and
-# with what a registry needs (publish, versions); the profiles' panic
-# setting is the one they keep, in the workspace's and in picobox's own,
-# which `cargo install picobox` reads (a package's profile counts only
-# where it is the root).
+# The workspace's manifest with these crates alone and without the
+# repository's builds' profiles; the profiles' panic setting is the one
+# they keep, in the workspace's and in picobox's own, which `cargo install
+# picobox` reads (a package's profile counts only where it is the root).
 abort='[profile.release]\npanic = "abort"\n'
 sed -e '/^default-members/d' -e '/^\[profile/,$d' \
-	-e 's/^publish = false/publish = true/' -e "$versioned" \
 	-e "s/^members = .*/members = [$(printf '"%s", ' $crates)]/" \
 	Cargo.toml >"$stage/Cargo.toml"
 printf "$abort" >>"$stage/Cargo.toml"
-for crate in picobox-runtime picobox-oci picobox; do
-	sed -i -e '/artifact = /d' -e "$versioned" "$stage/$crate/Cargo.toml"
-done
+sed -i '/artifact = /d' "$stage/picobox-runtime/Cargo.toml"
 printf "\n$abort" >>"$stage/picobox/Cargo.toml"
 prebuilt=$stage/picobox-runtime/prebuilt
 mkdir "$prebuilt"

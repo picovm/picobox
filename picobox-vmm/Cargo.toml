@@ -6,7 +6,7 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 readme.workspace = true
-publish.workspace = true
+publish = true
 
 # The VMM: the whole boundary between the guest and the host.
 [lib]

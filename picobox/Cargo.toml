@@ -6,7 +6,7 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 readme.workspace = true
-publish.workspace = true
+publish = true
 
 # The two commands, `pbox` (src/bin/pbox.rs, with envs.rs, exec.rs and
 # run.rs, its modules) and `pbox-oci` (src/bin/pbox-oci.rs), with what
@@ -34,8 +34,8 @@ test = false
 libc = "0.2"
 serde_json = "1.0.154"
 picobox-abi.workspace = true
-picobox-runtime = { path = "../picobox-runtime" }
-picobox-oci = { path = "../picobox-oci" }
+picobox-runtime.workspace = true
+picobox-oci.workspace = true
 
 # `cargo binstall picobox`: a release's static binaries in place of a
 # build, for the one target picobox runs on. The URL is that target's
