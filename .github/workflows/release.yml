@@ -16,6 +16,10 @@ jobs:
       - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # rustup reads rust-toolchain.toml and installs the pinned nightly.
       - run: cargo build --release --locked -p picobox --bins
+      # The crates as a registry takes them, built from their packages on
+      # stable with the kernel and init prebuilt (package.sh); published
+      # nowhere yet.
+      - run: rustup toolchain install stable --profile minimal && ./package.sh
       - run: |
           strip target/release/pbox target/release/pbox-oci
           mkdir -p dist/bin

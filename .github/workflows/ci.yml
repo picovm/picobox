@@ -1,6 +1,6 @@
 # test.sh's lint, unit and syscalls tiers on each push and pull request
 # to main, a job each, so they run at once; the others need a host with
-# the images and setup.sh's tools.
+# the images and setup.sh's tools. On a push, package.sh too.
 name: ci
 on:
   push:
@@ -28,3 +28,16 @@ jobs:
         with:
           key: ${{ matrix.tier }}
       - run: ./test.sh ${{ matrix.tier }}
+  # The crates a release packages, built from their packages on stable,
+  # so a tag finds none broken.
+  package:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package
+      - run: rustup toolchain install stable --profile minimal
+      - run: ./package.sh
