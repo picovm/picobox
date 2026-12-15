@@ -127,14 +127,22 @@ with picobox.replay("session.pbox", at=step1).branch() as env:
 
 ## Quick start
 
-Requires an x86-64 Linux host (6.8+) with KVM. `./setup.sh` prepares Ubuntu
-hosts (using `sudo` for system settings):
+Requires an x86-64 Linux host (6.8+) with KVM. Download `pbox` and
+`pbox-images`, two static binaries with the kernel built in:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/picovm/picobox/releases/latest/download/pbox-x86_64-linux.tar.gz | tar xz -C ~/.local/bin
+~/.local/bin/pbox run python:3-slim python3 -c 'print("hello from a picoVM")'
+```
+
+To build from source, `./setup.sh` prepares an Ubuntu host (using `sudo`):
+it makes `/dev/kvm` yours, sets two sysctls, and installs the toolchain.
 
 ```sh
 git clone https://github.com/picovm/picobox && cd picobox
 ./setup.sh                                  # once: build tools and /dev/kvm
 cargo install --locked --path picobox-host  # installs pbox
-pbox run python:3-slim python3 -c 'print("hello from a picoVM")'
 ```
 
 ### CLI
@@ -150,8 +158,8 @@ pbox run python:3-slim python3 -c 'print("hello from a picoVM")'
 
 ### Python (and Rust)
 
-Install the Python bindings (Python 3.9+, `abi3`) with
-`python3 -m venv .venv && .venv/bin/pip install ./picobox-py`:
+Install the Python bindings (Python 3.9+, `abi3`, glibc 2.39+) with
+`python3 -m venv .venv && .venv/bin/pip install picovm`:
 
 ```python
 import picobox

@@ -1,10 +1,11 @@
-// A Codespace (or any dev container host) ready to build and run pbox.
+// A Codespace (or any dev container host) that runs pbox from the latest
+// release; `./setup.sh` in it adds the toolchain, to build from source.
 {
   "name": "picobox",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   // sshd, so `gh codespace ssh` reaches it.
   "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
-  // /dev/kvm and setup.sh's sysctls (perf counters, ping) need it.
+  // /dev/kvm needs it.
   "privileged": true,
-  "postCreateCommand": "./setup.sh && . ~/.cargo/env && cargo install --locked --path picobox-host"
+  "postCreateCommand": "sudo chown \"$(id -un)\" /dev/kvm && mkdir -p ~/.local/bin && curl -fsSL https://github.com/picovm/picobox/releases/latest/download/pbox-x86_64-linux.tar.gz | tar xz -C ~/.local/bin"
 }

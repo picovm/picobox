@@ -12,3 +12,10 @@ dynamic = ["version"]
 # it binds is the crate `picobox-host` (Cargo.toml).
 [tool.maturin]
 module-name = "picobox"
+# The module's package, which the release fills with pbox and
+# pbox-images (release.yml), the binding's first choice (lib.rs, `pbox`).
+python-source = "python"
+include = [
+  { path = "picobox/pbox", format = "wheel" },
+  { path = "picobox/pbox-images", format = "wheel" },
+]

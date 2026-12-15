@@ -1,0 +1,61 @@
+# A release for each tag v*: pbox and pbox-images, static binaries with
+# the kernel in pbox, and the picovm wheel, attached to a GitHub release, the wheel also
+# uploaded to PyPI by trusted publishing (no token: PyPI trusts this
+# workflow in this repository).
+name: release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      # The wheel's version is Cargo's: the tag must name it.
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      # rustup reads rust-toolchain.toml and installs the pinned nightly.
+      - run: cargo build --release --locked -p picobox-host --bins
+      - run: |
+          mkdir -p dist/bin
+          strip target/release/pbox target/release/pbox-images
+          tar czf dist/bin/pbox-x86_64-linux.tar.gz -C target/release pbox pbox-images
+          cd dist/bin && sha256sum pbox-x86_64-linux.tar.gz > pbox-x86_64-linux.tar.gz.sha256
+      # The wheel carries both binaries beside the module (pyproject.toml).
+      # Built on the runner, it needs glibc 2.39 (Ubuntu 24.04, Debian 13);
+      # older hosts run the static binaries.
+      - run: cp target/release/pbox target/release/pbox-images picobox-py/python/picobox/
+      - run: pipx run maturin build --release --locked -m picobox-py/Cargo.toml -o dist/wheel
+      # The runner has no KVM: check only that the binaries sit beside
+      # the installed module, where the binding looks first.
+      - run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q dist/wheel/*.whl
+          /tmp/venv/bin/python -c '
+          import os, pathlib, picobox
+          module = pathlib.Path(picobox.__file__).parent
+          for binary in ("pbox", "pbox-images"):
+              assert os.access(module / binary, os.X_OK), binary
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      contents: write
+      id-token: write # PyPI's trusted publishing
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/wheel
+      # After PyPI took the wheel, so a failed upload leaves no release.
+      - run: gh release create "$GITHUB_REF_NAME" dist/bin/* dist/wheel/* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

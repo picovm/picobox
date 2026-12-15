@@ -117,13 +117,10 @@ Starting an environment spawns `pbox` (located beside the module, or on `PATH`) 
 
 Because Linux delivers parent-death signals when the spawning *thread* exits, the module runs all spawns from a single dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). All API socket calls release the GIL.
 
-Install with:
-
-```bash
-pip install ./picobox-py
-```
-
-This builds the `picobox` wheel using `maturin`.
+Install with `pip install picovm`: a release's wheel carries `pbox` and
+`pbox-images` beside the module. From a clone, `pip install ./picobox-py`
+builds the wheel using `maturin`, without them, so it spawns the `pbox` on
+`PATH`.
 
 ## Files in and out (`pbox cp` and transfer APIs)
 
