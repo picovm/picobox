@@ -13,11 +13,11 @@ pub struct Config {
     pub env: Vec<String>,
     pub cwd: String,
     /// Its USER, as docker's `--user` names one (empty: root).
-    pub user: String,
+    user: String,
     /// When the image was made (ns since 1970), but no earlier than
     /// `EARLIEST` (reproducible builds say 1970): the wall clock at boot, so
     /// that no file in the image is from the future.
-    pub created: u64,
+    created: u64,
 }
 
 /// 2026-01-01, in ns since 1970.

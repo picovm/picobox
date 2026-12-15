@@ -43,13 +43,13 @@ pub enum Kind {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Node {
-    pub kind: Kind,
+    pub(crate) kind: Kind,
     /// Permission bits; the type comes from `kind`.
-    pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
+    pub(crate) mode: u32,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
     /// In ns since 1970.
-    pub mtime: i64,
+    pub(crate) mtime: i64,
 }
 
 impl Node {
@@ -61,7 +61,7 @@ impl Node {
         Self::new(Kind::Dir { opaque: false, implied: false }, mode)
     }
 
-    fn is_dir(&self) -> bool {
+    pub(crate) fn is_dir(&self) -> bool {
         matches!(self.kind, Kind::Dir { .. })
     }
 }

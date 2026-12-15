@@ -342,8 +342,7 @@ mod tests {
     #[test]
     fn give_back_top_walks_its_page_s_list_within_bounds() {
         const PAGES: usize = 3;
-        let page_frames = (HUGE_PAGE_SIZE / PAGE_SIZE) as usize;
-        let top = (PAGES - 1) * page_frames;
+        let top = (PAGES - 1) * HUGE_PAGE_FRAMES;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + PAGES * HUGE_PAGE_SIZE as usize, RW, flags, -1);
         let mut memory =
@@ -366,7 +365,7 @@ mod tests {
                 memory.guest_bytes()[at..][..PAGE_SIZE as usize].iter().all(|&b| b == 0)
             };
             assert!(!frame(top - 1) && !frame(0), "another page's frame given back");
-            (0..page_frames).filter(|&place| frame(top + place)).collect::<Vec<_>>()
+            (0..HUGE_PAGE_FRAMES).filter(|&place| frame(top + place)).collect::<Vec<_>>()
         };
         assert_eq!(walk(&mut memory, &[(1, 3), (3, 512), (512, 0)]), [0, 2, 511]);
         // A cycle, then a link past the page.

@@ -44,7 +44,7 @@ pub struct Files {
     fds: Vec<Option<Fd>>,
     cwd: VnodeRef,
     root: VnodeRef,
-    pub umask: u32,
+    umask: u32,
     /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
     pub nofile: usize,
 }
@@ -174,7 +174,7 @@ fn number(fd: u64) -> usize {
 }
 
 /// Put `file` at `fd`, growing the table.
-pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
+fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
     fds.resize(fds.len().max(fd + 1), None);
     // The old file drops only once it is out of its slot, because its drop

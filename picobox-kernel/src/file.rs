@@ -105,7 +105,7 @@ impl OpenFile {
     /// them: one name, no size, and time 0. The numbers are `fs::new_ino`'s,
     /// or `u64::MAX` (Linux's anonymous inode's), so none meets a tree
     /// file's.
-    pub(crate) fn anon_stat(&self) -> (u64, Stat, u32) {
+    fn anon_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.backing {
             // Its pipe's, which both its ends have, as Linux's.

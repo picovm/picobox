@@ -274,7 +274,7 @@ struct Fs {
 static FS: Unchecked<Fs> = Unchecked::new(Fs { image_vnodes: &mut [], .. });
 
 /// A place in `Fs.image_vnodes`: the vnode made of its image inode, while one lives.
-pub type Slot = Option<core::ptr::NonNull<RefCell<Vnode>>>;
+type Slot = Option<core::ptr::NonNull<RefCell<Vnode>>>;
 const _: () = assert!(size_of::<Slot>() == picobox_abi::IMAGE_VNODES_BYTES as usize);
 
 /// The tree of the image's metadata, mapped at abi's `META`, its vnodes'
@@ -338,7 +338,7 @@ pub fn is_dir(vnode: &VnodeRef) -> bool {
 /// image file's vnode is pinned from now on. An anon file's vnode is never
 /// pinned: the change is to a vnode made for the call alone, and is logged
 /// (GNU `touch -` sets stdout's time).
-pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
+fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
     let mut n = vnode.borrow_mut();
     if let Body::Anon(_) = n.body {
         core::hint::cold_path();
@@ -349,7 +349,7 @@ pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
 }
 
 /// The metadata's image inode `ino`, read in place.
-pub fn image_inode(ino: u32) -> &'static Inode {
+fn image_inode(ino: u32) -> &'static Inode {
     &FS.get().image.inodes[ino as usize]
 }
 
@@ -363,7 +363,7 @@ impl Vnode {
     }
 
     /// Its mode and owner now `perm` (a vnode to change: `pin_mut`'s).
-    pub fn set_perm(&mut self, perm: Perm) {
+    fn set_perm(&mut self, perm: Perm) {
         self.stat.perm_index = intern_perm(perm);
     }
 
@@ -383,7 +383,7 @@ impl Vnode {
     }
 
     /// A directory with no names (rmdir's ENOTEMPTY otherwise).
-    pub fn is_empty_dir(&self) -> bool {
+    fn is_empty_dir(&self) -> bool {
         let Body::Dir(dir) = &self.body else { return false };
         dir.list(None).next().is_none()
     }
@@ -396,7 +396,7 @@ impl Vnode {
     }
 
     /// Where it points, if it is a symlink.
-    pub fn target(&self) -> Option<Cow<'static, [u8]>> {
+    fn target(&self) -> Option<Cow<'static, [u8]>> {
         let Body::Symlink(t) = &self.body else { return None };
         Some(t.clone())
     }
@@ -785,8 +785,8 @@ pub fn parent(vnode: &VnodeRef) -> VnodeRef {
 pub struct WalkEnd<'a> {
     /// The directory the last name is in (for ".", "..", and "/", the
     /// directory walked to).
-    pub dir: VnodeRef,
-    pub name: &'a [u8],
+    dir: VnodeRef,
+    name: &'a [u8],
     /// Where the name is in `dir`, or would go: its image dirent's place,
     /// there or removed, or none (an added or new name); good while other
     /// names change, as the metadata never does. For a name no call may
@@ -1055,7 +1055,7 @@ pub fn link(vnode: &VnodeRef, w: &WalkEnd) -> Result<()> {
 
 /// Move the name `from` walked to, to `to`'s, replacing what is there
 /// unless `noreplace` (EEXIST).
-pub fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
+fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
     let vnode = from.found.clone().ok_or(ENOENT)?;
     let (old, new) = (from.spot?, to.spot?);
     if is_removed(&to.dir) {
@@ -1300,7 +1300,7 @@ pub fn vnode_of_fd(fd: u64) -> Result<VnodeRef> {
 /// /proc/self/exe, whose path is made only when read (Linux's `d_path` of
 /// its `exe_file`). A hard-linked program reads by the name it was run by
 /// (busybox's applets), with symlinks resolved.
-pub struct ExecName {
+struct ExecName {
     dir: VnodeRef,
     name: Box<[u8]>,
 }
@@ -1309,7 +1309,7 @@ pub struct ExecName {
 pub struct Program {
     pub file: VnodeRef,
     /// Where exec found it (none through /proc/self/fd).
-    pub name: Option<ExecName>,
+    name: Option<ExecName>,
 }
 
 /// The absolute path of a vnode, from its parents: a loop up them, not a

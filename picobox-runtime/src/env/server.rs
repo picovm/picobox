@@ -49,7 +49,7 @@ pub struct Server {
     console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
-    pub index: u64,
+    pub(super) index: u64,
     /// With an owner (`Options::owner`), a pidfd of the process that
     /// started it (a copy inherits its original's): readable once the owner
     /// has ended, and then the server ends too.

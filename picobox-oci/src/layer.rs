@@ -24,7 +24,7 @@ use std::path::Path;
 
 /// A built layer's media type: ours, its blocks and then its changeset
 /// (`store_layer`), not a tar, as no registry's layer is.
-pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
+const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 
 /// A second in ns, the format's times' unit (the dump's are seconds).
 const SEC: i64 = 1_000_000_000;
@@ -293,7 +293,7 @@ pub(crate) fn host_files(
 /// what a rename or move put elsewhere and the whiteouts of what is gone
 /// (`Changes::directory`); then `dump`'s entries, so a file changed in a
 /// moved directory is the dump's.
-pub(crate) fn run_changes(
+fn run_changes(
     image: &[ImageFile],
     dump: impl Read,
     listing: &[u8],
@@ -340,7 +340,7 @@ pub(crate) fn run_changes(
 
 /// The layer of a run's changes over manifest `base` (`run_changes`), stored
 /// (`store_layer`): its hex and size.
-pub fn changes(
+fn changes(
     data: &Path,
     base: &str,
     dump: impl Read,

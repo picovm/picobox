@@ -121,7 +121,7 @@ impl Dirent {
         Dirent { key, name, ino_ty }
     }
 
-    pub fn name_len(&self) -> usize {
+    fn name_len(&self) -> usize {
         (self.name >> NAME_BITS) as usize
     }
 

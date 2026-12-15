@@ -61,7 +61,7 @@ fn end(rax: u64) -> Exit {
 /// counts of frames allocated (the guest's words) are 0: whole pages of
 /// RAM, whatever the counts. RAM never touched counts 0, so most of a large
 /// VM is one run.
-fn free_ranges(allocated: &[u16]) -> Vec<std::ops::Range<usize>> {
+fn free_ranges(allocated: &[u16]) -> Vec<Range<usize>> {
     let huge = HUGE_PAGE_SIZE as usize;
     let mut ranges = Vec::new();
     let mut page = 0;
@@ -163,7 +163,7 @@ impl Vm {
     }
 
     /// Where the image's mapping is in this process, for the tests.
-    pub fn image_place(&self) -> std::ops::Range<*const u8> {
+    pub fn image_place(&self) -> Range<*const u8> {
         let image = &self.memory.image;
         image.ptr.cast_const()..image.ptr.wrapping_add(image.len).cast_const()
     }

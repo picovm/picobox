@@ -9,7 +9,6 @@ mod config;
 mod reference;
 
 pub use config::{Config, EARLIEST, config};
-pub use picobox_abi::init::DEFAULT_PATH;
 pub use reference::{DOCKER_HUB, Reference, Version};
 
 use crate::store::{aside, if_there, layer_path};
@@ -44,7 +43,7 @@ pub fn lock_names(data: &Path) -> io::Result<File> {
 
 /// The names, each a reference and its manifest's hex (none before the
 /// first pull).
-pub fn names(data: &Path) -> io::Result<Vec<(String, String)>> {
+pub(crate) fn names(data: &Path) -> io::Result<Vec<(String, String)>> {
     let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();
     let split = |line: &str| line.split_once(' ').map(|(n, h)| (n.into(), h.into())).unwrap();
     Ok(text.lines().map(split).collect())
@@ -62,7 +61,7 @@ pub fn edit_names(
 
 /// Write `names` in place of the names (their lock held): aside and
 /// renamed over them, the one file of the store that changes.
-pub fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Error>> {
+pub(crate) fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Error>> {
     let text: String = names.iter().map(|(name, hex)| format!("{name} {hex}\n")).collect();
     let path = data.join("oci/names");
     let tmp = aside(&path);
@@ -72,7 +71,7 @@ pub fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dy
 
 /// The blobs (hex) manifest `hex` names, its config and layers; None if
 /// the manifest isn't here.
-pub fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
+pub(crate) fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
     let Some(bytes) = if_there(fs::read(blob(data, hex)))? else { return Ok(None) };
     let manifest: Value = serde_json::from_slice(&bytes)?;
     Ok(Some(hexes(&manifest)?.into_iter().map(str::to_owned).collect()))

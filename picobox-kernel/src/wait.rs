@@ -382,7 +382,7 @@ pub(crate) fn vfork_answered() -> Option<u64> {
 /// first dropping a list's stale waiters if the list would grow. Out of
 /// line, so that it costs nothing on the exit of every syscall.
 #[inline(never)]
-pub(crate) fn enlist(threads: &mut [Thread], slot: usize) {
+fn enlist(threads: &mut [Thread], slot: usize) {
     let wait_id = WAIT.last_wait.get().wrapping_add(1);
     WAIT.last_wait.set(wait_id);
     threads[slot].wait_id = wait_id;

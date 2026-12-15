@@ -179,9 +179,9 @@ const EXIT_SHIFT: u32 = 8;
 /// and its wait status.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ChildExit {
-    pub(crate) pid: u32,
-    pub(crate) uid: u32,
-    pub(crate) status: u32,
+    pid: u32,
+    uid: u32,
+    status: u32,
 }
 
 /// Linux's ceiling on pid_max (PID_MAX_LIMIT): every tid is below it.
@@ -465,7 +465,7 @@ pub(crate) fn end_process(status: u32) {
 /// A child that has ended: child `pid`, any child if -1, any in this
 /// process's group if 0, or any in group -`pid` if less. It is reaped
 /// unless WNOWAIT; None if WNOHANG finds none.
-pub(crate) fn reap_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
+fn reap_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let (me, my_group) = (process().pid, process().pgid);
     let table = &mut TASKS.get().processes;
     let wanted = |p: &Rc<Unchecked<Process>>| {
@@ -674,7 +674,7 @@ pub struct Cred {
     pub suid: u32,
     pub rgid: u32,
     pub egid: u32,
-    pub sgid: u32,
+    sgid: u32,
 }
 
 /// Which ids a syscall takes: the user's or the group's.

@@ -128,7 +128,7 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// - sysfs's lists of CPUs (`ETC`), beside what an image has under /sys;
 /// - our init, /pbox-init (`INIT`, padded to `INIT_ROOM`), which the
 ///   kernel boots, hiding an image's own.
-pub fn layer(out: &mut File) -> io::Result<Changeset> {
+fn layer(out: &mut File) -> io::Result<Changeset> {
     let mut builder = LayerBuilder::new(BufWriter::new(out))?;
     let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
     builder.insert("dev", opaque.clone());

@@ -15,10 +15,10 @@ use std::ops::Bound;
 /// Metadata being made: its tables in memory, names each stored once,
 /// written out whole (`write`).
 #[derive(Default)]
-pub struct MetaBuilder<'a> {
-    pub dirents: Vec<Dirent>,
-    pub inodes: Vec<Inode>,
-    pub perms: Vec<Perm>,
+struct MetaBuilder<'a> {
+    dirents: Vec<Dirent>,
+    inodes: Vec<Inode>,
+    perms: Vec<Perm>,
     perm_of: HashMap<Perm, u32>,
     names: Vec<u8>,
     name_of: HashMap<&'a [u8], u32>,
@@ -26,14 +26,14 @@ pub struct MetaBuilder<'a> {
 
 impl<'a> MetaBuilder<'a> {
     /// No tables but the empty inode 0, so the first added is 1 (`ROOT`).
-    pub fn new() -> Self {
+    fn new() -> Self {
         let mut t = MetaBuilder::default();
         t.inodes.push(Inode::default());
         t
     }
 
     /// Where `bytes` are in the names.
-    pub fn name(&mut self, bytes: &'a [u8]) -> u32 {
+    fn name(&mut self, bytes: &'a [u8]) -> u32 {
         *self.name_of.entry(bytes).or_insert_with(|| {
             self.names.extend(bytes);
             fits(self.names.len() - bytes.len())
@@ -42,14 +42,14 @@ impl<'a> MetaBuilder<'a> {
 
     /// A dirent `name` for inode `ino`, which is added first: its type
     /// comes from it.
-    pub fn dirent(&mut self, name: &'a [u8], ino: u32) {
+    fn dirent(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
         let ty = self.perms[self.inodes[ino as usize].stat.perm_index as usize].mode & S_IFMT;
         self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
     }
 
     /// Where `perm` is in the perms, added if new.
-    pub fn perm(&mut self, perm: Perm) -> u32 {
+    fn perm(&mut self, perm: Perm) -> u32 {
         *self.perm_of.entry(perm).or_insert_with(|| {
             self.perms.push(perm);
             fits(self.perms.len() - 1)
@@ -57,13 +57,13 @@ impl<'a> MetaBuilder<'a> {
     }
 
     /// Add `inode`: where it is.
-    pub fn inode(&mut self, inode: Inode) -> u32 {
+    fn inode(&mut self, inode: Inode) -> u32 {
         self.inodes.push(inode);
         fits(self.inodes.len() - 1)
     }
 
     /// Them, read as mapped metadata is.
-    pub fn meta(&self) -> Meta<'_> {
+    fn meta(&self) -> Meta<'_> {
         Meta {
             dirents: &self.dirents,
             inodes: &self.inodes,
@@ -73,7 +73,7 @@ impl<'a> MetaBuilder<'a> {
     }
 
     /// Them, as `Meta::new` reads them.
-    pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
         let meta = self.meta();
         out.write_all(&meta.superblock())?;
         for table in meta.tables() {
@@ -122,7 +122,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
         for (path, node) in changeset.iter() {
             let path = path.as_str();
             // Only a directory has anything under it.
-            let was_dir = image.get(path).is_some_and(|(_, old)| is_dir(old));
+            let was_dir = image.get(path).is_some_and(|(_, old)| old.is_dir());
             // Anything but a directory not opaque hides what was under its name.
             let hides = !matches!(node.kind, Kind::Dir { opaque: false, .. });
             if was_dir && hides {
@@ -174,7 +174,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
             &Kind::Device(number) => (S_IFCHR, 1, number, 0, 0),
             Kind::Dir { .. } => {
                 let under = children.remove(path).unwrap_or_default();
-                let dirs = under.iter().filter(|(_, (_, node))| is_dir(node)).count();
+                let dirs = under.iter().filter(|(_, (_, node))| node.is_dir()).count();
                 let first = order.len();
                 order.extend(under.iter().map(|&(path, shown)| (path, shown, ino)));
                 (S_IFDIR, 2 + fits(dirs), fits(first), under.len() as u64, parent)
@@ -193,10 +193,6 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
 /// The last name of `path`.
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap()
-}
-
-fn is_dir(node: &Node) -> bool {
-    matches!(node.kind, Kind::Dir { .. })
 }
 
 /// Take every path under directory `dir` from `image`, not `dir` itself.

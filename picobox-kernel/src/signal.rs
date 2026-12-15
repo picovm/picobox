@@ -46,13 +46,13 @@ pub(crate) struct ProcessSignals {
     /// The signals sent to the process (kill, a child's SIGCHLD, an alarm),
     /// a bit per signal; any of its threads that doesn't block a signal
     /// takes it.
-    pub(crate) pending: u64,
+    pending: u64,
     /// Who sent each signal pending on just one of its threads (`Sender`);
     /// a signal to the process names no sender, unlike Linux. Kept here, not
     /// in the small `Thread`, so two threads with one signal pending from
     /// two senders both show the last.
-    pub(crate) thread_from: [Sender; 64] = [0; 64],
-    pub(crate) child_exit: ChildExit,
+    thread_from: [Sender; 64] = [0; 64],
+    child_exit: ChildExit,
 }
 
 impl ProcessSignals {
