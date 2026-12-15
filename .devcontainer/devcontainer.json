@@ -1,0 +1,10 @@
+// A Codespace (or any dev container host) ready to build and run pbox.
+{
+  "name": "picobox",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  // sshd, so `gh codespace ssh` reaches it.
+  "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
+  // /dev/kvm and setup.sh's sysctls (perf counters, ping) need it.
+  "privileged": true,
+  "postCreateCommand": "./setup.sh && . ~/.cargo/env && cargo install --locked --path picobox-host"
+}
