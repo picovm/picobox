@@ -13,8 +13,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
 use picobox_abi::PAGE_SIZE;
-use picobox_image::meta::Dirent;
-use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
+use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Dirent};
 
 // ## Devices
 

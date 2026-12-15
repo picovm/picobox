@@ -34,7 +34,7 @@ use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
-use picobox_image::meta::{self, Dirent, MAX_SYMLINKS, Meta, Perm, Stat, key};
+use picobox_image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
 
 // ## The tree's types
 
@@ -121,7 +121,7 @@ pub struct Dir {
 struct Delta {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, by their key (`meta::key`), each key's names in
+    /// The names it added, by their key (`picobox_image::key`), each key's names in
     /// byte order, so all are ordered as the metadata's dirents are: an
     /// image name here is gone from the image's, and names another vnode.
     added: BTreeMap<u64, Bucket>,
@@ -290,12 +290,12 @@ pub fn init() {
     let next_ino = image.inodes.len() as u64;
     *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes, .. };
     // Held for good, so that its slot always has it (`tree_root`).
-    core::mem::forget(from_image(meta::ROOT, Name::Root));
-    pseudo::PROC_INO.set(image.walk(meta::ROOT, b"proc").unwrap().into());
+    core::mem::forget(from_image(ROOT, Name::Root));
+    pseudo::PROC_INO.set(image.walk(ROOT, b"proc").unwrap().into());
 }
 
 pub fn tree_root() -> VnodeRef {
-    let slot = FS.get().image_vnodes[meta::ROOT as usize];
+    let slot = FS.get().image_vnodes[ROOT as usize];
     slot_vnode(slot.expect("the root lives (`init`)"))
 }
 
@@ -346,7 +346,7 @@ pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
 }
 
 /// The metadata's image inode `ino`, read in place.
-pub fn image_inode(ino: u32) -> &'static meta::Inode {
+pub fn image_inode(ino: u32) -> &'static Inode {
     &FS.get().image.inodes[ino as usize]
 }
 

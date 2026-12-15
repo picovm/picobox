@@ -4,7 +4,7 @@
 //! Dockerfile (`pbox build`), and an image's USER.
 
 use picobox_host::{Exit, ImageFile};
-use picobox_image::meta::{Meta, ROOT};
+use picobox_image::{Meta, ROOT};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;

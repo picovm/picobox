@@ -102,8 +102,9 @@ pub fn layer_from(
 #[cfg(test)]
 mod tests {
     use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-    use picobox_image::meta::{Dirent, Inode, Meta, ROOT, key};
-    use picobox_image::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+    use picobox_image::{
+        Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
+    };
     use std::collections::HashMap;
 
     const PAGE: usize = PAGE_SIZE as usize;

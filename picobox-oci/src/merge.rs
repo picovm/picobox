@@ -4,8 +4,10 @@
 
 use crate::builder::{Changeset, Kind, Node, parent};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-use picobox_image::meta::{Dirent, Inode, Meta, NAME_BITS, Perm, ROOT, Stat, fits, key};
-use picobox_image::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use picobox_image::{
+    Dirent, Inode, Meta, NAME_BITS, Perm, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat,
+    fits, key,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::ops::Bound;

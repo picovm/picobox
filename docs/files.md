@@ -24,7 +24,7 @@ A directory lookup binary-searches the merged image metadata and materializes
 only the requested `Vnode` (a directory listing creates none).
 
 Each `Vnode` holds:
-- Its `meta::Stat`, which shares the same layout in the image and in RAM.
+- Its `picobox_image::Stat`, which shares the same layout in the image and in RAM.
   Distinct `(mode, uid, gid)` triples are deduplicated in `fs::Fs.perms` to keep
   metadata compact.
 - Its type-specific `fs::Body`: file pages, symlink target, directory entries,
@@ -339,7 +339,7 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | Contiguous extent (`meta::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::copy_to_ram`) | Copied pages (`Pages::Ram`; truncate copies only kept pages) |
+| **File data** | Contiguous extent (`picobox_image::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::copy_to_ram`) | Copied pages (`Pages::Ram`; truncate copies only kept pages) |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
 | **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::copy_to_ram`), pinning the vnode | Mutable `Vnode` stat |
