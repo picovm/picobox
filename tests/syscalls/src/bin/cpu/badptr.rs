@@ -219,14 +219,6 @@ pub fn run() -> u64 {
     let got = syscall6(__NR_pread64, short, two, 8192, 0, 0, 0);
     let end = syscall6(__NR_pread64, short, two, 8192, 3, 0, 0);
     println!("a short file read into it: {got}, at its end {end}");
-    // A pipe read into 1 TiB never touched: only what a read can fill is
-    // probed (a probed page is RAM).
-    let flags = (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64;
-    let vast = syscall6(__NR_mmap, 0, 1 << 40, rw, flags, u64::MAX, 0) as u64;
-    let (r, w) = guest::pipe(0);
-    guest::write(w, b"abc");
-    let got = syscall3(__NR_read, r, vast, 1 << 40);
-    println!("a pipe read into 1 TiB never touched: {got}");
     // getrandom of 64 GiB into a range no mapping covers (at 1 << 43): it
     // stops at the first page, EFAULT, not after making them all.
     let random = syscall3(__NR_getrandom, 1 << 43, 1 << 36, 0);

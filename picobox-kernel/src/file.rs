@@ -32,7 +32,7 @@ use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::MSG_PEEK;
-use picobox_abi::{MAX_SEND, PAGE_SIZE};
+use picobox_abi::PAGE_SIZE;
 use picobox_image::{DEV_PTMX, DEV_TTY, MINOR_BITS, Perm, Stat};
 
 // ## Open files
@@ -458,16 +458,12 @@ pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
 /// read, or pread64 from `at` (the file's own position not moved).
 pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
     let file = fd::hold(fd)?;
-    // Only what the read can fill is probed: a program's buffer is often
-    // larger, its pages past that maybe never touched (each probed page is
-    // RAM). From a file, what is left of it; from a pipe, socket, pty or
-    // eventfd, no read gives more than MAX_SEND.
+    // From a file, only what is left of it is probed: a program's buffer is
+    // often larger, its pages past that maybe never touched (each probed
+    // page is RAM).
     let left = match &file.borrow().backing {
         Backing::File { vnode, pos } if matches!(vnode.borrow().body, Body::File(_)) => {
             vnode.borrow().stat.size.saturating_sub(at.unwrap_or(*pos))
-        }
-        Backing::Pipe(_) | Backing::Socket(_) | Backing::Pty(_) | Backing::EventFd(_) => {
-            MAX_SEND as u64
         }
         _ => len,
     };

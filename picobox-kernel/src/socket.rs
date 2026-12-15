@@ -350,10 +350,7 @@ pub fn sendto(fd: u64, buf: u64, len: u64, flags: u32, addr: u64, addr_len: u64)
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u32, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    // No receive gives more than MAX_SEND: the pages past it aren't probed
-    // (as `file::read`).
-    let out = uaccess::bytes_mut(buf, len.min(MAX_SEND as u64) as usize)?;
-    let received = recv(&socket, out, nonblock, flags)?;
+    let received = recv(&socket, uaccess::bytes_mut(buf, len as usize)?, nonblock, flags)?;
     if addr != 0 {
         uaccess::write_with_len(&received.from, addr, addr_len)?;
     }

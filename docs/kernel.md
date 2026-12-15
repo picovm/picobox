@@ -136,7 +136,7 @@ When a probe touches an unmapped or `PROT_NONE` user page:
 1. The page fault handler runs first (handling demand paging and copy-on-write normally).
 2. If `mm::page_fault` refuses it and its instruction is one of the probes' (`uaccess::fixup`), the handler resumes at the probes' `probe_fault`, which returns failure, and the syscall returns `EFAULT` before it acts. Any other kernel fault panics.
 
-A probed page stays mapped for the rest of the syscall: no syscall that holds a buffer or a path unmaps memory (`execve` copies what it keeps before the old space goes), and a page dropped meanwhile faults back in. A `read` or `recvfrom` probes only what it can fill (what is left of a file; `MAX_SEND` from a pipe, socket, pty or eventfd), since a program's buffer is often larger and its pages past that, which a probe would make RAM, may never be touched.
+A probed page stays mapped for the rest of the syscall: no syscall that holds a buffer or a path unmaps memory (`execve` copies what it keeps before the old space goes), and a page dropped meanwhile faults back in. A file's `read` probes only what is left of the file, since a program's buffer is often larger and its pages past that, which a probe would make RAM, may never be touched.
 
 The same probes serve accesses outside a syscall's own buffers:
 
