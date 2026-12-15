@@ -217,6 +217,13 @@ and need no disk blocks or crash consistency.
 
 <p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
 
+**Correctness.** The guest kernel and VMM are checked with differential tests
+against Linux (verifying exact replay on every run), syscall fuzzing with
+Trinity (148M calls, no kernel panics), and `stress-ng` (no memory leaks). At
+the VMM boundary, hypercall decoding is fuzzed with `cargo-fuzz` and
+model-checked with Kani to verify it cannot panic, read out of bounds, or
+confuse control channels with network sockets.
+
 See the [paper](https://arxiv.org/abs/2612.16603) for the full design and
 evaluation.
 
