@@ -793,7 +793,7 @@ fn a_failed_branch_leaves_no_journal() {
 }
 
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
-/// bytes reached its file, which its writer named (`Taken`): no `Written`
+/// bytes reached its file, which its writer named (`TAKEN`): no `WRITTEN`
 /// answered it; its file is removed. One no snapshot answers at all fails.
 #[test]
 fn a_checkpoint_cut_short_fails() {

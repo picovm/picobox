@@ -811,7 +811,7 @@ fn nofile() {
 }
 
 /// cloneparent.rs against the host; then as pid 1: EINVAL, as pid 1 has
-/// no parent to give (`signal::sigchld` needs one).
+/// no parent to give (`signal::sigchld_reaps` needs one).
 #[test]
 fn cloneparent() {
     assert_same_as_host("cloneparent");
@@ -875,7 +875,7 @@ fn rdrand() {
     assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
 }
 
-/// The guest's CPUID is the VMM's pinned one (arch.rs), whatever the
+/// The guest's CPUID is the VMM's pinned one (cpu.rs), whatever the
 /// host's, so glibc, OpenSSL, and numpy choose the same code on replay.
 #[test]
 fn cpuid() {

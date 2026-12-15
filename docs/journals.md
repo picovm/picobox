@@ -19,11 +19,11 @@ of events:
 
 1. **Origin header (`Origin`):** Tagged with one of two kinds:
    - **Boot header:** The image manifest digest plus the ABI boot block handed
-     to the guest ([vmm.md](vmm.md): resolved command, environment, working
-     directory, boot wall-clock time, and RAM size). Host-local fields (the
-     resolved binary path and console flag) are zeroed and recomputed on
-     replay. Checkpoints store this same record after a branch header pointing
-     at their journal.
+     to the guest ([vmm.md](vmm.md): command, environment, working
+     directory, boot wall-clock time, and RAM size). Its console flag, the
+     one host-local field, is zeroed: a replay writes its console as it
+     asks. Checkpoints store this same record after a branch header
+     pointing at their journal.
    - **Branch header:** Points only to a parent journal and byte offset (see
      [Branch journals](#branch-journals)). The image and boot parameters come
      from the root journal of the chain.

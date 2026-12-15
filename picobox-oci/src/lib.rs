@@ -6,8 +6,8 @@
 //! (`ours`), and an image's metadata merged from its layers (`merge`): the
 //! format's writers, as picobox-image has its layout and reader; and an
 //! image built from a Dockerfile (`dockerfile`), its RUNs' changes made
-//! layers (`layer`). The `pbox-oci` binary (main.rs)
-//! runs them for `pbox`.
+//! layers (`layer`). The `pbox-oci` binary
+//! (picobox/src/bin/pbox-oci.rs) runs them for `pbox`.
 
 mod builder;
 pub mod dockerfile;

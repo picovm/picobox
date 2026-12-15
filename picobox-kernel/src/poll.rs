@@ -263,15 +263,15 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     if Rc::ptr_eq(&file, &fd::hold(epfd)?) {
         return Err(EINVAL); // itself
     }
-    let map = &mut set.borrow_mut().by_fd;
+    let by_fd = &mut set.borrow_mut().by_fd;
     let file = Rc::downgrade(&file);
     let fd = fd as i32;
     // A file closed for good has left the set, as on Linux. Its entry is
     // removed at an epoll_pwait that comes to it, or here once its fd, now
     // another file's, is named, so a set never waited on doesn't keep them.
     let find = |set: &[Interest]| set.binary_search_by_key(&fd, |i| i.fd);
-    if find(map).is_ok_and(|at| map[at].file.strong_count() == 0) {
-        drop_closed(map);
+    if find(by_fd).is_ok_and(|at| by_fd[at].file.strong_count() == 0) {
+        drop_closed(by_fd);
     }
     let interest = || -> Result<Interest> {
         let epoll_event { events, data } = uaccess::read_struct(event)?;
@@ -280,12 +280,12 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         let events = events | EPOLLERR | EPOLLHUP;
         Ok(Interest { fd, file, events, data, reported: 0, seen: 0 })
     };
-    match (op as u32, find(map)) {
+    match (op as u32, find(by_fd)) {
         (EPOLL_CTL_ADD, Ok(_)) => return Err(EEXIST),
         (EPOLL_CTL_MOD | EPOLL_CTL_DEL, Err(_)) => return Err(ENOENT),
-        (EPOLL_CTL_ADD, Err(at)) => map.insert(at, interest()?),
-        (EPOLL_CTL_MOD, Ok(at)) => map[at] = interest()?,
-        (EPOLL_CTL_DEL, Ok(at)) => drop(map.remove(at)),
+        (EPOLL_CTL_ADD, Err(at)) => by_fd.insert(at, interest()?),
+        (EPOLL_CTL_MOD, Ok(at)) => by_fd[at] = interest()?,
+        (EPOLL_CTL_DEL, Ok(at)) => drop(by_fd.remove(at)),
         _ => return Err(EINVAL),
     }
     wait::wake(Key::Ino(ino));

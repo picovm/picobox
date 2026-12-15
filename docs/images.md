@@ -202,10 +202,10 @@ them (`store::stored_files`, on run, replay, and restore):
 
 `oci::config` reads the image's entrypoint, command, environment, working
 directory, and creation time on the host and passes them in the boot block; the
-kernel never parses OCI config JSON. The host also resolves the entrypoint on
-`PATH` in the image's metadata ([vmm.md](vmm.md)).
+kernel never parses OCI config JSON. Our init (`picobox-init`) resolves the
+command on its `PATH`, as Docker does.
 
-The kernel creates the working directory if it is missing, matching Docker. If
+Init creates the working directory if it is missing, matching Docker. If
 the path traverses a non-directory or lands on a file or dangling symlink, the
 run exits with code `125` and an error on stderr.
 

@@ -426,7 +426,7 @@ pub fn missing(log: &str) -> Vec<String> {
 }
 
 /// What the cpuid guest program prints: the VMM's pinned CPU (its
-/// arch.rs). GenuineIntel, family 6, model 0x3f (Haswell), x86-64-v3,
+/// cpu.rs). GenuineIntel, family 6, model 0x3f (Haswell), x86-64-v3,
 /// ERMS, and XSAVEOPT, with OSXSAVE and the APIC bit as KVM sets them;
 /// XCR0 x87, SSE, and AVX.
 pub const PINNED_CPUID: &str = "\

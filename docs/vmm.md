@@ -52,10 +52,10 @@ An I/O port is used rather than MMIO or `vmcall`: KVM delivers port-I/O metadata
 
 ### Unsafe code
 
-`picobox-abi` forbids `unsafe` outright. Every `unsafe` block in `picobox-vmm`, `picobox-image`, and `picobox-runtime` carries a `// SAFETY:` comment. Each crate root denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
+`picobox-abi` forbids `unsafe` outright. Every `unsafe` block in `picobox-vmm`, `picobox-image`, `picobox-runtime`, and `picobox` (`pbox`) carries a `// SAFETY:` comment. Each of their crate roots denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
 
 - Hypercall headers (`Request`, `Response`, and `POLL` pairs) and the boot block are read and written field-by-field in little-endian order with no `unsafe`.
-- The remaining `unsafe` blocks cover guest memory access via `Mmap`, vCPU state serialization, and raw `libc` calls (sockets, `epoll`, `fork`, stdio, pidfds, and `perf`).
+- The remaining `unsafe` blocks cover guest memory access via `Mmap`, vCPU state serialization, and raw `libc` calls (sockets, `epoll`, `fork` and `clone`, stdio and the terminal, signal handlers, rlimits, pidfds, and `perf`).
 
 Two invariants are not checked by the compiler:
 
@@ -190,7 +190,7 @@ The kernel binary embeds static boot page tables at `BOOT_PAGE_TABLES` (`paging:
 
 Every process copies the upper half of these tables; the lower half belongs to user space.
 
-`create_vcpu` sets `CR3`, `EFER.SCE`, `STAR`, `SFMASK`, `CR4` (including `CR4.TSD`, which makes user-mode `rdtsc`/`rdtscp` fault for virtual-time emulation), and `XCR0`, then enters 64-bit mode at the kernel entry point. `kmain` (`main.rs`) installs the GDT, TSS, IDT, and `LSTAR` via `arch.rs`, initializes frames, the file tree, PID 1, and `/proc`, and launches the boot-block command.
+`create_vcpu` sets `CR3`, `EFER.SCE`, `STAR`, `SFMASK`, `CR4` (including `CR4.TSD`, which makes user-mode `rdtsc`/`rdtscp` fault for virtual-time emulation), and `XCR0`, then enters 64-bit mode at the kernel entry point. `kmain` (`main.rs`) installs the GDT, TSS, IDT, and `LSTAR` via `arch.rs`, reads the boot block, initializes frames, the file tree, CONTROL's channel, and PID 1's fds (the channels), and execs our init (`/pbox-init`) as PID 1, which starts the command `CONTROL`'s first message names.
 
 ## A panic's report
 

@@ -644,7 +644,7 @@ fn image_files_are_copied_not_written() {
 }
 
 /// A private mapping of an unchanged image file finds its pages in the
-/// image from where it was when mapped (`mm::FileMap`), so after a write
+/// image from where it was when mapped (`mm::Map::Private`), so after a write
 /// to the file even a page it never read before reads the image's byte
 /// (unlike Linux), at any offset in the file; one mapped after the
 /// write reads the copy's. libcrypto is over 4 MiB.
