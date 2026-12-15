@@ -494,43 +494,6 @@ fn staleawait() {
     assert_eq!(waits, 5, "{lines:#?}");
 }
 
-/// A call is charged once, as it is done, however many times it ran: a
-/// futex wake's retry, a vfork parent's retry, and a sleep a handler ends
-/// with EINTR move no clock of their own.
-#[test]
-fn chargeonce() {
-    let out = run_in_vm("chargeonce");
-    assert_eq!(
-        (out.output.as_str(), out.exit),
-        (
-            "100 rounds: 2020 us\nvfork: 30 us, its pid the child's: true\na sleep the alarm ends: 1000030 us, EINTR: true\n",
-            Exit::Code(0)
-        )
-    );
-}
-
-/// A futex wait that an ignored signal ended in EAGAIN is over: a later
-/// wake finds no waiter and doesn't end the syscall twice.
-#[test]
-fn futexsig() {
-    let out = run_in_vm("futexsig");
-    let expected = "the waiter got EAGAIN: true\nthe wake found no waiter: true\n\
-        and the waiter's next syscall ran: true\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// A thread slot is reused only once nothing refers to it: slotreuse.rs's
-/// waiters ended while parked leave the futex's list, and one ended while
-/// queued isn't reused while queued. In the VM only: the order is the run's.
-#[test]
-fn slotreuse() {
-    let out = run_in_vm("slotreuse");
-    let expected = "a waiter ended by exit_group: woke 1, (early, late) (1, 0)\n\
-        a waiter ended by SIGKILL: woke 1, (early, late) (1, 0)\n\
-        after a queued thread's exec: turns Ok(\"abab\")\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
 /// The scratch frame an absorbed fault maps is the kernel heap's, outside
 /// RAM: a fault absorbed on a freed page leaves as many free 2 MiB pages
 /// (abi's `HUGE_PAGES`) as a run without one.
@@ -682,111 +645,6 @@ fn udf() {
     assert_eq!(run_in_vm("udf").exit, Exit::Code(132));
 }
 
-/// A loop with no syscall keeps the vCPU until its tries run out, and
-/// only then does another thread get a turn: scheduling is cooperative.
-/// A timing loop on rdtsc lets it run: an emulated rdtsc counts toward
-/// the slice as a syscall does (slice.rs).
-#[test]
-fn slice() {
-    let out = run_in_vm("slice");
-    let expected = "the thread ran while a loop spun: false\n\
-        the thread ran while a loop read the TSC: true\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// Every thread blocked for good ends the stuck processes, not the VM's
-/// kernel: the children first (one whose first thread has exited too),
-/// then pid 1 (exit 137, as killed).
-#[test]
-fn allblocked() {
-    let out = run_in_vm("allblocked");
-    assert_eq!((out.output.as_str(), out.exit), ("stuck\n", Exit::Code(137)));
-}
-
-/// An alarm too far off to come is no deadline: the run waiting only on
-/// it ends as stuck, its clock not jumped there (see alarmmax.rs).
-#[test]
-fn alarmmax() {
-    let out = run_in_vm("alarmmax");
-    assert_eq!((out.output.as_str(), out.exit), ("set\n", Exit::Code(137)));
-}
-
-/// pid 1 is spared a fatal signal, also one blocked when sent; a fault
-/// ends it (exit 139, as killed by SIGSEGV).
-#[test]
-fn pid1signals() {
-    let out = run_in_vm("pid1signals");
-    let expected = "pid 1: spared SIGTERM\nspared it blocked, then unblocked\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
-}
-
-/// An orphan's end wakes pid 1, its new parent: pid1orphan.rs's wait4 for any
-/// child returns it.
-#[test]
-fn pid1orphan() {
-    let out = run_in_vm("pid1orphan");
-    let expected = "reaped an orphan: true, its exit code 3\nA killed by 9\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// A terminal's last end removes only its own /dev/pts/N, and only if
-/// the path still leads there: see ptydrop.rs.
-#[test]
-fn ptydrop() {
-    let out = run_in_vm("ptydrop");
-    let expected = "/dev/ptmx over a file at its name: EEXIST true\nthe file kept: true\n\
-        the master closed, /dev a file: /old/pts/0 kept true, rdev 0\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// /dev/ptmx opened with /dev/pts a link to it is ENOTDIR (20): see
-/// ptmxlink.rs.
-#[test]
-fn ptmxlink() {
-    let out = run_in_vm("ptmxlink");
-    let expected = "/dev/ptmx, /dev/pts a link to it: -20\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// A chain of 20,000 socketpairs, each passed inside the next, drops
-/// with its last close without overflowing the kernel's stack: see
-/// scmchain.rs.
-#[test]
-fn scmchain() {
-    let out = run_in_vm("scmchain");
-    let expected = "passed 20000 of 20000, all closed\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// A terminal's last end closed by close_range, dup2, or exec, with
-/// /dev/pts a link to /proc/self/fd (see ptyslot.rs).
-#[test]
-fn ptyslot() {
-    let out = run_in_vm("ptyslot");
-    let expected = "close_range: 0\ndup2 over it: true\nclosed at exec\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// A walk through /proc/self/fd/N to a file a call is using is ELOOP
-/// (40), not a second borrow of it: see fdloop.rs.
-#[test]
-fn fdloop() {
-    let out = run_in_vm("fdloop");
-    let expected = "connect to itself: -40\nbind under itself: -40\n\
-        datagram write to itself: -40\ndatagram sendto itself: -40\n\
-        read dropping a master: 1\nshutdown freeing a master: 0\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// At most 40 symlinks in a path: against fixed text, not the host's
-/// (see symlinkmax.rs).
-#[test]
-fn symlinkmax() {
-    let out = run_in_vm("symlinkmax");
-    let expected = "40 symlinks: opens\n41 symlinks: ELOOP\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
 /// nofile.rs against the host; then, given an argument, a select past
 /// FD_SETSIZE with an fd open past it: EINVAL and logged, where Linux
 /// reads the bigger sets.
@@ -831,26 +689,6 @@ fn epollnest() {
     assert_eq!(log.matches("missing an epoll in epolls past 4 deep").count(), 1, "{log}");
 }
 
-/// A blocking pipe write past 1 MiB is short, against fixed text, not the
-/// host's (see pipecap.rs).
-#[test]
-fn pipecap() {
-    let out = run_in_vm("pipecap");
-    let expected = "one blocking write of 1 MiB and a byte to a pipe: 65536\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// rdtsc and rdtscp read the monotonic clock, rising in varying steps (so
-/// not compared with the host), rdtscp on CPU 0: see rdtsc.rs.
-#[test]
-fn rdtsc() {
-    let out = run_in_vm("rdtsc");
-    let expected = "advances: true\nsteps vary: true\n\
-        rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\n\
-        rdtscp leaves the carry flag: true\nthe monotonic clock: true\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
 /// Only Intel's KVM can trap RDRAND (AMD has no intercept for it): the
 /// program ends, SIGILL, and the log says so.
 #[test]
@@ -861,14 +699,6 @@ fn rdrand() {
     let (out, log) = vm_console(image("rdrand"), &["/rdrand"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(132), "{log}");
     assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
-}
-
-/// The guest's CPUID is the VMM's pinned one (cpu.rs), whatever the
-/// host's, so glibc, OpenSSL, and numpy choose the same code on replay.
-#[test]
-fn cpuid() {
-    let out = run_in_vm("cpuid");
-    assert_eq!((out.output.as_str(), out.exit), (tests_common::PINNED_CPUID, Exit::Code(0)));
 }
 
 /// Programs whose output and exit must be the same in the VM as natively.
@@ -882,6 +712,102 @@ macro_rules! same_as_host {
 }
 
 same_as_host!(sysvshm openat2 limits syscallslice sentsiginfo scmmax killmany childinfo futexwakeop syscallregs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr deadlinekept futexbitset spinsleeper procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc closedwait fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr pgrpwait splicekeeps pidwrap sigunblock futexshared ptyintr splicepart vforksig futexrestart);
+
+/// Programs whose output and exit in the VM are fixed text, not the host's.
+macro_rules! fixed_text {
+    ($($(#[$doc:meta])* $name:ident: $output:expr, exit $code:literal;)*) => {$(
+        $(#[$doc])*
+        #[test]
+        fn $name() {
+            let out = run_in_vm(stringify!($name));
+            assert_eq!((out.output.as_str(), out.exit), ($output, Exit::Code($code)));
+        }
+    )*};
+}
+
+fixed_text! {
+    /// A call is charged once, as it is done, however many times it ran: a
+    /// futex wake's retry, a vfork parent's retry, and a sleep a handler ends
+    /// with EINTR move no clock of their own.
+    chargeonce: "100 rounds: 2020 us\nvfork: 30 us, its pid the child's: true\n\
+        a sleep the alarm ends: 1000030 us, EINTR: true\n", exit 0;
+
+    /// A futex wait that an ignored signal ended in EAGAIN is over: a later
+    /// wake finds no waiter and doesn't end the syscall twice.
+    futexsig: "the waiter got EAGAIN: true\nthe wake found no waiter: true\n\
+        and the waiter's next syscall ran: true\n", exit 0;
+
+    /// A thread slot is reused only once nothing refers to it: slotreuse.rs's
+    /// waiters ended while parked leave the futex's list, and one ended while
+    /// queued isn't reused while queued (the order is the run's).
+    slotreuse: "a waiter ended by exit_group: woke 1, (early, late) (1, 0)\n\
+        a waiter ended by SIGKILL: woke 1, (early, late) (1, 0)\n\
+        after a queued thread's exec: turns Ok(\"abab\")\n", exit 0;
+
+    /// A loop with no syscall keeps the vCPU until its tries run out, and
+    /// only then does another thread get a turn: scheduling is cooperative.
+    /// A timing loop on rdtsc lets it run: an emulated rdtsc counts toward
+    /// the slice as a syscall does (slice.rs).
+    slice: "the thread ran while a loop spun: false\n\
+        the thread ran while a loop read the TSC: true\n", exit 0;
+
+    /// Every thread blocked for good ends the stuck processes, not the VM's
+    /// kernel: the children first (one whose first thread has exited too),
+    /// then pid 1 (exit 137, as killed).
+    allblocked: "stuck\n", exit 137;
+
+    /// An alarm too far off to come is no deadline: the run waiting only on
+    /// it ends as stuck, its clock not jumped there (see alarmmax.rs).
+    alarmmax: "set\n", exit 137;
+
+    /// pid 1 is spared a fatal signal, also one blocked when sent; a fault
+    /// ends it (exit 139, as killed by SIGSEGV).
+    pid1signals: "pid 1: spared SIGTERM\nspared it blocked, then unblocked\n", exit 139;
+
+    /// An orphan's end wakes pid 1, its new parent: pid1orphan.rs's wait4 for any
+    /// child returns it.
+    pid1orphan: "reaped an orphan: true, its exit code 3\nA killed by 9\n", exit 0;
+
+    /// A terminal's last end removes only its own /dev/pts/N, and only if
+    /// the path still leads there: see ptydrop.rs.
+    ptydrop: "/dev/ptmx over a file at its name: EEXIST true\nthe file kept: true\n\
+        the master closed, /dev a file: /old/pts/0 kept true, rdev 0\n", exit 0;
+
+    /// /dev/ptmx opened with /dev/pts a link to it is ENOTDIR (20): see
+    /// ptmxlink.rs.
+    ptmxlink: "/dev/ptmx, /dev/pts a link to it: -20\n", exit 0;
+
+    /// A chain of 20,000 socketpairs, each passed inside the next, drops
+    /// with its last close without overflowing the kernel's stack: see
+    /// scmchain.rs.
+    scmchain: "passed 20000 of 20000, all closed\n", exit 0;
+
+    /// A terminal's last end closed by close_range, dup2, or exec, with
+    /// /dev/pts a link to /proc/self/fd (see ptyslot.rs).
+    ptyslot: "close_range: 0\ndup2 over it: true\nclosed at exec\n", exit 0;
+
+    /// A walk through /proc/self/fd/N to a file a call is using is ELOOP
+    /// (40), not a second borrow of it: see fdloop.rs.
+    fdloop: "connect to itself: -40\nbind under itself: -40\n\
+        datagram write to itself: -40\ndatagram sendto itself: -40\n\
+        read dropping a master: 1\nshutdown freeing a master: 0\n", exit 0;
+
+    /// At most 40 symlinks in a path (see symlinkmax.rs).
+    symlinkmax: "40 symlinks: opens\n41 symlinks: ELOOP\n", exit 0;
+
+    /// A blocking pipe write past 1 MiB is short (see pipecap.rs).
+    pipecap: "one blocking write of 1 MiB and a byte to a pipe: 65536\n", exit 0;
+
+    /// rdtsc and rdtscp read the monotonic clock, rising in varying steps (so
+    /// not compared with the host), rdtscp on CPU 0: see rdtsc.rs.
+    rdtsc: "advances: true\nsteps vary: true\n\
+        rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\n\
+        rdtscp leaves the carry flag: true\nthe monotonic clock: true\n", exit 0;
+
+    /// The guest's CPUID is the VMM's pinned one (cpu.rs), whatever the
+    /// host's, so glibc, OpenSSL, and numpy choose the same code on replay.
+    cpuid: tests_common::PINNED_CPUID, exit 0;
+}
 
 /// inotify.rs, against fixed text: watches are refused as if out of them
 /// (ENOSPC, logged), so callers fall back to polling.
