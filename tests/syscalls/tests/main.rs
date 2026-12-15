@@ -173,8 +173,8 @@ fn comparable(output: &str) -> String {
 
 /// The program must behave in the VM exactly as it does natively.
 /// No fault is absorbed in it, but in those that pass bad pointers on
-/// purpose: badptr, mmap's Chromium probe, and maskretry.
-fn assert_same_as_host(name: &str) {
+/// purpose: badptr, mmap's Chromium probe, and maskretry. Gives the VM's log.
+fn assert_same_as_host(name: &str) -> String {
     let env = [&PATH[..]];
     let (vm, log) = vm_console(image(name), &[&in_vm(name)], &env, "/", None);
     let vm = Outcome { output: kept_form(&vm.output), exit: vm.exit };
@@ -185,13 +185,13 @@ fn assert_same_as_host(name: &str) {
     // badptr's two large reads into a gap are EFAULT, each fault logged.
     let huge = log.matches("fault at 0x1000000").count();
     assert_eq!(huge, 2 * (name == "badptr") as usize, "{name}'s log:\n{log}");
+    log
 }
 
 #[test]
 fn enosys() {
-    assert_same_as_host("enosys");
+    let log = assert_same_as_host("enosys");
     // Called twice, logged once.
-    let (_, log) = vm_console(image("enosys"), &["/enosys"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // An option not taken, set twice: logged once; one programs work
@@ -263,8 +263,7 @@ fn elfbounds() {
 /// host, and the stop signals it sends, ignored, are logged.
 #[test]
 fn autoreap() {
-    assert_same_as_host("autoreap");
-    let (_, log) = vm_console(image("autoreap"), &["/autoreap"], &[], "/", None);
+    let log = assert_same_as_host("autoreap");
     for sig in [19, 20, 21, 22] {
         let line = format!("missing signal {sig}'s stop (ignored)");
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
