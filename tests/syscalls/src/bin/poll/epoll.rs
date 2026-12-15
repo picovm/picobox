@@ -568,13 +568,27 @@ pub fn run() -> u64 {
         add(ep6, efd, EPOLLOUT, i as u64);
     }
     let mut events = [0u8; 12 * 16];
+    let mut reports = 0;
     for _ in 0..200usize.div_ceil(16) {
         let n = syscall4(__NR_epoll_pwait, ep6, events.as_mut_ptr() as u64, 16, 0);
         for e in events.chunks(12).take(n as usize) {
             seen[data(e) as usize] = true;
         }
+        reports += n;
     }
+    // The last wait takes the 8 left, then 8 from the first again.
     let all = seen.iter().all(|&s| s);
-    println!("200 ready, 16 a wait: all reported in 13 waits {all}");
+    println!("200 ready, 16 a wait: all reported in 13 waits {all}, {reports} reports");
+
+    // A MOD replaces what an entry asks for and its data.
+    let ep7 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let efd = syscall3(__NR_eventfd2, 0, 0, 0) as u64; // writable, not readable
+    add(ep7, efd, EPOLLIN, 1);
+    let before = poll(ep7);
+    let mut event = [0u8; 12];
+    event[..4].copy_from_slice(&EPOLLOUT.to_le_bytes());
+    event[4..].copy_from_slice(&7u64.to_le_bytes());
+    let modify = syscall4(__NR_epoll_ctl, ep7, EPOLL_CTL_MOD as u64, efd, event.as_ptr() as u64);
+    println!("MOD from EPOLLIN to EPOLLOUT: {before:?}, MOD {modify}, then {:?}", poll(ep7));
     0
 }

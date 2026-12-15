@@ -12,12 +12,11 @@ use crate::inet::{self, Await};
 use crate::sched;
 use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Result, signal, time, uaccess};
-use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
+use alloc::vec::Vec;
 
 use core::cell::{Cell, RefCell};
 use core::mem::offset_of;
-use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::*;
@@ -181,7 +180,8 @@ pub struct Epoll {
 
 #[derive(Default)]
 struct Set {
-    by_fd: BTreeMap<i32, Interest>,
+    /// Sorted by fd.
+    by_fd: Vec<Interest>,
     /// The fd an epoll_pwait looks at first: the one past the last it
     /// reported. So when more are ready than it takes, every fd gets its
     /// turn, as on Linux (Go's netpoller takes 128 at a time).
@@ -189,6 +189,7 @@ struct Set {
 }
 
 struct Interest {
+    fd: i32,
     file: Weak<RefCell<OpenFile>>,
     events: u32,
     data: u64,
@@ -196,6 +197,13 @@ struct Interest {
     /// events then, for EPOLLET.
     reported: u32,
     seen: u64,
+}
+
+/// Removes the entries of files closed for good, and the room they took
+/// (an event loop's set may have held thousands).
+fn drop_closed(by_fd: &mut Vec<Interest>) {
+    by_fd.retain(|i| i.file.strong_count() > 0);
+    by_fd.shrink_to_fit();
 }
 
 impl Interest {
@@ -225,9 +233,9 @@ impl Epoll {
         // answers its channels again, and a narrower answer would lose what
         // the outer one asked.
         let both = |a: Await| Await { events: POLLIN | POLLOUT, ..a };
-        inet::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
+        inet::poll_ready(set.by_fd.iter().filter_map(Interest::channel).map(both));
         let mut any = false;
-        for interest in set.by_fd.values() {
+        for interest in &set.by_fd {
             let Some(f) = interest.file.upgrade() else { continue };
             let f = f.borrow();
             let ready = match &f.backing {
@@ -257,21 +265,23 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     // A file closed for good has left the set, as on Linux. Its entry is
     // removed at an epoll_pwait that comes to it, or here once its fd, now
     // another file's, is named, so a set never waited on doesn't keep them.
-    if map.get(&fd).is_some_and(|i| i.file.strong_count() == 0) {
-        map.retain(|_, i| i.file.strong_count() > 0);
+    let find = |set: &[Interest]| set.binary_search_by_key(&fd, |i| i.fd);
+    if find(map).is_ok_and(|at| map[at].file.strong_count() == 0) {
+        drop_closed(map);
     }
-    let exists = map.contains_key(&fd);
-    match op as u32 {
-        EPOLL_CTL_ADD if exists => return Err(EEXIST),
-        EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
-        EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            let epoll_event { events, data } = uaccess::read_struct(event)?;
-            // An error or hangup is reported whether asked for or not,
-            // until a one-shot entry's report disarms it, as on Linux.
-            let events = events | EPOLLERR | EPOLLHUP;
-            map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
-        }
-        EPOLL_CTL_DEL => drop(map.remove(&fd)),
+    let interest = || -> Result<Interest> {
+        let epoll_event { events, data } = uaccess::read_struct(event)?;
+        // An error or hangup is reported whether asked for or not, until
+        // a one-shot entry's report disarms it, as on Linux.
+        let events = events | EPOLLERR | EPOLLHUP;
+        Ok(Interest { fd, file, events, data, reported: 0, seen: 0 })
+    };
+    match (op as u32, find(map)) {
+        (EPOLL_CTL_ADD, Ok(_)) => return Err(EEXIST),
+        (EPOLL_CTL_MOD | EPOLL_CTL_DEL, Err(_)) => return Err(ENOENT),
+        (EPOLL_CTL_ADD, Err(at)) => map.insert(at, interest()?),
+        (EPOLL_CTL_MOD, Ok(at)) => map[at] = interest()?,
+        (EPOLL_CTL_DEL, Ok(at)) => drop(map.remove(at)),
         _ => return Err(EINVAL),
     }
     wait::wake(Key::Ino(ino));
@@ -297,44 +307,43 @@ pub fn epoll_pwait(
     // address past the program's half (at a bad address inside it, EFAULT
     // comes as it returns, unlike Linux's).
     uaccess::bytes_mut(events, max * EVENT_SIZE)?;
-    inet::poll_ready(set.by_fd.values().filter_map(Interest::channel));
+    inet::poll_ready(set.by_fd.iter().filter_map(Interest::channel));
     let mut n = 0;
     let mut dead = false;
     let mut next = set.next;
     // From `next` on, then the fds before it.
-    let halves = [(Included(next), Unbounded), (Unbounded, Excluded(next))];
-    'look: for half in halves {
-        for (&fd, interest) in set.by_fd.range_mut(half) {
-            if n == max {
-                break 'look;
+    let from = set.by_fd.partition_point(|i| i.fd < next);
+    let (before, after) = set.by_fd.split_at_mut(from);
+    for interest in after.iter_mut().chain(before) {
+        if n == max {
+            break;
+        }
+        let Some(f) = interest.file.upgrade() else {
+            dead = true; // closed for good
+            continue;
+        };
+        let now = f.borrow().ready() & interest.events;
+        let count = f.borrow().events();
+        let edge = interest.events & EPOLLET != 0;
+        let nothing_new = count == interest.seen;
+        let report = if edge && nothing_new { now & !interest.reported } else { now };
+        interest.reported = now;
+        interest.seen = count;
+        if report != 0 {
+            let event = epoll_event { events: report, data: interest.data };
+            uaccess::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
+            if interest.events & EPOLLONESHOT != 0 {
+                interest.events = 0;
             }
-            let Some(f) = interest.file.upgrade() else {
-                dead = true; // closed for good
-                continue;
-            };
-            let now = f.borrow().ready() & interest.events;
-            let count = f.borrow().events();
-            let edge = interest.events & EPOLLET != 0;
-            let nothing_new = count == interest.seen;
-            let report = if edge && nothing_new { now & !interest.reported } else { now };
-            interest.reported = now;
-            interest.seen = count;
-            if report != 0 {
-                let event = epoll_event { events: report, data: interest.data };
-                uaccess::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
-                if interest.events & EPOLLONESHOT != 0 {
-                    interest.events = 0;
-                }
-                n += 1;
-                next = fd + 1;
-            } else if edge && let Some(id) = f.borrow().channel() {
-                wait::await_channel(id, EDGE); // nothing new, so await the next edge
-            }
+            n += 1;
+            next = interest.fd + 1;
+        } else if edge && let Some(id) = f.borrow().channel() {
+            wait::await_channel(id, EDGE); // nothing new, so await the next edge
         }
     }
     set.next = next;
     if dead {
-        set.by_fd.retain(|_, i| i.file.strong_count() > 0);
+        drop_closed(&mut set.by_fd);
     }
     found_or_wait(n as u64, timeout, sigmask)
 }
