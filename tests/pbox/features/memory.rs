@@ -421,40 +421,28 @@ print(m[0], open('/usr/local/bin/python3', 'rb').read(1)[0])";
     assert_eq!((out.output.as_str(), out.exit), ("127\n1 127\n", Exit::Code(0)));
 }
 
-/// A write far past a file's data (a byte at 1 TiB, whose page map's slots
-/// up to it are 2 GiB) is ENOSPC, as a full tmpfs gives, and the program
-/// goes on: the run doesn't end.
+/// A write far past a file's data is ENOSPC, as a full tmpfs gives, and
+/// the program goes on: the run doesn't end. So is one whose page map
+/// would outgrow the kernel heap's room, though not RAM's (a byte at 300
+/// GiB: 600 MiB of slots, under 2 GiB of RAM free), and one past any room
+/// (a byte at 1 TiB, whose slots up to it are 2 GiB), even in a file
+/// already that long; a write near its start still goes in.
 #[test]
 fn a_write_far_past_a_files_data_is_enospc() {
     let script = "import os
 fd = os.open('/tmp/sparse', os.O_CREAT | os.O_WRONLY)
-try:
-    os.pwrite(fd, b'x', 1 << 40)
-except OSError as e:
-    print(e.errno)
+def write(at):
+    try:
+        print(os.pwrite(fd, b'x', at))
+    except OSError as e:
+        print(e.errno)
+write(300 << 30)
+write(1 << 40)
 os.ftruncate(fd, 1 << 40)
-try:
-    os.pwrite(fd, b'x', (1 << 40) - 1)
-except OSError as e:
-    print(e.errno)
-print(os.pwrite(fd, b'x', 4096))";
+write((1 << 40) - 1)
+write(4096)";
     let out = python(script);
-    assert_eq!((out.output.as_str(), out.exit), ("28\n28\n1\n", Exit::Code(0)));
-}
-
-/// A write whose page map would outgrow the kernel heap's room, though not
-/// RAM's (a byte at 300 GiB: 600 MiB of slots, under 2 GiB of RAM free), is
-/// ENOSPC too, not the end of the run.
-#[test]
-fn a_write_past_the_heaps_room_is_enospc() {
-    let script = "import os
-fd = os.open('/tmp/sparse', os.O_CREAT | os.O_WRONLY)
-try:
-    os.pwrite(fd, b'x', 300 << 30)
-except OSError as e:
-    print(e.errno)";
-    let out = python(script);
-    assert_eq!((out.output.as_str(), out.exit), ("28\n", Exit::Code(0)));
+    assert_eq!((out.output.as_str(), out.exit), ("28\n28\n28\n1\n", Exit::Code(0)));
 }
 
 /// The kernel heap is outside RAM, so `-m` doesn't bound it: in 128 MiB,
