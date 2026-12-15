@@ -55,6 +55,10 @@ pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
     (count(0), count(1), &payload[COUNTS..])
 }
 
+/// Our init's name (picobox-init's binary), a file in the root of our
+/// layer over every image.
+pub const INIT_NAME: &str = "pbox-init";
+
 /// The PATH init sets when the entrypoint's variables leave it out,
 /// Docker's.
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
