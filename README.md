@@ -168,53 +168,76 @@ use `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## How it works
 
-<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
-
-Picobox pairs its own small Linux-compatible kernel with a minimal VMM. The
-guest has no virtual devices: all I/O goes through a handful of synchronous
-hypercalls, which are also what a journal records. An environment's whole
-state lives in guest memory, so branching is a copy-on-write fork of the
-VMM process.
-
-**Memory.** Guest RAM is backed by the host's demand-zeroed anonymous
-memory, so every metadata table encodes zero as empty and initialization
-takes O(1) time however much RAM is configured. Long-lived frames (written
-files) and short-lived ones (process memory) grow the frame pool from
-opposite ends, so whole 2 MB hugepages empty out when processes exit, and
-the VMM hands them back to the host directly, with no balloon driver.
-
-![Guest physical memory layout: kernel state, out-of-band metadata tables, a frame pool growing from both ends, and the read-only image](docs/memory-layout.png)
-
-**Files.** Instead of a virtual disk under OverlayFS, the container image is
-mapped read-only into guest memory and shared through the host's page
-cache. The guest reads its metadata and file data in place, with no guest
-page cache and no VM exits. Writes go to an in-memory upper layer that
-allocates state lazily, copying a file up on its first change, so files
-branch together with RAM and need no disk blocks or crash consistency.
-
-<p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
-
-![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
-
-Because the kernel runs one vCPU with virtual time and seeded randomness,
-each state follows from the one before and the next external event. Running
-the journal's events again rebuilds any past state, and branching from a
-snapshot sends the same state down a new path.
+Existing sandboxes scatter environment state across the host kernel
+(containers), a userspace kernel and host filesystem (gVisor), or guest RAM,
+virtual devices, and disks (microVMs). That makes branching slow and execution
+nondeterministic. Picobox instead co-designs a minimal guest kernel and VMM
+around three principles so all mutable state lives in guest RAM:
 
 ![Containers, gVisor, microVMs, and picoVMs compared: Picobox keeps all environment state in guest RAM for in-memory copy-on-write branching and journal replay](docs/arch.png)
 
-Without devices or a Linux boot, a picoVM starts in 1.58 ms, against 156 ms
-for bare Firecracker and seconds for Kata:
+### Architecture
+
+<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
+
+- **Deviceless interface.** The guest has no virtual hardware or drivers. All
+  external I/O (stdio, network sockets, host clock) crosses seven synchronous
+  hypercalls to a 0.8k-line VMM, giving one narrow boundary for isolation and
+  event recording.
+- **Self-contained state.** All mutable process and filesystem state lives in
+  guest RAM, with the read-only container image mapped directly into guest
+  memory. Branching is a host copy-on-write `fork` of the VMM process, with no
+  device or kernel-object serialization.
+- **Deterministic execution.** One vCPU with cooperative scheduling at system
+  calls, virtual time, and fixed-seed randomness removes internal
+  nondeterminism, so state depends only on external events.
+
+### Memory and filesystem
+
+**Host-coordinated memory.** Guest RAM is backed by the host's demand-zeroed
+anonymous memory: metadata tables encode zero as empty, so initialization takes
+O(1) time regardless of configured RAM. Long-lived frames (written files) and
+transient frames (process memory) grow from opposite ends of the frame pool, so
+whole 2 MB hugepages empty out when processes exit and the VMM hands them back
+to the host directly, with no balloon driver.
+
+![Guest physical memory layout: kernel state, out-of-band metadata tables, a frame pool growing from both ends, and the read-only image](docs/memory-layout.png)
+
+**Direct-access container filesystem.** Instead of a virtual disk under
+OverlayFS, the container image is mapped read-only into guest memory and shared
+through the host's page cache. The guest reads metadata and file data in place
+with no guest page cache and no VM exits. Writes go to an in-memory upper layer
+that copies files up on first change, so files branch together with processes
+and need no disk blocks or crash consistency.
+
+<p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
+
+### State model and primitives
+
+Because execution is deterministic and all external inputs cross the hypercall
+boundary, an environment behaves as a state machine driven by external events.
+This yields three pairs of primitives: in-memory **snapshot and branch** (CoW
+`fork`), on-disk **checkpoint and restore** (vCPU registers and non-zero
+pages), and **record and replay** via a compact event journal that rebuilds any
+past state offline.
+
+![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
+
+### Performance
+
+Without device setup or a Linux boot, a picoVM cold-starts in 1.58 ms, compared
+with 156 ms for bare Firecracker and 1.8–2.0 s for Kata:
 
 ![Launch latency of a one-shot command, broken down per runtime](docs/launch.png)
 
-Most system calls, file operations, and network paths also run faster than
-under Kata on Firecracker; external bandwidth while journaling is the
-exception:
+Direct-access files and small per-process state also make core syscalls, file
+operations, and loopback networking faster than Kata on Firecracker, with bulk
+external downloads while journaling as the main trade-off:
 
 ![Microbenchmarks relative to Kata on Firecracker for Docker, gVisor, Kata-QEMU, and Picobox](docs/microbenchmarks.png)
 
-The [paper](https://arxiv.org/abs/2612.16603) has the full design and
+See [docs/design.md](docs/design.md) and the
+[preprint](https://arxiv.org/abs/2612.16603) for the full design and
 evaluation.
 
 ## FAQ
