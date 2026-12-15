@@ -6,8 +6,8 @@ use picobox_image::{DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZE
 use picobox_runtime::store::{layer_path, meta_path, ours_path};
 use picobox_runtime::{INIT, ImageFile};
 use std::error::Error;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Read};
+use std::fs;
+use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 /// Our layer over every image (`layer`), mapped, written unless
@@ -21,6 +21,14 @@ pub fn file(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
         crate::convert(&path, |f| Ok(layer(f)?))?;
     }
     Ok(ImageFile::open(&path)?)
+}
+
+/// The paths our layer puts over every image's own, but the directories
+/// it only implies (`sys`, `etc`, ...), which keep the image's other files.
+pub(crate) fn paths() -> io::Result<Vec<String>> {
+    let changeset = layer(io::sink())?;
+    let implied = |node: &Node| matches!(node.kind, Kind::Dir { implied: true, .. });
+    Ok(changeset.into_iter().filter(|(_, node)| !implied(node)).map(|(path, _)| path).collect())
 }
 
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,
@@ -128,7 +136,7 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// - sysfs's lists of CPUs (`ETC`), beside what an image has under /sys;
 /// - our init, /pbox-init (`INIT`, padded to `INIT_ROOM`), which the
 ///   kernel boots, hiding an image's own.
-fn layer(out: &mut File) -> io::Result<Changeset> {
+fn layer(out: impl Write) -> io::Result<Changeset> {
     let mut builder = LayerBuilder::new(BufWriter::new(out))?;
     let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
     builder.insert("dev", opaque.clone());

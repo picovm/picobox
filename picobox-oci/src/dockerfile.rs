@@ -167,16 +167,13 @@ fn declare(
     }
 }
 
-/// Our layer's paths over every image (`crate::ours`): a stage's
-/// metadata has them over the image's own, where docker's image has its
-/// own, so a COPY --from through them is refused.
-const OURS: [&str; 6] =
-    ["dev", "proc", "sys", "etc/hosts", "etc/resolv.conf", picobox_image::INIT_NAME];
-
-/// Whether layer path `path` is one of `OURS`, under one, or above one.
-fn is_through_ours(path: &str) -> bool {
+/// Whether layer path `path` is one of `ours` (`ours::paths`), under one,
+/// or above one: a stage's metadata has our layer's files over the image's
+/// own, where docker's image has its own, so a COPY --from through them is
+/// refused.
+fn is_through_ours(path: &str, ours: &[String]) -> bool {
     let under = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
-    path.is_empty() || OURS.iter().any(|ours| under(path, ours) || under(ours, path))
+    path.is_empty() || ours.iter().any(|ours| under(path, ours) || under(ours, path))
 }
 
 /// A context COPY's files, each host path to its target, into `layer`
@@ -549,7 +546,8 @@ impl Building<'_> {
             return Err("a source with `..` is not supported".into());
         }
         let paths: Vec<String> = sources.iter().map(|src| layer_path(&Value::Null, src)).collect();
-        if let Some(path) = paths.iter().find(|path| is_through_ours(path)) {
+        let ours = crate::ours::paths()?;
+        if let Some(path) = paths.iter().find(|path| is_through_ours(path, &ours)) {
             return Err(format!("/{path}: through pbox's own files, not supported").into());
         }
         let hex = if let Ok(n) = from.parse::<usize>() {
@@ -798,6 +796,34 @@ mod tests {
         assert_eq!(b.image.config["rootfs"]["diff_ids"], json!([]));
     }
 
+    /// COPY --from refuses our layer's paths, what is under them and the
+    /// directories above them, and nothing else: /sys holds our CPU lists
+    /// beside the image's own files.
+    #[test]
+    fn through_ours_is_our_layer_s_paths() {
+        let ours = crate::ours::paths().unwrap();
+        let refused = [
+            "",
+            "sys",
+            "sys/devices/system/cpu",
+            "sys/devices/system/cpu/online",
+            "etc",
+            "etc/hosts",
+            "dev/null",
+            "dev/x",
+            "proc/x",
+            "pbox-init",
+        ];
+        for path in refused {
+            assert!(is_through_ours(path, &ours), "{path}");
+        }
+        let copied =
+            ["sys/x", "sys/devices/system/cpu/cpu0", "etc/passwd", "devices", "pbox-init.d"];
+        for path in copied {
+            assert!(!is_through_ours(path, &ours), "{path}");
+        }
+    }
+
     /// Each instruction or form pbox build doesn't support ends the build
     /// with a message naming it, before it reaches the store.
     #[test]
@@ -821,7 +847,10 @@ mod tests {
             ("COPY --from=build / /", "/: through pbox's own files"),
             ("COPY --from=build /etc /etc/", "/etc: through pbox's own files"),
             ("COPY --from=build /tmp/.. /x/", "a source with `..`"),
-            ("COPY --from=build /sys/x /x", "/sys/x: through pbox's own files"),
+            (
+                "COPY --from=build /sys/devices/system/cpu/online /x",
+                "/sys/devices/system/cpu/online: through pbox's own files",
+            ),
             ("COPY ../outside /x/", "outside the context"),
             ("COPY up/outside /x/", "outside the context"),
             ("COPY missing /x/", "missing: No such file"),
