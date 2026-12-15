@@ -3,7 +3,7 @@
 
 use super::args::usage;
 use super::{pid, print_name};
-use picobox_host::env::{Env, Owner, Snapshot, branches};
+use picobox_host::env::{Env, Snapshot, branches};
 use std::error::Error;
 use std::path::Path;
 
@@ -122,10 +122,10 @@ fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
 
 /// `restore`'s, `replay --at`'s, and `branch <file>`'s or `--at`'s owner: none,
 /// or `--end-with <pid>`.
-fn end_with(owner: &[&str]) -> Result<Option<Owner>, Box<dyn Error>> {
+fn end_with(owner: &[&str]) -> Result<Option<u32>, Box<dyn Error>> {
     match owner {
         [] => Ok(None),
-        ["--end-with", n] => Ok(Some(Owner::Pid(pid(n)?))),
+        ["--end-with", n] => Ok(Some(pid(n)?)),
         _ => usage(),
     }
 }

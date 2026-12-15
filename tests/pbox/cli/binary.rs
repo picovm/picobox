@@ -21,18 +21,28 @@ fn pbox_is_static_pie() {
     assert!(!kinds.contains(&PT_INTERP), "pbox names an interpreter: not static");
 }
 
+/// Whether the binary at `bin` holds `bytes`.
+fn has(bin: &str, bytes: &[u8]) -> bool {
+    std::fs::read(bin).unwrap().windows(bytes.len()).any(|w| w == bytes)
+}
+
 /// `pbox`, which serves every VM, links none of `pbox-images`' code (TLS,
 /// HTTP, archives), seen by the crates' source paths in panic locations.
 #[test]
 fn pbox_links_no_image_commands() {
-    let has = |bin: &str, path: &str| {
-        let bytes = std::fs::read(bin).unwrap();
-        bytes.windows(path.len()).any(|w| w == path.as_bytes())
-    };
     for path in ["/rustls-", "/ureq-", "/ring-", "/tar-", "/flate2-"] {
-        assert!(!has(pbox_exe(), path), "pbox has {path}");
-        assert!(has(&pbox_images(), path), "pbox-images lacks {path}");
+        assert!(!has(pbox_exe(), path.as_bytes()), "pbox has {path}");
+        assert!(has(&pbox_images(), path.as_bytes()), "pbox-images lacks {path}");
     }
+}
+
+/// `pbox-images` boots no VM (a build's RUNs run in the `pbox` it spawns),
+/// so it holds no kernel, seen by the kernel's first bytes.
+#[test]
+fn only_pbox_holds_the_kernel() {
+    let start = &picobox_host::KERNEL[..64];
+    assert!(has(pbox_exe(), start), "pbox lacks the kernel");
+    assert!(!has(&pbox_images(), start), "pbox-images has the kernel");
 }
 
 /// An image command runs the `pbox-images` beside `pbox`; a run of an
