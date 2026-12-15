@@ -1,7 +1,10 @@
 //! pbox embeds the kernel: cargo builds it for its own bare-metal target
 //! (Cargo.toml's artifact dependency), as an ELF; here it is copied flat
 //! into OUT_DIR, and its symbols beside it, so that the two match by
-//! construction and pbox needs no file but itself.
+//! construction and pbox needs no file but itself. A package from
+//! crates.io, which builds no artifact dependency and has no git
+//! repository, carries the kernel, init and the commit in prebuilt/
+//! instead (../package.sh puts them there).
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
@@ -15,15 +18,26 @@ use rustc_demangle::demangle;
 use std::env;
 use std::ffi::CStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    commit();
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("picobox-kernel");
-    let elf = env::var("CARGO_BIN_FILE_PICOBOX_KERNEL").unwrap();
+    let prebuilt = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("prebuilt");
+    let elf = if prebuilt.exists() {
+        let commit = std::fs::read_to_string(prebuilt.join("commit")).unwrap();
+        println!("cargo:rustc-env=PICOBOX_COMMIT={}", commit.trim());
+        // lib.rs's `INIT`, named as Cargo names an artifact it built.
+        let init = prebuilt.join("pbox-init");
+        println!("cargo:rustc-env=CARGO_BIN_FILE_PICOBOX_INIT={}", init.display());
+        println!("cargo:rerun-if-changed={}", prebuilt.display());
+        prebuilt.join("picobox-kernel")
+    } else {
+        commit();
+        PathBuf::from(env::var("CARGO_BIN_FILE_PICOBOX_KERNEL").unwrap())
+    };
     // Run again when the kernel is built again (and when `commit` says).
-    println!("cargo:rerun-if-changed={elf}");
+    println!("cargo:rerun-if-changed={}", elf.display());
     // The flat binary, as `objcopy -O binary` writes it, and the .bss after
     // it as zeros, so that its length is all the kernel takes (lib.rs checks
     // that the boot block is past it).

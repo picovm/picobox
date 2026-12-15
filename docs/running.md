@@ -11,6 +11,8 @@
 
 Neither binary links shared libraries, except that `pbox-oci` uses the host's NSS modules for DNS lookup during pulls, which requires a matching `glibc` version on the host.
 
+A build from the repository compiles the guest kernel and init with a pinned nightly (Cargo's artifact dependencies). `./package.sh` stages the crates a registry takes (`picobox-abi`, `picobox-image`, `picobox-vmm`, `picobox-runtime`, `picobox-oci`, `picobox`) with `picobox-runtime`'s package carrying the kernel, init and the commit already built, in `prebuilt/`, which its `build.rs` reads in their place. A build from those packages needs stable Rust alone and no git, and links dynamically (static linking is the repository's profile setting; the panic setting, abort, is carried in `picobox`'s own manifest); the script checks that it embeds the same kernel, init and commit, and that `cargo install picobox` installs both commands.
+
 ## Running an image
 
 `pbox run` starts an OCI image using its stored configuration (entrypoint, command, environment, and working directory; see [images.md](images.md)).
