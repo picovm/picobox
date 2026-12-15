@@ -22,6 +22,8 @@ libc = "0.2"
 # A record's JSON (env/list.rs's `Listing`).
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
+# The syscalls' numbers, for their names in a trace (trace.rs).
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["general", "no_std"] }
 picobox-abi.workspace = true
 picobox-image.workspace = true
 picobox-vmm.workspace = true
@@ -38,10 +40,6 @@ rustc-demangle = "0.1.28"
 picobox-abi.workspace = true
 picobox-kernel = { path = "../picobox-kernel", artifact = "bin", target = "x86_64-unknown-none" }
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["elf_uapi", "no_std"] }
-
-[dev-dependencies]
-# The syscall names' check against the numbers (trace.rs).
-linux-raw-sys = { version = "0.12.1", default-features = false, features = ["general", "no_std"] }
 
 [lints]
 workspace = true
