@@ -73,16 +73,6 @@ panic = "abort"
 codegen-units = 1
 rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
-# pbox and pbox-oci linked statically (static-pie), so a start loads no
-# libc or libgcc_s (what it means for name lookup: running.md): the
-# picobox package's units alone, its binaries and its library. The Python
-# binding (picobox-py), a shared library loaded by Python, links the
-# runtime's library dynamically, which a +crt-static unit can't be.
-[profile.release.package.picobox]
-rustflags = ["-Ctarget-feature=+crt-static"]
-[profile.dev.package.picobox]
-rustflags = ["-Ctarget-feature=+crt-static"]
-
 # The kernel and the test programs build as build dependencies (picobox-runtime's,
 # tests'), whose settings are these and not the profile's: here, release's.
 [profile.release.build-override]

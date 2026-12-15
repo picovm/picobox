@@ -208,8 +208,13 @@ impl Server {
         if grown {
             self.request = Vec::new();
             self.from_client = Vec::new();
-            // SAFETY: glibc's trim of its own free memory; nothing of ours is freed.
-            unsafe { libc::malloc_trim(0) };
+            // glibc keeps freed large blocks in its heap until trimmed;
+            // musl's malloc (the release's) unmaps them as they are freed.
+            #[cfg(target_env = "gnu")]
+            {
+                // SAFETY: glibc's trim of its own free memory; nothing of ours is freed.
+                unsafe { libc::malloc_trim(0) };
+            }
         } else {
             self.request.clear();
             self.from_client.clear();

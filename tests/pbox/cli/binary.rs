@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// `pbox` is static-pie (the picobox package's profile links it with
-/// +crt-static, Cargo.toml; running.md): no program interpreter, so a
-/// start loads no libraries, and position-independent.
+/// `pbox` is static-pie (built for musl, as released: tests/common's
+/// Cargo.toml; running.md): no program interpreter, so a start loads no
+/// libraries, and position-independent.
 #[test]
 fn pbox_is_static_pie() {
     const ET_DYN: u16 = 3;

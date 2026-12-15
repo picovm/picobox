@@ -4,14 +4,14 @@
 
 ### Binaries
 
-`cargo install --path picobox` installs the `picobox` crate's two statically linked binaries side by side (its `src/bin/`; its library is `picobox-runtime`'s, re-exported):
+`cargo install --path picobox --target x86_64-unknown-linux-musl` installs the `picobox` crate's two binaries side by side, statically linked as released (its `src/bin/`; its library is `picobox-runtime`'s, re-exported; without `--target`, they link glibc dynamically):
 
 - **`pbox`** runs, drives, and inspects environments and serves every VM.
 - **`pbox-oci`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s, so it boots no VM itself.
 
-Neither binary links shared libraries, except that `pbox-oci` uses the host's NSS modules for DNS lookup during pulls, which requires a matching `glibc` version on the host.
+Built for musl, neither binary loads a shared library, so they run on any x86-64 Linux host. `pbox-oci` looks up a registry's name with musl's resolver, which reads `/etc/hosts` and the nameservers in `/etc/resolv.conf` (systemd-resolved's stub among them), not the host's NSS modules.
 
-A build from the repository compiles the guest kernel and init with a pinned nightly (Cargo's artifact dependencies). `.github/package.sh` stages the crates a registry takes (`picobox-abi`, `picobox-image`, `picobox-vmm`, `picobox-runtime`, `picobox-oci`, `picobox`) with `picobox-runtime`'s package carrying the kernel, init and the commit already built, in `prebuilt/`, which its `build.rs` reads in their place. A build from those packages needs stable Rust alone and no git, and links dynamically (static linking is the repository's profile setting; the panic setting, abort, is carried in `picobox`'s own manifest); the script checks that it embeds the same kernel, init and commit, and that `cargo install picobox` installs both commands.
+A build from the repository compiles the guest kernel and init with a pinned nightly (Cargo's artifact dependencies). `.github/package.sh` stages the crates a registry takes (`picobox-abi`, `picobox-image`, `picobox-vmm`, `picobox-runtime`, `picobox-oci`, `picobox`) with `picobox-runtime`'s package carrying the kernel, init and the commit already built, in `prebuilt/`, which its `build.rs` reads in their place. A build from those packages needs stable Rust alone and no git, and links dynamically without `--target` (the panic setting, abort, is carried in `picobox`'s own manifest); the script checks that it embeds the same kernel, init and commit, and that `cargo install picobox` installs both commands.
 
 ## Running an image
 

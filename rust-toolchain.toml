@@ -1,5 +1,6 @@
 # rustup installs this toolchain, with the bare-metal target the kernel and
-# the guest test programs build for. Pinned: the kernel binary is part of an
+# the guest test programs build for, and musl's, which pbox and pbox-oci
+# are released for. Pinned: the kernel binary is part of an
 # environment's identity, so the compiler should not drift. Nightly for
 # Cargo's artifact dependencies (.cargo/config.toml's bindeps) and the
 # kernel's `default_field_values` (rust-lang/rust#132162).
@@ -7,4 +8,4 @@
 channel = "nightly-2026-11-10"
 profile = "minimal"
 components = ["rustfmt", "clippy", "rust-src"] # rust-src for editors
-targets = ["x86_64-unknown-none"]
+targets = ["x86_64-unknown-none", "x86_64-unknown-linux-musl"]

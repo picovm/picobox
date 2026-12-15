@@ -267,9 +267,10 @@ fn exit_before_teardown(vm: Vm) {
         // SAFETY: syscall wrappers and cpu_set_t helpers alone, on this
         // child's own stack: nothing of the parent's memory changes.
         unsafe {
-            // Idle, so it never runs before whoever waits for our exit.
-            let idle = libc::sched_param { sched_priority: 0 };
-            libc::sched_setscheduler(0, libc::SCHED_IDLE, &idle);
+            // Idle, so it never runs before whoever waits for our exit. By
+            // the syscall: musl's sched_setscheduler only returns ENOSYS.
+            let idle: libc::sched_param = std::mem::zeroed();
+            libc::syscall(libc::SYS_sched_setscheduler, 0, libc::SCHED_IDLE, &idle);
             // Any core may run it, not only our caller's.
             let mut every: libc::cpu_set_t = std::mem::zeroed();
             for core in 0..libc::CPU_SETSIZE as usize {

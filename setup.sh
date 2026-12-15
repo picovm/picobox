@@ -39,8 +39,9 @@ sysctls() {
 }
 
 toolchain() {
-	# gcc, Rust's linker; python3-venv, for README's install of the binding.
-	packages="gcc python3-venv"
+	# gcc, Rust's linker; musl-tools, musl-gcc for ring's C in pbox-oci's
+	# musl build; python3-venv, for README's install of the binding.
+	packages="gcc musl-tools python3-venv"
 	if ! dpkg -s $packages >/dev/null 2>&1; then
 		sudo apt-get update
 		sudo apt-get install -y $packages

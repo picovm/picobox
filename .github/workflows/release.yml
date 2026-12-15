@@ -15,19 +15,22 @@ jobs:
       # The wheel's version is Cargo's: the tag must name it.
       - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # rustup reads rust-toolchain.toml and installs the pinned nightly.
-      - run: cargo build --release --locked -p picobox --bins
+      # The commands for musl, static; musl-gcc for ring's C in pbox-oci.
+      - run: sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked -p picobox --bins --target x86_64-unknown-linux-musl
       # The crates as a registry takes them, built from their packages on
       # stable with the kernel and init prebuilt (.github/package.sh); published
       # nowhere yet.
       - run: rustup toolchain install stable --profile minimal && .github/package.sh
+      # The binaries in a tarball, and in the wheel beside its module
+      # (pyproject.toml), which, built on the runner, needs glibc 2.39
+      # (Ubuntu 24.04, Debian 13); older hosts run the static binaries.
       - run: |
-          strip target/release/pbox target/release/pbox-oci
           mkdir -p dist/bin
-          tar czf dist/bin/pbox-x86_64-linux.tar.gz -C target/release pbox pbox-oci
-      # The wheel carries both binaries beside the module (pyproject.toml).
-      # Built on the runner, it needs glibc 2.39 (Ubuntu 24.04, Debian 13);
-      # older hosts run the static binaries.
-      - run: cp target/release/pbox target/release/pbox-oci picobox-py/python/picobox/
+          cd target/x86_64-unknown-linux-musl/release
+          strip pbox pbox-oci
+          tar czf "$OLDPWD/dist/bin/pbox-x86_64-linux.tar.gz" pbox pbox-oci
+          cp pbox pbox-oci "$OLDPWD/picobox-py/python/picobox/"
       - run: pipx run maturin build --release --locked -m picobox-py/Cargo.toml -o dist/wheel
       # Both binaries in the wheel, executable, where the binding looks
       # first (the runner has no KVM to run them).

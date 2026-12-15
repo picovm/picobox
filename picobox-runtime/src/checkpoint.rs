@@ -222,7 +222,7 @@ fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize
 /// Linux's `PAGEMAP_SCAN` (`<linux/fs.h>`), not in libc yet: an ioctl on
 /// /proc/<pid>/pagemap filling `vec` with the ranges in `start..end`
 /// whose pages match the categories, `walk_end` where it stopped.
-const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610; // _IOWR('f', 16, struct pm_scan_arg)
+const PAGEMAP_SCAN: libc::Ioctl = 0xc060_6610_u32 as libc::Ioctl; // _IOWR('f', 16, struct pm_scan_arg)
 const PAGE_IS_FILE: u64 = 1 << 2;
 const PAGE_IS_PRESENT: u64 = 1 << 3;
 const PAGE_IS_SWAPPED: u64 = 1 << 4;
