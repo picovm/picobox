@@ -168,7 +168,7 @@ use `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## How it works
 
-![Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal](docs/architecture.png)
+<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
 
 Picobox pairs its own small Linux-compatible kernel with a minimal VMM. The
 guest has no virtual devices: all I/O goes through a handful of synchronous
@@ -192,7 +192,7 @@ page cache and no VM exits. Writes go to an in-memory upper layer that
 allocates state lazily, copying a file up on its first change, so files
 branch together with RAM and need no disk blocks or crash consistency.
 
-![Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer](docs/fs-layout.png)
+<p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
 
 ![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
 
