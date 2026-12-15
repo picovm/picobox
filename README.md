@@ -11,8 +11,12 @@ A tiny Rust kernel (7.8k lines) and VMM (0.8k) that run unmodified container ima
 - **Linux-compatible:** Runs unmodified OCI images (Python, Node, Chrome, VS
   Code, LibreOffice).
 
-Read the paper: [PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM Co-Design](https://arxiv.org/abs/2612.16603)
-<br>Shawn Wanxiang Zhong, Junxuan Liao, Xiangpeng Hao, Andrea C. Arpaci-Dusseau, and Remzi H. Arpaci-Dusseau
+> **[PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM Co-Design](https://arxiv.org/abs/2612.16603)**<br>
+> [Shawn Wanxiang Zhong](https://shawnzhong.com), [Junxuan Liao](https://pages.cs.wisc.edu/~ljx/),
+> [Xiangpeng Hao](https://xiangpeng.systems),
+> [Andrea C. Arpaci-Dusseau](https://pages.cs.wisc.edu/~dusseau/), and
+> [Remzi H. Arpaci-Dusseau](https://pages.cs.wisc.edu/~remzi/)<br>
+> *arXiv:2612.16603, 2026*
 
 ![Picobox launching and branching performance relative to Kata Containers on Firecracker](docs/teaser.png)
 
