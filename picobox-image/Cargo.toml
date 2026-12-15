@@ -10,8 +10,6 @@ publish.workspace = true
 
 # The layout and its reader, `no_std`: the guest kernel reads images in
 # place. The writers, which need an allocator, are picobox-oci's.
-[dependencies]
-picobox-abi.workspace = true
 
 [lib]
 doctest = false

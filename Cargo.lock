@@ -208,9 +208,6 @@ version = "0.1.0"
 [[package]]
 name = "picobox-image"
 version = "0.1.0"
-dependencies = [
- "picobox-abi",
-]
 
 [[package]]
 name = "picobox-init"
