@@ -1,22 +1,22 @@
 //! pbox embeds the kernel: cargo builds it for its own bare-metal target
 //! (Cargo.toml's artifact dependency), as an ELF; here it is copied flat
-//! into OUT_DIR, and its .symtab and .strtab beside it, so that the
-//! three match by construction and pbox needs no file but itself.
+//! into OUT_DIR, and its symbols beside it, so that the two match by
+//! construction and pbox needs no file but itself.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use linux_raw_sys::elf_uapi::{ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr};
+use linux_raw_sys::elf_uapi::{
+    ET_EXEC, SHF_ALLOC, SHT_NOBITS, SHT_SYMTAB, elf64_hdr, elf64_shdr, elf64_sym,
+};
+use picobox_abi::KERNEL_VIRT;
+use rustc_demangle::demangle;
 use std::env;
+use std::ffi::CStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
-
-// The panic report's reader, `function` its alone.
-#[allow(dead_code)]
-#[path = "src/trace/symbols.rs"]
-mod symbols;
 
 fn main() {
     commit();
@@ -63,21 +63,42 @@ fn main() {
     std::fs::write(out.with_extension("bin"), flat).unwrap();
     let section = |s: &elf64_shdr| &image[s.sh_offset as usize..][..s.sh_size as usize];
     let symtab = headers.iter().find(|s| s.sh_type == SHT_SYMTAB).unwrap();
-    let strtab = &headers[symtab.sh_link as usize];
-    std::fs::write(out.with_extension("symtab"), section(symtab)).unwrap();
-    std::fs::write(out.with_extension("strtab"), section(strtab)).unwrap();
-    // Where the kernel's trace probes (src/trace.rs): the addresses of
-    // symbols, by their demangled paths.
-    let symbols = symbols::symbols(section(symtab), section(strtab));
-    // Each must be found: trace.rs's `env!` stops the build without it.
+    let strtab = section(&headers[symtab.sh_link as usize]);
+    // The kernel's symbols in its half (not the linker's constants,
+    // absolute, at small values), by address, named by their demangled
+    // paths without the crate's hash. A static LLVM split into parts (a
+    // release kernel's TASKS) is named as its first, `.0`, is.
+    let mut symbols = Vec::new();
+    for sym in section(symtab).as_chunks::<{ size_of::<elf64_sym>() }>().0 {
+        // SAFETY: .symtab's entries, as the linker wrote them; integers alone.
+        let sym = unsafe { sym.as_ptr().cast::<elf64_sym>().read_unaligned() };
+        let name = CStr::from_bytes_until_nul(&strtab[sym.st_name as usize..]).unwrap();
+        let name = name.to_str().unwrap();
+        if name.is_empty() || sym.st_value < KERNEL_VIRT {
+            continue;
+        }
+        let name = format!("{:#}", demangle(name.strip_suffix(".0").unwrap_or(name)));
+        symbols.push((sym.st_value, sym.st_size, name));
+    }
+    symbols.sort_by_key(|&(addr, ..)| addr);
+    // As Rust, trace.rs's `KERNEL_SYMBOLS`, for a panic's report.
+    let entries: String = symbols
+        .iter()
+        .map(|(addr, size, name)| {
+            format!("Symbol {{ addr: {addr:#x}, size: {size}, name: {name:?} }},\n")
+        })
+        .collect();
+    std::fs::write(out.with_extension("symbols.rs"), format!("&[\n{entries}]")).unwrap();
+    // Where the kernel's trace probes (src/trace.rs), by their paths: each
+    // must be found, or trace.rs's `env!` stops the build.
     for (env, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),
         ("TASKS", "picobox_kernel::task::TASKS"),
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
     ] {
-        if let Some(symbol) = symbols.iter().find(|s| s.name == path) {
-            println!("cargo:rustc-env=PICOBOX_{env}={}", symbol.addr);
+        if let Some((addr, ..)) = symbols.iter().find(|(.., name)| name == path) {
+            println!("cargo:rustc-env=PICOBOX_{env}={addr}");
         }
     }
 }

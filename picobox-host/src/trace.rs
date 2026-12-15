@@ -8,8 +8,6 @@
 //! (build.rs). And where a failed run's guest was (`report`).
 //! docs/running.md has the line, docs/vmm.md the report.
 
-mod symbols;
-
 use crate::Vm;
 use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug};
 use picobox_abi::*;
@@ -17,7 +15,6 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use symbols::Symbol;
 
 /// The word of guest `memory` (the `Vm`'s `guest_bytes`) at the kernel address
 /// `addr` (KERNEL_VIRT maps physical 0: the kernel's image and stack), or
@@ -175,11 +172,27 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64) -> Option<String> {
     Some(format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}"))
 }
 
-/// The kernel's symbols, from those pbox embeds (`picobox_host::KERNEL_SYMTAB`),
-/// in its half: not the linker's constants (absolute, at small values).
-fn kernel_symbols() -> Vec<Symbol> {
-    let symbols = symbols::symbols(crate::KERNEL_SYMTAB, crate::KERNEL_STRTAB);
-    symbols.into_iter().filter(|s| s.addr >= KERNEL_VIRT).collect()
+/// A symbol of the kernel: its address, its size (0 for an asm label),
+/// and its name.
+struct Symbol {
+    addr: u64,
+    size: u64,
+    name: &'static str,
+}
+
+/// The kernel's symbols in its half, by address (build.rs), so a panic's
+/// report names its functions with no file or tool beside the binary.
+static KERNEL_SYMBOLS: &[Symbol] = include!(concat!(env!("OUT_DIR"), "/picobox-kernel.symbols.rs"));
+
+/// The name of the kernel function `addr` is in: the nearest sized symbol
+/// at or before it, if it reaches it; else the nearest symbol, if it is
+/// an asm label (sized 0: its code runs on to the next).
+fn function(addr: u64) -> Option<&'static str> {
+    let before = &KERNEL_SYMBOLS[..KERNEL_SYMBOLS.partition_point(|s| s.addr <= addr)];
+    let sized = before.iter().rev().find(|s| s.size > 0);
+    let covering = sized.filter(|s| addr - s.addr < s.size);
+    let label = before.last().filter(|s| s.size == 0);
+    covering.or(label).map(|s| s.name)
 }
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
@@ -230,8 +243,7 @@ pub(crate) fn open(event: u64, read_format: u64, leader: Option<&File>) -> io::R
 /// stack: the release kernel has no frame pointers.
 pub fn report(vm: &Vm) -> io::Result<String> {
     let regs = vm.vcpu.get_regs()?;
-    let symbols = kernel_symbols();
-    let name = |at| symbols::function(&symbols, at).unwrap_or("?");
+    let name = |at| function(at).unwrap_or("?");
     let mut report = format!("{regs:#x?}\nrip {:#x} is in {}\n", regs.rip, name(regs.rip));
     if let Some(top) = word(vm, regs.rsp) {
         report += &format!("the stack's top word {top:#x} is in {}\n", name(top));
@@ -317,13 +329,11 @@ mod tests {
     /// kernel.
     #[test]
     fn the_embedded_symbols_name_functions() {
-        let symbols = kernel_symbols();
-        let name = |at| symbols::function(&symbols, at);
-        assert_eq!(name(HANDLE_SYSCALL), Some("picobox_kernel::handle_syscall"));
-        assert_eq!(name(HANDLE_SYSCALL + 1), Some("picobox_kernel::handle_syscall"));
+        assert_eq!(function(HANDLE_SYSCALL), Some("picobox_kernel::handle_syscall"));
+        assert_eq!(function(HANDLE_SYSCALL + 1), Some("picobox_kernel::handle_syscall"));
         let entry = "picobox_kernel::arch::syscall_entry";
-        let at = symbols.iter().find(|s| s.name == entry).unwrap().addr;
-        assert_eq!(name(at + 4), Some(entry));
-        assert_eq!(name(KERNEL_VIRT - 1), None);
+        let at = KERNEL_SYMBOLS.iter().find(|s| s.name == entry).unwrap().addr;
+        assert_eq!(function(at + 4), Some(entry));
+        assert_eq!(function(KERNEL_VIRT - 1), None);
     }
 }

@@ -37,9 +37,6 @@ pub const COMMIT: &str = env!("PICOBOX_COMMIT");
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `pbox` always runs the kernel it was built with.
 pub const KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.bin"));
-/// Its ELF's .symtab and .strtab, for its functions' names (`symbols`).
-const KERNEL_SYMTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.symtab"));
-const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.strtab"));
 /// KERNEL's digest (build.rs): the store keeps its files by it (`store::kernel_path`).
 pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
 /// Our init (picobox-init), built for its own target, as the kernel is: a
