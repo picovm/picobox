@@ -408,7 +408,7 @@ const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 /// process with SIGSEGV, as on Linux.
 pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     let uc = regs.rsp; // the handler returned, so sp is at uc
-    let Some(ucontext) = uaccess::read_if_mapped::<[u64; UCONTEXT_WORDS]>(uc) else {
+    let Some(ucontext) = uaccess::read_struct::<[u64; UCONTEXT_WORDS]>(uc).ok() else {
         end_process(SIGSEGV); // as for a frame that can't be written
         return 0;
     };
@@ -417,7 +417,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.context.set_area(None),
-        fp => uaccess::read_if_mapped(fp).is_some_and(|area| t.context.set_area(Some(area))),
+        fp => uaccess::read_struct(fp).is_ok_and(|area| t.context.set_area(Some(area))),
     };
     if !restored {
         end_process(SIGSEGV);
@@ -542,8 +542,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     info_words[..4].copy_from_slice(&siginfo(sig, code, addr));
     // If the frame can't go on the stack (overflowed, or never set up),
     // the process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    let written =
-        uaccess::write_if_mapped(sp, &words) && uaccess::write_if_mapped(fp, &fpstate(&t.context));
+    let written = uaccess::write_struct(sp, &words).is_ok()
+        && uaccess::write_struct(fp, &fpstate(&t.context)).is_ok();
     if !written {
         return kill_current(regs, SIGSEGV);
     }

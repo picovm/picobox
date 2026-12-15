@@ -42,7 +42,7 @@ fn trinity() {
         count.unwrap_or("no count")
     );
     if console.contains("guest kernel panicked") {
-        let is_told = |l: &&str| !l.starts_with("missing") && !l.starts_with("absorbed");
+        let is_told = |l: &&str| !l.starts_with("missing");
         let told: Vec<&str> = console.lines().filter(is_told).collect();
         println!("{}", told[told.len().saturating_sub(20)..].join("\n"));
         panic!(

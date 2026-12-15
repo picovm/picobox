@@ -133,12 +133,9 @@ extern "C" fn kmain() -> ! {
     arch::enter_user(&loaded.expect("pbox-init's segments don't fit the address space"))
 }
 
-/// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
-/// had a fault absorbed (`uaccess::absorb`), `uaccess::absorbing` undoes it as
-/// the syscall returns (when it is done, about to wait, or its process has
-/// ended), before anything else runs, and the syscall fails with EFAULT.
+/// Called by arch.rs's `syscall_entry` for every syscall.
 extern "C" fn handle_syscall(regs: &mut Regs) {
-    let ret = uaccess::absorbing(regs.rax, || syscall(regs));
+    let ret = syscall(regs);
     sched::after_syscall(regs, ret);
 }
 
@@ -427,9 +424,6 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
     // SAFETY: reads a register (the faulting address), no memory.
     unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2) };
-    // A fault in the program's half that `page_fault` refuses is absorbed
-    // (`uaccess::absorb`) if it came during a syscall (the fault is then the
-    // kernel's, as no program code runs during one) or `uaccess::on_its_own`.
     let write = regs.error & PF_WRITE != 0;
     // Why a page fault's page can't be mapped; None for any other vector.
     let fault = if regs.vector == PAGE_FAULT {
@@ -449,7 +443,12 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         }
         log!("out of memory: pid {} killed", task::process().pid);
     }
-    if fault.is_some() && uaccess::absorb(cr2) {
+    // A probe of the program's memory that faults where no mapping allows
+    // returns failure (`uaccess::fixup`).
+    if fault.is_some()
+        && let Some(fixup) = uaccess::fixup(regs.rip)
+    {
+        regs.rip = fixup;
         return;
     }
     if regs.is_in_user_mode() {
@@ -459,7 +458,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         if regs.vector == GENERAL_PROTECTION {
             // The faulting instruction's bytes; both instructions answer in
             // edx:eax, and the program goes on after it.
-            let code = uaccess::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
+            let code = uaccess::read_struct::<[u8; 3]>(regs.rip).unwrap_or_default();
             let len = if code.starts_with(&RDTSC) {
                 RDTSC.len()
             } else if code == RDTSCP {

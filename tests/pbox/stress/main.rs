@@ -79,10 +79,7 @@ fn stress() {
     if gone.is_some() || leaked {
         let console = data().join(format!("run/{}.console", env.name()));
         let console = fs::read_to_string(console).unwrap_or_default();
-        let kept: Vec<&str> = console
-            .lines()
-            .filter(|l| !l.starts_with("missing") && !l.starts_with("absorbed"))
-            .collect();
+        let kept: Vec<&str> = console.lines().filter(|l| !l.starts_with("missing")).collect();
         println!("{}", kept[kept.len().saturating_sub(20)..].join("\n"));
         let replay = format!("{} replay --console {}", pbox().display(), journal.display());
         panic!("stress: {}; replay: {replay}", gone.unwrap_or("a leak".into()));

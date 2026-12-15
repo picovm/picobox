@@ -203,8 +203,8 @@ pub fn image_page(first: u32, index: u64) -> u64 {
     LAYERS + (first as u64 + index) * PAGE_SIZE
 }
 
-/// A frame's bytes, for its owner (the entry or table that holds it, the
-/// scratch page) to use while it holds the frame.
+/// A frame's bytes, for its owner (the entry or table that holds it) to use
+/// while it holds the frame.
 pub fn bytes(frame: u64) -> &'static mut [u8] {
     // SAFETY: a frame is a page of RAM in the direct map; its owner
     // doesn't keep two of these at once.

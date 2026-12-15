@@ -1,4 +1,4 @@
-//! A child frees a page and writes from it, its fault absorbed (with
+//! A child frees a page and writes from it, the probe faulting (with
 //! "fault"): the frames held after it are the same as without.
 
 use guest::linux::*;

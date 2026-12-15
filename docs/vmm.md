@@ -16,7 +16,7 @@ Only `picobox-runtime` uses `picobox-vmm`. Its crate root re-exports the entire 
 
 ## The boundary
 
-The VMM (`picobox-vmm`) is the security boundary; the guest kernel (`picobox-kernel`) is not. The kernel trusts user programs—syscall pointers are accessed directly and bad pointers are absorbed as `EFAULT` ([kernel.md](kernel.md))—so a malicious program could take over the kernel. That cannot compromise the host, though a compromised kernel could break determinism (for example, by reading the real timestamp counter).
+The VMM (`picobox-vmm`) is the security boundary; the guest kernel (`picobox-kernel`) is not. The kernel trusts user programs—syscall pointers are probed, then accessed directly, and bad pointers are `EFAULT` ([kernel.md](kernel.md))—so a malicious program could take over the kernel. That cannot compromise the host, though a compromised kernel could break determinism (for example, by reading the real timestamp counter).
 
 The host and its journals are trusted. The VMM validates response shapes only enough to fail loudly on a corrupted journal.
 

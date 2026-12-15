@@ -400,13 +400,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     if !is_covered(addr, end - addr, 0) {
         return Err(ENOMEM);
     }
-    // Check that the vector is writable throughout before writing a byte,
-    // because a fault part way would be absorbed, and the loop would go on
-    // over every page.
     let n = (end - addr) / PAGE_SIZE;
-    if !is_covered(vec, n, PROT_WRITE) {
-        return Err(EFAULT);
-    }
     let out = uaccess::bytes_mut(vec, n as usize)?;
     let pages = (addr..end).step_by(PAGE_SIZE as usize);
     for (b, page) in out.iter_mut().zip(pages) {

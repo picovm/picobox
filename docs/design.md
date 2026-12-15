@@ -67,7 +67,7 @@ The bet: agent workloads exercise a measurable slice of Linux (shells, Python, `
 
 ### Clean-slate kernel–VMM co-design
 
-The guest kernel implements Linux syscalls as real images need them (`tests/images/images.json`) and returns `ENOSYS` (logged once) for the rest. The guest kernel is *not* the security boundary: it trusts userspace (bad user pointers trigger a fault that is absorbed into `EFAULT`; see [kernel.md](kernel.md)). Programs still execute in ring 3 for Linux semantics—a stray write into kernel memory raises `SIGSEGV` instead of corrupting kernel state.
+The guest kernel implements Linux syscalls as real images need them (`tests/images/images.json`) and returns `ENOSYS` (logged once) for the rest. The guest kernel is *not* the security boundary: it trusts userspace (a bad user pointer is found by a probe before the syscall acts, and the syscall returns `EFAULT`; see [kernel.md](kernel.md)). Programs still execute in ring 3 for Linux semantics—a stray write into kernel memory raises `SIGSEGV` instead of corrupting kernel state.
 
 The VMM is the security boundary. A guest can send output, dial and close connections, receive stdin and network data, and exit. The host also reads the kernel's free-page accounting while the vCPU is stopped to reclaim memory. Any unexpected VM exit ends the VM. There are no virtual devices, host mounts, or shared directories—the OCI image is the only host data the guest reads. A compromised guest kernel can break its own determinism, not the host.
 

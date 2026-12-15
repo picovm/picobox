@@ -37,9 +37,9 @@ then the kernel's reads there: EFAULT [true, true]
 select of two bad sets far apart: EFAULT true, a page between kept true
 read into a bad pointer from an empty pipe: EFAULT true
 then a write from the bad pointer: EFAULT true
-a read half into a gap: EFAULT or 4096 true
-its mapped page read true
 then a write from the gap: EFAULT true
+a short file read into it: 3, at its end 0
+a pipe read into 1 TiB never touched: 3
 getrandom of 64 GiB into a gap: EFAULT true
 unlink of a path into a gap: EFAULT true
 the file it would name: still there true

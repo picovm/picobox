@@ -350,7 +350,10 @@ pub fn sendto(fd: u64, buf: u64, len: u64, flags: u32, addr: u64, addr_len: u64)
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u32, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    let received = recv(&socket, uaccess::bytes_mut(buf, len as usize)?, nonblock, flags)?;
+    // No receive gives more than MAX_SEND: the pages past it aren't probed
+    // (as `file::read`).
+    let out = uaccess::bytes_mut(buf, len.min(MAX_SEND as u64) as usize)?;
+    let received = recv(&socket, out, nonblock, flags)?;
     if addr != 0 {
         uaccess::write_with_len(&received.from, addr, addr_len)?;
     }
@@ -540,10 +543,9 @@ pub fn send(
 }
 
 /// Send bytes out on a VMM channel from boot, all of them taken, a SEND at
-/// a time, with none after a SEND that absorbed a fault (a huge buffer
-/// over a gap would go out as zeros without end).
+/// a time.
 fn output(channel: Channel, bytes: &[u8]) -> u64 {
-    for chunk in bytes.chunks(MAX_SEND).take_while(|_| !uaccess::has_absorbed()) {
+    for chunk in bytes.chunks(MAX_SEND) {
         let _ = crate::hypercall::call(&Hypercall::Send { channel, to: None, bytes: chunk });
     }
     bytes.len() as u64
@@ -1039,7 +1041,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u32) -> Re
     }
     // Cut, not refused, as Linux's sendmsg does.
     let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
-    let to = uaccess::read_bytes(m.msg_name as u64, len)?;
+    let to = uaccess::bytes(m.msg_name as u64, len)?;
     let mut bytes = Vec::new();
     for v in uaccess::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
         let room = MAX_SEND - bytes.len();
@@ -1139,7 +1141,7 @@ fn user_sockaddr(addr: u64, len: u64) -> Result<&'static [u8]> {
     if len > SOCKADDR_STORAGE {
         return Err(EINVAL);
     }
-    uaccess::read_bytes(addr, len)
+    uaccess::bytes(addr, len)
 }
 
 /// A sockaddr_un's family: all of an unnamed one's address.

@@ -12,9 +12,8 @@ const BAD: u64 = 8;
 pub fn run() -> u64 {
     let efault = |ret: i64| ret == -(EFAULT as i64);
     if guest::args().nth(1) == Some(c"in-vm") {
-        // A write from a buffer whose second page isn't mapped (unlike
-        // Linux): what precedes the fault, and the gap as zeros, goes out,
-        // and the write is EFAULT.
+        // A write from a buffer whose second page isn't mapped: EFAULT,
+        // nothing written (unlike Linux, which writes what precedes it).
         let rw = (PROT_READ | PROT_WRITE) as u64;
         let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
         let two = syscall6(__NR_mmap, 0, 8192, rw, anon, u64::MAX, 0) as u64;
@@ -26,9 +25,36 @@ pub fn run() -> u64 {
         let mut held = 0u32;
         syscall3(__NR_ioctl, r, guest::ioctl::FIONREAD as u64, &raw mut held as u64);
         println!("a pipe from a buffer into a gap: EFAULT {}, it holds {held}", efault(into));
+        // A read half into a gap: EFAULT, the first page as it was (Linux
+        // fills it and returns 4096).
+        let zero = guest::open(c"/dev/zero", O_RDONLY) as u64;
+        unsafe { (two as *mut u8).write(1) };
+        let half = syscall3(__NR_read, zero, two, 8192);
+        let kept = unsafe { (two as *const u8).read() } == 1;
+        println!("a read half into a gap: EFAULT {}, its first page kept {kept}", efault(half));
+        // A file: EFAULT, nothing of it written (zeros there once the file
+        // grows), whichever page faults (Linux's counts are 96, then 4096).
+        unsafe { core::ptr::write_bytes(two as *mut u8, 1, 4096) };
+        let file = guest::open(c"/badptr-file", O_RDWR | O_CREAT | O_TRUNC) as u64;
+        let none = syscall3(__NR_write, file, two + 4000, 5000);
+        syscall3(__NR_ftruncate, file, 4096, 0);
+        let mut back = [1u8; 4096];
+        syscall6(__NR_pread64, file, back.as_mut_ptr() as u64, 4096, 0, 0, 0);
+        let zeros = back.iter().all(|&b| b == 0);
+        let one = syscall6(__NR_pwrite64, file, two, 8192, 4096, 0, 0);
+        let (none, one) = (efault(none), efault(one));
+        println!("a file from a buffer into a gap: EFAULT {none}, zeros {zeros}, then EFAULT {one}");
+        // A gap between two mapped pages: each page is probed, not only the
+        // ends (Linux's counts are 96, then 96).
+        let three = syscall6(__NR_mmap, 0, 3 * 4096, rw, anon, u64::MAX, 0) as u64;
+        syscall3(__NR_munmap, three + 4096, 4096, 0);
+        unsafe { (three as *mut u8).write(1) };
+        let out = syscall3(__NR_write, file, three + 4000, 8192);
+        let into = syscall3(__NR_read, zero, three + 4000, 8192);
+        let kept = unsafe { (three as *const u8).read() } == 1;
+        println!("a buffer around a gap: EFAULT {} {}, kept {kept}", efault(out), efault(into));
         // 256 MiB to stdout from a page before a gap (at 1 << 44, where
-        // the length stays in the program's half): the chunk the gap
-        // begins in goes out, its rest as zeros, and none after it.
+        // the length stays in the program's half): the same.
         let fixed = anon | MAP_FIXED as u64;
         let page = syscall6(__NR_mmap, (1 << 44) - 4096, 4096, rw, fixed, u64::MAX, 0) as u64;
         let huge = syscall3(__NR_write, 1, page + 4000, 1 << 28);
@@ -157,7 +183,7 @@ pub fn run() -> u64 {
     let after = [BAD, BAD + 64 * 4096].map(|at| efault(syscall3(__NR_access, at, F_OK as u64, 0)));
     println!("then the kernel's reads there: EFAULT {after:?}");
     // Two bad pointers far apart, a page in use between them: it keeps
-    // its bytes (what is put back is only what was absorbed).
+    // its bytes.
     let live = syscall6(__NR_mmap, 0, 4096, rw, anon, u64::MAX, 0) as u64;
     unsafe { (live as *mut [u64; 2]).write(old) };
     let none_yet = [0u64; 2];
@@ -181,18 +207,26 @@ pub fn run() -> u64 {
     guest::wait(pid);
     let from = syscall3(__NR_write, file, BAD, 1);
     println!("then a write from the bad pointer: EFAULT {}", efault(from));
-    // A buffer whose second page isn't mapped: the first gets the data
-    // (Linux returns what it copied, 4096; here, EFAULT).
+    // A buffer whose second page isn't mapped (a read half into it: in-vm).
     let two = syscall6(__NR_mmap, 0, 8192, rw, anon, u64::MAX, 0) as u64;
-    syscall3(__NR_munmap, two + 4096, 4096, 0);
     let zero = guest::open(c"/dev/zero", O_RDONLY) as u64;
-    unsafe { (two as *mut u8).write(1) };
-    let half = syscall3(__NR_read, zero, two, 8192);
-    let first = unsafe { (two as *const u8).read() } == 0;
-    println!("a read half into a gap: EFAULT or 4096 {}", efault(half) || half == 4096);
-    println!("its mapped page read {first}");
+    syscall3(__NR_munmap, two + 4096, 4096, 0);
     let from = syscall3(__NR_write, file, two + 4096, 1);
     println!("then a write from the gap: EFAULT {}", efault(from));
+    // A file shorter than a buffer half into a gap: its bytes fit before it.
+    let short = guest::open(c"data/badptr-short", O_RDWR | O_CREAT | O_TRUNC) as u64;
+    guest::write(short, b"abc");
+    let got = syscall6(__NR_pread64, short, two, 8192, 0, 0, 0);
+    let end = syscall6(__NR_pread64, short, two, 8192, 3, 0, 0);
+    println!("a short file read into it: {got}, at its end {end}");
+    // A pipe read into 1 TiB never touched: only what a read can fill is
+    // probed (a probed page is RAM).
+    let flags = (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64;
+    let vast = syscall6(__NR_mmap, 0, 1 << 40, rw, flags, u64::MAX, 0) as u64;
+    let (r, w) = guest::pipe(0);
+    guest::write(w, b"abc");
+    let got = syscall3(__NR_read, r, vast, 1 << 40);
+    println!("a pipe read into 1 TiB never touched: {got}");
     // getrandom of 64 GiB into a range no mapping covers (at 1 << 43): it
     // stops at the first page, EFAULT, not after making them all.
     let random = syscall3(__NR_getrandom, 1 << 43, 1 << 36, 0);
@@ -228,8 +262,8 @@ pub fn run() -> u64 {
         "setitimer of a bad new value: EFAULT {}, the old one unwritten {unwritten}",
         efault(timer)
     );
-    // A bad argv for exec, or bad args for clone3, read as zeros would
-    // still run a program, or make a child: EFAULT first.
+    // A bad argv for exec, or bad args for clone3: EFAULT before a program
+    // runs or a child is made.
     let me = guest::args().next().unwrap().as_ptr() as u64;
     println!("execve of a bad argv: EFAULT {}", efault(syscall3(__NR_execve, me, BAD, 0)));
     let clone3 = syscall3(__NR_clone3, BAD, size_of::<clone_args>() as u64, 0);
@@ -242,8 +276,7 @@ pub fn run() -> u64 {
         efault(clone3),
         child == -(ECHILD as i64)
     );
-    // A read of /dev/zero, 512 GiB into a gap: EFAULT at its first page,
-    // not every page absorbed until RAM runs out.
+    // A read of /dev/zero, 512 GiB into a gap: EFAULT at its first page.
     let pid = guest::fork();
     if pid == 0 {
         let huge = syscall3(__NR_read, zero, 1 << 44, 1 << 39);
@@ -252,7 +285,7 @@ pub fn run() -> u64 {
     let status = guest::wait(pid);
     println!("a read of 512 GiB into a gap: EFAULT {}", status == 0);
     // A file of 1 TiB, all a hole, read 512 GiB into the gap: EFAULT at
-    // its first page, not every page absorbed until RAM runs out.
+    // its first page.
     let path = c"data/sparse";
     let flags = (O_RDWR | O_CREAT | O_TRUNC) as u64;
     let sparse = syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags, 0o644) as u64;
@@ -288,9 +321,9 @@ pub fn run() -> u64 {
         "then the parent's read there: EFAULT {}, the pages beside kept {kept}",
         efault(again)
     );
-    // A copy-on-write page the kernel writes is copied, not absorbed: the
-    // child's read lands in its copy (its page not touched before), the
-    // parent's page as it was.
+    // A copy-on-write page the kernel writes is copied first (its probe's
+    // write): the child's read lands in its copy (its page not touched
+    // before), the parent's page as it was.
     let word = syscall6(__NR_mmap, 0, 4096, rw, anon, u64::MAX, 0) as u64;
     unsafe { (word as *mut [u8; 3]).write(*b"---") };
     let pid = guest::fork();

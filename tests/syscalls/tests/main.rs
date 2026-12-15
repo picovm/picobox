@@ -172,19 +172,12 @@ fn comparable(output: &str) -> String {
 }
 
 /// The program must behave in the VM exactly as it does natively.
-/// No fault is absorbed in it, but in those that pass bad pointers on
-/// purpose: badptr, mmap's Chromium probe, and maskretry. Gives the VM's log.
+/// Gives the VM's log.
 fn assert_same_as_host(name: &str) -> String {
     let env = [&PATH[..]];
     let (vm, log) = vm_console(image(name), &[&in_vm(name)], &env, "/", None);
     let vm = Outcome { output: kept_form(&vm.output), exit: vm.exit };
-    assert_eq!(vm, expected(name), "{name}: VM vs. host");
-    let absorbed = log.contains("absorbed: ");
-    let on_purpose = ["badptr", "mmap", "maskretry"].contains(&name);
-    assert_eq!(absorbed, on_purpose, "{name}'s log:\n{log}");
-    // badptr's two large reads into a gap are EFAULT, each fault logged.
-    let huge = log.matches("fault at 0x1000000").count();
-    assert_eq!(huge, 2 * (name == "badptr") as usize, "{name}'s log:\n{log}");
+    assert_eq!(vm, expected(name), "{name}: VM vs. host\n{log}");
     log
 }
 
@@ -494,14 +487,12 @@ fn staleawait() {
     assert_eq!(waits, 5, "{lines:#?}");
 }
 
-/// The scratch frame an absorbed fault maps is the kernel heap's, outside
-/// RAM: a fault absorbed on a freed page leaves as many free 2 MiB pages
-/// (abi's `HUGE_PAGES`) as a run without one.
+/// A probe's fault on a freed page leaves as many free 2 MiB pages (abi's
+/// `HUGE_PAGES`) as a run without one, and writes nothing.
 #[test]
 fn freedfault() {
     use picobox_abi::{HUGE_PAGE_BYTES, HUGE_PAGE_SIZE, HUGE_PAGES};
-    // Free 2 MiB pages after a run, what it wrote, and whether a fault was
-    // absorbed.
+    // Free 2 MiB pages after a run, and what it wrote.
     let all_free = |args: &[&str]| {
         let run = test_run(&[&["/freedfault"], args].concat(), &[], "/");
         let mut vm = boot(image("freedfault"), &run);
@@ -513,33 +504,28 @@ fn freedfault() {
         // Each record's first u16 is its count (abi's `HugePage`).
         let (records, _) = bytes.as_chunks::<{ HUGE_PAGE_BYTES as usize }>();
         let free = records.iter().filter(|r| u16::from_le_bytes([r[0], r[1]]) == 0);
-        let absorbed = String::from_utf8_lossy(&host.source.console).contains("absorbed: ");
-        (free.count(), host.source.output, absorbed)
+        (free.count(), host.source.output)
     };
-    let (without, written, absorbed) = all_free(&[]);
-    assert_eq!((written.as_slice(), absorbed, without > 0), (&b"x"[..], false, true));
-    assert_eq!(all_free(&["fault"]), (without, vec![0], true));
+    let (without, written) = all_free(&[]);
+    assert_eq!((written.as_slice(), without > 0), (&b"x"[..], true));
+    assert_eq!(all_free(&["fault"]), (without, vec![]));
 }
 
-/// A fault absorbed while the kernel copies a write to stdout into the
-/// hypercall buffer is logged as the syscall returns, not mid-copy. A
-/// write from a buffer into a gap writes what it copied, then is EFAULT
-/// (Linux writes none), without sending the whole gap as zeros.
+/// A write from a buffer into a gap is EFAULT with nothing written (Linux
+/// writes the bytes before the gap): to stdout, to a pipe, and a huge one
+/// to stdout.
 #[test]
 fn badptr_in_vm() {
     let (out, log) = vm_console(image("badptr"), &["/badptr", "in-vm"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     assert!(out.output.len() < 1 << 20, "{} bytes out", out.output.len());
-    let first = "stdout from a buffer into a gap: EFAULT true\n\
-        a pipe from a buffer into a gap: EFAULT true, it holds 5000\n";
-    let last = "\nstdout of 256 MiB from a buffer into a gap: EFAULT true\n";
-    let (before, _) = out.output.rsplit_once(last).expect("the huge write's line");
-    // Between them, one SEND of zeros (the mapped page's, then the gap's).
-    let zeros = before.trim_end_matches('\0');
-    assert!(zeros.ends_with(first), "{out:?}");
-    let send = picobox_abi::MAX_SEND;
-    assert_eq!(before.len() - zeros.len(), send, "{out:?}");
-    assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
+    let expected = "\nstdout from a buffer into a gap: EFAULT true\n\
+        a pipe from a buffer into a gap: EFAULT true, it holds 0\n\
+        a read half into a gap: EFAULT true, its first page kept true\n\
+        a file from a buffer into a gap: EFAULT true, zeros true, then EFAULT true\n\
+        a buffer around a gap: EFAULT true true, kept true\n\
+        \nstdout of 256 MiB from a buffer into a gap: EFAULT true\n";
+    assert_eq!(out.output, expected, "{log}");
 }
 
 /// A walk through /proc/self/fd/N takes no inode number from the files
@@ -818,7 +804,6 @@ fn inotify() {
         poll: 0 0x0\nepoll: added 0, ready 0\nrm_watch: -22\nclose: 0\ninit: nonblock false\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
     assert!(log.contains("missing inotify watches (refused, ENOSPC)\n"), "{log}");
-    assert!(!log.contains("absorbed: "), "{log}");
 }
 
 /// epoll.rs, given a host server's port and `host_address` (in the VM,

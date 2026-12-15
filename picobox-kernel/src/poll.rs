@@ -307,9 +307,7 @@ pub fn epoll_pwait(
     let (set, ino) = interests(epfd)?;
     wait::wait_on(Key::Ino(ino));
     let mut set = set.borrow_mut();
-    // EFAULT comes before any interest is marked reported, for NULL or an
-    // address past the program's half (at a bad address inside it, EFAULT
-    // comes as it returns, unlike Linux's).
+    // EFAULT comes before any interest is marked reported.
     uaccess::bytes_mut(events, max * EVENT_SIZE)?;
     inet::poll_ready(set.by_fd.iter().filter_map(Interest::channel));
     let mut n = 0;

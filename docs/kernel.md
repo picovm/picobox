@@ -17,7 +17,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 | `hypercall.rs` | VMM interface: hypercalls, output, exit, and logging (`log!`, `missing!`). Boot channels are exposed as sockets (`socket::boot_channel`, `inet::read_control`). | here, [vmm.md](vmm.md) |
 | **Memory** | *Depends on the machine and image files (`fs.rs`); queries `task::mm_slot`, `file::mappable`, and `task::process`.* | |
 | `mm.rs` | Process address spaces: VMAs, `mmap`, page faults, `brk`, and System V shared memory. | [memory.md](memory.md) |
-| `uaccess.rs` | In-place access to user memory; absorbs faults at bad addresses into `EFAULT`. | here |
+| `uaccess.rs` | In-place access to user memory, probed first: a bad address is `EFAULT` before the syscall acts. | here |
 | **Processes** | *Depends on memory, the machine, and files (for `exec` and fd tables).* | |
 | `task.rs` | Threads and processes: `clone`, `exec`, `exit`, `wait`, PIDs/PGIDs, limits, usage, `prctl`, `arch_prctl`, UIDs/GIDs. | [processes.md](processes.md) |
 | `wait.rs` | Thread wait state (`Run`), wait keys (`Key`, `Waits`), blocking/waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), hashed wait lists, and futexes. | [processes.md](processes.md) |
@@ -52,7 +52,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 
 Two rules are enforced by convention rather than the Rust compiler:
 
-1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` returns `&'static mut` and `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including any access to user memory, which can trigger a page fault and re-enter `mm()`. Because the compiler does not see fault-handler side effects, absorbed-fault state is read behind a compiler barrier (`uaccess::fenced_record`), and setting `in_syscall` is followed by the same barrier so accesses cannot hoist before it.
+1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` returns `&'static mut` and `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including any access to user memory, which can trigger a page fault and re-enter `mm()`.
 2. **Waiting and readiness**: A file's readiness check (`ready`, a pipe's `room`, or a host socket's `await_channel`) must register its wait keys *before* testing readiness, regardless of whether it turns out to be ready ([processes.md](processes.md)). Naming keys only when not ready causes lost wake-ups. A listener registers its own key (woken by `connect`); an unconnected socket registers none and is always ready (`POLLHUP`).
 
 ## The kernel's words
@@ -68,7 +68,7 @@ Consistent naming is used across all kernel modules:
 
 All global kernel state lives in statics—one struct per subsystem where a module has several (`Frames`, `Fs`, `Clock`). Statics fall into two categories:
 
-- **`OneCpu`**: wraps `Cell`s (scalars, counters, `CLOCK`, `HEAP`) or structs mixing `Cell` and `Unchecked` (`SCHED`, `ABSORBED`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
+- **`OneCpu`**: wraps `Cell`s (scalars, counters, `CLOCK`, `HEAP`) or structs mixing `Cell` and `Unchecked` (`SCHED`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
 - **`Unchecked`**: wraps mutable containers (`TASKS`, `FS`, `RAM`, `LOCKS`, `WHOLE_LOCKS`, `PASSED`, socket and channel tables) whose `get` hands out `&mut`.
 - **`static mut`**: used only for the CPU hardware tables (`arch.rs`) and static boot page tables (`paging.rs`).
 
@@ -83,7 +83,6 @@ State structs use Rust's `default_field_values` so their statics initialize conc
 | System V segments (`SEGMENTS`) | `mm.rs` | Backing file and removed flag per segment | Boot; removed segment freed on next `shm*` call once detached |
 | Fd tables (`Files`) | `fd.rs` | Open fds, close-on-exec flags, cwd, root dir, umask | Close-on-exec closed at `exec`; dropped at `exit` |
 | File locks (`LOCKS`, `WHOLE_LOCKS`) | `fd.rs` | Record (`fcntl`) and whole-file (`flock`) locks | Boot; cleared on unlock or owner close |
-| Absorbed faults (`ABSORBED`) | `uaccess.rs` | Absorbed page entries and scratch frame | Put back on every syscall return and process exit |
 | Frames & heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | Physical frames and counts ([memory.md](memory.md)); heap free lists | Boot |
 | File tree (`FS`) | `fs.rs` | Image metadata, next inode number, live `image_vnodes` | Boot; unmodified vnode dropped with last holder |
 | `/proc` & PTYs | `pseudo.rs`, `pty.rs` | `/proc` inode numbers/names; next PTY number | Boot |
@@ -103,7 +102,7 @@ Every `unsafe` operation is wrapped in its own block with a `// SAFETY:` comment
 Unchecked invariants the kernel relies on:
 
 - **`Unchecked` aliasing**: single CPU, no preemption, no interrupts, and no `&mut` from `Unchecked::get` (or helpers like `process()`, `files()`, `mm()`, `current()`) held across any call that could re-enter the same static—including user memory accesses that may fault into `mm()`.
-- **User memory slices**: `uaccess` slices may span unmapped memory, and two slices in one syscall may overlap.
+- **User memory slices**: `uaccess` slices are probed first, so every page of one stays mapped for the rest of the syscall; two slices in one syscall may overlap.
 - **`Fd` drop ordering**: dropping an `Fd` releases record locks via `process()`, so fds are never dropped while holding `&mut` to a process or thread (`end_process` and `begin_new_exec` close fds first).
 
 Two known aliasing violations exist today and are kept deliberately:
@@ -130,17 +129,16 @@ Console output is gated on the boot block's `console` flag (`hypercall::Calls.lo
 
 ### User memory access (`uaccess.rs`)
 
-Syscalls access user memory in place through `uaccess.rs` (`uaccess::bytes`, `read_struct`, `write_struct`, `cstr`, etc.) without checking page tables up front. Only `NULL` and addresses in the kernel half return `EFAULT` immediately.
+Syscalls access user memory in place through `uaccess.rs` (`uaccess::bytes`, `read_struct`, `write_struct`, `cstr`, etc.) without looking at the mappings. Only `NULL` and addresses in the kernel half return `EFAULT` at once. Before a range is used, it is probed: `probe_read` loads a byte of each page, `probe_write` adds zero to a byte of each page (so a copy-on-write page is the process's own first), and `cstr` finds a string's NUL with `scan_user`, a word at a time. These asm routines are the only instructions that touch a program's memory before the kernel knows it is mapped.
 
-When a syscall touches an unmapped or `PROT_NONE` user page:
+When a probe touches an unmapped or `PROT_NONE` user page:
 
 1. The page fault handler runs first (handling demand paging and copy-on-write normally).
-2. If the fault is invalid and occurs inside a syscall (`uaccess::absorbing`), `uaccess::absorb` maps a kernel scratch frame at that user page (saving the replaced PTE), and the copy continues reading zeros or writing into the scratch frame.
-3. On syscall return (or `task::end_process`), `uaccess::put_back` restores every saved PTE, zeroes the scratch frame, logs the first absorbed page on the console, and makes the syscall return `EFAULT`.
+2. If `mm::page_fault` refuses it and its instruction is one of the probes' (`uaccess::fixup`), the handler resumes at the probes' `probe_fault`, which returns failure, and the syscall returns `EFAULT` before it acts. Any other kernel fault panics.
 
-To prevent unbounded loops over huge bad buffers, any loop copying a user-supplied length checks `uaccess::has_absorbed` per page or chunk and stops at the first absorbed fault (`/dev/zero`, `getrandom`, `fs::read_pages`, `fs::write`, and `STDOUT`/`STDERR` writes). Helpers that read structured inputs (`read_struct`, `read_bytes`, `cstr`) return `EFAULT` immediately if a fault was absorbed, before the syscall acts on the data.
+A probed page stays mapped for the rest of the syscall: no syscall that holds a buffer or a path unmaps memory (`execve` copies what it keeps before the old space goes), and a page dropped meanwhile faults back in. A `read` or `recvfrom` probes only what it can fill (what is left of a file; `MAX_SEND` from a pipe, socket, pty or eventfd), since a program's buffer is often larger and its pages past that, which a probe would make RAM, may never be touched.
 
-Faults in kernel mode outside a syscall—or at any kernel address—panic, with two exceptions that use `uaccess::write_if_mapped` / `read_if_mapped`:
+The same probes serve accesses outside a syscall's own buffers:
 
 - Signal frame setup (`signal.rs`) or `rt_sigreturn` on an unmapped stack kills the process with `SIGSEGV`.
 - Optional TID writes (`set_tid_address`, `CLONE_CHILD_SETTID`, `CLONE_PARENT_SETTID`) are silently skipped on bad addresses, matching Linux.

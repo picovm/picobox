@@ -59,7 +59,7 @@ pub static CALLS: OneCpu<Calls> = OneCpu(Calls { .. });
 pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     // SAFETY: the call area holds a `CallArea` (picobox-abi asserts it fits),
     // in the direct map, used only here; the response returned is read
-    // before the next call (`absorbing` logs its fault late for that).
+    // before the next call.
     let shared = unsafe { &mut *arch::phys(HYPERCALL_AREA.0).cast::<CallArea>() };
     let len = call.encode(&mut shared.request);
     // SAFETY: the VMM handles the port's exit before the guest goes on,

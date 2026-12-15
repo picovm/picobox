@@ -12,7 +12,6 @@ use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
-use picobox_abi::PAGE_SIZE;
 use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Dirent};
 
 // ## Devices
@@ -23,24 +22,22 @@ use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Dirent};
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     match number {
         DEV_NULL => return 0,
-        DEV_ZERO => pages(out).for_each(|page| page.fill(0)),
+        DEV_ZERO => out.fill(0),
         DEV_RANDOM | DEV_URANDOM => random(out),
         _ => unreachable!("device {number:#x}"),
     }
     out.len()
 }
 
-/// A write to device `number`; returns the bytes it takes (all of them; an
-/// absorbed fault fails the write as it returns). Writes to /dev/random
-/// and /dev/urandom are mixed into the generator, as on Linux (so a
-/// harness can give a copy a stream of its own); the rest are dropped.
+/// A write to device `number`; returns the bytes it takes (all of them).
+/// Writes to /dev/random and /dev/urandom are mixed into the generator, as
+/// on Linux (so a harness can give a copy a stream of its own); the rest
+/// are dropped.
 pub fn dev_write(number: u32, bytes: &[u8]) -> usize {
     if !matches!(number, DEV_RANDOM | DEV_URANDOM) {
         return bytes.len();
     }
-    // A page at a time, stopping at a fault absorbed, as `pages`.
-    let chunks = bytes.chunks(PAGE_SIZE as usize);
-    for &b in chunks.take_while(|_| !uaccess::has_absorbed()).flatten() {
+    for &b in bytes {
         RANDOM.update(|s| (s ^ b as u64).wrapping_mul(GOLDEN));
     }
     // Not xorshift's fixed point, 0, which a mix can land on.
@@ -60,23 +57,13 @@ pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
 }
 
 /// The same bytes every run (except after writes: `dev_write`), for
-/// getrandom, /dev/urandom, and AT_RANDOM, filled a page at a time
-/// (`pages`). Each step gives eight bytes, and the leftover of a call's
-/// last step is dropped.
+/// getrandom, /dev/urandom, and AT_RANDOM. Each step gives eight bytes,
+/// and the leftover of a call's last step is dropped.
 pub fn random(out: &mut [u8]) {
-    for page in pages(out) {
-        for bytes in page.chunks_mut(8) {
-            let step = xorshift(&RANDOM).to_le_bytes();
-            bytes.copy_from_slice(&step[..bytes.len()]);
-        }
+    for bytes in out.chunks_mut(8) {
+        let step = xorshift(&RANDOM).to_le_bytes();
+        bytes.copy_from_slice(&step[..bytes.len()]);
     }
-}
-
-/// A program's buffer a page at a time, stopping at the first absorbed
-/// fault, so a buffer running into a gap stops there rather than after a
-/// length the program may make huge.
-fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
-    out.chunks_mut(PAGE_SIZE as usize).take_while(|_| !uaccess::has_absorbed())
 }
 
 // ## /proc

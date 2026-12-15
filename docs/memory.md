@@ -27,7 +27,7 @@ The kernel's first GiB is laid out by [memory.rs](../picobox-abi/src/memory.rs):
 
 - **First 2 MiB**: the kernel stack (grows downward toward unmapped page `0`, so a stack overflow faults and ends the VM), `KERNEL_SLOT` (including the static boot page tables), and `HYPERCALL_AREA`.
 - **Kernel tables (from 2 MiB)**: sized for the maximum limits (63 GiB RAM, 4 million inodes) and accessed through the direct map—`HUGE_PAGES` (per-2-MiB-page allocation counts), `FRAMES` (per-frame reference count minus 1), and `IMAGE_VNODES` (live vnode pointers). Boot does not touch them, so the host only backs pages that are actually populated.
-- **Kernel heap (`HEAP`)**: grows upward toward `RAM_START`, backed in 4 KiB pages outside `-m`. Uses power-of-two size-class free lists (starting at 16 bytes); freed blocks remain on their class's list and are never returned to the host. `/proc/meminfo` reports allocated heap space as `Slab`. The scratch frame for absorbed `uaccess` faults comes from the heap.
+- **Kernel heap (`HEAP`)**: grows upward toward `RAM_START`, backed in 4 KiB pages outside `-m`. Uses power-of-two size-class free lists (starting at 16 bytes); freed blocks remain on their class's list and are never returned to the host. `/proc/meminfo` reports allocated heap space as `Slab`.
 
 Guest RAM starts at `RAM_START` (1 GiB, default 2 GiB via `pbox run -m`) and is allocated from both ends (`frame::Lifetime`):
 
@@ -43,7 +43,7 @@ Reference counts are 32-bit (storing `holders - 1`, so a fresh zeroed slot means
 ### Out-of-memory behavior
 
 - **User-mode page fault**: if RAM is exhausted during a user fault (anonymous page, COW copy, private file copy, or page table), the faulting process is killed with `SIGKILL` (status `9`, shell exit `137`; `mm::page_frame`), logged on `--console` as `out of memory: pid N killed`, and the VM continues. Unlike Linux's OOM killer, no process scoring is performed—the faulting process dies.
-- **Kernel-mode exhaustion**: if a kernel-mode fault (e.g., syscall copy into fresh memory, signal frame), kernel heap exhaustion, or non-fault page-table allocation (`fork`, `exec`, `mremap`) runs out of memory, the VM exits cleanly with status `137` (`frame::out_of_memory`), not a panic.
+- **Kernel-mode exhaustion**: if a kernel-mode fault (e.g., a syscall's probe of fresh memory, a signal frame), kernel heap exhaustion, or non-fault page-table allocation (`fork`, `exec`, `mremap`) runs out of memory, the VM exits cleanly with status `137` (`frame::out_of_memory`), not a panic.
 - **Shared mapping failure**: if a shared mapping cannot allocate or extend a file page (RAM full or past file-map limits), the process receives `SIGBUS`.
 
 Guest RAM is mapped `MAP_NORESERVE`, so `-m` costs no host RAM until touched—only virtual space for the kernel's tables. To ensure guest OOM (deterministic) triggers before the host's OOM killer (non-deterministic), the harness should place each environment in a cgroup with `memory.max` above `-m` plus VMM/kernel overhead (for example, `systemd-run --user --scope -p MemoryMax=...`). Unmodified image files are clean page-cache pages the host can evict and re-read; guest-written files are anonymous host memory (like tmpfs) and rely on host swap or zswap if they exceed host RAM.
@@ -104,7 +104,7 @@ Pages are populated on first touch in a single page-table walk to the leaf table
 
 Private mappings of unmodified image files record the file's image `extent` (start page and page count) directly in the VMA so faults compute the physical frame by arithmetic without touching the vnode.
 
-Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); invalid kernel faults inside a syscall are absorbed as `EFAULT` ([kernel.md](kernel.md)). Truncating a file frees unmapped frames past the new end and zeroes already-mapped frames so existing mappings observe the truncation if the file grows again.
+Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncating a file frees unmapped frames past the new end and zeroes already-mapped frames so existing mappings observe the truncation if the file grows again.
 
 ### Fork, mmap, mremap, and page-table walks
 

@@ -304,7 +304,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // program's memory enters the table. At a bad address the tid isn't written,
     // and the child is made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
-        uaccess::write_if_mapped(ptid, &tid);
+        let _ = uaccess::write_struct(ptid, &tid);
     }
     if has(CLONE_VFORK) { Err(BLOCK) } else { Ok(tid as u64) }
 }
@@ -342,7 +342,7 @@ pub fn exit(code: u64) -> Result<u64> {
     let me = current();
     if me.clear_child_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
-        uaccess::write_if_mapped(me.clear_child_tid, &0u32);
+        let _ = uaccess::write_struct(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
@@ -422,7 +422,6 @@ pub(crate) fn exited_with(code: u64) -> u32 {
 /// End the current process, all its threads, with wait `status`: an exit
 /// code, or the signal that killed it. When pid 1 ends, the VM ends too.
 pub(crate) fn end_process(status: u32) {
-    uaccess::put_back(0); // what a syscall absorbed, before its space goes
     let pid = process().pid;
     if pid == 1 {
         // With the exit code a shell reports: the code, or 128 + the
@@ -592,7 +591,7 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
         PR_SET_NAME => {
             // Its first 15 bytes if it is longer, as on Linux.
             let name = match uaccess::cstr(arg, COMM_LEN, ENAMETOOLONG) {
-                Err(ENAMETOOLONG) => uaccess::read_bytes(arg, COMM_LEN)?,
+                Err(ENAMETOOLONG) => uaccess::bytes(arg, COMM_LEN)?,
                 name => name?,
             };
             set_comm(name);

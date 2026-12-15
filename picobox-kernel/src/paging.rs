@@ -40,10 +40,6 @@ const FLUSH_ALL_PAST: usize = 32;
 /// when all are 0 (`walk`, `free_user_half`).
 const LINE: usize = 8;
 
-/// An entry's flags that map a frame for the kernel alone (as an absorbed
-/// fault maps one: `uaccess::absorb`).
-pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
-
 /// The bytes an entry at `level` maps.
 const fn span(level: u32) -> u64 {
     1 << (PAGE_SHIFT + LEVEL_BITS * level)
@@ -63,7 +59,7 @@ fn table(addr: u64) -> &'static mut [u64; ENTRIES] {
 
 /// PROT_NONE keeps the page in an entry not present, as Linux's
 /// _PAGE_PROTNONE, so the kernel faults on it as the program does (a
-/// syscall's access is absorbed, EFAULT).
+/// syscall's probe stops there: EFAULT).
 fn pte_flags(prot: u32) -> u64 {
     let present = if prot != PROT_NONE { PRESENT | USER } else { 0 };
     let writable = if prot & PROT_WRITE != 0 { WRITABLE } else { 0 };
@@ -174,15 +170,6 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
 pub fn clear_entry(e: &mut u64, addr: u64) {
     *e = 0;
     flush(addr);
-}
-
-/// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
-/// for it; returns the entry it replaced.
-pub fn replace_entry(pml4: u64, addr: u64, value: u64) -> u64 {
-    let leaf = leaf_table(pml4, addr).unwrap_or_else(|| crate::frame::out_of_memory());
-    let old = core::mem::replace(entry_in(leaf, addr), value);
-    flush(addr);
-    old
 }
 
 /// Drop `addr`'s entry from the TLB.

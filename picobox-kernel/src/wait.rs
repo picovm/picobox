@@ -346,7 +346,7 @@ pub(crate) fn begin() -> &'static mut Thread {
 }
 
 /// Thread `t`'s syscall ended. A retry that ended, or a syscall about to
-/// wait whose fault was absorbed (`uaccess::absorbing`), goes on.
+/// wait that failed instead, goes on.
 pub(crate) fn end(t: &mut Thread) {
     if let Run::Waiting { .. } = t.run {
         t.run = Run::Ready;
@@ -492,7 +492,7 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
     // key it by. An unmapped futex is keyed as private, which no waiter can
     // be on.
     if op & FUTEX_PRIVATE_FLAG == 0
-        && uaccess::read_bytes(addr, size_of::<u32>()).is_ok()
+        && uaccess::read_struct::<u32>(addr).is_ok()
         && let Some(physical) = mm::shared_phys(addr)
     {
         return FutexKey::Shared(physical);

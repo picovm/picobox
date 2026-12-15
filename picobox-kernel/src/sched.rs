@@ -297,7 +297,7 @@ fn switch(regs: &mut Regs, next: usize) {
     // writing the program's memory enters the table. At a bad address the
     // tid is not written, as on Linux.
     if set_child_tid != 0 {
-        uaccess::write_if_mapped(set_child_tid, &tid);
+        let _ = uaccess::write_struct(set_child_tid, &tid);
     }
 }
 
@@ -326,10 +326,8 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
     if len == 0 || !len.is_multiple_of(8) {
         return Err(EINVAL);
     }
-    let out = uaccess::bytes_mut(mask, len.min(8) as usize)?;
-    out.fill(0);
-    out[0] = 1;
-    Ok(out.len() as u64)
+    uaccess::write_struct(mask, &1u64)?;
+    Ok(8)
 }
 
 /// Every thread runs under SCHED_NORMAL, at its only priority, 0, and
