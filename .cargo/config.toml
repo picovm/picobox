@@ -11,6 +11,13 @@ bindeps = true
 [target.x86_64-unknown-none]
 rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes"]
 
+# pbox and pbox-oci, this target's only binaries, linked non-PIE (a static
+# executable, not static-pie): a start applies no relocations, which
+# dirtied 48 KiB of each environment's VMM, at the cost of the VMM's
+# address randomization.
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-Crelocation-model=static"]
+
 # The Python binding (picobox-py) as an extension module: Python's own
 # symbols come from the interpreter that loads it, not libpython linked
 # in (PyO3's build reads this; maturin sets it too).

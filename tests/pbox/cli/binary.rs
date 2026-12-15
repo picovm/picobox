@@ -2,19 +2,19 @@
 
 use super::*;
 
-/// `pbox` is static-pie (built for musl, as released: tests/common's
-/// Cargo.toml; running.md): no program interpreter, so a start loads no
-/// libraries, and position-independent.
+/// `pbox` is a static executable (built for musl and non-PIE, as released:
+/// tests/common's Cargo.toml, .cargo/config.toml; running.md): no program
+/// interpreter, so a start loads no libraries, and no relocations to apply.
 #[test]
-fn pbox_is_static_pie() {
-    const ET_DYN: u16 = 3;
+fn pbox_is_static_and_not_pie() {
+    const ET_EXEC: u16 = 2;
     const PT_INTERP: u32 = 3;
     let elf = std::fs::read(pbox_exe()).unwrap();
     let u16_at = |at: usize| u16::from_le_bytes(elf[at..at + 2].try_into().unwrap());
     let u32_at = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
     let u64_at = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap());
     // ELF64's header: e_type, then the program headers' offset, size, and count.
-    assert_eq!(u16_at(0x10), ET_DYN, "pbox isn't position-independent");
+    assert_eq!(u16_at(0x10), ET_EXEC, "pbox is position-independent");
     let (headers, size, count) = (u64_at(0x20) as usize, u16_at(0x36), u16_at(0x38));
     let header = |i: u16| headers + usize::from(i) * usize::from(size);
     let kinds: Vec<u32> = (0..count).map(|i| u32_at(header(i))).collect();
