@@ -126,8 +126,7 @@ with picobox.replay("session.pbox", at=step1).branch() as env:
 
 ## Quick start
 
-Requires an x86-64 Linux host (6.8+) with KVM. Download `pbox` and
-`pbox-images`, two static binaries with the kernel built in:
+Requires an x86-64 Linux host (6.8+) with KVM:
 
 ```sh
 mkdir -p ~/.local/bin
@@ -135,8 +134,7 @@ curl -fsSL https://github.com/picovm/picobox/releases/latest/download/pbox-x86_6
 ~/.local/bin/pbox run python:3-slim python3 -c 'print("hello from a picoVM")'
 ```
 
-For Python, `pip install picovm` installs the bindings with both binaries
-inside, nothing else needed ([below](#python-and-rust)).
+For Python, `pip install picovm` is all you need ([below](#python-and-rust)).
 
 To build from source, `./setup.sh` prepares an Ubuntu host (using `sudo`):
 it makes `/dev/kvm` yours, sets two sysctls, and installs the toolchain.
