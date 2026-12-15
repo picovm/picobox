@@ -357,17 +357,6 @@ print(f.read().count('/dev/zero (deleted)'))";
     assert!(more < 0.05, "opening maps {:.1}% more instructions", more * 100.0);
 }
 
-/// The command is searched on PATH in order, to the first directory that
-/// has it, which /proc/self/exe gives; found nowhere, it's 127.
-#[test]
-fn command_found_on_path() {
-    let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
-    let found = vm_console(busybox(), &["readlink", "/proc/self/exe"], &env, "/", None).0;
-    assert_eq!((&found.output[..], found.exit), ("/bin/readlink\n", Exit::Code(0)));
-    let nowhere = vm_console(busybox(), &["nowhere"], &env, "/", None).0;
-    assert_eq!(nowhere.exit, Exit::Code(127));
-}
-
 /// Init adds Docker's defaults the entrypoint's variables leave out:
 /// PATH, HOME (uid 0's in /etc/passwd, or `/`, as runc's) and HOSTNAME;
 /// one set, even empty, is kept.
@@ -393,11 +382,14 @@ fn init_adds_docker_s_defaults() {
     assert_eq!(env_with("home-set", second, &set), "HOSTNAME=h\nHOME=\nPATH=/bin\n");
 }
 
-/// The search skips a name that is no program (no exec bit, a directory,
-/// a dangling symlink, a trailing slash), follows a symlinked directory,
-/// and runs the path as it built it (a script's `$0`), relative entries
-/// from the working directory; a command with a slash isn't searched for.
-/// Found but not a program ends 126, as Docker's; found nowhere, 127.
+/// The command is searched on PATH in order, to the first directory that
+/// has it, which /proc/self/exe gives. The search skips a directory that
+/// isn't there or lacks the name, and a name that is no program (no exec
+/// bit, a directory, a dangling symlink, a trailing slash), follows a
+/// symlinked directory, and runs the path as it built it (a script's
+/// `$0`), relative entries from the working directory; a command with a
+/// slash isn't searched for. Found but not a program ends 126, as
+/// Docker's; found nowhere, 127.
 #[test]
 fn path_search_rules() {
     use tests_common::{Content::*, layer_of};
@@ -427,6 +419,10 @@ fn path_search_rules() {
     assert_eq!(run("hello", "/plain:/dir:/dangling", "/").0.exit, Exit::Code(126));
     assert_eq!(run("hello", "/dangling", "/").0.exit, Exit::Code(127));
     assert_eq!(run("/plain/hello", "/first", "/").0.exit, Exit::Code(126));
+    assert_eq!(run("nowhere", "/missing:/first", "/").0.exit, Exit::Code(127));
+    let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
+    let exe = vm_console(&layers, &["readlink", "/proc/self/exe"], &env, "/", None).0;
+    assert_eq!((&exe.output[..], exe.exit), ("/bin/readlink\n", Exit::Code(0)));
 }
 
 /// Ubuntu 26.04's coreutils, uutils': one Rust program for all, which
