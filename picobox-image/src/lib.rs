@@ -1,8 +1,9 @@
 //! Our image format: each layer of a container image is converted once on
 //! the host into its blocks and its changeset, and the changesets are merged
 //! into the image's metadata, which the guest kernel reads (`meta::Meta`),
-//! with files' data in place in the blocks. Writers (host only, `std`) and
-//! the reader live here together, as the format is their contract.
+//! with files' data in place in the blocks. Its layout and the reader live
+//! here, the layout their contract with the writers, picobox-oci's (on the
+//! host, `std`).
 //!
 //! A layer's blocks:
 //!
@@ -13,14 +14,14 @@
 //!
 //! Each file's data starts at a page boundary and has its pages to itself,
 //! so that the kernel can map them in place. A layer's changeset
-//! (`Changeset`) is its paths and what each is, in JSON, kept apart from the
-//! blocks so that the metadata's format can change without converting the
-//! layers again.
+//! (picobox-oci's `Changeset`) is its paths and what each is, in JSON, kept
+//! apart from the blocks so that the metadata's format can change without
+//! converting the layers again.
 //!
 //! The formats have no magic or version: only this build writes and reads
 //! them.
 //!
-//! A layer's metadata (made from its changeset, in memory, for `merge`) is
+//! A layer's metadata (made from its changeset, in memory, for the merge) is
 //! an image's (meta.rs) but for what only layers have: a file's `off` is its
 //! first page in the layer's blocks; a whiteout (an inode of no type, mode
 //! 0) hides its name in older layers; a directory's mode has the `OPAQUE`
@@ -36,19 +37,7 @@
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-#[cfg(feature = "std")]
-extern crate std;
-
 pub mod meta;
-
-#[cfg(feature = "std")]
-mod builder;
-#[cfg(feature = "std")]
-mod merge;
-#[cfg(feature = "std")]
-pub use builder::{Changeset, Kind, LayerBuilder, Node};
-#[cfg(feature = "std")]
-pub use merge::{LayerIno, Merged, layer_meta, merge, root, write_meta};
 
 /// Our init's name (picobox-init's binary), a file in the root of our
 /// layer over every image.

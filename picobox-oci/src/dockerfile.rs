@@ -166,7 +166,7 @@ fn declare(
     }
 }
 
-/// Our layer's paths over every image (`picobox_host::store::ours`): a stage's
+/// Our layer's paths over every image (`crate::ours`): a stage's
 /// metadata has them over the image's own, where docker's image has its
 /// own, so a COPY --from through them is refused.
 const OURS: [&str; 6] =

@@ -32,7 +32,7 @@ The host validates all limits up front (`picobox_host::within_limits` and `picob
 
 - RAM size: 64 MiB to 63 GiB
 - Image layers: at most 128 GiB
-- Image metadata: at most 1 GiB and 4 million inodes (checked during import by `picobox-image`'s `write_meta`)
+- Image metadata: at most 1 GiB and 4 million inodes (checked during import by `picobox-oci`'s `write_meta`)
 - Boot block: at most 512 KiB (the size of `HYPERCALL_AREA`)
 
 The image is the only host data the guest can read—there are no host mounts or shared directories. Files written by programs live in guest RAM, so nothing on the host changes underneath the VM and branching a VM copies its filesystem state.

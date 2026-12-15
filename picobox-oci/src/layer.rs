@@ -406,7 +406,7 @@ pub(crate) fn store_tar(
         let mut hash = Hashing::new();
         io::copy(&mut File::open(&aside)?, &mut hash)?;
         let (hex, size) = (hash.hex(), fs::metadata(&aside)?.len());
-        store::convert(&store::layer_path(data, &hex), |f| super::import::layer(&aside, TAR, f))?;
+        crate::convert(&store::layer_path(data, &hex), |f| super::import::layer(&aside, TAR, f))?;
         Ok((hex, size))
     });
     // Not checked: a gc may have taken the tar, young no more, as it was

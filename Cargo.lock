@@ -216,7 +216,6 @@ name = "picobox-image"
 version = "0.1.0"
 dependencies = [
  "picobox-abi",
- "serde",
 ]
 
 [[package]]
@@ -245,6 +244,7 @@ dependencies = [
  "picobox-image",
  "picobox-init",
  "ring",
+ "serde",
  "serde_json",
  "tar",
  "ureq",
@@ -500,7 +500,6 @@ dependencies = [
  "libc",
  "picobox-abi",
  "picobox-host",
- "picobox-image",
  "picobox-oci",
  "serde_json",
  "tests-syscalls",

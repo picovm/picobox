@@ -282,7 +282,7 @@ pub fn init() {
     let image = unsafe { Meta::at(crate::arch::phys(picobox_abi::META)) };
     let table = crate::arch::phys(picobox_abi::IMAGE_VNODES.0).cast();
     // SAFETY: the table's room in abi's layout, the kernel's alone, has a
-    // slot for each of the most image inodes an image has (picobox-image's
+    // slot for each of the most image inodes an image has (picobox-oci's
     // `write_meta` refuses more), made only here; zeros are values: a
     // `Slot` is a word, aligned as one (asserted above), and zero is `None`.
     let image_vnodes = unsafe { core::slice::from_raw_parts_mut(table, image.inodes.len()) };

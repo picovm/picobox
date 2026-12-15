@@ -102,7 +102,7 @@ pub const LAYERS: u64 = META + META_MAX;
 /// The limits: RAM and the metadata's inodes, which the kernel's tables
 /// have room for, and the image's layers and its metadata (each as it
 /// lies in guest memory), which the address space has room for; the host
-/// checks the first three before a boot, and picobox-image counts the
+/// checks the first three before a boot, and picobox-oci counts the
 /// inodes as it makes the metadata.
 pub const RAM_MAX: u64 = 63 << 30;
 pub const LAYERS_MAX: u64 = 128 << 30;

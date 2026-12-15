@@ -8,7 +8,7 @@ use picobox_host::oci::EARLIEST;
 use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
 use picobox_host::{Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
-use picobox_image::{Changeset, Kind, LayerBuilder, Node};
+use picobox_oci::{Changeset, Kind, LayerBuilder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
@@ -509,7 +509,7 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
         }
         Ok(builder.finish()?)
     };
-    picobox_host::store::convert(&aside, write).unwrap();
+    picobox_oci::convert(&aside, write).unwrap();
     let changeset = picobox_host::store::changeset;
     fs::rename(changeset(&aside), changeset(&path)).unwrap();
     fs::rename(&aside, &path).unwrap();
@@ -534,9 +534,9 @@ pub fn changesets(layers: &[ImageFile]) -> Vec<Changeset> {
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
-/// (`store::ours`: /dev, /proc, and /etc's two files), with its metadata.
+/// (`picobox_oci::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
-    let ours = picobox_host::store::ours(data()).unwrap();
+    let ours = picobox_oci::ours::file(data()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
@@ -546,7 +546,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
 pub fn with_meta(name: &str, mut layers: Vec<ImageFile>) -> Vec<ImageFile> {
     let path = images().join(format!("{name}.meta"));
     let aside = aside(&path);
-    picobox_host::store::write_meta(&aside, &layers).unwrap();
+    picobox_oci::write_meta(&aside, &layers).unwrap();
     fs::rename(&aside, &path).unwrap();
     layers.push(ImageFile::open(&path).unwrap());
     layers

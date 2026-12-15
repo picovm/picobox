@@ -1,14 +1,84 @@
 //! An image's layers merged into its metadata, as the OCI image spec merges
-//! them: once, on the host, when the image is imported.
+//! them: once, on the host, when the image is imported; the metadata's
+//! tables made in memory and written out (`MetaBuilder`).
 
 use crate::builder::{Changeset, Kind, parent};
-use crate::meta::{Inode, Meta, MetaBuilder, NAME_BITS, Perm, ROOT, Stat, fits};
-use crate::{IMPLIED, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+use picobox_image::meta::{Dirent, Inode, Meta, NAME_BITS, Perm, ROOT, Stat, fits, key};
+use picobox_image::{IMPLIED, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
-use std::vec;
-use std::vec::Vec;
+
+/// Metadata being made: its tables in memory, names each stored once,
+/// written out whole (`write`).
+#[derive(Default)]
+pub struct MetaBuilder<'a> {
+    pub dirents: Vec<Dirent>,
+    pub inodes: Vec<Inode>,
+    pub perms: Vec<Perm>,
+    perm_of: HashMap<Perm, u32>,
+    names: Vec<u8>,
+    name_of: HashMap<&'a [u8], u32>,
+}
+
+impl<'a> MetaBuilder<'a> {
+    /// No tables but the empty inode 0, so the first added is 1 (`ROOT`).
+    pub fn new() -> Self {
+        let mut t = MetaBuilder::default();
+        t.inodes.push(Inode::default());
+        t
+    }
+
+    /// Where `bytes` are in the names.
+    pub fn name(&mut self, bytes: &'a [u8]) -> u32 {
+        *self.name_of.entry(bytes).or_insert_with(|| {
+            self.names.extend(bytes);
+            fits(self.names.len() - bytes.len())
+        })
+    }
+
+    /// A dirent `name` for inode `ino`, which is added first: its type
+    /// comes from it.
+    pub fn dirent(&mut self, name: &'a [u8], ino: u32) {
+        let at = self.name(name);
+        let ty = self.perms[self.inodes[ino as usize].stat.perm_index as usize].mode & S_IFMT;
+        self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
+    }
+
+    /// Where `perm` is in the perms, added if new.
+    pub fn perm(&mut self, perm: Perm) -> u32 {
+        *self.perm_of.entry(perm).or_insert_with(|| {
+            self.perms.push(perm);
+            fits(self.perms.len() - 1)
+        })
+    }
+
+    /// Add `inode`: where it is.
+    pub fn inode(&mut self, inode: Inode) -> u32 {
+        self.inodes.push(inode);
+        fits(self.inodes.len() - 1)
+    }
+
+    /// Them, read as mapped metadata is (a layer's, for `merge`).
+    pub fn meta(&self) -> Meta<'_> {
+        Meta {
+            dirents: &self.dirents,
+            inodes: &self.inodes,
+            perms: &self.perms,
+            names: &self.names,
+        }
+    }
+
+    /// Them, as `Meta::new` reads them.
+    pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        let meta = self.meta();
+        out.write_all(&meta.superblock())?;
+        for table in meta.tables() {
+            out.write_all(table)?;
+        }
+        Ok(())
+    }
+}
 
 /// An inode of an image: its layer (the oldest is 0) and its index there.
 pub type LayerIno = (usize, u32);
@@ -124,7 +194,7 @@ pub fn merge<'a>(
     let mut merged: Vec<(&[u8], Merged)> = Vec::new();
     for &dir in sources {
         let mut older = dirents(dir).peekable();
-        let mut newer = core::mem::take(&mut merged).into_iter().peekable();
+        let mut newer = std::mem::take(&mut merged).into_iter().peekable();
         merged.reserve(newer.len() + older.len());
         loop {
             match (newer.peek(), older.peek()) {
@@ -149,8 +219,8 @@ pub fn merge<'a>(
     }
 }
 
-/// A layer's metadata, made from its `changeset` in memory (lib.rs says how
-/// it differs from an image's). Breadth first, so that each directory's
+/// A layer's metadata, made from its `changeset` in memory (picobox-image's
+/// lib.rs says how it differs from an image's). Breadth first, so that each directory's
 /// children are contiguous and, as the changeset is sorted by path, sorted
 /// by name.
 pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
@@ -208,7 +278,7 @@ pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
 /// Write the metadata of `layers` (oldest first: each its blocks' length and
 /// its changeset) to `out`, breadth first, so that each directory's
 /// children are contiguous, in order of name.
-pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
+pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
     // Every layer's names and symlink targets, each once, as the names
     // hold them: a dirent's place in them has 24 bits (`Dirent::new`), so
     // an image past that is refused here, before any metadata is made.
@@ -223,7 +293,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
     }
     let bytes: usize = names.iter().map(|name| name.len()).sum();
     if bytes > 1 << NAME_BITS {
-        let why = std::format!("{bytes} bytes of names: an image's names past 16 MiB");
+        let why = format!("{bytes} bytes of names: an image's names past 16 MiB");
         return Err(io::Error::new(io::ErrorKind::InvalidData, why));
     }
     // Where each layer starts, in pages from the first's start.
@@ -242,7 +312,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
     let mut i = 0;
     while i < merged.len() {
         let first = merged.len();
-        let sources = core::mem::take(&mut merged[i].1.sources);
+        let sources = std::mem::take(&mut merged[i].1.sources);
         merge(&layers, &sources, |name, m| merged.push((name, m)));
         children.push(first..merged.len());
         i += 1;
@@ -292,7 +362,7 @@ fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
     let inodes = t.inodes.len();
     if inodes as u64 > picobox_abi::INODES_MAX {
         let most = picobox_abi::INODES_MAX;
-        let why = std::format!("{inodes} files: an image holds {most} at most");
+        let why = format!("{inodes} files: an image holds {most} at most");
         return Err(io::Error::new(io::ErrorKind::InvalidData, why));
     }
     t.write(&mut out)?;
@@ -302,7 +372,7 @@ fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::string::ToString;
+    use crate::builder::Node;
 
     /// An image's metadata of the most inodes is written; one of one
     /// more is refused, saying why.
@@ -322,14 +392,68 @@ mod tests {
     /// place in them reaches (16 MiB) is refused, saying why, not a panic.
     #[test]
     fn an_image_past_16_mib_of_names_is_refused() {
-        use crate::builder::Node;
         let dir = || Node::new(Kind::Dir { opaque: false, implied: false }, 0o755);
         let mut changeset = Changeset::new();
-        changeset.insert(std::string::String::new(), dir());
+        changeset.insert(String::new(), dir());
         for n in 0..(16 << 20) / 250 + 2 {
-            changeset.insert(std::format!("{n:0>250}"), dir());
+            changeset.insert(format!("{n:0>250}"), dir());
         }
-        let why = write_meta(&[(0, &changeset)], io::sink()).unwrap_err().to_string();
+        let why = write(&[(0, &changeset)], io::sink()).unwrap_err().to_string();
         assert!(why.contains("names past 16 MiB"), "{why}");
+    }
+
+    /// `walk`'s rules (picobox-image's reader, here for `MetaBuilder`), on a tree of `/bin/sh` and, in the root, a file, a
+    /// symlink to `bin` (relative), one to `/bin/sh` (absolute), one to
+    /// itself, and one to the file with a trailing slash.
+    #[test]
+    fn a_walk_s_rules() {
+        let mut t = MetaBuilder::new();
+        let mut perm = |mode| t.perm(Perm { mode, uid: 0, gid: 0 });
+        let (dir, file, link) =
+            (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));
+        let node = |perm, off, size, parent| {
+            let stat = Stat { perm_index: perm, nlink: 1, mtime: 0, size };
+            Inode { stat, off, parent }
+        };
+        // The root's six names, then bin's one, each directory's in order.
+        let root_names: [(&[u8], &[u8]); 6] = [
+            (b"abs", b"/bin/sh"),
+            (b"bin", b""),
+            (b"file", b""),
+            (b"link", b"bin"),
+            (b"loop", b"loop"),
+            (b"slash", b"file/"),
+        ];
+        assert_eq!(t.inode(node(dir, 0, 6, ROOT)), ROOT);
+        let mut inos = Vec::new();
+        for (name, target) in root_names {
+            let inode = match name {
+                b"bin" => node(dir, 6, 1, ROOT),
+                b"file" => node(file, 0, 0, 0),
+                _ => node(link, t.name(target), target.len() as u64, 0),
+            };
+            inos.push((name, t.inode(inode)));
+        }
+        let sh = t.inode(node(file, 0, 0, 0));
+        inos.iter().for_each(|&(name, ino)| t.dirent(name, ino));
+        t.dirent(b"sh", sh);
+        let meta = t.meta();
+        let bin = inos[1].1;
+        let walk = |dir, path: &str| meta.walk(dir, path.as_bytes());
+
+        assert_eq!(walk(ROOT, "/bin/sh"), Some(sh));
+        assert_eq!(walk(ROOT, "//bin//./sh"), Some(sh));
+        assert_eq!(walk(ROOT, ".."), Some(ROOT)); // the root's parent is the root
+        assert_eq!(walk(bin, "../bin/sh"), Some(sh)); // relative, from `dir`
+        assert_eq!(walk(ROOT, "link/sh"), Some(sh)); // a symlink on the way
+        assert_eq!(walk(bin, "../abs"), Some(sh)); // and at the end, absolute
+        assert_eq!(walk(ROOT, "link/../file"), Some(inos[2].1)); // `..` of where it led
+        assert_eq!(walk(ROOT, "bin/"), Some(bin));
+        assert_eq!(walk(ROOT, ""), None);
+        assert_eq!(walk(ROOT, "nothing"), None);
+        assert_eq!(walk(ROOT, "file/sh"), None); // no directory
+        assert_eq!(walk(ROOT, "file/"), None); // a trailing slash wants one
+        assert_eq!(walk(ROOT, "slash"), None); // in a symlink's target too
+        assert_eq!(walk(ROOT, "loop"), None); // MAX_SYMLINKS
     }
 }

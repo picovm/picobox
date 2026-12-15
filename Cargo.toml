@@ -51,7 +51,7 @@ opt-level = 1
 codegen-units = 1
 rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
-# Our init, a file of our layer (32 KiB at most, `picobox_host::INIT_ROOM`):
+# Our init, a file of our layer (32 KiB at most, picobox-oci's `INIT_ROOM`):
 # optimized for size and stripped in a debug build too, so it fits; its
 # release is built for speed, and fits as it is.
 [profile.dev.package.picobox-init]

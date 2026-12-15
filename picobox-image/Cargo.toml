@@ -8,15 +8,10 @@ repository.workspace = true
 readme.workspace = true
 publish.workspace = true
 
-# The reader is `no_std`: the guest kernel reads images in place. The
-# builder needs an allocator, which the kernel lacks, so it is behind `std`.
+# The layout and its reader, `no_std`: the guest kernel reads images in
+# place. The writers, which need an allocator, are picobox-oci's.
 [dependencies]
 picobox-abi.workspace = true
-# A layer's changeset, as JSON (the host's serde_json writes and reads it).
-serde = { version = "1.0.229", features = ["derive"], optional = true }
-
-[features]
-std = ["dep:serde"]
 
 [lib]
 doctest = false

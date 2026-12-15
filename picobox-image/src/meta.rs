@@ -50,7 +50,7 @@ pub struct Dirent {
 
 /// The dirent's bits that hold its inode, and its name's place.
 const INO_BITS: u32 = 28;
-pub(crate) const NAME_BITS: u32 = 24;
+pub const NAME_BITS: u32 = 24;
 /// Where a mode's type (`S_IFMT`) starts, shifted down to fit `ino_ty`'s top.
 const TYPE_SHIFT: u32 = crate::S_IFMT.trailing_zeros();
 
@@ -128,7 +128,7 @@ pub struct Meta<'a> {
     pub dirents: &'a [Dirent],
     pub inodes: &'a [Inode],
     pub perms: &'a [Perm],
-    names: &'a [u8],
+    pub names: &'a [u8],
 }
 
 impl Superblock {
@@ -160,6 +160,22 @@ impl Meta<'static> {
 }
 
 impl<'a> Meta<'a> {
+    /// Its superblock's bytes, which `tables` follow: as `new` reads them.
+    pub fn superblock(&self) -> [u8; size_of::<Superblock>()] {
+        let superblock = Superblock {
+            dirents: fits(self.dirents.len()),
+            inodes: fits(self.inodes.len()),
+            names: fits(self.names.len()),
+            perms: fits(self.perms.len()),
+        };
+        as_bytes(slice::from_ref(&superblock)).try_into().unwrap()
+    }
+
+    /// Its tables' bytes, in their order after the superblock.
+    pub fn tables(&self) -> [&'a [u8]; 4] {
+        [as_bytes(self.dirents), as_bytes(self.inodes), as_bytes(self.perms), self.names]
+    }
+
     /// The metadata that `bytes` start with (from a page boundary).
     pub fn new(bytes: &'a [u8]) -> Meta<'a> {
         let mut rest = bytes;
@@ -289,103 +305,22 @@ pub fn key(name: &[u8]) -> u64 {
     bytes.checked_shl(8 * (8 - name.len() as u32)).unwrap_or(0) // none: all zeros
 }
 
-/// Metadata being made: its tables in memory, names each stored once,
-/// written out whole (`write`).
-#[cfg(feature = "std")]
-#[derive(Default)]
-pub struct MetaBuilder<'a> {
-    pub dirents: std::vec::Vec<Dirent>,
-    pub inodes: std::vec::Vec<Inode>,
-    pub perms: std::vec::Vec<Perm>,
-    perm_of: std::collections::HashMap<Perm, u32>,
-    names: std::vec::Vec<u8>,
-    name_of: std::collections::HashMap<&'a [u8], u32>,
-}
-
-#[cfg(feature = "std")]
-impl<'a> MetaBuilder<'a> {
-    /// No tables but the empty inode 0, so the first added is 1 (`ROOT`).
-    pub fn new() -> Self {
-        let mut t = MetaBuilder::default();
-        t.inodes.push(Inode::default());
-        t
-    }
-
-    /// Where `bytes` are in the names.
-    pub fn name(&mut self, bytes: &'a [u8]) -> u32 {
-        *self.name_of.entry(bytes).or_insert_with(|| {
-            self.names.extend(bytes);
-            fits(self.names.len() - bytes.len())
-        })
-    }
-
-    /// A dirent `name` for inode `ino`, which is added first: its type
-    /// comes from it.
-    pub fn dirent(&mut self, name: &'a [u8], ino: u32) {
-        let at = self.name(name);
-        let ty =
-            self.perms[self.inodes[ino as usize].stat.perm_index as usize].mode & crate::S_IFMT;
-        self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
-    }
-
-    /// Where `perm` is in the perms, added if new.
-    pub fn perm(&mut self, perm: Perm) -> u32 {
-        *self.perm_of.entry(perm).or_insert_with(|| {
-            self.perms.push(perm);
-            fits(self.perms.len() - 1)
-        })
-    }
-
-    /// Add `inode`: where it is.
-    pub fn inode(&mut self, inode: Inode) -> u32 {
-        self.inodes.push(inode);
-        fits(self.inodes.len() - 1)
-    }
-
-    /// Them, read as mapped metadata is (a layer's, for `merge`).
-    pub fn meta(&self) -> Meta<'_> {
-        Meta {
-            dirents: &self.dirents,
-            inodes: &self.inodes,
-            perms: &self.perms,
-            names: &self.names,
-        }
-    }
-
-    pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        let superblock = Superblock {
-            dirents: fits(self.dirents.len()),
-            inodes: fits(self.inodes.len()),
-            names: fits(self.names.len()),
-            perms: fits(self.perms.len()),
-        };
-        out.write_all(as_bytes(slice::from_ref(&superblock)))?;
-        out.write_all(as_bytes(&self.dirents))?;
-        out.write_all(as_bytes(&self.inodes))?;
-        out.write_all(as_bytes(&self.perms))?;
-        out.write_all(&self.names)
-    }
-}
-
 /// `n` as the metadata's `u32`: an image too large for it fails its import.
-#[cfg(feature = "std")]
-pub(crate) fn fits(n: impl TryInto<u32>) -> u32 {
+pub fn fits(n: impl TryInto<u32>) -> u32 {
     n.try_into().ok().expect("an image larger than its metadata holds")
 }
 
 /// `values`' bytes, as the metadata lays them out: only for its `repr(C)`
 /// structs, which have no implicit padding (uninitialized bytes otherwise).
-#[cfg(feature = "std")]
 fn as_bytes<T>(values: &[T]) -> &[u8] {
     // SAFETY: `values`' own bytes, borrowed as long, each initialized: `T` is
     // one of the metadata's structs, with no padding.
     unsafe { slice::from_raw_parts(values.as_ptr().cast(), size_of_val(values)) }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::S_IFREG;
 
     /// A name's key is its first eight bytes, big-endian, zero-padded, at
     /// every length around eight.
@@ -399,60 +334,5 @@ mod tests {
             assert_eq!(key(&name[..len]), u64::from_be_bytes(padded), "a name of {len} bytes");
         }
         assert!(key(b"a") < key(b"a\x01"));
-    }
-
-    /// `walk`'s rules, on a tree of `/bin/sh` and, in the root, a file, a
-    /// symlink to `bin` (relative), one to `/bin/sh` (absolute), one to
-    /// itself, and one to the file with a trailing slash.
-    #[test]
-    fn a_walk_s_rules() {
-        let mut t = MetaBuilder::new();
-        let mut perm = |mode| t.perm(Perm { mode, uid: 0, gid: 0 });
-        let (dir, file, link) =
-            (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));
-        let node = |perm, off, size, parent| {
-            let stat = Stat { perm_index: perm, nlink: 1, mtime: 0, size };
-            Inode { stat, off, parent }
-        };
-        // The root's six names, then bin's one, each directory's in order.
-        let root_names: [(&[u8], &[u8]); 6] = [
-            (b"abs", b"/bin/sh"),
-            (b"bin", b""),
-            (b"file", b""),
-            (b"link", b"bin"),
-            (b"loop", b"loop"),
-            (b"slash", b"file/"),
-        ];
-        assert_eq!(t.inode(node(dir, 0, 6, ROOT)), ROOT);
-        let mut inos = std::vec::Vec::new();
-        for (name, target) in root_names {
-            let inode = match name {
-                b"bin" => node(dir, 6, 1, ROOT),
-                b"file" => node(file, 0, 0, 0),
-                _ => node(link, t.name(target), target.len() as u64, 0),
-            };
-            inos.push((name, t.inode(inode)));
-        }
-        let sh = t.inode(node(file, 0, 0, 0));
-        inos.iter().for_each(|&(name, ino)| t.dirent(name, ino));
-        t.dirent(b"sh", sh);
-        let meta = t.meta();
-        let bin = inos[1].1;
-        let walk = |dir, path: &str| meta.walk(dir, path.as_bytes());
-
-        assert_eq!(walk(ROOT, "/bin/sh"), Some(sh));
-        assert_eq!(walk(ROOT, "//bin//./sh"), Some(sh));
-        assert_eq!(walk(ROOT, ".."), Some(ROOT)); // the root's parent is the root
-        assert_eq!(walk(bin, "../bin/sh"), Some(sh)); // relative, from `dir`
-        assert_eq!(walk(ROOT, "link/sh"), Some(sh)); // a symlink on the way
-        assert_eq!(walk(bin, "../abs"), Some(sh)); // and at the end, absolute
-        assert_eq!(walk(ROOT, "link/../file"), Some(inos[2].1)); // `..` of where it led
-        assert_eq!(walk(ROOT, "bin/"), Some(bin));
-        assert_eq!(walk(ROOT, ""), None);
-        assert_eq!(walk(ROOT, "nothing"), None);
-        assert_eq!(walk(ROOT, "file/sh"), None); // no directory
-        assert_eq!(walk(ROOT, "file/"), None); // a trailing slash wants one
-        assert_eq!(walk(ROOT, "slash"), None); // in a symlink's target too
-        assert_eq!(walk(ROOT, "loop"), None); // MAX_SYMLINKS
     }
 }

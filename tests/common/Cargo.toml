@@ -20,7 +20,6 @@ picobox-host = { path = "../../picobox-host", artifact = "bin:pbox", lib = true 
 # Its image commands, `pbox-oci`, which `pbox` execs, and their library.
 picobox-oci = { path = "../../picobox-oci", artifact = "bin:pbox-oci", lib = true }
 picobox-abi.workspace = true
-picobox-image = { workspace = true, features = ["std"] }
 libc = "0.2"
 
 [build-dependencies]

@@ -3,7 +3,7 @@
 //! the image's metadata to merge them by (`crate::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
-use picobox_image::{Changeset, Kind, LayerBuilder, Node};
+use crate::builder::{Changeset, Kind, LayerBuilder, Node};
 use std::error::Error;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read};
@@ -98,15 +98,13 @@ pub fn layer_from(
 }
 
 /// Convert images built here, and read them back merged
-/// (`picobox_image::merge`), as their metadata has them.
+/// (`crate::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
+    use crate::merge::{LayerIno, Merged, MetaBuilder, layer_meta, merge, root};
     use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-    use picobox_image::meta::{Dirent, Inode, Meta, MetaBuilder, ROOT, key};
-    use picobox_image::{
-        IMPLIED, LayerIno, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer_meta, merge,
-        root,
-    };
+    use picobox_image::meta::{Dirent, Inode, Meta, ROOT, key};
+    use picobox_image::{IMPLIED, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT};
     use std::collections::HashMap;
 
     const PAGE: usize = PAGE_SIZE as usize;
@@ -213,7 +211,7 @@ mod tests {
     }
 
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
-    /// as the store converts them (`crate::layers`), then ours (`store::ours`:
+    /// as the store converts them (`crate::layers`), then ours (`crate::ours`:
     /// /dev, /proc, and docker's /etc files), and its metadata, checked against
     /// them (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
@@ -794,7 +792,7 @@ mod tests {
     #[test]
     fn our_init_over_the_image() {
         let mut ours = picobox_host::INIT.to_vec();
-        ours.resize(picobox_host::INIT_ROOM, 0);
+        ours.resize(crate::ours::INIT_ROOM, 0);
         let a_file = tar_layer(|t| file(t, "pbox-init", b"own"));
         let a_dir = tar_layer(|t| file(t, "pbox-init/own", b"own"));
         for (name, layer) in [("init-file", a_file), ("init-dir", a_dir)] {

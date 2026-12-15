@@ -2,14 +2,23 @@
 //! that `pbox`, which serves every VM, links none of: a pull from a
 //! registry (`registry`, over TLS) or a `docker save` (`load`), each blob
 //! checked against its digest; the conversion of a layer to our format
-//! (`import`); and an image built from a Dockerfile (`dockerfile`), its
-//! RUNs' changes made layers (`layer`). The `pbox-oci` binary (main.rs)
+//! (`import`, writing it with `builder`), our own layer over every image
+//! (`ours`), and an image's metadata merged from its layers (`merge`): the
+//! format's writers, as picobox-image has its layout and reader; and an
+//! image built from a Dockerfile (`dockerfile`), its RUNs' changes made
+//! layers (`layer`). The `pbox-oci` binary (main.rs)
 //! runs them for `pbox`.
 
+mod builder;
 pub mod dockerfile;
 mod import;
 mod layer;
+mod merge;
+pub mod ours;
 mod registry;
+
+pub use builder::{Changeset, Kind, LayerBuilder, Node};
+pub use merge::{MetaBuilder, layer_meta, merge, root};
 
 use picobox_host::ImageFile;
 use picobox_host::oci::{
@@ -17,14 +26,14 @@ use picobox_host::oci::{
     read_json, resolve, sha256_hex,
 };
 use picobox_host::store::{
-    Stored, convert, if_there, layer_files, layer_path, meta_path, ours, write_aside, write_meta,
+    Stored, changeset, if_there, layer_files, layer_path, meta_path, write_aside,
 };
 use registry::fetch;
 use ring::digest::SHA256;
 use serde_json::Value;
 use std::error::Error;
-use std::fs;
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 /// Fetch `reference` (e.g. `busybox:musl`, or pinned: `busybox@sha256:...`)
@@ -197,7 +206,7 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
 /// A layer kept as a blob (one no header marked: docker's empty one, a
 /// pre-POSIX tar) is converted by its media type, and its blob removed.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
-    ours(data)?;
+    ours::file(data)?;
     let manifest = read_json(data, hex)?;
     for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
         let layer = sha256_hex(digest(descriptor)?)?;
@@ -218,11 +227,36 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> 
     Ok(files)
 }
 
+/// Write to `path` the metadata of `layers` (their blocks, oldest first), from
+/// their changesets.
+pub fn write_meta(path: &Path, layers: &[ImageFile]) -> Result<(), Box<dyn Error>> {
+    let read = |blocks: &ImageFile| -> Result<Changeset, Box<dyn Error>> {
+        Ok(serde_json::from_slice(&fs::read(changeset(&blocks.path))?)?)
+    };
+    let changesets = layers.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    let lens = layers.iter().map(|blocks| blocks.len() as u64);
+    let layers: Vec<_> = lens.zip(&changesets).collect();
+    write_aside(path, |f| Ok(merge::write(&layers, BufWriter::new(f))?))
+}
+
+/// Write the layer `write` writes, its blocks to `blocks` and its
+/// changeset beside them, the changeset first: blocks there are a layer
+/// converted.
+pub fn convert(
+    blocks: &Path,
+    write: impl FnOnce(&mut File) -> Result<Changeset, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    write_aside(blocks, |f| {
+        let json = serde_json::to_vec(&write(f)?)?;
+        write_aside(&changeset(blocks), |f| Ok(f.write_all(&json)?))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use picobox_host::oci::qualified;
-    use picobox_host::store::{ours, stored_files};
+    use picobox_host::store::stored_files;
     use serde_json::json;
     use std::process;
 
@@ -329,7 +363,7 @@ mod tests {
     fn converted_layers_need_no_blob() {
         let data = std::env::temp_dir().join(format!("pbox-converted-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap(); // makes the versions' directories
+        ours::file(&data).unwrap(); // makes the versions' directories
         let config = sha256(b"{}");
         fs::write(blob(&data, &config), b"{}").unwrap();
         let (shared, own, other) = (sha256(b"shared"), sha256(b"own"), sha256(b"other"));

@@ -27,12 +27,14 @@ test = false
 [dependencies]
 flate2 = "1.1.10"
 ring = "0.17"
+# A layer's changeset, as JSON (`builder`).
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tar = { version = "0.4.46", default-features = false }
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 picobox-abi.workspace = true
 picobox-host = { path = "../picobox-host" }
-picobox-image = { workspace = true, features = ["std"] }
+picobox-image.workspace = true
 # The file stream of init's dump (src/layer.rs).
 picobox-init = { path = "../picobox-init" }
 

@@ -1069,7 +1069,7 @@ pub fn is_own_addr(at: SocketAddr) -> bool {
 }
 
 /// The guest's own address beside loopback, its eth0's on Docker's network.
-/// picobox-host/src/store/ours.rs (its /etc/hosts) and the netlink answers
+/// picobox-oci/src/ours.rs (its /etc/hosts) and the netlink answers
 /// in data/*.bin write it too.
 pub(crate) const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// Its network's prefix length, Docker's /16, from which eth0's netmask

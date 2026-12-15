@@ -16,13 +16,14 @@
 //! layers/<c>/<hex>.json    its changeset, written first, so blocks here
 //!                          are a layer converted
 //! meta/<c>.<t>/<hex>       the metadata of the image of manifest <hex>: its
-//!                          layers merged (`picobox_image::write_meta`),
+//!                          layers merged (picobox-oci's `write_meta`),
 //!                          as metadata version <t> (`META`) writes it
-//! meta/<c>.<t>/ours-<i>    our layer over every image (`ours::layer`),
+//! meta/<c>.<t>/ours-<i>    our layer over every image (picobox-oci's `ours`),
 //!   and ours-<i>.json      kept under `META`, so a change to it makes
 //!                          metadata again, converting no layer; and by
 //!                          our init's digest <i> (`INIT_DIGEST`), whose
-//!                          bytes alone change no metadata (`INIT_ROOM`)
+//!                          bytes alone change no metadata
+//!                          (picobox-oci's `INIT_ROOM`)
 //! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
 //!                          which VMs map (`picobox_host::kernel`)
 //! builds/cache/<b>/<key>/  a step cached by the build <b> (`step_cache`):
@@ -41,18 +42,15 @@
 //! (names.lock), held only for that and for `gc`. A version is a
 //! directory, so `gc` removes an older one's files at once.
 
-mod ours;
-
 use crate::ImageFile;
 use crate::oci::{
     blob, digest, lock_names, named, names, qualified, read_json, resolve, sha256_hex, write_names,
 };
-use picobox_image::Changeset;
 use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -139,7 +137,7 @@ pub fn local(data: &Path, reference: &str) -> Result<Option<Stored>, Box<dyn Err
 /// pulled, loaded or built again (no layer's blob is kept).
 const CHANGESET: u32 = 15;
 
-/// What `write_meta` writes: bump it when that changes (the kernel's
+/// What picobox-oci's `write_meta` writes: bump it when that changes (the kernel's
 /// format), since the metadata is kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
 const META: u32 = 40;
@@ -160,7 +158,7 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 }
 
 /// The layers of the image of manifest `hex` as its metadata merges them:
-/// its layers' blocks, oldest first, then ours (`ours::layer`), mapped;
+/// its layers' blocks, oldest first, then ours (picobox-oci's `ours`), mapped;
 /// None if one isn't here.
 pub fn layer_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let manifest = read_json(data, hex)?;
@@ -207,33 +205,8 @@ pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Er
     }
 }
 
-/// Write to `path` the metadata of `layers` (their blocks, oldest first), from
-/// their changesets.
-pub fn write_meta(path: &Path, layers: &[ImageFile]) -> Result<(), Box<dyn Error>> {
-    let read = |blocks: &ImageFile| -> Result<Changeset, Box<dyn Error>> {
-        Ok(serde_json::from_slice(&fs::read(changeset(&blocks.path))?)?)
-    };
-    let changesets = layers.iter().map(read).collect::<Result<Vec<_>, _>>()?;
-    let lens = layers.iter().map(|blocks| blocks.len() as u64);
-    let layers: Vec<_> = lens.zip(&changesets).collect();
-    write_aside(path, |f| Ok(picobox_image::write_meta(&layers, BufWriter::new(f))?))
-}
-
-/// Write the layer `write` writes, its blocks to `blocks` and its
-/// changeset beside them, the changeset first: blocks there are a layer
-/// converted.
-pub fn convert(
-    blocks: &Path,
-    write: impl FnOnce(&mut File) -> Result<Changeset, Box<dyn Error>>,
-) -> Result<(), Box<dyn Error>> {
-    write_aside(blocks, |f| {
-        let json = serde_json::to_vec(&write(f)?)?;
-        write_aside(&changeset(blocks), |f| Ok(f.write_all(&json)?))
-    })
-}
-
 /// Where our layer is kept, for this pbox's init.
-fn ours_path(data: &Path) -> PathBuf {
+pub fn ours_path(data: &Path) -> PathBuf {
     meta_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
 }
 
@@ -248,19 +221,6 @@ pub(crate) fn kernel_path(data: &Path) -> PathBuf {
 pub fn step_cache(data: &Path) -> PathBuf {
     let build = format!("{}-{:016x}", crate::KERNEL_DIGEST, crate::INIT_DIGEST);
     data.join("builds/cache").join(build)
-}
-
-/// Our layer over every image (`ours::layer`), mapped, written unless
-/// already there: kept under `META`, so a change to it makes the metadata again,
-/// and no image's layer is converted again for it.
-pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
-    let path = ours_path(data);
-    fs::create_dir_all(layer_path(data, ""))?;
-    fs::create_dir_all(meta_path(data, ""))?;
-    if !path.exists() {
-        convert(&path, |f| Ok(ours::layer(f)?))?;
-    }
-    Ok(ImageFile::open(&path)?)
 }
 
 /// `pbox gc`, the one way anything in the store is deleted: the names
@@ -420,6 +380,16 @@ mod tests {
     use super::*;
     use crate::oci::{edit_names, is_complete, name};
     use serde_json::{Value, json};
+    use std::io::Write;
+
+    /// Our layer's files, placeholders (picobox-oci writes them), and the
+    /// versions' directories.
+    fn ours(data: &Path) {
+        fs::create_dir_all(layer_path(data, "")).unwrap();
+        fs::create_dir_all(meta_path(data, "")).unwrap();
+        fs::write(changeset(&ours_path(data)), b"").unwrap();
+        fs::write(ours_path(data), b"blocks").unwrap(); // mapped: not empty
+    }
 
     /// FNV-1a of `bytes`.
     fn fnv(bytes: &[u8]) -> u64 {
@@ -453,7 +423,7 @@ mod tests {
     fn a_layer_not_converted_is_not_local() {
         let data = std::env::temp_dir().join(format!("pbox-local-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap(); // makes the versions' directories
+        ours(&data);
         let (converted_hex, blob_hex) = (sha256(b"converted"), sha256(b"blob"));
         fs::write(layer_path(&data, &converted_hex), b"blocks").unwrap(); // mapped: not empty
         fs::write(blob(&data, &blob_hex), b"blob").unwrap();
@@ -488,7 +458,7 @@ mod tests {
     fn gc_leaves_a_write_in_progress() {
         let data = std::env::temp_dir().join(format!("pbox-stalled-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap();
+        ours(&data);
         let path = blob(&data, &sha256(b"stalled"));
         write_aside(&path, |f| {
             f.write_all(b"stalled")?;
@@ -510,7 +480,7 @@ mod tests {
         let data = std::env::temp_dir().join(format!("pbox-gc-killed-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         fs::create_dir_all(data.join("run")).unwrap();
-        ours(&data).unwrap();
+        ours(&data);
         let killed = [data.join("run/killed.sock"), data.join("run/killed.json")];
         killed.iter().for_each(|path| fs::write(path, "{}").unwrap());
         let mut gone: Vec<PathBuf> = gc(&data, &[]).unwrap().into_iter().map(|g| g.0).collect();
@@ -532,7 +502,7 @@ mod tests {
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);
         let data = std::env::temp_dir().join(format!("pbox-few-fds-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap();
+        ours(&data);
         let left: Vec<PathBuf> = (0..200).map(|n| blob(&data, &format!("{n}.tmp1-{n}"))).collect();
         for file in &left {
             fs::write(file, b"").unwrap();
@@ -570,7 +540,7 @@ mod tests {
     fn gc_of_an_image_frees_its_own() {
         let data = std::env::temp_dir().join(format!("pbox-remove-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap(); // makes the versions' directories
+        ours(&data);
         let store = |bytes: &[u8]| {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
@@ -627,7 +597,7 @@ mod tests {
     fn gc_keeps_a_named_images_blobs() {
         let data = std::env::temp_dir().join(format!("pbox-gc-blobs-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap();
+        ours(&data);
         let store = |bytes: &[u8]| {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
@@ -657,7 +627,7 @@ mod tests {
     fn gc_keeps_what_the_names_reach() {
         let data = std::env::temp_dir().join(format!("pbox-gc-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
-        ours(&data).unwrap();
+        ours(&data);
         let store = |bytes: &[u8]| {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
@@ -719,7 +689,7 @@ mod tests {
         // A layer's blocks and changeset: the kernel's format is not here,
         // so a change to it makes the metadata again, converting no layer.
         let layer = [
-            include_str!("../../picobox-image/src/builder.rs"),
+            include_str!("../../picobox-oci/src/builder.rs"),
             include_str!("../../picobox-oci/src/import.rs"),
         ];
         // Our layer is kept under META (`ours`), so a change to it alone
@@ -727,11 +697,11 @@ mod tests {
         let meta = [
             include_str!("../../picobox-image/src/lib.rs"),
             include_str!("../../picobox-image/src/meta.rs"),
-            include_str!("../../picobox-image/src/merge.rs"),
-            include_str!("store/ours.rs"),
+            include_str!("../../picobox-oci/src/merge.rs"),
+            include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "b0de5ef38df2441a"));
-        assert_eq!((META, digest(&meta).as_str()), (40, "4d449fe2570e0d66"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "fec012f048a2244f"));
+        assert_eq!((META, digest(&meta).as_str()), (40, "cc28925cf04201c5"));
     }
 
     /// A file a pull or build at once renames away while a gc sweeps is

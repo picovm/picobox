@@ -6,10 +6,7 @@
 use picobox_abi::PAGE_SIZE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::format;
 use std::io::{self, Read, Write};
-use std::string::String;
-use std::vec::Vec;
 
 /// A layer's changeset: each path's node (normalized: no leading or
 /// trailing slash, the root is ""), the directories a layer only implies

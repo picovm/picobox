@@ -40,18 +40,9 @@ pub const KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kern
 /// KERNEL's digest (build.rs): the store keeps its files by it (`store::kernel_path`).
 pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
 /// Our init (picobox-init), built for its own target, as the kernel is: a
-/// file of our layer (`store::ours`, /pbox-init), which the kernel
+/// file of our layer (picobox-oci's `ours`, /pbox-init), which the kernel
 /// boots as pid 1.
 pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_INIT"));
-/// INIT's file in our layer, zeros after it: one length whatever its bytes,
-/// so our layer's changeset, and so every image's metadata, stay the same as
-/// init changes, and only our layer's blocks are kept per init
-/// (`store::ours`, by `INIT_DIGEST`).
-pub const INIT_ROOM: usize = 32 << 10;
-const _: () = assert!(
-    INIT.len() <= INIT_ROOM,
-    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's META (every image's metadata changes)"
-);
 /// INIT's FNV-1a, at compile time.
 pub(crate) const INIT_DIGEST: u64 = {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -183,7 +174,7 @@ pub(crate) fn host_has_kernel_features() -> Result<(), String> {
 
 /// Whether `ram` bytes of RAM, and an image whose layers are `layers` bytes
 /// and whose metadata is `meta` bytes, are within abi's limits. Its inodes
-/// were counted as it was made (`write_meta` refuses past INODES_MAX).
+/// were counted as it was made (picobox-oci's `write_meta` refuses past INODES_MAX).
 fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
     if !(64 << 20..=RAM_MAX).contains(&ram) {
         return Err("a VM's RAM is 64 MiB or more, and 63 GiB at most");

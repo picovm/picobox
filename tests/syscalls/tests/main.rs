@@ -1029,7 +1029,7 @@ fn copyup_full() {
 }
 
 /// An image with its own /dev/shm, an absolute symlink, boots and runs:
-/// our layer's /dev hides it (`store::ours`).
+/// our layer's /dev hides it (picobox-oci's `ours`).
 #[test]
 fn syscallregs_dev_shm() {
     let bytes = fs::read(program("syscallregs")).unwrap();

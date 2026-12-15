@@ -1,12 +1,37 @@
-//! Our layer over every image (`store::ours`): the files each image gets
-//! in place of its own.
+//! Our layer over every image: the files each image gets in place of its
+//! own (`layer`), kept once a pbox build's init (`file`).
 
-use picobox_image::{
-    Changeset, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, LayerBuilder,
-    Node,
-};
-use std::fs::File;
+use crate::builder::{Changeset, Kind, LayerBuilder, Node};
+use picobox_host::store::{layer_path, meta_path, ours_path};
+use picobox_host::{INIT, ImageFile};
+use picobox_image::{DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO};
+use std::error::Error;
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Read};
+use std::path::Path;
+
+/// Our layer over every image (`layer`), mapped, written unless
+/// already there: kept under the store's `META`, so a change to it makes
+/// the metadata again, and no image's layer is converted again for it.
+pub fn file(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
+    let path = ours_path(data);
+    fs::create_dir_all(layer_path(data, ""))?;
+    fs::create_dir_all(meta_path(data, ""))?;
+    if !path.exists() {
+        crate::convert(&path, |f| Ok(layer(f)?))?;
+    }
+    Ok(ImageFile::open(&path)?)
+}
+
+/// INIT's file in our layer, zeros after it: one length whatever its bytes,
+/// so our layer's changeset, and so every image's metadata, stay the same as
+/// init changes, and only our layer's blocks are kept per init (by
+/// picobox-host's `INIT_DIGEST`).
+pub(crate) const INIT_ROOM: usize = 32 << 10;
+const _: () = assert!(
+    INIT.len() <= INIT_ROOM,
+    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump picobox-host's META (every image's metadata changes)"
+);
 
 /// The files every image gets, in place of its own, and their modes.
 const ETC: [(&str, &[u8], u32); 14] = [
@@ -123,8 +148,8 @@ pub fn layer(out: &mut File) -> io::Result<Changeset> {
         let kind = builder.file(data)?;
         builder.insert(path, Node::new(kind, mode));
     }
-    let zeros = io::repeat(0).take((crate::INIT_ROOM - crate::INIT.len()) as u64);
-    let kind = builder.file(crate::INIT.chain(zeros))?;
+    let zeros = io::repeat(0).take((INIT_ROOM - INIT.len()) as u64);
+    let kind = builder.file(INIT.chain(zeros))?;
     builder.insert(picobox_image::INIT_NAME, Node::new(kind, 0o555));
     builder.finish()
 }

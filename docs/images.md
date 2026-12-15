@@ -35,12 +35,14 @@ every VM, builds and links no TLS, HTTP, or archive code:
 
 - **`picobox-oci`** (the `pbox-oci` binary): registry pulls (`registry.rs`),
   `docker save` loading and the conversion of streamed layers (`lib.rs`),
-  layer conversion (`import.rs`), `pbox build` (`dockerfile.rs`), and building
-  new layers from environment changes (`layer.rs`).
+  layer conversion (`import.rs`), writing layers (`builder.rs`), merging
+  metadata (`merge.rs`), the init layer (`ours.rs`), `pbox build`
+  (`dockerfile.rs`), and building new layers from environment changes
+  (`layer.rs`).
 - **`picobox-host`**: what `pbox` reads of the store: OCI names and blobs
   (`oci.rs`), image config parsing (`oci/config.rs`), and in `store.rs` the
-  converted layer cache, metadata merging, the init layer (`store/ours.rs`),
-  and garbage collection (`gc`).
+  store's layout and paths, opening an image's files (`stored_files`), and
+  garbage collection (`gc`).
 
 ### Streaming conversion and format versions
 
@@ -138,7 +140,7 @@ attestation blobs for `pbox gc`.
 ### Converting layers
 
 `picobox-oci/src/import.rs` streams a layer's tar into `LayerBuilder`
-(`picobox-image/src/builder.rs`), writing blocks as files arrive and recording
+(`picobox-oci/src/builder.rs`), writing blocks as files arrive and recording
 the changeset (including whiteouts and opaque directories). The changeset is
 written before the blocks file is linked into place, so the presence of blocks
 marks a completed conversion.
@@ -155,14 +157,16 @@ marks a completed conversion.
   paths or link targets, hard links to files in lower layers, GNU sparse files,
   and filenames exceeding 255 bytes (`NAME_MAX`) fail conversion.
 
-The binary formats in `picobox-image/src/lib.rs` are an internal contract
-between the converter and kernel (built together), so they carry no magic bytes
-or version headers, and the VMM never parses them.
+The binary formats' layout and reader are `picobox-image`'s (`src/lib.rs`,
+`src/meta.rs`), `no_std` for the kernel; their writers are `picobox-oci`'s,
+the host's only. The layout is an internal contract between the converter and
+kernel (built together), so it carries no magic bytes or version headers, and
+the VMM never parses it.
 
 ### The init layer
 
 Every image gets an extra top layer—the **init layer**—cached by the digest of
-`/pbox-init` (`store.rs`). It overlays:
+`/pbox-init` (`picobox-oci/src/ours.rs`, kept where `store.rs` says). It overlays:
 
 - Opaque `/dev` and `/proc` directories, hiding any image entries there
   ([files.md](files.md)).
@@ -177,12 +181,12 @@ Every image gets an extra top layer—the **init layer**—cached by the digest 
 `picobox_oci::layers` (run by pulls, loads, builds, and `pbox-oci local`,
 under the names' lock when it may convert) writes the init layer if missing
 and merges the image's changesets into a single binary metadata file
-(`picobox_image::write_meta`, `picobox-image/src/merge.rs`); `pbox` only opens
+(`picobox-oci/src/merge.rs`); `pbox` only opens
 them (`store::stored_files`, on run, replay, and restore):
 
 - Each changeset is converted to in-memory layer metadata
-  (`picobox_image::layer_meta`) and merged according to the OCI spec
-  (`picobox_image::merge`): newest layer wins, whiteouts hide lower entries,
+  (`picobox_oci::layer_meta`) and merged according to the OCI spec
+  (`picobox_oci::merge`): newest layer wins, whiteouts hide lower entries,
   and opaque directories stop recursion into lower layers.
 - Implied parent directories keep lower layers' permissions (e.g., adding a
   file under `/tmp` preserves mode `1777`).
