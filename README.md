@@ -170,29 +170,36 @@ use `picobox_host::env`'s `Env` and `Snapshot`.
 
 Existing sandboxes scatter environment state across the host kernel
 (containers), a userspace kernel and host filesystem (gVisor), or guest RAM,
-virtual devices, and disks (microVMs). That makes branching slow and execution
-nondeterministic. Picobox instead co-designs a minimal guest kernel and VMM
-around three principles so all mutable state lives in guest RAM:
+virtual devices, and disks (microVMs). Picobox instead co-designs a minimal
+guest kernel and VMM around three principles so all mutable state lives in
+guest RAM:
 
 ![Containers, gVisor, microVMs, and picoVMs compared: Picobox keeps all environment state in guest RAM for in-memory copy-on-write branching and journal replay](docs/arch.png)
 
-### Architecture
+- **Deviceless interface.** Virtual hardware and drivers are replaced by seven
+  synchronous hypercalls, giving one narrow boundary for isolation and event
+  recording.
+- **Self-contained state.** All mutable process and filesystem state lives in
+  guest RAM, so branching is a copy-on-write `fork` with no serialization.
+- **Deterministic execution.** Single-vCPU cooperative scheduling, virtual
+  time, and seeded randomness remove internal nondeterminism, so state depends
+  only on external events.
+
+Together, these principles turn an environment into a deterministic state
+machine with three pairs of primitives: in-memory **snapshot and branch**,
+on-disk **checkpoint and restore**, and **record and replay** via a compact
+event journal that rebuilds any past state offline.
+
+![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
+
+### Design
 
 <p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
 
-- **Deviceless interface.** The guest has no virtual hardware or drivers. All
-  external I/O (stdio, network sockets, host clock) crosses seven synchronous
-  hypercalls to a 0.8k-line VMM, giving one narrow boundary for isolation and
-  event recording.
-- **Self-contained state.** All mutable process and filesystem state lives in
-  guest RAM, with the read-only container image mapped directly into guest
-  memory. Branching is a host copy-on-write `fork` of the VMM process, with no
-  device or kernel-object serialization.
-- **Deterministic execution.** One vCPU with cooperative scheduling at system
-  calls, virtual time, and fixed-seed randomness removes internal
-  nondeterminism, so state depends only on external events.
-
-### Memory and filesystem
+Inside the guest, unmodified x86-64 Linux applications run on a 7.8k-line Rust
+kernel (~165 syscalls). On the host, a 0.8k-line deviceless VMM handles the
+seven hypercalls, delegates external sockets to the host network, and records
+hypercall responses into the journal.
 
 **Host-coordinated memory.** Guest RAM is backed by the host's demand-zeroed
 anonymous memory: metadata tables encode zero as empty, so initialization takes
@@ -211,17 +218,6 @@ that copies files up on first change, so files branch together with processes
 and need no disk blocks or crash consistency.
 
 <p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
-
-### State model and primitives
-
-Because execution is deterministic and all external inputs cross the hypercall
-boundary, an environment behaves as a state machine driven by external events.
-This yields three pairs of primitives: in-memory **snapshot and branch** (CoW
-`fork`), on-disk **checkpoint and restore** (vCPU registers and non-zero
-pages), and **record and replay** via a compact event journal that rebuilds any
-past state offline.
-
-![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
 
 ### Performance
 
