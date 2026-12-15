@@ -37,11 +37,16 @@ picobox-runtime = { path = "../picobox-runtime" }
 picobox-oci = { path = "../picobox-oci" }
 
 # `cargo binstall picobox`: a release's static binaries in place of a
-# build, for the one target picobox runs on.
+# build, for the one target picobox runs on. The URL is that target's
+# alone, so another target gets no binary of the wrong one; both libcs'
+# triples, as the binaries are static and binstall tries musl's too.
 [package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/pbox-x86_64-linux.tar.gz"
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/pbox-x86_64-linux.tar.gz"
+[package.metadata.binstall.overrides.x86_64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/pbox-x86_64-linux.tar.gz"
 
 [lints]
 workspace = true
