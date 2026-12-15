@@ -2,12 +2,12 @@
 
 A tiny Rust kernel (7.8k lines) and VMM (0.8k) that run unmodified container images as deterministic, branchable environments for AI agents.
 
-- **Lightweight:** Cold-start in **1.58 ms**, launching **25.6k** environments
-  in 30 s; an idle Python environment takes **~1 MB**.
+- **Lightweight:** **1.58 ms** cold start, **~1 MB** per idle Python
+  environment, **25.6k** launched in 30 s.
 - **Deterministic:** Same inputs, same execution; record external I/O to
   replay offline or rewind to any step.
-- **Branchable:** Fork a running environment, even one holding 2 GB,
-  copy-on-write in **2.3–3.4 ms** (**0.78 MB** per branch).
+- **Branchable:** Fork a running environment copy-on-write in **2.3–3.4 ms**
+  (**0.78 MB** per branch).
 - **Linux-compatible:** Runs unmodified OCI images (Python, Node, Chrome, VS
   Code, LibreOffice).
 
