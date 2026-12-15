@@ -164,23 +164,19 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64) -> Option<String> {
     Some(format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}"))
 }
 
-/// A symbol of the kernel: its address, its size (0 for an asm label),
-/// and its name.
+/// A symbol of the kernel: its address, its size, and its name.
 struct Symbol {
     addr: u64,
     size: u64,
     name: &'static str,
 }
 
-/// The name of the kernel function `addr` is in: the nearest sized symbol
-/// at or before it, if it reaches it; else the nearest symbol, if it is
-/// an asm label (sized 0: its code runs on to the next).
+/// The name of the kernel function `addr` is in: the nearest symbol at
+/// or before it, if it reaches it.
 fn function(addr: u64) -> Option<&'static str> {
     let before = &KERNEL_SYMBOLS[..KERNEL_SYMBOLS.partition_point(|s| s.addr <= addr)];
-    let sized = before.iter().rev().find(|s| s.size > 0);
-    let covering = sized.filter(|s| addr - s.addr < s.size);
-    let label = before.last().filter(|s| s.size == 0);
-    covering.or(label).map(|s| s.name)
+    let covering = before.last().filter(|s| addr - s.addr < s.size);
+    covering.map(|s| s.name)
 }
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
@@ -314,7 +310,7 @@ mod tests {
     /// The embedded symbols name the kernel's functions: a probe's
     /// address its own, an address inside a function that function (by
     /// its size), the naked asm of `syscall_entry` too; none below the
-    /// kernel.
+    /// kernel or past its last symbol.
     #[test]
     fn the_embedded_symbols_name_functions() {
         assert_eq!(function(HANDLE_SYSCALL), Some("picobox_kernel::handle_syscall"));
@@ -323,5 +319,7 @@ mod tests {
         let at = KERNEL_SYMBOLS.iter().find(|s| s.name == entry).unwrap().addr;
         assert_eq!(function(at + 4), Some(entry));
         assert_eq!(function(KERNEL_VIRT - 1), None);
+        let last = KERNEL_SYMBOLS.last().unwrap();
+        assert_eq!(function(last.addr + last.size), None);
     }
 }
