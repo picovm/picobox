@@ -157,15 +157,13 @@ pub fn run() -> u64 {
     let n = syscall6(__NR_select, s + 1, read, write, 0, zero.as_ptr() as u64, 0);
     println!("unconnected select: {n}, read {} write {}", sets[0] >> s, sets[1] >> s);
     let ep = syscall4(__NR_epoll_create1, 0, 0, 0, 0) as u64;
+    guest::epoll_add(ep, s, EPOLLIN, 0);
     let mut events = [0u8; 12]; // a packed struct epoll_event
-    events[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, s, events.as_ptr() as u64);
     let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 1, 0);
     let got = u32::from_le_bytes(events[..4].try_into().unwrap());
     println!("unconnected epoll for EPOLLIN: {n}, events {got}");
     let one = syscall4(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
-    events[..4].copy_from_slice(&(EPOLLIN | EPOLLONESHOT).to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, one, events.as_ptr() as u64);
+    guest::epoll_add(ep, one, EPOLLIN | EPOLLONESHOT, 0);
     let mut both = [0u8; 24];
     let first = syscall4(__NR_epoll_pwait, ep, both.as_mut_ptr() as u64, 2, 0);
     let again = syscall4(__NR_epoll_pwait, ep, both.as_mut_ptr() as u64, 2, 0);

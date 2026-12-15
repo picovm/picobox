@@ -5,7 +5,7 @@
 use guest::errno::{EINVAL, EMSGSIZE, EOVERFLOW};
 use guest::ioctl::TIOCSPGRP;
 use guest::linux::*;
-use guest::net::{AF_UNIX, MSG_DONTWAIT, SOCK_STREAM};
+use guest::net::{MSG_DONTWAIT, SOCK_STREAM};
 use guest::{println, syscall3, syscall6};
 
 /// Zero-length iovecs, one more than UIO_MAXIOV: none is ever read.
@@ -27,10 +27,7 @@ fn errno(ret: i64) -> &'static str {
 }
 
 pub fn run() -> u64 {
-    let mut fds = [0u32; 2];
-    let pair = fds.as_mut_ptr() as u64;
-    syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, pair, 0, 0);
-    let (a, b) = (fds[0] as u64, fds[1] as u64);
+    let (a, b) = guest::socketpair(SOCK_STREAM);
     let iov = IOVECS.as_ptr() as u64;
     let over = UIO_MAXIOV as u64 + 1;
     let (r, _w) = guest::pipe(0);

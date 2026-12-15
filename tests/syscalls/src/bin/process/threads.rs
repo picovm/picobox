@@ -32,16 +32,14 @@ extern "C" fn exits_blocking() {
     guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const usr2 as u64, 0, 8, 0, 0);
     unsafe { (&raw mut BLOCKED).write_volatile(1) };
     futex(&raw const BLOCKED, FUTEX_WAKE, 1, 0);
-    let tenth = [0u64, 100_000_000];
-    guest::syscall6(__NR_nanosleep, tenth.as_ptr() as u64, 0, 0, 0, 0, 0);
-    guest::syscall3(__NR_exit, 0, 0, 0);
+    guest::sleep_ms(100);
+    guest::exit(0);
 }
 
 /// After its process's first thread has exited, a thread waits for SIGUSR1,
 /// which was sent to the process while every thread blocked it.
 extern "C" fn sigwaiter() {
-    let tenth = [0u64, 100_000_000];
-    guest::syscall6(__NR_nanosleep, tenth.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(100);
     let (set, second) = (1u64 << (SIGUSR1 - 1), [1u64, 0]);
     let (set, timeout) = (&raw const set as u64, second.as_ptr() as u64);
     let got = guest::syscall6(__NR_rt_sigtimedwait, set, 0, timeout, 8, 0, 0);
@@ -98,9 +96,8 @@ static mut WAKE_RET: i64 = 1;
 static mut TIMED_RET: i64 = 1;
 
 extern "C" fn sleeper() {
-    let one_ms = [0u64, 1_000_000];
     let start = monotonic();
-    guest::syscall6(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(1);
     unsafe { (&raw mut SLEPT_NS).write_volatile(monotonic() - start) };
     unsafe { (&raw mut SLEPT).write_volatile(1) };
 }
@@ -237,8 +234,7 @@ pub fn run() -> u64 {
     // Another thread's wait times out while this one sleeps.
     guest::thread(&raw mut STACK4, timed_waiter);
     guest::syscall3(__NR_sched_yield, 0, 0, 0); // it waits
-    let ten_ms = [0u64, 10_000_000];
-    let slept = guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let slept = guest::sleep_ms(10);
     let timed = unsafe { (&raw const TIMED_RET).read_volatile() };
     println!(
         "another thread's timed out: {}, this one slept: {}",
@@ -249,7 +245,7 @@ pub fn run() -> u64 {
     // Wake a waiting thread, then compute without a syscall: it runs.
     guest::thread(&raw mut STACK2, waiter);
     wait_for(&raw const WAITER_READY, 1);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
+    guest::sleep_ms(10); // it waits
     println!("with the waiter too: {}", task_links());
     unsafe { (&raw mut GATE).write_volatile(1) };
     futex(&raw const GATE, FUTEX_WAKE, 1, 0);
@@ -307,10 +303,10 @@ pub fn run() -> u64 {
     wait_for(&raw const TIMED_OUT, 1);
     guest::thread(&raw mut STACK6, later);
     wait_for(&raw const LATER_READY, 1);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     set(&raw mut AGAIN);
     wait_for(&raw const RETRIER_READY, 1);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     let woke = || unsafe {
         ((&raw const RETRIED_WOKE).read_volatile(), (&raw const LATER_WOKE).read_volatile())
     };
@@ -326,7 +322,7 @@ pub fn run() -> u64 {
     );
 
     guest::thread(&raw mut STACK3, forever);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     let woke = unsafe { (&raw const WOKE_FROM_FOREVER).read_volatile() } == 1;
     println!("a sleep for i64::MAX seconds still sleeps: {}", !woke);
     // A signal for the process, blocked by every thread, pending on one
@@ -338,7 +334,7 @@ pub fn run() -> u64 {
         guest::thread(&raw mut STACK7, sigwaiter);
         let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
         guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
-        guest::syscall3(__NR_exit, 0, 0, 0);
+        guest::exit(0);
     }
     guest::wait(pid);
     // The same, sent while the other thread waits in sigtimedwait (the
@@ -348,12 +344,10 @@ pub fn run() -> u64 {
         let usr1 = 1u64 << (SIGUSR1 - 1);
         guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const usr1 as u64, 0, 8, 0, 0);
         guest::thread(&raw mut STACK10, timedwaiter);
-        let hundredth = [0u64, 10_000_000];
-        guest::syscall6(__NR_nanosleep, hundredth.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(10);
         let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
         guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
-        let ten = [10u64, 0];
-        guest::syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(10_000);
     }
     guest::wait(pid);
     // The same, the other thread already in sigsuspend as the first exits:
@@ -366,9 +360,8 @@ pub fn run() -> u64 {
         let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
         guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
         guest::thread(&raw mut STACK9, suspender);
-        let hundredth = [0u64, 10_000_000];
-        guest::syscall6(__NR_nanosleep, hundredth.as_ptr() as u64, 0, 0, 0, 0, 0);
-        guest::syscall3(__NR_exit, 0, 0, 0);
+        guest::sleep_ms(10);
+        guest::exit(0);
     }
     guest::wait(pid);
     // A signal tkill'd at a thread (glibc's pthread_cancel's SIGCANCEL is
@@ -381,8 +374,7 @@ pub fn run() -> u64 {
         wait_for(&raw const BLOCKED, 1);
         let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
         guest::syscall3(__NR_tgkill, me, tid as u64, SIGUSR2 as u64);
-        let half = [0u64, 500_000_000];
-        guest::syscall6(__NR_nanosleep, half.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(500);
         let got = unsafe { (&raw const CAUGHT).read_volatile() } == 1;
         println!("a signal tkill'd at a thread that exits reaches another: {got}");
         guest::syscall3(__NR_exit_group, 0, 0, 0);

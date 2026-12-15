@@ -26,11 +26,10 @@ pub fn run() -> u64 {
     if guest::fork() == 0 {
         guest::exit(0); // its SIGCHLD goes to the waiter
     }
-    let ten_ms = [0u64, 10_000_000];
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // the waiter runs
+    guest::sleep_ms(10); // the waiter runs
     guest::wait(-1);
     let woken = futex(&raw const WORD, FUTEX_WAKE, 1, 0);
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     let got = unsafe { (&raw const GOT).read_volatile() };
     let after = unsafe { (&raw const AFTER).read_volatile() };
     println!("the waiter got EAGAIN: {}", -got == EAGAIN as i64);

@@ -4,7 +4,7 @@
 //! a file's end, which the kernel can't write.
 
 use guest::linux::*;
-use guest::net::{AF_UNIX, SCM_RIGHTS, SOCK_STREAM, SOL_SOCKET};
+use guest::net::{SCM_RIGHTS, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall3, syscall6};
 
 const PAGE: u64 = 4096;
@@ -58,10 +58,7 @@ fn recv_fd(socket: u64) -> u64 {
 }
 
 pub fn run() -> u64 {
-    let mut fds = [0u32; 2];
-    let fds_at = fds.as_mut_ptr() as u64;
-    syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds_at, 0, 0);
-    let (server_end, client_end) = (fds[0] as u64, fds[1] as u64);
+    let (server_end, client_end) = guest::socketpair(SOCK_STREAM);
     // Steps alternate: the server's pipe says the server is done, the
     // client's the client.
     let (server_done_r, server_done_w) = guest::pipe(0);

@@ -425,13 +425,13 @@ pub fn run() -> u64 {
     let anon = (MAP_SHARED | MAP_ANONYMOUS) as u64;
     let both = guest::syscall6(__NR_mmap, 0, 2 * 4096, shared, anon, u64::MAX, 0) as *mut u64;
     unsafe { both.write_volatile(1) };
-    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         unsafe { both.write_volatile(both.read_volatile() + 1) };
         unsafe { both.byte_add(4096).write_volatile(3) };
         guest::exit(0);
     }
-    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::wait(pid);
     let seen = unsafe { [both.read_volatile(), both.byte_add(4096).read_volatile()] };
     guest::println!("shared anonymous mapping, after the child's writes: {seen:?}");
     let mut maps = [0u8; 8192];

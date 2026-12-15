@@ -44,8 +44,7 @@ pub fn run() -> u64 {
     guest::sigaction(SIGALRM, nothing as *const () as u64, 0);
     let start = monotonic();
     syscall3(__NR_alarm, 1, 0, 0);
-    let ten_s = [10u64, 0];
-    let slept = syscall3(__NR_nanosleep, ten_s.as_ptr() as u64, 0, 0);
+    let slept = guest::sleep_ms(10_000);
     let end = monotonic();
     println!(
         "a sleep the alarm ends: {} us, EINTR: {}",

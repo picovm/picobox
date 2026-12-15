@@ -39,13 +39,7 @@ pub fn run() -> u64 {
     unsafe { VALUE = 5 };
     guest::close(w);
     let mut buf = [0u8; 64];
-    let mut n = 0;
-    loop {
-        match guest::read(r, &mut buf[n..]) {
-            0 => break,
-            got => n += got as usize,
-        }
-    }
+    let n = guest::read_to_end(r, &mut buf);
     println!("read {:?}", core::str::from_utf8(&buf[..n]).unwrap());
     println!("parent's value: {}", unsafe { VALUE });
     println!("parent's umask kept: {}", syscall3(__NR_umask, 0o022, 0, 0) == 0o022);
@@ -116,8 +110,7 @@ pub fn run() -> u64 {
     // arrives (the loop's bound turns a hang into a wrong answer).
     let (r, w) = guest::pipe(O_NONBLOCK);
     if guest::fork() == 0 {
-        let ten_ms = [0u64, 10_000_000];
-        syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(10);
         guest::write(w, b"x");
         guest::exit(0);
     }
@@ -174,8 +167,7 @@ pub fn run() -> u64 {
         }
         guest::exit(0);
     }
-    let ten_ms = [0u64, 10_000_000];
-    syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0); // the child waits
+    guest::sleep_ms(10); // the child waits
     unsafe { word.write_volatile(1) };
     guest::futex(word, FUTEX_WAKE, 1, 0);
     let status = guest::wait(pid);
@@ -229,12 +221,11 @@ extern "C" fn first_leaves() {
 /// Ends the process, 7 once the vfork parent went on, 8 if it is still
 /// waiting after a second.
 extern "C" fn outlives_the_first() {
-    let one_ms = [0u64, 1_000_000];
     for _ in 0..1000 {
         if WENT_ON.load(Ordering::Relaxed) {
             break;
         }
-        syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(1);
     }
     let code = if WENT_ON.load(Ordering::Relaxed) { 7 } else { 8 };
     syscall3(__NR_exit_group, code, 0, 0);

@@ -15,7 +15,7 @@ static mut HOLDER_STACK: guest::Stack = [0; 2048];
 static mut DONE: u32 = 0;
 
 extern "C" fn child() {
-    guest::syscall3(__NR_exit, 0, 0, 0);
+    guest::exit(0);
 }
 
 /// Lives until DONE is set.
@@ -23,7 +23,7 @@ extern "C" fn holder() {
     while unsafe { (&raw const DONE).read_volatile() } == 0 {
         futex(&raw const DONE, FUTEX_WAIT, 0, 0);
     }
-    guest::syscall3(__NR_exit, 0, 0, 0);
+    guest::exit(0);
 }
 
 /// A thread running `f` on `stack`, its tid in `tid` until it exits.

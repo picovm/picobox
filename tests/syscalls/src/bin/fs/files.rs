@@ -76,11 +76,9 @@ fn object_numbers(opens: &str) -> u64 {
         st.st_ino
     };
     let (r, _) = guest::pipe(0);
-    let mut pair = [0u32; 2];
-    let (unix, stream) = (guest::net::AF_UNIX as u64, guest::net::SOCK_STREAM as u64);
-    guest::syscall4(__NR_socketpair, unix, stream, 0, pair.as_mut_ptr() as u64);
+    let (socket, _) = guest::socketpair(guest::net::SOCK_STREAM);
     let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
-    println!("pipe {}, socket {}, master {}", ino(r), ino(pair[0] as u64), ino(master));
+    println!("pipe {}, socket {}, master {}", ino(r), ino(socket), ino(master));
     0
 }
 
@@ -354,8 +352,7 @@ pub fn run() -> u64 {
     }
     guest::close(w);
     guest::syscall3(__NR_fcntl, r, F_SETFL as u64, 0);
-    let ten_ms = [0u64, 10_000_000];
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     let (mut total, mut chunk) = (0, [0u8; 4096]);
     loop {
         let n = guest::read(r, &mut chunk);
@@ -515,8 +512,7 @@ pub fn run() -> u64 {
         guest::write(w, b"yo");
         guest::exit(0);
     }
-    let ten_ms = [0u64, 10_000_000];
-    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     let r = guest::open(c"data/fifo", O_RDONLY) as u64;
     let n = guest::read(r, &mut buf);
     let end = guest::read(r, &mut buf[2..]);
@@ -645,10 +641,7 @@ pub fn run() -> u64 {
     println!("a pipe's chmod {chmod}, utimensat {utime} by /proc/self/fd/N");
     // A socket's number is its own, its dup's and its link's; its fstat a
     // socket's; its /dev/fd doesn't open (ENXIO), as Linux's.
-    let mut pair = [0u32; 2];
-    let (unix, stream) = (guest::net::AF_UNIX as u64, guest::net::SOCK_STREAM as u64);
-    guest::syscall4(__NR_socketpair, unix, stream, 0, pair.as_mut_ptr() as u64);
-    let (s0, s1) = (pair[0] as u64, pair[1] as u64);
+    let (s0, s1) = guest::socketpair(guest::net::SOCK_STREAM);
     let dup3 = guest::syscall3(__NR_dup, s0, 0, 0) as u64;
     let linked =
         fd_link(s0 as i64, &mut target) == guest::path!("socket:[{}]", id(s0).1).cstr().to_bytes();
@@ -710,23 +703,16 @@ pub fn run() -> u64 {
     guest::close(exe as u64);
     // nginx's master asks for SIGIO on its channel to a worker, and gives
     // up on the worker if it can't have it.
-    let mut pair = [0u32; 2];
-    guest::syscall4(
-        __NR_socketpair,
-        guest::net::AF_UNIX as u64,
-        guest::net::SOCK_STREAM as u64,
-        0,
-        pair.as_mut_ptr() as u64,
-    );
+    let (channel, _) = guest::socketpair(guest::net::SOCK_STREAM);
     let on = 1u32;
     let fioasync = guest::syscall3(
         __NR_ioctl,
-        pair[0] as u64,
+        channel,
         guest::ioctl::FIOASYNC as u64,
         &on as *const u32 as u64,
     );
     let pid = guest::syscall3(__NR_getpid, 0, 0, 0);
-    let setown = guest::syscall3(__NR_fcntl, pair[0] as u64, F_SETOWN as u64, pid as u64);
+    let setown = guest::syscall3(__NR_fcntl, channel, F_SETOWN as u64, pid as u64);
     println!("FIOASYNC {fioasync}, F_SETOWN {setown}");
     // The fds open, as /proc/self/fd lists them as it is read, its own fd
     // among them (Chromium's crash reporter lists it).

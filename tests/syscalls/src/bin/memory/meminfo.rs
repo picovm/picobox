@@ -32,14 +32,7 @@ fn text(path: &CStr) -> &'static str {
         guest::exit(1);
     }
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
-    let mut len = 0;
-    loop {
-        let n = guest::read(fd as u64, &mut buf[len..]);
-        if n <= 0 {
-            break;
-        }
-        len += n as usize;
-    }
+    let len = guest::read_to_end(fd as u64, buf);
     guest::close(fd as u64);
     assert!(len < buf.len(), "the file fills the buffer");
     core::str::from_utf8(&buf[..len]).unwrap()

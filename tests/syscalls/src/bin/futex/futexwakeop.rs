@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
-use guest::{println, syscall3, syscall6};
+use guest::{println, syscall6};
 
 static mut STACKS: [guest::Stack; 4] = [[0; 2048]; 4];
 static WORDS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
@@ -45,8 +45,7 @@ extern "C" fn fourth() {
 
 /// Long enough, natively, for the waiters to be waiting.
 fn settle() {
-    let wait = [0u64, 100_000_000];
-    syscall3(__NR_nanosleep, wait.as_ptr() as u64, 0, 0);
+    guest::sleep_ms(100);
 }
 
 pub fn run() -> u64 {

@@ -172,8 +172,7 @@ pub fn run() -> u64 {
     let (r, w) = guest::pipe(0);
     let pid = guest::fork();
     if pid == 0 {
-        let ten_ms = [0u64, 10_000_000];
-        syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(10);
         guest::write(w, b"abc");
         guest::exit(0);
     }

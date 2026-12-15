@@ -27,8 +27,7 @@ fn done() {
 }
 
 extern "C" fn sleeper() {
-    let one_ms = [0u64, 1_000_000];
-    guest::syscall6(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(1);
     done();
 }
 

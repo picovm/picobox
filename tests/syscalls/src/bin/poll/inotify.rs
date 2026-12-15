@@ -2,7 +2,7 @@
 //! refused as if out of watches, so callers fall back to polling.
 
 use guest::linux::*;
-use guest::{println, syscall3, syscall4, syscall6};
+use guest::{println, syscall3, syscall6};
 
 pub fn run() -> u64 {
     let fd = syscall3(__NR_inotify_init1, (IN_NONBLOCK | IN_CLOEXEC) as u64, 0, 0) as u64;
@@ -17,9 +17,8 @@ pub fn run() -> u64 {
     let n = syscall3(__NR_poll, &raw mut pfd as u64, 1, 0);
     println!("poll: {n} {:#x}", pfd.revents);
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let added = guest::epoll_add(ep, fd, EPOLLIN, 0);
     let mut event = [0u8; 12]; // a packed struct epoll_event
-    event[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
-    let added = syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64);
     let n = syscall6(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, 0, 0, 8);
     println!("epoll: added {added}, ready {n}");
     println!("rm_watch: {}", syscall3(__NR_inotify_rm_watch, fd, 1, 0));

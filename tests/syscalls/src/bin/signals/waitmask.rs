@@ -37,9 +37,8 @@ pub fn run() -> u64 {
         syscall6(__NR_pselect6, r + 1, rp, 0, 0, t1, sp)
     });
     let ep = syscall4(__NR_epoll_create1, 0, 0, 0, 0) as u64;
+    guest::epoll_add(ep, r, EPOLLIN, 0);
     let mut event = [0u8; 12]; // a packed struct epoll_event
-    event[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, r, event.as_ptr() as u64);
     let epoll_pwait =
         during(|mask| syscall6(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, 50, mask, 8));
     println!("(result, alarms after): ppoll {ppoll:?}, pselect6 {pselect6:?}");

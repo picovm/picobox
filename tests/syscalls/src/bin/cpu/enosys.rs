@@ -8,7 +8,7 @@
 use guest::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{AF_INET, AF_PACKET, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_DGRAM, SOCK_RAW};
-use linux_raw_sys::net::{AF_UNIX, MSG_DONTWAIT, MSG_WAITALL};
+use linux_raw_sys::net::{MSG_DONTWAIT, MSG_WAITALL};
 use linux_raw_sys::net::{SO_LINGER, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET, SOL_TCP, TCP_MAXSEG};
 
 pub fn run() -> u64 {
@@ -186,13 +186,12 @@ pub fn run() -> u64 {
         guest::exit(0);
     }
     guest::wait(int80);
-    let pair = (AF_UNIX as u64, SOCK_STREAM as u64);
-    guest::syscall6(__NR_socketpair, pair.0, pair.1, 0, fds.as_mut_ptr() as u64, 0, 0);
-    guest::write(fds[1] as u64, b"ab");
+    let (a, b) = guest::socketpair(SOCK_STREAM);
+    guest::write(b, b"ab");
     let mut buf = [0u8; 4];
     let flags = (MSG_WAITALL | MSG_DONTWAIT) as u64;
     let (at, len) = (buf.as_mut_ptr() as u64, buf.len() as u64);
-    let received = guest::syscall6(__NR_recvfrom, fds[0] as u64, at, len, flags, 0, 0);
+    let received = guest::syscall6(__NR_recvfrom, a, at, len, flags, 0, 0);
     guest::println!("MSG_WAITALL: {received}");
     let prot = (PROT_READ | PROT_WRITE) as u64;
     let map = (MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT) as u64;

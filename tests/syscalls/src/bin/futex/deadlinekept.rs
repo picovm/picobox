@@ -22,12 +22,11 @@ pub fn run() -> u64 {
     let chld = 1u64 << (SIGCHLD - 1);
     guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, (&raw const chld) as u64, 0, 8, 0, 0);
     syscall3(__NR_sched_yield, 0, 0, 0); // it waits
-    let sixty_ms = [0u64, 60_000_000];
     for _ in 0..5 {
         if guest::fork() == 0 {
             guest::exit(0); // its SIGCHLD goes to the waiter
         }
-        guest::syscall6(__NR_nanosleep, sixty_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(60);
     }
     let (got, waited) =
         unsafe { ((&raw const GOT).read_volatile(), (&raw const WAITED).read_volatile()) };

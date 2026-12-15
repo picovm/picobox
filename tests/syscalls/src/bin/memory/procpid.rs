@@ -57,14 +57,7 @@ fn read_all<'a>(path: &core::ffi::CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
     if fd < 0 {
         return None;
     }
-    let mut len = 0;
-    loop {
-        let n = guest::read(fd as u64, &mut buf[len..]);
-        if n <= 0 {
-            break;
-        }
-        len += n as usize;
-    }
+    let len = guest::read_to_end(fd as u64, buf);
     guest::close(fd as u64);
     Some(&buf[..len])
 }

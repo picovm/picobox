@@ -75,10 +75,8 @@ pub fn run() -> u64 {
     let read = recvmsg(nl, &mut buf, 0);
     println!("netlink: peek says the read's length: {}", peeked > 0 && peeked == read);
 
-    let mut pair = [0i32; 2];
-    let fds = pair.as_mut_ptr() as u64;
-    syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_SEQPACKET as u64, 0, fds, 0, 0);
-    datagram("seqpacket", pair[0] as u64, pair[1] as u64, &[]);
+    let (a, b) = guest::socketpair(SOCK_SEQPACKET);
+    datagram("seqpacket", a, b, &[]);
 
     let mut addr = [0u8; 110];
     addr[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());

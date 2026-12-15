@@ -3,8 +3,8 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use guest::linux::*;
-use guest::net::{AF_UNIX, SHUT_WR, SOCK_STREAM};
-use guest::{println, syscall4, syscall6};
+use guest::net::{SHUT_WR, SOCK_STREAM};
+use guest::{println, syscall6};
 
 static SIGPIPES: AtomicU32 = AtomicU32::new(0);
 
@@ -31,13 +31,6 @@ fn holding() -> u64 {
     r
 }
 
-/// A connected Unix stream socket of a pair.
-fn socket() -> (u64, u64) {
-    let mut fds = [0u32; 2];
-    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64);
-    (fds[0] as u64, fds[1] as u64)
-}
-
 pub fn run() -> u64 {
     guest::sigaction(SIGPIPE, counted as *const () as u64, 0);
     let (reader, broken) = guest::pipe(0);
@@ -45,10 +38,10 @@ pub fn run() -> u64 {
     let file = guest::open(c"data/hello.txt", O_RDONLY) as u64;
     splice("a file into a pipe with no reader", file, broken);
     splice("a pipe into a pipe with no reader", holding(), broken);
-    let (shut, _) = socket();
+    let (shut, _) = guest::socketpair(SOCK_STREAM);
     guest::syscall3(__NR_shutdown, shut, SHUT_WR as u64, 0);
     splice("a pipe into a socket shut for writing", holding(), shut);
-    let (orphan, peer) = socket();
+    let (orphan, peer) = guest::socketpair(SOCK_STREAM);
     guest::close(peer);
     splice("a pipe into a socket whose peer closed", holding(), orphan);
     let (_, full) = guest::pipe(O_NONBLOCK);

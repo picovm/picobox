@@ -143,6 +143,43 @@ pub fn pipe(flags: u32) -> (u64, u64) {
     (fds[0] as u64, fds[1] as u64)
 }
 
+/// A connected pair of Unix sockets of type `ty` (its flags or'ed in).
+pub fn socketpair(ty: u32) -> (u64, u64) {
+    let mut fds = [0u32; 2];
+    syscall4(__NR_socketpair, net::AF_UNIX as u64, ty as u64, 0, fds.as_mut_ptr() as u64);
+    (fds[0] as u64, fds[1] as u64)
+}
+
+/// epoll_ctl's EPOLL_CTL_ADD of `fd` for `events`, its event's data `data`.
+pub fn epoll_add(ep: u64, fd: u64, events: u32, data: u64) -> i64 {
+    let mut event = [0u8; 12]; // a packed struct epoll_event
+    event[..4].copy_from_slice(&events.to_le_bytes());
+    event[4..].copy_from_slice(&data.to_le_bytes());
+    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64)
+}
+
+/// A new pseudo-terminal's master, and its terminal's path.
+pub fn open_pty() -> (u64, Path) {
+    let master = open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
+    let (mut n, unlock) = (0u32, 0u32);
+    syscall3(__NR_ioctl, master, ioctl::TIOCGPTN as u64, &raw mut n as u64);
+    syscall3(__NR_ioctl, master, ioctl::TIOCSPTLCK as u64, &raw const unlock as u64);
+    (master, path!("/dev/pts/{n}"))
+}
+
+/// Reads `fd` into `buf` until its end, an error, or `buf` is full; the
+/// length read.
+pub fn read_to_end(fd: u64, buf: &mut [u8]) -> usize {
+    let mut len = 0;
+    loop {
+        let n = read(fd, &mut buf[len..]);
+        if n <= 0 {
+            return len;
+        }
+        len += n as usize;
+    }
+}
+
 /// A futex operation; `timeout` points to a timespec, or is 0 for none.
 pub fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
     syscall4(__NR_futex, addr as u64, op as u64, val as u64, timeout)

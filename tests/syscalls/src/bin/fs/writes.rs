@@ -187,8 +187,7 @@ pub fn run() -> u64 {
     let mtime = || guest::stat(c"data/w", 0).map(|st| (st.st_mtime, st.st_mtime_nsec)).unwrap();
     let changes = |change: &dyn Fn() -> i64| {
         let before = mtime();
-        let twenty_ms = [0u64, 20_000_000];
-        syscall3(__NR_nanosleep, twenty_ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(20);
         change() == 0 && mtime() > before
     };
     let (at_cwd, b, l) = (AT_FDCWD as u64, c"data/w/b.txt".as_ptr() as u64, c"data/w/l.txt");

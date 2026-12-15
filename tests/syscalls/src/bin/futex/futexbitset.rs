@@ -32,8 +32,7 @@ fn wait_until(flag: u32, when: u64) -> bool {
 }
 
 pub fn run() -> u64 {
-    let sleep = [0u64, 200 * MS];
-    syscall3(__NR_nanosleep, sleep.as_ptr() as u64, 0, 0);
+    guest::sleep_ms(200);
     for (name, clock, flag) in
         [("monotonic", CLOCK_MONOTONIC, 0), ("realtime", CLOCK_REALTIME, FUTEX_CLOCK_REALTIME)]
     {

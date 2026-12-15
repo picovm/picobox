@@ -14,8 +14,7 @@ pub fn run() -> u64 {
         futex(word, FUTEX_WAIT, 0, 0);
         guest::exit(0);
     }
-    let tenth = [0u64, 100_000_000];
-    syscall6(__NR_nanosleep, tenth.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
+    guest::sleep_ms(100); // it waits
     let woken = futex(word, FUTEX_WAKE, 1, 0);
     println!("woken: {woken}");
     if woken == 0 {

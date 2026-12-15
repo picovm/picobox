@@ -2,16 +2,10 @@
 //! its last close. In the VM only (Linux refuses, ETOOMANYREFS).
 
 use guest::linux::*;
-use guest::net::{AF_UNIX, SCM_RIGHTS, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET};
+use guest::net::{SCM_RIGHTS, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall6};
 
 const DEPTH: usize = 20_000;
-
-fn pair(ty: u32) -> (u64, u64) {
-    let mut fds = [0u32; 2];
-    syscall6(__NR_socketpair, AF_UNIX as u64, ty as u64, 0, fds.as_mut_ptr() as u64, 0, 0);
-    (fds[0] as u64, fds[1] as u64)
-}
 
 /// sendmsg of a byte on `fd`, passing `a` and `b`.
 fn pass(fd: u64, a: u64, b: u64) -> i64 {
@@ -24,10 +18,10 @@ fn pass(fd: u64, a: u64, b: u64) -> i64 {
 }
 
 pub fn run() -> u64 {
-    let (mut a, mut b) = pair(SOCK_STREAM);
+    let (mut a, mut b) = guest::socketpair(SOCK_STREAM);
     let mut passed = 0;
     for i in 0..DEPTH {
-        let (c, d) = pair(if i % 2 == 0 { SOCK_SEQPACKET } else { SOCK_STREAM });
+        let (c, d) = guest::socketpair(if i % 2 == 0 { SOCK_SEQPACKET } else { SOCK_STREAM });
         passed += (pass(c, a, b) == 1) as usize;
         guest::close(a);
         guest::close(b);

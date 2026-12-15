@@ -46,12 +46,6 @@ extern "C" fn epoller() {
     guest::futex(&never, FUTEX_WAIT, 0, 0);
 }
 
-fn add(ep: u64, fd: u64) {
-    let mut event = [0u8; 12];
-    event[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64);
-}
-
 /// Wait for the waiter's result: what its wait returned.
 fn result() -> i64 {
     while RESULT.load(SeqCst) == 0 {
@@ -79,14 +73,14 @@ pub fn run() -> u64 {
     // An epoll_wait on a set closed meanwhile; a new set given a ready fd.
     let empty = syscall3(__NR_eventfd2, 0, 0, 0) as u64;
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0);
-    add(ep as u64, empty);
+    guest::epoll_add(ep as u64, empty, EPOLLIN, 0);
     FD.store(ep, SeqCst);
     guest::thread(&raw mut STACK2, epoller);
     sleep_ms(50);
     guest::close(ep as u64);
     let ready = syscall3(__NR_eventfd2, 1, 0, 0) as u64;
     let new = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    add(new, ready);
+    guest::epoll_add(new, ready, EPOLLIN, 0);
     result();
     let whole = WHOLE.load(SeqCst);
     println!(

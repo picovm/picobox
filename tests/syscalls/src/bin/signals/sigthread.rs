@@ -72,9 +72,8 @@ pub fn run() -> u64 {
         guest::thread(&raw mut STACK2, suspends);
         // Long enough for the second to wait in rt_sigsuspend (on one
         // vCPU both run to their waits as this one sleeps); a miss hangs.
-        let ts = [0u64, 10_000_000];
-        syscall3(__NR_nanosleep, ts.as_ptr() as u64, 0, 0);
-        syscall3(__NR_exit, 0, 0, 0);
+        guest::sleep_ms(10);
+        guest::exit(0);
     }
     guest::wait(-1);
     if guest::fork() == 0 {

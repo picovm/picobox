@@ -3,7 +3,7 @@
 //! whose ^C was kill(-1), every process (missing), so no one had it.
 
 use core::sync::atomic::{AtomicU32, Ordering};
-use guest::ioctl::{TIOCGPTN, TIOCSCTTY, TIOCSPTLCK};
+use guest::ioctl::TIOCSCTTY;
 use guest::linux::*;
 use guest::{println, sigaction, syscall3};
 
@@ -15,22 +15,18 @@ extern "C" fn caught(_sig: i32) {
 
 pub fn run() -> u64 {
     syscall3(__NR_setsid, 0, 0, 0); // natively; pid 1 leads its own already
-    let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
-    let (mut n, unlock) = (0u32, 0u32);
-    syscall3(__NR_ioctl, master, TIOCGPTN as u64, &raw mut n as u64);
-    syscall3(__NR_ioctl, master, TIOCSPTLCK as u64, &raw const unlock as u64);
-    let terminal = guest::open(guest::path!("/dev/pts/{n}").cstr(), O_RDWR) as u64;
+    let (master, pts) = guest::open_pty();
+    let terminal = guest::open(pts.cstr(), O_RDWR) as u64;
     syscall3(__NR_ioctl, terminal, TIOCSCTTY as u64, 0);
     sigaction(SIGINT, caught as *const () as u64, 0);
     guest::write(master, b"\x03");
     // Linux's comes as its line discipline runs, maybe after the write:
     // a millisecond at a time, a second at most.
-    let ms = [0u64, 1_000_000];
     for _ in 0..1000 {
         if CAUGHT.load(Ordering::Relaxed) > 0 {
             break;
         }
-        syscall3(__NR_nanosleep, ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(1);
     }
     println!("interrupted: {}", CAUGHT.load(Ordering::Relaxed));
     0

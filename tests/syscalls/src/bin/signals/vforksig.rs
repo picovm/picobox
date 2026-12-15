@@ -16,8 +16,7 @@ extern "C" fn child() {
     unsafe { (&raw mut CHILDREN).write_volatile(CHILDREN + 1) };
     let parent = syscall3(__NR_getppid, 0, 0, 0);
     syscall3(__NR_kill, parent as u64, SIGUSR1 as u64, 0);
-    let ten_ms = [0u64, 10_000_000];
-    syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+    guest::sleep_ms(10);
 }
 
 pub fn run() -> u64 {

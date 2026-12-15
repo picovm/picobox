@@ -3,7 +3,7 @@
 //! looked up (a bad one among them is EINVAL too, not EBADF).
 
 use guest::linux::*;
-use guest::net::{AF_UNIX, SCM_RIGHTS, SOCK_STREAM, SOL_SOCKET};
+use guest::net::{SCM_RIGHTS, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall6};
 
 /// A cmsghdr's length, level and type, in ints, before its fds.
@@ -31,9 +31,8 @@ fn pass(fd: u64, file: u32, first: usize, second: usize, second_first: u32) -> i
 }
 
 pub fn run() -> u64 {
-    let mut fds = [0u32; 2];
-    syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64, 0, 0);
-    let (fd, file) = (fds[0] as u64, fds[1]);
+    let (fd, file) = guest::socketpair(SOCK_STREAM);
+    let file = file as u32;
     println!("253 files: {}", pass(fd, file, 253, 0, file));
     println!("254 files: {}", pass(fd, file, 254, 0, file));
     println!("253 files over two messages: {}", pass(fd, file, 200, 53, file));

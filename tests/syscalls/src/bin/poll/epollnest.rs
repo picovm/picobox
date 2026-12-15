@@ -4,17 +4,10 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4, sleep_ms};
+use guest::{epoll_add, println, syscall3, syscall4, sleep_ms};
 
 fn epoll() -> u64 {
     syscall3(__NR_epoll_create1, 0, 0, 0) as u64
-}
-
-fn ctl(ep: u64, op: u32, fd: u64, events: u32) -> i64 {
-    let mut event = [0u8; 12];
-    event[..4].copy_from_slice(&events.to_le_bytes());
-    event[4..].copy_from_slice(&fd.to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, op as u64, fd, event.as_ptr() as u64)
 }
 
 /// A wait of `ms` on `ep`: how many were ready, and the first one's
@@ -38,8 +31,8 @@ fn polled(fd: u64) -> i16 {
 pub fn run() -> u64 {
     let (inner, outer) = (epoll(), epoll());
     let (r, w) = guest::pipe(0);
-    ctl(inner, EPOLL_CTL_ADD, r, EPOLLIN);
-    println!("outer watches inner: {}", ctl(outer, EPOLL_CTL_ADD, inner, EPOLLIN | EPOLLOUT));
+    epoll_add(inner, r, EPOLLIN, r);
+    println!("outer watches inner: {}", epoll_add(outer, inner, EPOLLIN | EPOLLOUT, inner));
     // Nothing to read: the outer wait times out, and poll sees nothing.
     println!("idle: {:?}, poll {}", wait(outer, 20), polled(inner));
     guest::write(w, b"x");
@@ -59,7 +52,7 @@ pub fn run() -> u64 {
     println!("blocked, woken by a write: {n}, the inner one's {}", data == inner);
     guest::wait(-1);
     guest::read(r, &mut [0u8; 1]);
-    let itself = ctl(inner, EPOLL_CTL_ADD, inner, EPOLLIN);
+    let itself = epoll_add(inner, inner, EPOLLIN, inner);
     println!("itself EINVAL {}", -itself == EINVAL as i64);
     if guest::args().nth(1).is_some() {
         past(inner, outer);
@@ -71,16 +64,16 @@ pub fn run() -> u64 {
 /// ready, and a chain is ready through 5 levels, not past.
 fn past(inner: u64, outer: u64) {
     let (er, ew) = guest::pipe(0);
-    ctl(inner, EPOLL_CTL_ADD, er, EPOLLIN | EPOLLET);
+    epoll_add(inner, er, EPOLLIN | EPOLLET, er);
     guest::write(ew, b"z");
     let (in_outer, in_inner) = (wait(outer, 0).0, wait(inner, 0).0);
     println!("edge: outer {in_outer}, inner {in_inner}, then outer {}", wait(outer, 0).0);
     let (a, b) = (epoll(), epoll());
-    let loops = [ctl(a, EPOLL_CTL_ADD, b, EPOLLIN), ctl(b, EPOLL_CTL_ADD, a, EPOLLIN)];
+    let loops = [epoll_add(a, b, EPOLLIN, b), epoll_add(b, a, EPOLLIN, a)];
     println!("a loop: {loops:?}, poll {}, waits {:?} {:?}", polled(a), wait(a, 0), wait(b, 10));
     let (r, w) = guest::pipe(0);
     guest::write(w, b"x");
-    ctl(b, EPOLL_CTL_ADD, r, EPOLLIN);
+    epoll_add(b, r, EPOLLIN, r);
     println!(
         "a loop, b's pipe written: poll {}, waits {} {}",
         polled(a),
@@ -88,10 +81,10 @@ fn past(inner: u64, outer: u64) {
         wait(b, 0).0
     );
     let mut last = epoll();
-    ctl(last, EPOLL_CTL_ADD, r, EPOLLIN);
+    epoll_add(last, r, EPOLLIN, r);
     for level in 1..8 {
         let next = epoll();
-        let added = ctl(next, EPOLL_CTL_ADD, last, EPOLLIN);
+        let added = epoll_add(next, last, EPOLLIN, last);
         println!("{level} above the pipe's: added {added}, ready {}", wait(next, 0).0);
         last = next;
     }

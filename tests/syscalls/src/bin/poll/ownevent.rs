@@ -26,9 +26,8 @@ fn unix() -> u64 {
 
 extern "C" fn poller() {
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    let event = [EPOLLIN as u64, 0];
     let listener = unsafe { LISTENERS[0] };
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, listener, event.as_ptr() as u64);
+    guest::epoll_add(ep, listener, EPOLLIN, 0);
     let mut got = [0u8; 12];
     done(0, syscall4(__NR_epoll_pwait, ep, got.as_mut_ptr() as u64, 1, u64::MAX));
 }
@@ -39,7 +38,7 @@ extern "C" fn acceptor() {
 }
 
 extern "C" fn exits() {
-    syscall3(__NR_exit, 0, 0, 0);
+    guest::exit(0);
 }
 
 /// The wait's result kept; then wait for good.

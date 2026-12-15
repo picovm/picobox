@@ -12,12 +12,6 @@ use guest::net::{
 };
 use guest::{println, syscall6};
 
-fn pair(ty: u32) -> (u64, u64) {
-    let mut fds = [0u32; 2];
-    syscall6(__NR_socketpair, AF_UNIX as u64, ty as u64, 0, fds.as_mut_ptr() as u64, 0, 0);
-    (fds[0] as u64, fds[1] as u64)
-}
-
 /// sendmsg of `bytes`, with `control` (whole cmsghdrs) if any.
 fn send(fd: u64, bytes: &[u8], control: &[u64]) -> i64 {
     let iov = [bytes.as_ptr() as u64, bytes.len() as u64];
@@ -42,7 +36,7 @@ fn rights(fd: u64) -> [u64; 3] {
 
 pub fn run() -> u64 {
     // A pipe's read end, passed: the fd received reads what was written.
-    let (a, b) = pair(SOCK_STREAM);
+    let (a, b) = guest::socketpair(SOCK_STREAM);
     let (r, w) = guest::pipe(0);
     guest::write(w, b"through the fd");
     let sent = send(a, b"x", &rights(r));
@@ -110,14 +104,14 @@ pub fn run() -> u64 {
     );
 
     // No room for the fd: dropped, MSG_CTRUNC.
-    let (c, d) = pair(SOCK_STREAM);
+    let (c, d) = guest::socketpair(SOCK_STREAM);
     send(c, b"z", &rights(1));
     let (n, len, flags) = recv(d, &mut buf, &mut [], 0);
     println!("no room: {n} byte, {len} of control, MSG_CTRUNC {}", flags == MSG_CTRUNC as u64);
 
     // A seqpacket read takes one message; one longer than the buffer loses
     // the rest.
-    let (e, f) = pair(SOCK_SEQPACKET);
+    let (e, f) = guest::socketpair(SOCK_SEQPACKET);
     send(e, b"ab", &[]);
     send(e, b"cd", &[]);
     send(e, b"efgh", &[]);
@@ -143,7 +137,7 @@ pub fn run() -> u64 {
 
     // SO_PEERCRED: the peer's ids, on a socketpair our own (dbus-daemon
     // reads the client's pid and uid by it).
-    let (a, _b) = pair(SOCK_STREAM);
+    let (a, _b) = guest::socketpair(SOCK_STREAM);
     let mut cred = [0u32; 3];
     let mut len = size_of_val(&cred) as u32;
     let (cred_at, len_at) = (cred.as_mut_ptr() as u64, &raw mut len as u64);
@@ -210,7 +204,7 @@ pub fn run() -> u64 {
 
     // A read goes through a message passing files and stops after it, a
     // peek as far.
-    let (g, h) = pair(SOCK_STREAM);
+    let (g, h) = guest::socketpair(SOCK_STREAM);
     let (r, _w) = guest::pipe(0);
     send(g, b"ab", &[]);
     send(g, b"cd", &rights(r));
@@ -224,7 +218,7 @@ pub fn run() -> u64 {
     // A writer of seqpacket messages larger than the room left (more than
     // PIPE_BUF of it free) waits, and goes on as each read makes room.
     static BIG: [u8; 10000] = [7; 10000];
-    let (s, t) = pair(SOCK_SEQPACKET);
+    let (s, t) = guest::socketpair(SOCK_SEQPACKET);
     let child = guest::fork();
     if child == 0 {
         (0..30).for_each(|_| _ = send(s, &BIG, &[]));
@@ -317,7 +311,7 @@ pub fn run() -> u64 {
     // A stream shut for writing takes no sendfile: EPIPE, not a wait
     // (SIGPIPE ignored, as the writer's would end).
     guest::sigaction(SIGPIPE, 1, 0); // SIG_IGN
-    let (s, _peer) = pair(SOCK_STREAM);
+    let (s, _peer) = guest::socketpair(SOCK_STREAM);
     syscall6(__NR_shutdown, s, SHUT_WR as u64, 0, 0, 0, 0);
     let file = guest::open(c"data/hello.txt", O_RDONLY) as u64;
     let sent = syscall6(__NR_sendfile, s, file, 0, 4, 0, 0);
@@ -397,15 +391,14 @@ fn shut_while_blocked(fd: u64, how: u32, call: extern "C" fn(), stack: usize) ->
     SOCKET.store(fd, SeqCst);
     RETURNED.store(1, SeqCst);
     guest::thread(unsafe { &raw mut STACKS[stack] }, call);
-    let ten_ms = [0u64, 10_000_000];
-    syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     syscall6(__NR_shutdown, fd, how as u64, 0, 0, 0, 0);
     // A second at most: a thread never woken is a failure, not a hang.
     for _ in 0..100 {
         if RETURNED.load(SeqCst) != 1 {
             break;
         }
-        syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(10);
     }
     RETURNED.load(SeqCst)
 }
@@ -414,9 +407,9 @@ fn shut_while_blocked(fd: u64, how: u32, call: extern "C" fn(), stack: usize) ->
 /// for reading reads nothing, and a writer for writing, the pipe full,
 /// is EPIPE.
 fn shut_wakes() {
-    let (a, _b) = pair(SOCK_STREAM);
+    let (a, _b) = guest::socketpair(SOCK_STREAM);
     let read = shut_while_blocked(a, SHUT_RD, reader, 0);
-    let (c, _d) = pair(SOCK_STREAM);
+    let (c, _d) = guest::socketpair(SOCK_STREAM);
     let chunk = [0u8; 4096];
     let (p, n, flags) = (chunk.as_ptr() as u64, chunk.len() as u64, MSG_DONTWAIT as u64);
     while syscall6(__NR_sendto, c, p, n, flags, 0, 0) > 0 {}

@@ -3,8 +3,8 @@
 //! POLLHUP; a Unix stream whose peer shut writing polls POLLRDHUP.
 
 use guest::linux::*;
-use guest::net::{AF_UNIX, SHUT_WR, SOCK_STREAM};
-use guest::{println, syscall3, syscall4, syscall6, sleep_ms};
+use guest::net::{SHUT_WR, SOCK_STREAM};
+use guest::{println, syscall3, syscall6, sleep_ms};
 
 /// The waits' timeout: the close must wake them well before it, within
 /// `IN_TIME_NS`.
@@ -40,11 +40,10 @@ fn closed_by_child<T>(child_closes_read: bool, wait: impl FnOnce(u64) -> T) -> (
 fn epoll(fd: u64) -> (i64, u32) {
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let (quiet, quiet_w) = guest::pipe(0);
-    let mut event = [0u8; 12]; // a packed struct epoll_event
-    event[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
     for f in [quiet, fd] {
-        syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, f, event.as_ptr() as u64);
+        guest::epoll_add(ep, f, EPOLLIN, 0);
     }
+    let mut event = [0u8; 12]; // a packed struct epoll_event
     let n = syscall6(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, TIMEOUT_MS, 0, 8);
     for f in [ep, quiet, quiet_w] {
         guest::close(f);
@@ -68,9 +67,7 @@ pub fn run() -> u64 {
     println!("read end, epoll: {n} {events:#x}, in time {in_time}");
     let ((n, revents), in_time) = closed_by_child(false, poll);
     println!("read end, poll: {n} {revents:#x}, in time {in_time}");
-    let mut fds = [0u32; 2];
-    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64);
-    let [ours, peer] = fds.map(u64::from);
+    let (ours, peer) = guest::socketpair(SOCK_STREAM);
     let asked = |fd| {
         let mut pfd = pollfd { fd: fd as i32, events: (POLLIN | POLLRDHUP) as i16, revents: 0 };
         syscall3(__NR_poll, &raw mut pfd as u64, 1, 0);

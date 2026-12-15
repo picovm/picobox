@@ -21,12 +21,6 @@ fn socket(ty: u32) -> u64 {
     syscall3(__NR_socket, AF_UNIX as u64, ty as u64, 0) as u64
 }
 
-fn pair() -> (u64, u64) {
-    let mut fds = [0u32; 2];
-    syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64, 0, 0);
-    (fds[0] as u64, fds[1] as u64)
-}
-
 /// `call` (connect or bind) of `fd` to `path`.
 fn at(call: u32, fd: u64, path: &CStr) -> i64 {
     let (addr, len) = sockaddr(path);
@@ -99,14 +93,14 @@ pub fn run() -> u64 {
     println!("datagram sendto itself: {sent}");
 
     // A read dropping the master it received, not asking for files.
-    let (a, b) = pair();
+    let (a, b) = guest::socketpair(SOCK_STREAM);
     let n = master_passed(b);
     let a = at_number(a, n);
     println!("read dropping a master: {}", guest::read(a, &mut [0; 4]));
     pts_back();
 
     // Both directions shut, the second freeing the pipe holding the master.
-    let (a, b) = pair();
+    let (a, b) = guest::socketpair(SOCK_STREAM);
     let n = master_passed(b);
     let a = at_number(a, n);
     syscall3(__NR_shutdown, b, SHUT_WR as u64, 0);

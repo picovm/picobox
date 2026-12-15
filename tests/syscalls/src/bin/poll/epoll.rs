@@ -9,7 +9,7 @@ use guest::net::{
     SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_SNDBUF, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM,
     SOL_SOCKET, TCP_NODELAY,
 };
-use guest::{println, syscall3, syscall4, STACK};
+use guest::{epoll_add, println, syscall3, syscall4, STACK};
 
 /// The other thread's round (u32::MAX: done), and what it does in it.
 static mut ROUND: u32 = 0;
@@ -26,11 +26,6 @@ struct Todo {
 
 const NOTHING: Todo = Todo { ctl: None, write: None };
 
-fn sleep_1ms() {
-    let one_ms = [0u64, 1_000_000];
-    syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
-}
-
 /// Each round's Todo; the thread waits in a futex between rounds.
 extern "C" fn other() {
     let round = || unsafe { (&raw const ROUND).read_volatile() };
@@ -44,10 +39,10 @@ extern "C" fn other() {
             return;
         }
         let Todo { ctl, write } = unsafe { TODO };
-        sleep_1ms();
+        guest::sleep_ms(1);
         if let Some((ep, fd)) = ctl {
-            add(ep, fd, EPOLLIN, 3);
-            sleep_1ms();
+            epoll_add(ep, fd, EPOLLIN, 3);
+            guest::sleep_ms(1);
         }
         if let Some(fd) = write {
             guest::write(fd, &1u64.to_le_bytes());
@@ -62,7 +57,7 @@ fn rounds(mut setup: impl FnMut(u64) -> Todo) -> [i64; 3] {
     [(); 3].map(|_| {
         let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
         let (idle, _) = guest::pipe(O_NONBLOCK); // its write end kept open
-        add(ep, idle, EPOLLIN, 2);
+        epoll_add(ep, idle, EPOLLIN, 2);
         unsafe { TODO = setup(ep) };
         unsafe { (&raw mut ROUND).write_volatile(ROUND + 1) };
         guest::futex(&raw const ROUND, FUTEX_WAKE, 1, 0);
@@ -75,7 +70,7 @@ fn rounds(mut setup: impl FnMut(u64) -> Todo) -> [i64; 3] {
 /// left so; the other thread's write to `to` is its next edge on Linux.
 fn reported(file: u64, to: u64) -> impl FnMut(u64) -> Todo {
     move |ep| {
-        add(ep, file, EPOLLIN | EPOLLET, 1);
+        epoll_add(ep, file, EPOLLIN | EPOLLET, 1);
         poll(ep);
         Todo { write: Some(to), ..NOTHING }
     }
@@ -86,13 +81,6 @@ fn poll(ep: u64) -> (i64, u64) {
     let mut events = [0u8; 24]; // two packed struct epoll_event
     let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
     (n, u64::from_le_bytes(events[4..12].try_into().unwrap()))
-}
-
-fn add(ep: u64, fd: u64, events: u32, data: u64) -> i64 {
-    let mut event = [0u8; 12];
-    event[..4].copy_from_slice(&events.to_le_bytes());
-    event[4..].copy_from_slice(&data.to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64)
 }
 
 pub fn run() -> u64 {
@@ -110,7 +98,7 @@ pub fn run() -> u64 {
     println!("poll, no wait: {}; 10 ms: {}", poll_ms(0), poll_ms(10));
 
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    println!("add: {}", add(ep, r, EPOLLIN, 7));
+    println!("add: {}", epoll_add(ep, r, EPOLLIN, 7));
     println!("before a write: {:?}", poll(ep));
     guest::write(w, b"x");
     println!("after a write: {:?}", poll(ep));
@@ -119,7 +107,7 @@ pub fn run() -> u64 {
     println!("poll, readable: {}, events and revents {:?}", poll_ms(0), &pfd[4..]);
     // Two ready at once, each its own struct epoll_event (sorted, as the
     // order differs from Linux's).
-    add(ep, w, EPOLLOUT, 8);
+    epoll_add(ep, w, EPOLLOUT, 8);
     let mut events = [0u8; 24];
     let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
     let mut got = [0, 1].map(|i| {
@@ -136,7 +124,7 @@ pub fn run() -> u64 {
     let sized = |size: i32| syscall3(__NR_epoll_create, size as u64, 0, 0);
     let old = sized(1) as u64;
     let cloexec = syscall3(__NR_fcntl, old, F_GETFD as u64, 0);
-    println!("epoll_create(1): add {}, close-on-exec {cloexec}", add(old, r, EPOLLIN, 1));
+    println!("epoll_create(1): add {}, close-on-exec {cloexec}", epoll_add(old, r, EPOLLIN, 1));
     println!(
         "epoll_create(0), (-1): {} {}",
         -sized(0) == EINVAL as i64,
@@ -145,7 +133,7 @@ pub fn run() -> u64 {
     guest::close(old);
 
     let ep2 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    add(ep2, r, EPOLLIN | EPOLLET, 9);
+    epoll_add(ep2, r, EPOLLIN | EPOLLET, 9);
     println!("edge, once: {:?}", poll(ep2));
     println!("edge, not again: {:?}", poll(ep2));
 
@@ -166,12 +154,10 @@ pub fn run() -> u64 {
     // An EPOLLET writer filled to EAGAIN reports again once a read makes
     // room (Go's netpoller, tokio): a pipe and a socketpair.
     let (pr, pw) = guest::pipe(O_NONBLOCK);
-    let mut sp = [0u32; 2];
-    let nonblock = (SOCK_STREAM | O_NONBLOCK) as u64;
-    syscall4(__NR_socketpair, AF_UNIX as u64, nonblock, 0, sp.as_mut_ptr() as u64);
-    for (r, w) in [(pr, pw), (sp[1] as u64, sp[0] as u64)] {
+    let (sa, sb) = guest::socketpair(SOCK_STREAM | O_NONBLOCK);
+    for (r, w) in [(pr, pw), (sb, sa)] {
         let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-        add(ep, w, EPOLLOUT | EPOLLET, 4);
+        epoll_add(ep, w, EPOLLOUT | EPOLLET, 4);
         let first = poll(ep);
         while guest::write(w, &[b'f'; 4096]) > 0 {}
         let mut big = [0u8; 65536];
@@ -182,12 +168,12 @@ pub fn run() -> u64 {
     // Edge-triggered reports each new event, even on a file that was
     // already ready: a waker (mio's) writes to an eventfd it never reads.
     let ep3 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    add(ep3, efd, EPOLLIN | EPOLLET, 5);
+    epoll_add(ep3, efd, EPOLLIN | EPOLLET, 5);
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, first: {:?}", poll(ep3));
     println!("waker, nothing new: {:?}", poll(ep3));
     let (quiet, _) = guest::pipe(O_NONBLOCK);
-    add(ep3, quiet, EPOLLIN, 6);
+    epoll_add(ep3, quiet, EPOLLIN, 6);
     println!("waker, after another file's epoll_ctl: {:?}", poll(ep3));
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, written again: {:?}", poll(ep3));
@@ -198,10 +184,9 @@ pub fn run() -> u64 {
     let (pr, pw) = guest::pipe(0);
     guest::write(pw, b"x");
     let pipe = rounds(reported(pr, pw));
-    let mut fds = [0u32; 2];
-    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64);
-    guest::write(fds[1] as u64, b"x");
-    let socket = rounds(reported(fds[0] as u64, fds[1] as u64));
+    let (a, b) = guest::socketpair(SOCK_STREAM);
+    guest::write(b, b"x");
+    let socket = rounds(reported(a, b));
     println!("a write wakes a blocked EPOLLET reader: {waker:?} {pipe:?} {socket:?}");
     // Another thread's epoll_ctl wakes it to wait on what was added (tokio
     // registers a connection while its driver waits): a pipe readable
@@ -295,10 +280,8 @@ pub fn run() -> u64 {
     // Shut for reading, an end reads its end and its peer's sends fail;
     // shut both ways, neither end reads or sends.
     let send = |fd: u64| -syscall4(__NR_sendto, fd, b"x".as_ptr() as u64, 1, MSG_NOSIGNAL as u64);
-    let nonblocking = (SOCK_STREAM | O_NONBLOCK) as u64;
     for how in [SHUT_RD, SHUT_RDWR] {
-        syscall4(__NR_socketpair, AF_UNIX as u64, nonblocking, 0, fds.as_mut_ptr() as u64);
-        let (a, b) = (fds[0] as u64, fds[1] as u64);
+        let (a, b) = guest::socketpair(SOCK_STREAM | O_NONBLOCK);
         let shut = syscall4(__NR_shutdown, a, how as u64, 0, 0);
         let a_reads = guest::read(a, &mut buf);
         let b_sends = send(b) == EPIPE as i64;
@@ -310,8 +293,7 @@ pub fn run() -> u64 {
 
     // A seqpacket pair (Rust's process spawning), through sendmsg and
     // recvmsg; MSG_DONTWAIT on a blocking end fails at once.
-    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_SEQPACKET as u64, 0, fds.as_mut_ptr() as u64);
-    let (a, b) = (fds[0] as u64, fds[1] as u64);
+    let (a, b) = guest::socketpair(SOCK_SEQPACKET);
     let (h, i) = (*b"h", *b"i");
     let iov = [h.as_ptr() as u64, 1, i.as_ptr() as u64, 1];
     let msg = [0, 0, iov.as_ptr() as u64, 2, 0, 0, 0];
@@ -376,18 +358,18 @@ pub fn run() -> u64 {
     // and asyncio reuse fds).
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let (first, w) = guest::pipe(0);
-    add(ep, first, EPOLLIN, 0);
+    epoll_add(ep, first, EPOLLIN, 0);
     guest::close(first);
     guest::close(w);
     let (again, _) = guest::pipe(0);
-    let r = add(ep, again, EPOLLIN, 0);
+    let r = epoll_add(ep, again, EPOLLIN, 0);
     println!("reused fd {}: added {r}", again == first);
     // One closed between two others, with no epoll_ctl after: the waits
     // report the two (the first taking the closed one's entry out).
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let ends = [guest::pipe(0), guest::pipe(0), guest::pipe(0)];
     for (i, &(_, w)) in ends.iter().enumerate() {
-        add(ep, w, EPOLLOUT, i as u64);
+        epoll_add(ep, w, EPOLLOUT, i as u64);
     }
     guest::close(ends[1].0);
     guest::close(ends[1].1);
@@ -519,7 +501,7 @@ pub fn run() -> u64 {
     // to EPOLLIN alone: how asyncio learns a child closed its stdin.
     let (r, w) = guest::pipe(0);
     let ep4 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    add(ep4, w, EPOLLIN, 4);
+    epoll_add(ep4, w, EPOLLIN, 4);
     println!("write end, reader open: {:?}", poll(ep4));
     guest::close(r);
     let mut event = [0u8; 12];
@@ -533,8 +515,8 @@ pub fn run() -> u64 {
     let mut pipes = [(0, 0); 150];
     for (i, p) in pipes.iter_mut().enumerate() {
         *p = guest::pipe(0);
-        add(ep5, p.0, EPOLLIN, i as u64);
-        add(ep5, p.1, EPOLLOUT, 1000 + i as u64);
+        epoll_add(ep5, p.0, EPOLLIN, i as u64);
+        epoll_add(ep5, p.1, EPOLLOUT, 1000 + i as u64);
     }
     for &(r, w) in pipes.iter().step_by(3) {
         guest::close(r);
@@ -545,8 +527,8 @@ pub fn run() -> u64 {
     syscall3(__NR_dup2, r, reused, 0);
     let modify = syscall4(__NR_epoll_ctl, ep5, EPOLL_CTL_MOD as u64, reused, event.as_ptr() as u64);
     let delete = syscall4(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, reused, 0);
-    let added = add(ep5, reused, EPOLLIN, 0);
-    let again = add(ep5, reused, EPOLLIN, 0);
+    let added = epoll_add(ep5, reused, EPOLLIN, 0);
+    let again = epoll_add(ep5, reused, EPOLLIN, 0);
     println!("its fd reused: MOD {modify}, DEL {delete}, ADD {added}, again {again}");
     let closed = syscall4(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, pipes[3].1, 0);
     println!("a closed fd's DEL: {closed}");
@@ -565,7 +547,7 @@ pub fn run() -> u64 {
     let mut seen = [false; 200];
     for i in 0..200 {
         let efd = syscall3(__NR_eventfd2, 0, 0, 0) as u64; // always writable
-        add(ep6, efd, EPOLLOUT, i as u64);
+        epoll_add(ep6, efd, EPOLLOUT, i as u64);
     }
     let mut events = [0u8; 12 * 16];
     let mut reports = 0;
@@ -583,7 +565,7 @@ pub fn run() -> u64 {
     // A MOD replaces what an entry asks for and its data.
     let ep7 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let efd = syscall3(__NR_eventfd2, 0, 0, 0) as u64; // writable, not readable
-    add(ep7, efd, EPOLLIN, 1);
+    epoll_add(ep7, efd, EPOLLIN, 1);
     let before = poll(ep7);
     let mut event = [0u8; 12];
     event[..4].copy_from_slice(&EPOLLOUT.to_le_bytes());

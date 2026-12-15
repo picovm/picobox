@@ -146,8 +146,7 @@ fn whole() {
     let child = guest::fork();
     if child == 0 {
         guest::read(taken, &mut [0u8; 1]);
-        let ten_ms = [0u64, 10_000_000];
-        syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(10);
         guest::close(copy);
         guest::exit(0);
     }
@@ -192,8 +191,7 @@ fn waits_for(release: &str) {
         // Held until the parent has seen it held: under load, a timed
         // release could come first.
         guest::read(go, &mut [0u8; 1]);
-        let ten_ms = [0u64, 10_000_000];
-        syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+        guest::sleep_ms(10);
         match release {
             "unlock" => drop(lock(fd, F_SETLK, F_UNLCK, 0, 1)),
             "close" => drop(guest::close(fd)),

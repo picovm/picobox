@@ -7,8 +7,7 @@ use guest::{println, syscall6};
 pub fn run() -> u64 {
     let (r, w) = guest::pipe(0);
     if guest::fork() == 0 {
-        let one_ms = [0u64, 1_000_000];
-        syscall6(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(1);
         guest::write(w, b"x");
         guest::exit(0);
     }

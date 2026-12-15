@@ -5,8 +5,7 @@
 
 use guest::errno::{EIO, ENOTTY, ENXIO};
 use guest::ioctl::{
-    TCGETS, TCGETS2, TCSETS, TCSETS2, TIOCGPTN, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSPTLCK,
-    TIOCSWINSZ,
+    TCGETS, TCGETS2, TCSETS, TCSETS2, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSWINSZ,
 };
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
@@ -32,17 +31,8 @@ fn poll_in(fd: u64, ms: u64) -> bool {
     syscall3(__NR_poll, &raw mut pfd as u64, 1, ms) == 1
 }
 
-/// A new pseudo-terminal's master, and its terminal's path.
-fn open_pty() -> (u64, guest::Path) {
-    let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
-    let (mut n, unlock) = (0u32, 0u32);
-    ioctl(master, TIOCGPTN, &raw mut n as u64);
-    ioctl(master, TIOCSPTLCK, &raw const unlock as u64);
-    (master, guest::path!("/dev/pts/{n}"))
-}
-
 pub fn run() -> u64 {
-    let (master, pts) = open_pty();
+    let (master, pts) = guest::open_pty();
     let path = pts.cstr();
     let term = guest::open(path, O_RDWR | O_NOCTTY) as u64;
     let mut tio =
@@ -86,9 +76,8 @@ pub fn run() -> u64 {
     // The master's own write, without echo, gives it nothing to read, so
     // no edge (EPOLLET); the terminal's write, left unread, does.
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    guest::epoll_add(ep, master, EPOLLIN | EPOLLET, 0);
     let mut event = [0u8; 12];
-    event[..4].copy_from_slice(&(EPOLLIN | EPOLLET).to_le_bytes());
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, master, event.as_ptr() as u64);
     let mut edges = |ms| syscall4(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, ms);
     guest::write(term, b"t");
     let theirs = edges(1000);
@@ -148,7 +137,7 @@ pub fn run() -> u64 {
     println!("terminal closed: what it wrote first {:?}", read_n(master, &mut buf, 5));
     println!("then master reads EIO {}", -guest::read(master, &mut buf) == EIO as i64);
 
-    let (master, path) = open_pty();
+    let (master, path) = guest::open_pty();
     let term = guest::open(path.cstr(), O_RDWR | O_NOCTTY) as u64;
     guest::close(master);
     let eof = guest::read(term, &mut buf);
@@ -157,7 +146,7 @@ pub fn run() -> u64 {
 
     // VTE's (xfce4-terminal's) packet mode: a master's read starts with
     // a status byte, 0 for data.
-    let (master, path) = open_pty();
+    let (master, path) = guest::open_pty();
     let term = guest::open(path.cstr(), O_RDWR | O_NOCTTY) as u64;
     let on = 1i32;
     ioctl(master, TIOCPKT, &raw const on as u64);

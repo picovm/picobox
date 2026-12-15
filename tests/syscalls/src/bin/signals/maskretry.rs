@@ -11,26 +11,19 @@ static mut READY: u64 = 0;
 static mut TIMEOUT: u64 = 0;
 static mut WRITE: u64 = 0;
 
-fn sleep_1ms() {
-    let one_ms = [0u64, 1_000_000];
-    syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
-}
-
 /// After 1 ms (the main thread has blocked), add a readable pipe to the
 /// epoll, then close it.
 extern "C" fn close_epoll() {
-    sleep_1ms();
-    let mut event = [0u8; 12];
-    event[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
+    guest::sleep_ms(1);
     let (ep, fd) = unsafe { (EPOLL, READY) };
-    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64);
+    guest::epoll_add(ep, fd, EPOLLIN, 0);
     guest::close(ep);
 }
 
 /// After 1 ms, unmap the page of the main thread's timeout, then write to
 /// its pipe.
 extern "C" fn unmap_timeout() {
-    sleep_1ms();
+    guest::sleep_ms(1);
     let (page, w) = unsafe { (TIMEOUT, WRITE) };
     syscall3(__NR_munmap, page, 4096, 0);
     guest::write(w, b"x");

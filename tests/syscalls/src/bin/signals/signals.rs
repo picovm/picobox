@@ -112,8 +112,7 @@ extern "C" fn usr1(_: i32) {
 
 // A thread that sleeps, then ends its process: it must be killed first.
 extern "C" fn sleeper() {
-    let ten = [10u64, 0];
-    syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10_000);
     syscall6(__NR_exit_group, 9, 0, 0, 0, 0, 0);
 }
 
@@ -150,8 +149,7 @@ extern "C" fn faults() {
 /// child does next interrupts its call: a nap alone loses the race on a busy
 /// host.
 fn parent_waits() {
-    let ten_ms = [0u64, 10_000_000];
-    syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::sleep_ms(10);
     // "/proc/<ppid>/stat", the digits written backwards.
     let mut digits = [0u8; 10];
     let mut at = digits.len();
@@ -272,13 +270,11 @@ pub fn run() -> u64 {
             if handle {
                 guest::sigaction(SIGUSR1, usr1 as *const () as u64, 0);
             }
-            let ten = [10u64, 0];
-            syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+            guest::sleep_ms(10_000);
             guest::exit(9); // not killed
         }
         // Let it run up to its sleep.
-        let ms = [0u64, 10_000_000];
-        syscall6(__NR_nanosleep, ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(10);
         pid as u64
     };
     let pid = child(false);
@@ -306,15 +302,13 @@ pub fn run() -> u64 {
         if pid == 0 {
             guest::thread(&raw mut STACK2, sleeper);
             if leader_exits {
-                syscall6(__NR_exit, 0, 0, 0, 0, 0, 0);
+                guest::exit(0);
             }
             mask(SIG_BLOCK, 1 << (SIGTERM - 1));
-            let twenty = [20u64, 0];
-            syscall6(__NR_nanosleep, twenty.as_ptr() as u64, 0, 0, 0, 0, 0);
+            guest::sleep_ms(20_000);
             guest::exit(8);
         }
-        let ms = [0u64, 10_000_000];
-        syscall6(__NR_nanosleep, ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(10);
         syscall6(__NR_kill, pid as u64, SIGTERM as u64, 0, 0, 0, 0);
         guest::wait(pid)
     };
@@ -341,8 +335,7 @@ pub fn run() -> u64 {
     // A fault in a second thread ends the whole process, the first too.
     let in_thread = || {
         guest::thread(&raw mut STACK, faults);
-        let one = [1u64, 0];
-        syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(1_000);
     };
     println!("crashed in a second thread: signal {}", crash(in_thread));
 
@@ -411,8 +404,7 @@ pub fn run() -> u64 {
     if pid == 0 {
         guest::sigaction(SIGALRM, 0, 0);
         syscall6(__NR_alarm, 1, 0, 0, 0, 0, 0);
-        let five = [5u64, 0];
-        syscall6(__NR_nanosleep, five.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(5_000);
         guest::exit(0);
     }
     let alarmed = guest::wait(pid) & 0x7f;
@@ -441,10 +433,6 @@ pub fn run() -> u64 {
     // a read already made ready returns its data, then the handler runs.
     guest::sigaction(SIGCHLD, count as *const () as u64, 0);
     mask(SIG_UNBLOCK, chld);
-    let nap = || {
-        let ten_ms = [0u64, 10_000_000];
-        syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
-    };
     let interrupted = |write: bool| {
         let (r, w) = guest::pipe(0);
         let pid = guest::fork();
@@ -469,8 +457,7 @@ pub fn run() -> u64 {
         parent_waits();
         guest::exit(0);
     }
-    let one = [1u64, 0];
-    let slept = syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let slept = guest::sleep_ms(1_000);
     guest::wait(pid);
     println!(
         "read: EINTR {}; ready, then the handler: {ready}; sleep EINTR {}",
@@ -490,7 +477,7 @@ pub fn run() -> u64 {
         if pid == 0 {
             parent_waits();
             syscall6(__NR_kill, me, SIGUSR1 as u64, 0, 0, 0, 0);
-            nap();
+            guest::sleep_ms(10);
             guest::write(w, b"x");
             guest::exit(0);
         }
@@ -523,8 +510,7 @@ pub fn run() -> u64 {
     let pid = guest::fork();
     if pid == 0 {
         syscall6(__NR_setpgid, 0, 0, 0, 0, 0, 0);
-        let ten = [10u64, 0];
-        syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+        guest::sleep_ms(10_000);
         guest::exit(0);
     }
     syscall6(__NR_setpgid, pid as u64, pid as u64, 0, 0, 0, 0); // both, as shells do: no race

@@ -30,7 +30,7 @@ fn spin(me: usize) -> bool {
 extern "C" fn other() {
     OTHER_SAW.store(spin(1), SeqCst);
     OTHER_DONE.store(true, SeqCst);
-    syscall3(__NR_exit, 0, 0, 0);
+    guest::exit(0);
 }
 
 pub fn run() -> u64 {

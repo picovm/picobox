@@ -20,22 +20,16 @@ extern "C" fn waiter() {
     unsafe { (&raw mut DONE).write_volatile(1) };
 }
 
-/// 10 ms, so the waiter is in its wait.
-fn nap() {
-    let ten_ms = [0u64, 10_000_000];
-    syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
-}
-
 pub fn run() -> u64 {
     guest::sigaction(SIGUSR1, count as *const () as u64, SA_RESTART);
     let tid = guest::thread(&raw mut STACK, waiter);
-    nap();
+    guest::sleep_ms(10); // the waiter waits
     let me = syscall3(__NR_getpid, 0, 0, 0);
     syscall3(__NR_tgkill, me as u64, tid as u64, SIGUSR1 as u64);
-    nap();
+    guest::sleep_ms(10);
     let woke = futex(&raw const WORD, FUTEX_WAKE, 1, 0);
     while unsafe { (&raw const DONE).read_volatile() } == 0 {
-        nap();
+        guest::sleep_ms(10);
     }
     let (got, caught) = unsafe { ((&raw const GOT).read_volatile(), CAUGHT) };
     println!("the wait: {got}, the handler ran: {}, woken: {woke}", caught == 1);

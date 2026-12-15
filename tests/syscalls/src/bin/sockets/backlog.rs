@@ -31,11 +31,6 @@ fn listen(fd: u64, backlog: u64) {
     syscall6(__NR_listen, fd, backlog, 0, 0, 0, 0);
 }
 
-fn sleep_10ms() {
-    let ten_ms = [0u64, 10_000_000];
-    syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
-}
-
 extern "C" fn connector() {
     let fd = socket(FAMILY.load(SeqCst) as u32, 0);
     RETURNED.store(connect(fd, ADDR.load(SeqCst)), SeqCst);
@@ -49,14 +44,14 @@ fn waits(family: u32, addr: u64, stack: usize, then: impl FnOnce()) -> (bool, i6
     FAMILY.store(family as u64, SeqCst);
     RETURNED.store(1, SeqCst);
     guest::thread(unsafe { &raw mut STACKS[stack] }, connector);
-    sleep_10ms();
+    guest::sleep_ms(10);
     let waited = RETURNED.load(SeqCst) == 1;
     then();
     for _ in 0..300 {
         if RETURNED.load(SeqCst) != 1 {
             break;
         }
-        sleep_10ms();
+        guest::sleep_ms(10);
     }
     (waited, RETURNED.load(SeqCst))
 }
