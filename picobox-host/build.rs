@@ -81,26 +81,27 @@ fn main() {
         symbols.push((sym.st_value, sym.st_size, name));
     }
     symbols.sort_by_key(|&(addr, ..)| addr);
-    // As Rust, trace.rs's `KERNEL_SYMBOLS`, for a panic's report.
+    // As Rust, included by trace.rs: the symbols, `KERNEL_SYMBOLS`, for a
+    // panic's report, then where its probes are, each a constant named as
+    // trace.rs uses it, so a symbol not found stops the build.
     let entries: String = symbols
         .iter()
         .map(|(addr, size, name)| {
             format!("Symbol {{ addr: {addr:#x}, size: {size}, name: {name:?} }},\n")
         })
         .collect();
-    std::fs::write(out.with_extension("symbols.rs"), format!("&[\n{entries}]")).unwrap();
-    // Where the kernel's trace probes (src/trace.rs), by their paths: each
-    // must be found, or trace.rs's `env!` stops the build.
-    for (env, path) in [
+    let mut rust = format!("static KERNEL_SYMBOLS: &[Symbol] = &[\n{entries}];\n");
+    for (constant, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),
         ("TASKS", "picobox_kernel::task::TASKS"),
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
     ] {
         if let Some((addr, ..)) = symbols.iter().find(|(.., name)| name == path) {
-            println!("cargo:rustc-env=PICOBOX_{env}={addr}");
+            rust += &format!("pub const {constant}: u64 = {addr:#x};\n");
         }
     }
+    std::fs::write(out.with_extension("symbols.rs"), rust).unwrap();
 }
 
 // PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`), with

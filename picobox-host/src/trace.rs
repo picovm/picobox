@@ -26,22 +26,14 @@ fn kernel_word(memory: &[u8], addr: u64) -> Option<u64> {
     Some(u64::from_le_bytes(*word))
 }
 
-/// An address build.rs put in the environment, a decimal number.
-const fn address(text: &str) -> u64 {
-    match u64::from_str_radix(text, 10) {
-        Ok(address) => address,
-        Err(_) => panic!("not an address"),
-    }
-}
-
-/// Where the kernel dispatches a syscall, `handle_syscall`.
-pub const HANDLE_SYSCALL: u64 = address(env!("PICOBOX_HANDLE_SYSCALL"));
-/// The kernel's `time::CLOCK`, whose first word is time since boot.
-const MONOTONIC_NS: u64 = address(env!("PICOBOX_MONOTONIC_NS"));
-/// The kernel's `TASKS`, whose first word is the running thread's slot.
-const TASKS: u64 = address(env!("PICOBOX_TASKS"));
-/// Where the kernel switches threads, `reschedule`.
-const RESCHEDULE: u64 = address(env!("PICOBOX_RESCHEDULE"));
+// From build.rs: the kernel's symbols in its half by address,
+// `KERNEL_SYMBOLS`, so a panic's report names its functions with no file
+// or tool beside the binary; and where these probes are:
+// - `HANDLE_SYSCALL`, where the kernel dispatches a syscall;
+// - `MONOTONIC_NS`, its `time::CLOCK`, whose first word is time since boot;
+// - `TASKS`, whose first word is the running thread's slot;
+// - `RESCHEDULE`, where it switches threads.
+include!(concat!(env!("OUT_DIR"), "/picobox-kernel.symbols.rs"));
 /// The words of the kernel's `Regs` (arch.rs), which handle_syscall gets,
 /// by their places: those a line shows.
 const RAX: u64 = 0;
@@ -179,10 +171,6 @@ struct Symbol {
     size: u64,
     name: &'static str,
 }
-
-/// The kernel's symbols in its half, by address (build.rs), so a panic's
-/// report names its functions with no file or tool beside the binary.
-static KERNEL_SYMBOLS: &[Symbol] = include!(concat!(env!("OUT_DIR"), "/picobox-kernel.symbols.rs"));
 
 /// The name of the kernel function `addr` is in: the nearest sized symbol
 /// at or before it, if it reaches it; else the nearest symbol, if it is
