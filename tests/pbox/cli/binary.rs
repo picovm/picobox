@@ -1,4 +1,4 @@
-//! `pbox` the binary: static, and `pbox-images` run for the image commands.
+//! `pbox` the binary: static, and `pbox-oci` run for the image commands.
 
 use super::*;
 
@@ -26,36 +26,48 @@ fn has(bin: &str, bytes: &[u8]) -> bool {
     std::fs::read(bin).unwrap().windows(bytes.len()).any(|w| w == bytes)
 }
 
-/// `pbox`, which serves every VM, links none of `pbox-images`' code (TLS,
+/// `pbox`, which serves every VM, links none of `pbox-oci`'s code (TLS,
 /// HTTP, archives), seen by the crates' source paths in panic locations.
 #[test]
 fn pbox_links_no_image_commands() {
     for path in ["/rustls-", "/ureq-", "/ring-", "/tar-", "/flate2-"] {
         assert!(!has(pbox_exe(), path.as_bytes()), "pbox has {path}");
-        assert!(has(&pbox_images(), path.as_bytes()), "pbox-images lacks {path}");
+        assert!(has(&pbox_oci(), path.as_bytes()), "pbox-oci lacks {path}");
     }
 }
 
-/// `pbox-images` boots no VM (a build's RUNs run in the `pbox` it spawns),
+/// picobox-host, the library picobox-py links as well as `pbox`'s, names
+/// none of those crates (picobox-oci does).
+#[test]
+fn the_host_library_needs_no_image_crates() {
+    let toml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-host/Cargo.toml");
+    let toml = std::fs::read_to_string(toml).unwrap();
+    for name in ["rustls", "ureq", "ring", "tar", "flate2"] {
+        let named = |line: &&str| line.split([' ', '=', '.']).next() == Some(name);
+        assert!(!toml.lines().any(|line| named(&line)), "picobox-host names {name}");
+    }
+}
+
+/// `pbox-oci` boots no VM (a build's RUNs run in the `pbox` it spawns),
 /// so it holds no kernel, seen by the kernel's first bytes.
 #[test]
 fn only_pbox_holds_the_kernel() {
     let start = &picobox_host::KERNEL[..64];
     assert!(has(pbox_exe(), start), "pbox lacks the kernel");
-    assert!(!has(&pbox_images(), start), "pbox-images has the kernel");
+    assert!(!has(&pbox_oci(), start), "pbox-oci has the kernel");
 }
 
-/// An image command runs the `pbox-images` beside `pbox`; a run of an
+/// An image command runs the `pbox-oci` beside `pbox`; a run of an
 /// image not here runs its `local` first. The stand-in is written by a
 /// process of its own, so no fork of ours holds it open (ETXTBSY).
 #[test]
-fn image_commands_run_pbox_images() {
+fn image_commands_run_pbox_oci() {
     let dir = format!("{}/stand-in-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     std::fs::hard_link(pbox_exe(), format!("{dir}/pbox")).unwrap();
     let mut write = Command::new("sh");
-    write.args(["-c", "cat > \"$0\" && chmod +x \"$0\"", &format!("{dir}/pbox-images")]);
+    write.args(["-c", "cat > \"$0\" && chmod +x \"$0\"", &format!("{dir}/pbox-oci")]);
     let mut write = write.stdin(Stdio::piped()).spawn().unwrap();
     let stand_in = b"#!/bin/sh\necho \"$@\" >> \"$0.args\"\nexit 3\n";
     write.stdin.take().unwrap().write_all(stand_in).unwrap();
@@ -65,7 +77,7 @@ fn image_commands_run_pbox_images() {
         let ran = tests_common::command(format!("{dir}/pbox")).args(args).output().unwrap();
         assert_eq!(ran.status.code(), Some(3), "{args:?}");
     }
-    let asked = std::fs::read_to_string(format!("{dir}/pbox-images.args")).unwrap();
+    let asked = std::fs::read_to_string(format!("{dir}/pbox-oci.args")).unwrap();
     assert_eq!(asked, format!("gc\nlocal {missing}\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 }

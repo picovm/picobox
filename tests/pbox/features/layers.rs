@@ -28,8 +28,7 @@ fn busybox() -> &'static [ImageFile] {
 #[test]
 fn layers_in_the_kernel() {
     use tests_common::{Content::*, layer_of};
-    let (_, image) =
-        picobox_host::store::image(tests_common::data(), &reference("busybox")).unwrap();
+    let (_, image) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
     // Its one layer and ours (not its metadata): the test's go between.
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
@@ -247,8 +246,7 @@ fn a_layer_made_again_leaves_the_mapped_one() {
 #[test]
 fn boot_files() {
     use tests_common::{Content::*, layer_of};
-    let (_, image) =
-        picobox_host::store::image(tests_common::data(), &reference("busybox")).unwrap();
+    let (_, image) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
@@ -292,8 +290,7 @@ fn an_ancestor_s_name_is_not_searched_for() {
 /// lines, at a cost within 1%.
 fn maps_cost_alike(path: &str) {
     use tests_common::{Content::File, layer_of, vm_instructions};
-    let (_, mut layers) =
-        picobox_host::store::image(tests_common::data(), &reference("python")).unwrap();
+    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
@@ -327,8 +324,7 @@ print(lines)";
 #[test]
 fn an_ancestor_s_kept_name_follows_its_renames() {
     use tests_common::{Content::File, layer_of};
-    let (_, mut layers) =
-        picobox_host::store::image(tests_common::data(), &reference("python")).unwrap();
+    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     layers.push(layer_of("ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]));
     let layers = with_meta("ancestor-renames", layers);
@@ -390,7 +386,7 @@ fn init_adds_docker_s_defaults() {
     use tests_common::{Content::*, layer_of};
     let env_with = |name: &str, passwd: &[u8], env: &[&str]| {
         let (_, mut layers) =
-            picobox_host::store::image(tests_common::data(), &reference("busybox")).unwrap();
+            picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
         layers.pop(); // its metadata, for one with the file too
         layers.push(layer_of(name, &[("etc/passwd", File(passwd, 0o644))]));
         let layers = with_meta(name, layers);
@@ -415,8 +411,7 @@ fn init_adds_docker_s_defaults() {
 #[test]
 fn path_search_rules() {
     use tests_common::{Content::*, layer_of};
-    let (_, mut layers) =
-        picobox_host::store::image(tests_common::data(), &reference("busybox")).unwrap();
+    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     let files = [
         ("first/hello", File(b"#!/bin/sh\necho first $0\n", 0o755)),
@@ -633,7 +628,7 @@ fn a_build_takes_its_runs_memory() {
     drop(owned);
 }
 
-/// A build's RUNs, each an environment of the build's own process, leave
+/// A build's RUNs, each an environment of a `pbox` the build spawns, leave
 /// it no zombie: a long-lived starter (a build of many RUNs, the library's
 /// callers) would keep one a step otherwise.
 #[test]
@@ -693,8 +688,8 @@ fn a_killed_build_leaves_no_environment() {
     assert!(!server().is_empty(), "no server of the RUN's");
     build.kill().unwrap();
     build.wait().unwrap();
-    // Its command killed as its client went, the server, idle, sees its
-    // owner gone: well before `sleep 30` would end.
+    // The server ends with the build (its parent-death signal), its
+    // command with it: well before `sleep 30` would end.
     let deadline = Instant::now() + Duration::from_secs(20);
     while !left.pids().is_empty() || !server().is_empty() {
         let pids = (left.pids(), server());
@@ -1266,7 +1261,7 @@ fn described(root: &Path) -> Vec<String> {
         } else {
             first.insert(meta.ino(), name.clone());
             let data = fs::read(&path).unwrap();
-            format!("{name} file {mode} {}", picobox_host::oci::sha256(&data))
+            format!("{name} file {mode} {}", picobox_oci::sha256(&data))
         };
         lines.push(line);
     }

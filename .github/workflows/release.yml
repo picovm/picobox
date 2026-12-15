@@ -1,4 +1,4 @@
-# A release for each tag v*: pbox and pbox-images (static, the kernel in
+# A release for each tag v*: pbox and pbox-oci (static, the kernel in
 # pbox) and the picovm wheel carrying both, the wheel uploaded to PyPI by
 # trusted publishing (no token: PyPI trusts this workflow), then all
 # attached to a GitHub release (which shows each file's SHA-256).
@@ -15,19 +15,19 @@ jobs:
       # The wheel's version is Cargo's: the tag must name it.
       - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # rustup reads rust-toolchain.toml and installs the pinned nightly.
-      - run: cargo build --release --locked -p picobox-host --bins
+      - run: cargo build --release --locked -p picobox-host -p picobox-oci --bins
       - run: |
-          strip target/release/pbox target/release/pbox-images
+          strip target/release/pbox target/release/pbox-oci
           mkdir -p dist/bin
-          tar czf dist/bin/pbox-x86_64-linux.tar.gz -C target/release pbox pbox-images
+          tar czf dist/bin/pbox-x86_64-linux.tar.gz -C target/release pbox pbox-oci
       # The wheel carries both binaries beside the module (pyproject.toml).
       # Built on the runner, it needs glibc 2.39 (Ubuntu 24.04, Debian 13);
       # older hosts run the static binaries.
-      - run: cp target/release/pbox target/release/pbox-images picobox-py/python/picobox/
+      - run: cp target/release/pbox target/release/pbox-oci picobox-py/python/picobox/
       - run: pipx run maturin build --release --locked -m picobox-py/Cargo.toml -o dist/wheel
       # Both binaries in the wheel, executable, where the binding looks
       # first (the runner has no KVM to run them).
-      - run: test "$(zipinfo dist/wheel/*.whl picobox/pbox picobox/pbox-images | grep -c '^-rwx')" = 2
+      - run: test "$(zipinfo dist/wheel/*.whl picobox/pbox picobox/pbox-oci | grep -c '^-rwx')" = 2
       - uses: actions/upload-artifact@v4
         with:
           name: dist

@@ -3,11 +3,11 @@
 //! without NODUMP, and on stderr each changed directory's names,
 //! `listings`).
 
-use super::{blob, edit_names, is_complete, lock_names, name, sha256_hex};
-use crate::ImageFile;
-use crate::env::{Entry, bytes, read_entry};
-use crate::store::{self, write_aside};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+use picobox_host::ImageFile;
+use picobox_host::env::{Entry, Env, bytes, read_entry};
+use picobox_host::oci::{blob, config_blob, edit_names, is_complete, lock_names, name, read_json};
+use picobox_host::store::{self, write_aside};
 use picobox_image::meta::{Inode, Meta, Perm, ROOT};
 use picobox_image::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_init::{DIR, FILE, LINK, SYMLINK};
@@ -66,7 +66,7 @@ fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>
     Ok(dirs)
 }
 
-/// The image a run started from (`store::layers`'s: its layers' blocks, ours
+/// The image a run started from (`crate::layers`'s: its layers' blocks, ours
 /// last, then its metadata), whose inode numbers are the guest's for what came
 /// from it unchanged.
 struct Base<'a> {
@@ -211,7 +211,7 @@ fn entry(
     }
 }
 
-/// Append to `tar` the files of `image` (`store::layers`'s) at `path` (a
+/// Append to `tar` the files of `image` (`crate::layers`'s) at `path` (a
 /// layer path, its symlinks followed) as `name` (`pbox build`'s COPY
 /// --from): a directory as what is in it, not itself (as `host_files`),
 /// each entry as `entry` writes it, a hard link within the subtree a link.
@@ -369,8 +369,25 @@ pub fn changes(
     dump: impl Read,
     listing: &[u8],
 ) -> Result<(String, u64), Box<dyn Error>> {
-    let image = store::layers(data, base)?;
+    let image = crate::layers(data, base)?;
     store_tar(data, |out| layer(&image, dump, listing, out))
+}
+
+/// What `env`'s run changed (`Env::changed`), as a layer over manifest
+/// `base` (`changes`), then the environment stopped.
+pub(crate) fn changes_then_stop(
+    data: &Path,
+    env: &Env,
+    base: &str,
+) -> Result<(String, u64), Box<dyn Error>> {
+    let aside = store::aside(&blob(data, "dump"));
+    let dumped = File::create(&aside).map_err(Box::from).and_then(|mut out| env.changed(&mut out));
+    let made = dumped.and_then(|listing| changes(data, base, File::open(&aside)?, &listing));
+    let _ = fs::remove_file(&aside);
+    let stopped = env.stop();
+    let made = made?;
+    stopped?;
+    Ok(made)
 }
 
 /// A layer, the plain tar `write` writes, stored by its digest, so the
@@ -409,11 +426,8 @@ pub(crate) struct Manifest {
 impl Manifest {
     /// The image of manifest `hex`.
     pub fn read(data: &Path, hex: &str) -> Result<Manifest, Box<dyn Error>> {
-        let read = |hex: &str| -> Result<Value, Box<dyn Error>> {
-            Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
-        };
-        let manifest = read(hex)?;
-        let config = read(sha256_hex(super::digest(&manifest["config"])?)?)?;
+        let manifest = read_json(data, hex)?;
+        let config = config_blob(data, &manifest)?;
         Ok(Manifest { manifest, config })
     }
 
@@ -432,7 +446,7 @@ impl Manifest {
     /// converted, its metadata made, as a pull's are: its manifest's hex.
     pub fn store(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
         let hex = self.put(data)?;
-        store::layers(data, &hex)?;
+        crate::layers(data, &hex)?;
         Ok(hex)
     }
 
@@ -501,8 +515,8 @@ impl Write for Hashing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env;
-    use crate::oci::sha256;
+    use crate::sha256;
+    use picobox_host::env;
     use picobox_init::{END, ENTRY, Head, OTHER};
     use std::path::PathBuf;
 
@@ -553,7 +567,7 @@ mod tests {
                 "layers": [{ "mediaType": TAR, "digest": format!("sha256:{layer}") }],
             });
             let base = put(&data, &serde_json::to_vec(&manifest).unwrap());
-            let image = store::layers(&data, &base).unwrap();
+            let image = crate::layers(&data, &base).unwrap();
             Store { data, base, image }
         }
 
@@ -597,7 +611,7 @@ mod tests {
             let dump = dump.end();
             let layer = changes(&self.data, &self.base, &dump[..], listing).unwrap();
             let hex = layered(&self.data, &self.base, layer).unwrap();
-            Image(store::layers(&self.data, &hex).unwrap())
+            Image(crate::layers(&self.data, &hex).unwrap())
         }
     }
 
@@ -656,7 +670,7 @@ mod tests {
     impl Dump {
         fn entry(&mut self, kind: u8, path: &str, mode: u32, data: &[u8]) {
             let path = path.trim_end_matches('/').as_bytes();
-            env::transfer::put(&mut self.0, kind, mode, 1000, path, data);
+            env::put(&mut self.0, kind, mode, 1000, path, data);
         }
 
         fn file(&mut self, path: &str, data: &[u8]) {
@@ -927,7 +941,7 @@ mod tests {
             Ok(tar.finish()?)
         });
         let hex = layered(&store.data, &store.base, layer.unwrap()).unwrap();
-        let image = Image(store::layers(&store.data, &hex).unwrap());
+        let image = Image(crate::layers(&store.data, &hex).unwrap());
         assert_eq!(image.read("dst/f"), some(b"f"));
         assert_eq!(image.read("dst/d/g"), some(b"g"));
         assert_eq!(image.read("one"), some(b"g"));

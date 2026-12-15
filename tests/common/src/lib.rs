@@ -82,7 +82,7 @@ pub fn target() -> PathBuf {
     root().join(option_env!("CARGO_TARGET_DIR").unwrap_or("target"))
 }
 
-/// `pbox`, with `pbox-images` beside it, as it execs that: cargo keeps
+/// `pbox`, with `pbox-oci` beside it, as it execs that: cargo keeps
 /// each binary of the artifact dependency in a directory of its own, so
 /// both are hard-linked into one (a symlink's exe would be its target),
 /// each link made aside and renamed over the last; once per process.
@@ -93,7 +93,7 @@ pub fn pbox() -> &'static Path {
         fs::create_dir_all(&dir).unwrap();
         let bins = [
             ("pbox", env!("CARGO_BIN_FILE_PICOBOX_HOST_pbox")),
-            ("pbox-images", env!("CARGO_BIN_FILE_PICOBOX_HOST_pbox-images")),
+            ("pbox-oci", env!("CARGO_BIN_FILE_PICOBOX_OCI_pbox-oci")),
         ];
         for (name, built) in bins {
             let aside = dir.join(format!("{name}.{}", std::process::id()));
@@ -130,7 +130,7 @@ fn mapped(data: &Path, reference: &str) -> &'static [ImageFile] {
     let mut cache = CACHE.lock().unwrap();
     cache
         .entry((data.into(), reference.into()))
-        .or_insert_with(|| picobox_host::store::image(data, reference).unwrap().1.leak())
+        .or_insert_with(|| picobox_oci::image(data, reference).unwrap().1.leak())
 }
 
 #[derive(Debug, PartialEq)]
@@ -534,7 +534,7 @@ pub fn changesets(layers: &[ImageFile]) -> Vec<Changeset> {
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
-/// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
+/// (`store::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
     let ours = picobox_host::store::ours(data()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])

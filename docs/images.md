@@ -30,24 +30,27 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 | `kernel/` | Cached guest kernel binaries (one ~360 KB file per `pbox` build) |
 | `run/` | Live environment sockets, JSON records, and console logs ([environments.md](environments.md)) |
 
-The implementation is split into two halves:
+The implementation is split between two crates, so that `pbox`, which serves
+every VM, builds and links no TLS, HTTP, or archive code:
 
-- **`picobox-host/src/oci/`:** OCI storage (`oci/`), registry pulls
-  (`oci/registry.rs`), `docker save` loading, layer conversion
-  (`oci/import.rs`), image config parsing (`oci/config.rs`), and building new
-  layers from environment changes (`oci/layer.rs`).
-- **`picobox-host/src/store.rs`:** Converted layer cache, metadata merging, the
-  init layer, and garbage collection (`gc`).
+- **`picobox-oci`** (the `pbox-oci` binary): registry pulls (`registry.rs`),
+  `docker save` loading and the conversion of streamed layers (`lib.rs`),
+  layer conversion (`import.rs`), `pbox build` (`dockerfile.rs`), and building
+  new layers from environment changes (`layer.rs`).
+- **`picobox-host`**: what `pbox` reads of the store: OCI names and blobs
+  (`oci.rs`), image config parsing (`oci/config.rs`), and in `store.rs` the
+  converted layer cache, metadata merging, the init layer (`store/ours.rs`),
+  and garbage collection (`gc`).
 
 ### Streaming conversion and format versions
 
-Pulls and loads hash and convert each layer on the fly (`oci::store_blob`),
+Pulls and loads hash and convert each layer on the fly (`picobox_oci::store_blob`),
 writing the raw blob only to a temporary file that is unlinked as soon as
 conversion succeeds—so raw tarballs rarely hit disk. Because a stream's media
 type may appear after its blobs (as in `docker save`), layers are detected by
 header (gzip or `ustar`). Non-matching blobs (such as pre-POSIX tar, zstd
 layers, or Docker's 1024-byte empty layer) are kept in `oci/blobs/sha256/` and
-converted by media type via `store::layers`.
+converted by media type via `picobox_oci::layers`.
 
 Two format version constants in `picobox-host/src/store.rs` govern cache
 invalidation:
@@ -67,7 +70,7 @@ prompts you to pull it again.
 
 ## Pulling and loading images
 
-### Registry pulls (`oci/registry.rs`)
+### Registry pulls (`picobox-oci/src/registry.rs`)
 
 `pbox pull` uses a built-in HTTPS client (`ureq` with `ring` for SHA-256)
 supporting Docker Hub, GitHub Container Registry (`ghcr.io`), and anonymous
@@ -115,18 +118,18 @@ without unpacking:
 docker save --platform linux/amd64 <image> | pbox load <image>
 ```
 
-`oci::load` reads the tar stream, hashes and converts layers on the fly,
+`picobox_oci::load` reads the tar stream, hashes and converts layers on the fly,
 validates the manifest (requiring layers, config, and descriptor digests), and
 records the reference once all blobs are present. If `docker save` was run
-without `--platform` on a buildx image with provenance attestations, `oci::load`
-selects the `linux/amd64` manifest from the index (`oci::amd64`), leaving
+without `--platform` on a buildx image with provenance attestations, `load`
+selects the `linux/amd64` manifest from the index (`amd64`), leaving
 attestation blobs for `pbox gc`.
 
 ## Layer conversion and metadata merge
 
 ### Converting layers
 
-`oci/import.rs` streams a layer's tar into `LayerBuilder`
+`picobox-oci/src/import.rs` streams a layer's tar into `LayerBuilder`
 (`picobox-image/src/builder.rs`), writing blocks as files arrive and recording
 the changeset (including whiteouts and opaque directories). The changeset is
 written before the blocks file is linked into place, so the presence of blocks
@@ -163,7 +166,7 @@ Every image gets an extra top layer—the **init layer**—cached by the digest 
 
 ### Merging metadata
 
-`store::layers` (used by `pbox-images` for pulls and builds) converts any
+`picobox_oci::layers` (used by `pbox-oci` for pulls and builds) converts any
 missing layers in parallel—one thread per layer under a per-blob `flock` so
 concurrent pulls convert each layer only once. `store::converted_layers` (used
 by `pbox` on run, replay, and restore) merges the image's changesets into a
@@ -199,18 +202,18 @@ run exits with code `125` and an error on stderr.
 `pbox build` ([running.md](running.md)) constructs images using the same
 content-addressed layer pipeline:
 
-- **`RUN` layers (`oci/layer.rs`):** The host builds a tar containing renamed
+- **`RUN` layers (`picobox-oci/src/layer.rs`):** The host builds a tar containing renamed
   or moved image files/directories (copied from the base image's metadata and
   blocks by inode number), new or modified files from `dump --changed /`, and
   `.wh.<name>` whiteouts for deleted entries in changed directories. A renamed
   hard link becomes an independent file in the new layer.
 - **`COPY` layers:** Built as a tar from the host build context
-  (`oci::host_files`), or from another stage or image for `COPY --from`
-  (`oci::image_files`).
+  (`layer::host_files`), or from another stage or image for `COPY --from`
+  (`layer::image_files`).
 
-Each generated tar is hashed, converted via `oci::store_tar`, and deleted; a
+Each generated tar is hashed, converted via `layer::store_tar`, and deleted; a
 conversion error fails the build step immediately. The new layer is appended to
-the manifest and to `rootfs.diff_ids` in the config (`oci::Manifest`), and
+the manifest and to `rootfs.diff_ids` in the config (`layer::Manifest`), and
 merged metadata is generated before the image name is recorded. Build records
 and step caches are stored under `builds/`.
 

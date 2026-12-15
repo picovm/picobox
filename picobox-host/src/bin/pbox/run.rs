@@ -3,7 +3,7 @@
 //! shows a journal.
 
 use super::args::{memory, reference, usage, value};
-use super::{pbox_images, pid, print_name, stat_form};
+use super::{pbox_oci, pid, print_name, stat_form};
 use picobox_abi::*;
 use picobox_host::counts::{self, Stat};
 use picobox_host::env::{Addr, is_readable};
@@ -171,10 +171,10 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
 }
 
 /// The image `reference` (`store::local`'s), made local first by
-/// `pbox-images local`, a process of its own: pulled if not named here,
+/// `pbox-oci local`, a process of its own: pulled if not named here,
 /// else its layers not converted converted from their blobs.
 fn made_local(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Error>> {
-    let status = pbox_images()?.args(["local", reference]).status()?;
+    let status = pbox_oci()?.args(["local", reference]).status()?;
     if !status.success() {
         process::exit(status.code().unwrap_or(1)); // it said why
     }

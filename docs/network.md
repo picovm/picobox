@@ -169,7 +169,7 @@ supported (logged as missing), and sending a datagram to the guest's own
 addresses (loopback, wildcard, or `eth0`) returns `EPERM` so it cannot reach
 the host's loopback.
 
-The init layer (`import::ours`) installs `/etc/hosts` mapping `localhost` and
+The init layer (`store::ours`) installs `/etc/hosts` mapping `localhost` and
 `picobox` to the guest's address.
 
 ## Unix domain sockets

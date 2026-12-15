@@ -1,6 +1,6 @@
 //! The `pbox` command (`args::USAGE`; the README's Commands table says what
 //! each does, `docs/running.md` how), but for the commands of images,
-//! which it execs `pbox-images` for (pbox-images.rs). It takes docker's arguments for `run`,
+//! which it execs `pbox-oci` for (picobox-oci/src/main.rs). It takes docker's arguments for `run`,
 //! `run -d`, `exec`, `stop`, and `rm -f`, so harnesses that drive docker's
 //! command line can drive this one.
 
@@ -78,16 +78,16 @@ fn pbox() -> Result<(), Box<dyn Error>> {
 }
 
 /// The commands of images (pull, load, build, local, and gc): exec
-/// `pbox-images`, so `pbox` links none of their code (running.md).
+/// `pbox-oci`, so `pbox` links none of their code (running.md).
 fn images() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;
-    let e = pbox_images()?.args(env::args_os().skip(1)).exec();
-    Err(format!("pbox-images: {e}").into())
+    let e = pbox_oci()?.args(env::args_os().skip(1)).exec();
+    Err(format!("pbox-oci: {e}").into())
 }
 
-/// `pbox-images`, the binary beside this one (one build: running.md).
-fn pbox_images() -> io::Result<process::Command> {
-    Ok(process::Command::new(env::current_exe()?.with_file_name("pbox-images")))
+/// `pbox-oci`, the binary beside this one (one build: running.md).
+fn pbox_oci() -> io::Result<process::Command> {
+    Ok(process::Command::new(env::current_exe()?.with_file_name("pbox-oci")))
 }
 
 /// The stat a flag asks for, if it is `--stat` or `--stat=json`.

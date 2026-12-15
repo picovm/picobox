@@ -672,8 +672,7 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 fn a_hard_linked_image_file_is_freed() {
     use tests_common::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
-    let (_, mut layers) =
-        picobox_host::store::image(tests_common::data(), &reference("python")).unwrap();
+    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),

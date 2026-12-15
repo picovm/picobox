@@ -1,6 +1,6 @@
 //! The image config, read on the host and passed in the boot block.
 
-use super::Manifest;
+use super::{config_blob, read_json};
 use crate::{RAM_SIZE, Run};
 use serde_json::Value;
 use std::error::Error;
@@ -53,7 +53,8 @@ impl Config {
 /// The config of manifest `hex`, `/` its directory if it names none (init
 /// fills in the variables Docker's defaults give: picobox-init's `defaults`).
 pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
-    let blob = Manifest::read(data, hex)?.config;
+    let manifest = read_json(data, hex)?;
+    let blob = config_blob(data, &manifest)?;
     let config = &blob["config"];
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()

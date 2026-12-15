@@ -4,12 +4,12 @@
 
 ### Binaries
 
-`cargo install --path picobox-host` installs two statically linked binaries side by side:
+`cargo install --path picobox-host` and `cargo install --path picobox-oci` install two statically linked binaries side by side:
 
 - **`pbox`** runs, drives, and inspects environments and serves every VM.
-- **`pbox-images`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-images` in turn spawns the `pbox` beside it for a build's `RUN`s, so it boots no VM itself.
+- **`pbox-oci`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s, so it boots no VM itself.
 
-Neither binary links shared libraries, except that `pbox-images` uses the host's NSS modules for DNS lookup during pulls, which requires a matching `glibc` version on the host.
+Neither binary links shared libraries, except that `pbox-oci` uses the host's NSS modules for DNS lookup during pulls, which requires a matching `glibc` version on the host.
 
 ## Running an image
 
@@ -118,7 +118,7 @@ Starting an environment spawns `pbox` (located beside the module, or on `PATH`) 
 Because Linux delivers parent-death signals when the spawning *thread* exits, the module runs all spawns from a single dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). All API socket calls release the GIL.
 
 Install with `pip install picovm`: a release's wheel carries `pbox` and
-`pbox-images` beside the module. From a clone, `pip install ./picobox-py`
+`pbox-oci` beside the module. From a clone, `pip install ./picobox-py`
 builds the wheel using `maturin`, without them, so it spawns the `pbox` on
 `PATH`.
 
@@ -138,7 +138,7 @@ Devices, FIFOs, and sockets are skipped (uploads report an error naming any skip
 
 ## Building an image (`pbox build`)
 
-`pbox build` builds an OCI image directly in Picobox without Docker (`picobox-host/src/oci/dockerfile.rs`):
+`pbox build` builds an OCI image directly in Picobox without Docker (`picobox-oci/src/dockerfile.rs`):
 
 ```bash
 pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>] <context>
@@ -153,7 +153,7 @@ Each logical line is one instruction (backslash continuations joined, comments s
 ### Supported instructions
 
 - **`FROM <image> [AS <name>]`**: starts a new build stage (numbered from `0`, each with its own image state, `ARG`s, and `WORKDIR`). Only `ARG` may appear before the first `FROM`; duplicate stage names are rejected. `<image>` may reference an earlier stage (case-insensitive), `scratch`, or an image from the store (pulled if missing). Images with `ONBUILD` triggers are rejected. Every stage is built in order, and the final stage becomes the output image.
-- **`RUN <command>`**: supports shell form (`/bin/sh -c`) and exec form. Starts the current stage image in a VM with `-m` RAM (default `pbox run` RAM), current `WORKDIR` (created if missing), `USER`, `ARG`s, and `ENV`. The VM is an environment of the `pbox` beside `pbox-images` (`pbox run -d --end-with`), so `pbox-images` itself boots no VM, and a build killed mid-`RUN` takes the environment with it; a lost cached layer is remade the same way, from `pbox branch <journal> --at`. Guest RAM also holds written files, so large installs (such as `apt-get install`) may need a larger `-m` to avoid `ENOSPC`. After the command exits, only newly created or modified files (plus whiteouts for deleted entries and copies of renamed/moved image paths) are packaged into a new layer ([files.md](files.md), [images.md](images.md)). File timestamps come from the build clock, so two uncached builds differ in mtimes as in Docker.
+- **`RUN <command>`**: supports shell form (`/bin/sh -c`) and exec form. Starts the current stage image in a VM with `-m` RAM (default `pbox run` RAM), current `WORKDIR` (created if missing), `USER`, `ARG`s, and `ENV`. The VM is an environment of the `pbox` beside `pbox-oci` (`pbox run -d --end-with`), so `pbox-oci` itself boots no VM, and a build killed mid-`RUN` takes the environment with it; a lost cached layer is remade the same way, from `pbox branch <journal> --at`. Guest RAM also holds written files, so large installs (such as `apt-get install`) may need a larger `-m` to avoid `ENOSPC`. After the command exits, only newly created or modified files (plus whiteouts for deleted entries and copies of renamed/moved image paths) are packaged into a new layer ([files.md](files.md), [images.md](images.md)). File timestamps come from the build clock, so two uncached builds differ in mtimes as in Docker.
 - **`COPY <src>... <dest>`**: creates a layer directly on the host without starting a VM. Multiple sources require a trailing `/` on `<dest>`. Relative destinations resolve from `WORKDIR` through existing image symlinks. All copied entries are owned by root with host modes and mtimes, ordered by name; symlinks inside copied directories remain symlinks, and sources must resolve inside `<context>`.
 - **`COPY --from=<source> <src>... <dest>`**: copies from an earlier stage (by name or index) or an external image (pulled if missing). Sources are relative to the source image's root (not `WORKDIR`), following symlinks, and preserve owners, modes, mtimes, hard links, and directory symlinks. Paths containing `..` or touching init-layer paths (`/dev`, `/proc`, `/sys`, `/etc/hosts`, `/etc/resolv.conf`, `/pbox-init`, or parent directories containing them such as `/etc` or `/`) are rejected.
 - **`ENV K=V...`**, **`ARG K[=V]...`**, **`WORKDIR`**, **`USER`**, **`ENTRYPOINT`**: update image configuration following Docker semantics. Global `ARG`s before the first `FROM` are visible on `FROM` lines and enter a stage only when redeclared there. `ENTRYPOINT` clears any inherited `CMD`.

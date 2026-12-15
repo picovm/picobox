@@ -1,83 +1,16 @@
 //! Convert an image's layers, pulled into the store (see `store`), one at a
 //! time, each into its blocks and its changeset, whiteouts kept in it for
-//! the image's metadata to merge them by (`store::layers`).
+//! the image's metadata to merge them by (`crate::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
-use picobox_image::{
-    Changeset, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, LayerBuilder,
-    Node,
-};
+use picobox_image::{Changeset, Kind, LayerBuilder, Node};
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read};
+use std::io::{BufReader, BufWriter, Read};
 use std::path::Path;
 
 /// A second in ns, the format's times' unit (tar's are seconds).
 const SEC: i64 = 1_000_000_000;
-
-/// The files every image gets, in place of its own, and their modes.
-const ETC: [(&str, &[u8], u32); 14] = [
-    // The guest's hostname (uname's) at its own address, as docker names a
-    // container's: sudo warns "unable to resolve host" without it.
-    ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n172.17.0.2\tpicobox\n", 0o644),
-    ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n", 0o644),
-    // CPU 0, its name (xfce4-about's System tab shows "(null)" without),
-    // and of its flags only SSE3's ("pni"), without which Debian's chromium
-    // launcher won't start.
-    ("proc/cpuinfo", b"processor\t: 0\nmodel name\t: Picobox virtual CPU\nflags\t\t: pni\n\n", 0o444),
-    // uname's release and version (the kernel's data/uname.bin: a test
-    // checks they agree); LibreOffice's launcher takes /proc for not
-    // mounted without it.
-    ("proc/version", b"Linux version 6.8.0 #1 SMP Picobox\n", 0o444),
-    // The system's counters as Linux writes them, fixed: CPU 0 and no time
-    // used, booted at the earliest boot time (docs/time.md), one process so
-    // far. xfce4-about's libgtop aborts without it.
-    ("proc/stat", b"cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\nintr 0\nctxt 0\n\
-        btime 1767225600\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n", 0o444),
-    // The one CPU, as sysfs lists it: lscpu fails without possible.
-    ("sys/devices/system/cpu/possible", b"0\n", 0o444),
-    ("sys/devices/system/cpu/present", b"0\n", 0o444),
-    ("sys/devices/system/cpu/online", b"0\n", 0o444),
-    // The kernel's two network devices (pseudo.rs's netlink dumps,
-    // `LINKS`), their counters netlink's, as Linux writes them; ifconfig
-    // and netstat -i list devices from it.
-    ("proc/net/dev", b"\
-Inter-|   Receive                                                |  Transmit
- face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
-    lo:   57090     648    0    0    0     0          0         0    57090     648    0    0    0     0       0          0
-  eth0:3163698725  293441    0    0    0     0          0         0 10271680  150703    0    0    0     0       0          0
-", 0o444),
-    // A container's routes on Docker's network, its gateway 172.17.0.1
-    // (route -n, netstat -rn, Wine's ipconfig), as Linux writes them but
-    // each line's padding to 127 characters.
-    ("proc/net/route", b"\
-Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
-eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
-eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
-", 0o444),
-    // The kernel's ceiling on tids, Linux's PID_MAX_LIMIT (task.rs's
-    // `PID_MAX`): Trinity checks its children's pids against it.
-    ("proc/sys/kernel/pid_max", b"4194304\n", 0o444),
-    // The file systems the mount table names, and docker's usual overlay
-    // and ext4 (its list is the host's): psutil's disk_partitions fails
-    // without it.
-    ("proc/filesystems", b"nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tcgroup2\n\
-        nodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\n\text4\n", 0o444),
-    // The kernel's one file system at / (named overlay, as docker's root;
-    // busybox's df hides one named rootfs), and /proc, /dev, /dev/pts, and
-    // /dev/shm, as docker mounts them: psutil's disk_partitions reads it,
-    // mount and findmnt without mountinfo.
-    ("proc/mounts", b"overlay / tmpfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n\
-        tmpfs /dev tmpfs rw,nosuid 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec 0 0\n\
-        shm /dev/shm tmpfs rw,nosuid,nodev,noexec 0 0\n", 0o444),
-    // The same, each on device 0:1 (st_dev is 1 everywhere): df reads only
-    // it, failing without; mount and findmnt it first.
-    ("proc/mountinfo", b"1 0 0:1 / / rw - tmpfs overlay rw\n\
-        2 1 0:1 / /proc rw,nosuid,nodev,noexec - proc proc rw\n\
-        3 1 0:1 / /dev rw,nosuid - tmpfs tmpfs rw\n\
-        4 3 0:1 / /dev/pts rw,nosuid,noexec - devpts devpts rw\n\
-        5 3 0:1 / /dev/shm rw,nosuid,nodev,noexec - tmpfs shm rw\n", 0o444),
-];
 
 /// Write `out` the blocks of the layer in the file `blob` (a pulled one, of
 /// `media_type`, a manifest's descriptor's), decompressed as read, file
@@ -94,7 +27,7 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<Changeset,
 }
 
 /// `layer` from `stream`, gzip or a plain tar (a pull or load converts
-/// a layer as it reads it: `oci::store_blob`).
+/// a layer as it reads it: `crate::store_blob`).
 pub fn layer_from(
     stream: impl Read,
     gzip: bool,
@@ -162,63 +95,6 @@ pub fn layer_from(
         builder.insert(&path, node);
     }
     Ok(builder.finish()?)
-}
-
-/// The kernel's devices, by their numbers.
-const DEVICES: [(&str, u32); 6] = [
-    ("dev/null", DEV_NULL),
-    ("dev/zero", DEV_ZERO),
-    ("dev/random", DEV_RANDOM),
-    ("dev/urandom", DEV_URANDOM),
-    ("dev/ptmx", DEV_PTMX),
-    ("dev/tty", DEV_TTY),
-];
-
-/// Links into /proc/self/fd: bash's `<(...)` hands a pipe on as /dev/fd/N.
-const FD_LINKS: [(&str, &str); 4] = [
-    ("dev/fd", "/proc/self/fd"),
-    ("dev/stdin", "/proc/self/fd/0"),
-    ("dev/stdout", "/proc/self/fd/1"),
-    ("dev/stderr", "/proc/self/fd/2"),
-];
-
-/// Write `out` the blocks of our layer, which every image gets over its
-/// own, and return its changeset:
-/// - the kernel's /dev and /proc, both opaque, as docker mounts its own
-///   over an image's: /dev's devices (`DEVICES`), /dev/shm (glibc's POSIX
-///   semaphores: Python's multiprocessing), the links into /proc/self/fd,
-///   and /proc's constant files (`ETC`; the kernel answers the rest);
-/// - docker's /etc/hosts and /etc/resolv.conf (`ETC`), as docker writes
-///   them into every container: localhost and the hostname resolve, and
-///   names go to docker's fallback resolvers, Google's, which are public,
-///   so the VMM's policy needs no exception for them;
-/// - sysfs's lists of CPUs (`ETC`), beside what an image has under /sys;
-/// - our init, /pbox-init (`INIT`, padded to `INIT_ROOM`), which the
-///   kernel boots, hiding an image's own.
-pub fn ours(out: &mut File) -> io::Result<Changeset> {
-    let mut builder = LayerBuilder::new(BufWriter::new(out))?;
-    let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
-    builder.insert("dev", opaque.clone());
-    for (path, number) in DEVICES {
-        builder.insert(path, Node::new(Kind::Device(number), 0o666));
-    }
-    builder.insert("dev/shm", Node::dir(0o1777));
-    builder.insert("dev/pts", Node::dir(0o755)); // pseudo-terminals' (pty.rs)
-    for (path, target) in FD_LINKS {
-        builder.insert(path, Node::new(Kind::Symlink(target.into()), 0o777));
-    }
-    builder.insert("proc", Node { mode: 0o555, ..opaque });
-    builder.insert("proc/net", Node::dir(0o555));
-    builder.insert("proc/sys", Node::dir(0o555));
-    builder.insert("proc/sys/kernel", Node::dir(0o555));
-    for (path, data, mode) in ETC {
-        let kind = builder.file(data)?;
-        builder.insert(path, Node::new(kind, mode));
-    }
-    let zeros = io::repeat(0).take((crate::INIT_ROOM - crate::INIT.len()) as u64);
-    let kind = builder.file(crate::INIT.chain(zeros))?;
-    builder.insert(picobox_image::INIT_NAME, Node::new(kind, 0o555));
-    builder.finish()
 }
 
 /// Convert images built here, and read them back merged
@@ -294,7 +170,7 @@ mod tests {
     fn blob(dir: &Path, data: &[u8]) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        fs::write(crate::oci::blob(dir, &hex), data).unwrap();
+        fs::write(picobox_host::oci::blob(dir, &hex), data).unwrap();
         hex
     }
 
@@ -308,7 +184,7 @@ mod tests {
     /// `media_type`); returns its manifest digest.
     fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(crate::oci::blob(dir, "")).unwrap();
+        fs::create_dir_all(picobox_host::oci::blob(dir, "")).unwrap();
         let layers: Vec<String> =
             layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
         let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
@@ -320,27 +196,30 @@ mod tests {
     /// The layers' hex `manifest` names, in the store at `dir`.
     fn layer_hexes(dir: &Path, manifest: &str) -> Vec<String> {
         let named: serde_json::Value =
-            serde_json::from_slice(&fs::read(crate::oci::blob(dir, manifest)).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(picobox_host::oci::blob(dir, manifest)).unwrap())
+                .unwrap();
         let digests = named["layers"].as_array().unwrap().iter().map(|l| l["digest"].as_str());
         digests.map(|d| d.unwrap().strip_prefix("sha256:").unwrap().to_owned()).collect()
     }
 
     /// The metadata of `layers` (blocks), made from the changesets beside
     /// them, as `merge` reads them (the changesets kept for the test's life).
-    fn tables_of(layers: &[crate::ImageFile]) -> Vec<MetaBuilder<'static>> {
-        let read = |l: &crate::ImageFile| fs::read(crate::store::changeset(&l.path)).unwrap();
+    fn tables_of(layers: &[picobox_host::ImageFile]) -> Vec<MetaBuilder<'static>> {
+        let read = |l: &picobox_host::ImageFile| {
+            fs::read(picobox_host::store::changeset(&l.path)).unwrap()
+        };
         let changesets = layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap());
         changesets.map(|c| layer_meta(Box::leak(Box::new(c)))).collect()
     }
 
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
-    /// as the store converts them (`store::layers`), then ours (`ours`:
+    /// as the store converts them (`crate::layers`), then ours (`store::ours`:
     /// /dev, /proc, and docker's /etc files), and its metadata, checked against
     /// them (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
-        let view = crate::store::layers(&dir, &manifest).map(|mut files| {
+        let view = crate::layers(&dir, &manifest).map(|mut files| {
             let meta = files.pop().unwrap();
             let tables = tables_of(&files);
             View(files, meta, tables)
@@ -357,7 +236,7 @@ mod tests {
     }
 
     /// An image's layers' blocks, its metadata, and its layers' metadata.
-    struct View(Vec<crate::ImageFile>, crate::ImageFile, Vec<MetaBuilder<'static>>);
+    struct View(Vec<picobox_host::ImageFile>, picobox_host::ImageFile, Vec<MetaBuilder<'static>>);
 
     /// What `View::check` saw: each layer inode's inode in the metadata, and
     /// back, and how many names each file has there.
@@ -511,11 +390,11 @@ mod tests {
         let dir = scratch("blob-kept");
         let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
         let hex = &layer_hexes(&dir, &manifest)[0];
-        crate::store::layers(&dir, &manifest).unwrap();
-        assert!(crate::oci::blob(&dir, hex).exists(), "the layer's blob is gone");
-        fs::remove_file(crate::oci::blob(&dir, hex)).unwrap();
-        fs::remove_file(crate::store::layer_path(&dir, hex)).unwrap();
-        let error = crate::store::layers(&dir, &manifest).err().unwrap().to_string();
+        crate::layers(&dir, &manifest).unwrap();
+        assert!(picobox_host::oci::blob(&dir, hex).exists(), "the layer's blob is gone");
+        fs::remove_file(picobox_host::oci::blob(&dir, hex)).unwrap();
+        fs::remove_file(picobox_host::store::layer_path(&dir, hex)).unwrap();
+        let error = crate::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull the image again"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -527,19 +406,19 @@ mod tests {
         let dir = scratch("no-blob");
         let layers = [tar_layer(|t| file(t, "a", b"x")), tar_layer(|t| file(t, ".wh.a", b""))];
         let manifest = layout(&dir, GZIP, &layers);
-        let meta = crate::store::meta_path(&dir, &manifest);
-        crate::store::layers(&dir, &manifest).unwrap();
+        let meta = picobox_host::store::meta_path(&dir, &manifest);
+        crate::layers(&dir, &manifest).unwrap();
         let first = fs::read(&meta).unwrap();
         for hex in layer_hexes(&dir, &manifest) {
-            fs::remove_file(crate::oci::blob(&dir, &hex)).unwrap();
+            fs::remove_file(picobox_host::oci::blob(&dir, &hex)).unwrap();
         }
         fs::remove_file(&meta).unwrap();
-        crate::store::layers(&dir, &manifest).unwrap();
+        crate::layers(&dir, &manifest).unwrap();
         assert!(fs::read(&meta).unwrap() == first, "other metadata");
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An image's layers, the same and in order whether `store::layers`
+    /// An image's layers, the same and in order whether `crate::layers`
     /// converts them (in threads), finds them converted (opened in its
     /// own), or both, one of each.
     #[test]
@@ -548,12 +427,13 @@ mod tests {
         let small = |name: &str| tar_layer(|t| file(t, name, name.as_bytes()));
         let manifest = layout(&dir, GZIP, &[small("a"), small("b")]);
         let opened = || {
-            let layers = crate::store::layers(&dir, &manifest).unwrap();
+            let layers = crate::layers(&dir, &manifest).unwrap();
             layers.iter().map(|l| (l.path.clone(), fs::read(&l.path).unwrap())).collect::<Vec<_>>()
         };
         let converting = opened();
         let hexes = layer_hexes(&dir, &manifest);
-        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::layer_path(&dir, hex)).collect();
+        let paths: Vec<_> =
+            hexes.iter().map(|hex| picobox_host::store::layer_path(&dir, hex)).collect();
         let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
         assert_eq!(opened(), converting);
@@ -571,7 +451,8 @@ mod tests {
         let big = |name: &str| tar_layer(|t| file(t, name, &[1; 8 << 20]));
         let manifest = layout(&dir, GZIP, &[big("a"), big("b")]);
         let hexes = layer_hexes(&dir, &manifest);
-        let paths: Vec<_> = hexes.iter().map(|hex| crate::store::layer_path(&dir, hex)).collect();
+        let paths: Vec<_> =
+            hexes.iter().map(|hex| picobox_host::store::layer_path(&dir, hex)).collect();
         let inodes = || paths.iter().map(|p| fs::metadata(p).unwrap().ino()).collect::<Vec<_>>();
         let start = std::sync::Barrier::new(8);
         let seen: Vec<Vec<u64>> = std::thread::scope(|s| {
@@ -579,7 +460,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         start.wait();
-                        crate::store::layers(&dir, &manifest).unwrap();
+                        crate::layers(&dir, &manifest).unwrap();
                         inodes()
                     })
                 })
@@ -949,8 +830,8 @@ mod tests {
     /// own, a file or a directory: INIT, then zeros to INIT_ROOM.
     #[test]
     fn our_init_over_the_image() {
-        let mut ours = crate::INIT.to_vec();
-        ours.resize(crate::INIT_ROOM, 0);
+        let mut ours = picobox_host::INIT.to_vec();
+        ours.resize(picobox_host::INIT_ROOM, 0);
         let a_file = tar_layer(|t| file(t, "pbox-init", b"own"));
         let a_dir = tar_layer(|t| file(t, "pbox-init/own", b"own"));
         for (name, layer) in [("init-file", a_file), ("init-dir", a_dir)] {
@@ -976,7 +857,7 @@ mod tests {
         );
         // /proc/version says what uname's canned answer does (the kernel's
         // `pseudo::UNAME`: six fields of 65 bytes, each its text and NULs).
-        let uname = include_bytes!("../../../picobox-kernel/data/uname.bin");
+        let uname = include_bytes!("../../picobox-kernel/data/uname.bin");
         let field = |n: usize| {
             let bytes = &uname[n * 65..(n + 1) * 65];
             str::from_utf8(bytes).unwrap().trim_end_matches('\0')
@@ -1017,7 +898,7 @@ mod tests {
         let mut save = tar::Builder::new(Vec::new());
         save.append_dir("blobs/sha256", ".").unwrap();
         let mut blob = |bytes: &[u8], wrote: &[u8]| {
-            let hex = crate::oci::sha256(bytes);
+            let hex = crate::sha256(bytes);
             let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
             save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
             hex
@@ -1065,26 +946,27 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let layer = plain_layer(|t| file(t, "a", b"x"));
         let (_, cut) = docker_save(&layer, &layer[..layer.len() / 2], DIFF_TAR, false);
-        let error = crate::oci::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
+        let error = crate::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
-        assert_eq!(crate::oci::resolve(&dir, "localhost/cut").unwrap(), None);
-        let left: Vec<_> = [crate::oci::blob(&dir, ""), crate::store::layer_path(&dir, "")]
-            .iter()
-            .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
-            .collect();
+        assert_eq!(picobox_host::oci::resolve(&dir, "localhost/cut").unwrap(), None);
+        let left: Vec<_> =
+            [picobox_host::oci::blob(&dir, ""), picobox_host::store::layer_path(&dir, "")]
+                .iter()
+                .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
+                .collect();
         assert!(left.is_empty(), "a cut stream left {left:?}");
         let gzip = tar_layer(|t| file(t, "a", b"x"));
         for (layer, media_type) in [(&layer, DIFF_TAR), (&gzip, GZIP)] {
             let (hex, whole) = docker_save(layer, layer, media_type, false);
-            crate::oci::load(&dir, &whole[..], "localhost/built/one").unwrap();
-            let named = crate::oci::resolve(&dir, "localhost/built/one").unwrap();
+            crate::load(&dir, &whole[..], "localhost/built/one").unwrap();
+            let named = picobox_host::oci::resolve(&dir, "localhost/built/one").unwrap();
             assert_eq!(named, Some(hex.clone()));
-            let layer_hex = crate::oci::sha256(layer);
-            let converted = crate::store::layer_path(&dir, &layer_hex);
+            let layer_hex = crate::sha256(layer);
+            let converted = picobox_host::store::layer_path(&dir, &layer_hex);
             assert!(converted.exists(), "{media_type}: not converted as it was read");
-            let blob = crate::oci::blob(&dir, &layer_hex);
+            let blob = picobox_host::oci::blob(&dir, &layer_hex);
             assert!(!blob.exists(), "{media_type}: a converted layer's blob kept");
-            let mut files = crate::store::layers(&dir, &hex).unwrap();
+            let mut files = crate::layers(&dir, &hex).unwrap();
             let meta = files.pop().unwrap();
             let tables = tables_of(&files);
             assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
@@ -1101,9 +983,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let layer = plain_layer(|t| file(t, "a", b"x"));
         let (hex, save) = docker_save(&layer, &layer, DIFF_TAR, true);
-        crate::oci::load(&dir, &save[..], "localhost/attested").unwrap();
-        assert_eq!(crate::oci::resolve(&dir, "localhost/attested").unwrap(), Some(hex.clone()));
-        let mut files = crate::store::layers(&dir, &hex).unwrap();
+        crate::load(&dir, &save[..], "localhost/attested").unwrap();
+        assert_eq!(
+            picobox_host::oci::resolve(&dir, "localhost/attested").unwrap(),
+            Some(hex.clone())
+        );
+        let mut files = crate::layers(&dir, &hex).unwrap();
         let meta = files.pop().unwrap();
         let tables = tables_of(&files);
         assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
@@ -1140,10 +1025,10 @@ mod tests {
         });
         for (name, layer) in [("old", &old), ("sparse", &sparse)] {
             let (hex, save) = docker_save(layer, layer, DIFF_TAR, false);
-            crate::oci::load(&dir, &save[..], &format!("localhost/{name}")).unwrap();
-            let layer_hex = crate::oci::sha256(layer);
-            assert!(crate::oci::blob(&dir, &layer_hex).exists(), "{name}: its blob is gone");
-            let files = crate::store::layers(&dir, &hex);
+            crate::load(&dir, &save[..], &format!("localhost/{name}")).unwrap();
+            let layer_hex = crate::sha256(layer);
+            assert!(picobox_host::oci::blob(&dir, &layer_hex).exists(), "{name}: its blob is gone");
+            let files = crate::layers(&dir, &hex);
             if name == "old" {
                 let mut files = files.unwrap();
                 let meta = files.pop().unwrap();

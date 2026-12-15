@@ -52,12 +52,12 @@ impl Drop for Owned {
     }
 }
 
-/// The built `pbox`, and `pbox-images` beside it, as a command's arguments.
+/// The built `pbox`, and `pbox-oci` beside it, as a command's arguments.
 fn pbox_exe() -> &'static str {
     tests_common::pbox().to_str().unwrap()
 }
-fn pbox_images() -> String {
-    tests_common::pbox().with_file_name("pbox-images").to_str().unwrap().into()
+fn pbox_oci() -> String {
+    tests_common::pbox().with_file_name("pbox-oci").to_str().unwrap().into()
 }
 
 /// `pbox`, run from the repository.

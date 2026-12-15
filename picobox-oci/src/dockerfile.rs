@@ -10,11 +10,15 @@
 
 mod parse;
 
-use crate::env;
-use crate::journal;
-use crate::oci::{self, Manifest, join};
-use crate::store;
+use crate::layer::{
+    Hashing, Manifest, changes_then_stop, host_files, image_files, join, name_stored, store_tar,
+};
+use crate::sha256;
 use parse::{Instruction, command, instructions, words};
+use picobox_host::env;
+use picobox_host::journal;
+use picobox_host::oci::{forget, is_here, qualified};
+use picobox_host::store::{aside, step_cache};
 use picobox_image::meta::{MAX_SYMLINKS, Meta, ROOT};
 use picobox_image::{S_IFDIR, S_IFLNK, S_IFMT};
 use serde_json::{Value, json};
@@ -41,9 +45,11 @@ pub struct Ask<'a> {
 /// Build the image `ask` describes: its manifest digest (hex). Each RUN's
 /// journal, `<line>.journal`, goes in a directory of its own under
 /// `builds/` until the build ends; a build that fails keeps it as
-/// `builds/failed/<build>/`, a failed RUN's journal among it.
+/// `builds/failed/<build>/`, a failed RUN's journal among it. Its RUNs
+/// are the `pbox` beside this binary's, which keeps its environments in
+/// `store::data_dir()`: `data` is that.
 pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
-    let tag = ask.tag.map(oci::qualified).transpose()?;
+    let tag = ask.tag.map(qualified).transpose()?;
     let dockerfile = ask.dockerfile;
     let text =
         fs::read_to_string(dockerfile).map_err(|e| format!("{}: {e}", dockerfile.display()))?;
@@ -56,7 +62,7 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         let (k, v) = arg.split_once('=').ok_or(format!("--build-arg {arg}: not K=V"))?;
         given.insert(k.to_owned(), v.to_owned());
     }
-    let record = store::aside(&data.join("builds/build"));
+    let record = aside(&data.join("builds/build"));
     fs::create_dir_all(&record)?;
     // A build FROM scratch may be the data directory's first: no pull made it.
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
@@ -111,12 +117,12 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         }
         let hex = b.image.store(data)?;
         if let Some(tag) = &tag {
-            oci::name_stored(data, tag, &hex)?;
+            name_stored(data, tag, &hex)?;
         }
         Ok(hex)
     })();
     for n in 0..stages {
-        let _ = oci::forget(data, &format!("{name}-{n}")); // the image tagged, or not wanted
+        let _ = forget(data, &format!("{name}-{n}")); // the image tagged, or not wanted
     }
     let hex = built.inspect_err(|_| {
         // Kept, a failed RUN's journal among it: its replay is the failure.
@@ -160,7 +166,7 @@ fn declare(
     }
 }
 
-/// Our layer's paths over every image (`import::ours`): a stage's
+/// Our layer's paths over every image (`picobox_host::store::ours`): a stage's
 /// metadata has them over the image's own, where docker's image has its
 /// own, so a COPY --from through them is refused.
 const OURS: [&str; 6] =
@@ -172,12 +178,12 @@ fn is_through_ours(path: &str) -> bool {
     path.is_empty() || OURS.iter().any(|ours| under(path, ours) || under(ours, path))
 }
 
-/// A layer, the tar of what `write` appends, stored (`oci::store_tar`).
+/// A layer, the tar of what `write` appends, stored (`store_tar`).
 fn store_layer(
     data: &Path,
     write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(String, u64), Box<dyn Error>> {
-    oci::store_tar(data, |out| {
+    store_tar(data, |out| {
         let mut tar = tar::Builder::new(out);
         write(&mut tar)?;
         Ok(tar.finish()?)
@@ -185,28 +191,28 @@ fn store_layer(
 }
 
 /// A COPY --from's files into `tar`: each of `copies`, a path in
-/// `image` (its files as `store::layers` maps them) and its target
-/// (`oci::image_files`).
+/// `image` (its files as `crate::layers` maps them) and its target
+/// (`image_files`).
 fn copy_files(
-    image: &[crate::ImageFile],
+    image: &[picobox_host::ImageFile],
     copies: &[(String, String)],
     tar: &mut tar::Builder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     for (path, target) in copies {
-        oci::image_files(image, path, target, tar)?;
+        image_files(image, path, target, tar)?;
     }
     Ok(())
 }
 
 /// A context COPY's files, each host path to its target, into `tar`
-/// (`oci::host_files`, with `mtime`).
+/// (`host_files`, with `mtime`).
 fn context_files(
     files: &[(PathBuf, String)],
     mtime: Option<i64>,
     tar: &mut tar::Builder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     for (real, target) in files {
-        oci::host_files(real, target, mtime, tar)?;
+        host_files(real, target, mtime, tar)?;
     }
     Ok(())
 }
@@ -287,20 +293,20 @@ impl Building<'_> {
     /// named, for a later FROM or COPY --from.
     fn end(&mut self) -> Result<(), Box<dyn Error>> {
         let hex = self.image.store(self.data)?;
-        oci::name_stored(self.data, &self.stage_name()?, &hex)?;
+        name_stored(self.data, &self.stage_name()?, &hex)?;
         self.stages.push(Stage { name: self.stage.take(), hex });
         Ok(())
     }
 
     /// The name of this stage's image so far, `<name>-<n>`.
     fn stage_name(&self) -> Result<String, Box<dyn Error>> {
-        oci::qualified(&format!("{}-{}", self.name, self.stages.len()))
+        qualified(&format!("{}-{}", self.name, self.stages.len()))
     }
 
     /// The image `reference` names, from the store (pulled if missing):
     /// its manifest hex.
     fn resolved(&self, reference: &str) -> Result<String, Box<dyn Error>> {
-        let (hex, _) = store::image(self.data, reference)?;
+        let (hex, _) = crate::image(self.data, reference)?;
         eprintln!("pbox build: {reference}: sha256:{hex}");
         Ok(hex)
     }
@@ -317,7 +323,7 @@ impl Building<'_> {
                 let mut env = serde_json::from_value(config["Env"].take()).unwrap_or_default();
                 for word in words(args, &vars)? {
                     let (key, value) = word.split_once('=').ok_or(format!("{word}: not K=V"))?;
-                    crate::set_var(&mut env, key, value);
+                    picobox_host::set_var(&mut env, key, value);
                 }
                 config["Env"] = json!(env);
             }
@@ -355,19 +361,19 @@ impl Building<'_> {
     }
 
     /// The image so far stored: its manifest's hex and its files, mapped.
-    fn stored(&mut self) -> Result<(String, Vec<crate::ImageFile>), Box<dyn Error>> {
+    fn stored(&mut self) -> Result<(String, Vec<picobox_host::ImageFile>), Box<dyn Error>> {
         let hex = self.image.store(self.data)?;
-        let layers = store::layers(self.data, &hex)?;
+        let layers = crate::layers(self.data, &hex)?;
         Ok((hex, layers))
     }
 
-    /// The image with `layer` more (converted as `oci::store_tar` stored
+    /// The image with `layer` more (converted as `store_tar` stored
     /// it), its manifest and config stored and named as the stage's
     /// (`stage_name`), so that a `pbox gc` at once keeps them.
     fn push(&mut self, layer: (String, u64)) -> Result<(), Box<dyn Error>> {
         self.image.push(layer)?;
         let hex = self.image.put(self.data)?;
-        oci::name_stored(self.data, &self.stage_name()?, &hex)
+        name_stored(self.data, &self.stage_name()?, &hex)
     }
 
     /// RUN: `args` run in a new environment of the image so far, with
@@ -387,9 +393,9 @@ impl Building<'_> {
         let argv = command(args);
         let mut vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
         vars.sort(); // the same environment, in the same order, every build
-        let key = oci::sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
+        let key = sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
         let journal = self.record.join(format!("{line}.journal"));
-        let cached = store::step_cache(self.data).join(&key);
+        let cached = step_cache(self.data).join(&key);
         let hit = self.cached(&cached, &journal)?;
         let layer = if let Some(layer) = hit {
             layer
@@ -415,7 +421,7 @@ impl Building<'_> {
         let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
         let at: u64 = at.parse()?;
         fs::hard_link(cached.join("journal"), journal)?;
-        if oci::is_here(self.data, hex) {
+        if is_here(self.data, hex) {
             eprintln!("pbox build: cached, sha256:{hex}");
             return Ok(Some((hex.to_owned(), size.parse()?)));
         }
@@ -426,7 +432,7 @@ impl Building<'_> {
 
     /// `argv` run live in a new environment of the image so far, with
     /// `vars`, journaled to `journal`: the journal index after it, and its
-    /// layer (`oci::store_tar`'s hex and size).
+    /// layer (`store_tar`'s hex and size).
     fn live(
         &mut self,
         argv: &[String],
@@ -435,18 +441,19 @@ impl Building<'_> {
     ) -> Result<(u64, (String, u64)), Box<dyn Error>> {
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
         // Named as the stage's, for the `pbox run` of it.
-        let (hex, _) = self.stored()?;
+        let hex = self.image.store(self.data)?;
         let image = self.stage_name()?;
-        oci::name_stored(self.data, &image, &hex)?;
+        name_stored(self.data, &image, &hex)?;
         let owner = process::id().to_string();
         let memory = self.memory.map(|bytes| bytes.to_string());
-        let memory = memory.iter().flat_map(|bytes| ["-m", bytes]);
         // Its own command: none needed, the RUN is an exec.
-        let start =
-            ["run", "-d", "--end-with", &owner, "--journal", journal, "--entrypoint", "true"];
-        let args: Vec<&str> = start.into_iter().chain(memory).chain([image.as_str()]).collect();
-        let (mut server, name) = pbox(&args)?;
-        let env = env::Env::open(self.data, &name)?;
+        let mut args = vec!["run", "-d", "--end-with", &owner, "--journal", journal];
+        args.extend(["--entrypoint", "true"]);
+        if let Some(bytes) = &memory {
+            args.extend(["-m", bytes]);
+        }
+        args.push(&image);
+        let (mut server, env) = pbox(self.data, &args)?;
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
@@ -454,7 +461,9 @@ impl Building<'_> {
         let at = match ran {
             Ok((0, at, _)) => at,
             failed => {
-                let _ = env.stop();
+                if env.stop().is_err() {
+                    let _ = server.kill();
+                }
                 let _ = server.wait();
                 let (code, ..) = failed?; // an exec's own error as it is
                 // Where `build` keeps it, with the image it ran on.
@@ -464,7 +473,10 @@ impl Building<'_> {
                 return Err(format!("exit code {code}; its journal: {}", kept.display()).into());
             }
         };
-        let layer = env.changes_then_stop(&hex);
+        let layer = changes_then_stop(self.data, &env, &hex);
+        if layer.is_err() {
+            let _ = server.kill(); // its stop perhaps among what failed
+        }
         server.wait()?;
         Ok((at, layer?))
     }
@@ -563,7 +575,7 @@ impl Building<'_> {
         Ok(real.join("/"))
     }
 
-    /// COPY's `sources` from the context to `dest` (`oci::host_files`).
+    /// COPY's `sources` from the context to `dest` (`host_files`).
     fn copy_context(&mut self, sources: &[String], dest: &str) -> Result<(), Box<dyn Error>> {
         let mut files = Vec::new();
         for src in sources {
@@ -580,12 +592,12 @@ impl Building<'_> {
         // Cached as BuildKit caches it: by the image so far and the files'
         // names, modes and contents, not their times, so a new checkout of
         // the same files is a hit.
-        let mut content = tar::Builder::new(oci::Hashing::new());
+        let mut content = tar::Builder::new(Hashing::new());
         context_files(&files, Some(0), &mut content)?;
         let content = content.into_inner()?.hex();
         let targets: Vec<&str> = files.iter().map(|(_, target)| target.as_str()).collect();
         let key = format!("{}\n{}\n{content}", self.image.hex()?, targets.join("\n"));
-        let key = oci::sha256(key.as_bytes());
+        let key = sha256(key.as_bytes());
         let layer = self.layer_cached(&key, |tar| context_files(&files, None, tar))?;
         self.push(layer)
     }
@@ -617,7 +629,7 @@ impl Building<'_> {
                 None => self.resolved(from)?,
             }
         };
-        let image = store::layers(self.data, &hex)?;
+        let image = crate::layers(self.data, &hex)?;
         let meta = Meta::new(image.last().unwrap());
         let mut copies = Vec::new();
         for path in paths {
@@ -628,7 +640,7 @@ impl Building<'_> {
             copies.push((path, target));
         }
         let key = format!("{}\nfrom {hex}\n{copies:?}", self.image.hex()?);
-        let key = oci::sha256(key.as_bytes());
+        let key = sha256(key.as_bytes());
         let layer = self.layer_cached(&key, |tar| copy_files(&image, &copies, tar))?;
         self.push(layer)
     }
@@ -641,10 +653,10 @@ impl Building<'_> {
         key: &str,
         write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
     ) -> Result<(String, u64), Box<dyn Error>> {
-        let cached = store::step_cache(self.data).join(key);
+        let cached = step_cache(self.data).join(key);
         let entry = self.entry(&cached);
         let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
-        if let Some((hex, size)) = hit.filter(|(hex, _)| oci::is_here(self.data, hex)) {
+        if let Some((hex, size)) = hit.filter(|(hex, _)| is_here(self.data, hex)) {
             eprintln!("pbox build: cached, sha256:{hex}");
             return Ok((hex.to_owned(), size.parse()?));
         }
@@ -677,14 +689,18 @@ fn replay_run(
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     // Its server is the replay's fork; the `pbox` that made it has ended.
-    let (at, owner) = (at.to_string(), process::id().to_string());
-    let (mut branching, name) = pbox(&["branch", journal, "--at", &at, "--end-with", &owner])?;
-    branching.wait()?;
-    let env = env::Env::open(data, &name)?;
-    let again = env.changes_then_stop(&header.image);
+    let at = at.to_string();
+    let owner = process::id().to_string();
+    let (mut branching, env) = pbox(data, &["branch", journal, "--at", &at, "--end-with", &owner])?;
+    // Its exit: whether the replay's snapshot stopped.
+    let branched = branching.wait()?;
+    let again = changes_then_stop(data, &env, &header.image);
     // The branch's own journal, a branch of the build's.
-    let _ = fs::remove_file(format!("{journal}.{name}"));
+    let _ = fs::remove_file(format!("{journal}.{}", env.name()));
     let again = again?;
+    if !branched.success() {
+        return Err(format!("{journal}: pbox branch failed").into());
+    }
     if again.0 != layer {
         return Err(
             format!("{journal}: replayed, its layer is {}, the build's {layer}", again.0).into()
@@ -695,26 +711,30 @@ fn replay_run(
 
 /// `pbox <args>`, `--end-with` this process among them, the `pbox` beside
 /// this binary (as it execs this one: running.md), and the name of the
-/// environment it printed once it was up: so this process boots no VM, and
-/// a build killed mid-RUN (SIGKILL, or a ^C, which misses the server's
-/// process group) takes the RUN's environment with it. Its process, to be
-/// waited for: a `run -d`'s serves the environment until it is stopped.
-fn pbox(args: &[&str]) -> Result<(process::Child, String), Box<dyn Error>> {
+/// environment it printed once it was up, opened: so this process boots no
+/// VM, and a build killed mid-RUN (SIGKILL, or a ^C, which misses the
+/// server's process group) takes the RUN's environment with it. Its errors
+/// on this process's stderr. Its process, to be waited for: a `run -d`'s
+/// serves the environment until it is stopped.
+fn pbox(data: &Path, args: &[&str]) -> Result<(process::Child, env::Env), Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
     let mut pbox = process::Command::new(pbox);
-    pbox.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = pbox.spawn()?;
+    let mut child = pbox.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     // Its stdout to its end: the name once up (then /dev/null), or nothing.
     let mut name = String::new();
     child.stdout.take().unwrap().read_to_string(&mut name)?;
-    if name.trim().is_empty() {
-        let mut why = String::new();
-        child.stderr.take().unwrap().read_to_string(&mut why)?;
-        child.wait()?;
-        let why = why.trim().trim_start_matches("pbox: ");
-        return Err(format!("pbox {}: {why}", args[0]).into());
+    let opened = match name.trim() {
+        "" => Err(format!("pbox {} failed", args[0]).into()),
+        name => env::Env::open(data, name).map_err(Box::from),
+    };
+    match opened {
+        Ok(env) => Ok((child, env)),
+        Err(e) => {
+            let _ = child.kill();
+            child.wait()?;
+            Err(e)
+        }
     }
-    Ok((child, name.trim().to_owned()))
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts
@@ -728,7 +748,7 @@ fn layer_path(config: &Value, dest: &str) -> String {
 /// Keep a step in the cache at `cached`: its `entry` and a RUN's `journal`,
 /// written aside and renamed, so an entry is whole; one there stays.
 fn remember(cached: &Path, entry: &str, journal: Option<&Path>) -> Result<(), Box<dyn Error>> {
-    let aside = store::aside(cached);
+    let aside = aside(cached);
     fs::create_dir_all(&aside)?;
     if let Some(journal) = journal {
         fs::hard_link(journal, aside.join("journal"))?;

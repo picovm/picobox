@@ -1029,7 +1029,7 @@ fn copyup_full() {
 }
 
 /// An image with its own /dev/shm, an absolute symlink, boots and runs:
-/// our layer's /dev hides it (`import::ours`).
+/// our layer's /dev hides it (`store::ours`).
 #[test]
 fn syscallregs_dev_shm() {
     let bytes = fs::read(program("syscallregs")).unwrap();

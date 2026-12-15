@@ -143,6 +143,7 @@ it makes `/dev/kvm` yours, sets two sysctls, and installs the toolchain.
 git clone https://github.com/picovm/picobox && cd picobox
 ./setup.sh                                  # once: build tools and /dev/kvm
 cargo install --locked --path picobox-host  # installs pbox
+cargo install --locked --path picobox-oci   # and pbox-oci, its image commands
 ```
 
 ### CLI

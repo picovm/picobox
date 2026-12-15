@@ -198,7 +198,6 @@ version = "0.1.0"
 name = "picobox-host"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "kvm-bindings",
  "libc",
  "linux-raw-sys",
@@ -207,12 +206,9 @@ dependencies = [
  "picobox-init",
  "picobox-kernel",
  "picobox-vmm",
- "ring",
  "rustc-demangle",
  "serde",
  "serde_json",
- "tar",
- "ureq",
 ]
 
 [[package]]
@@ -237,6 +233,21 @@ dependencies = [
  "linux-raw-sys",
  "picobox-abi",
  "picobox-image",
+]
+
+[[package]]
+name = "picobox-oci"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "picobox-abi",
+ "picobox-host",
+ "picobox-image",
+ "picobox-init",
+ "ring",
+ "serde_json",
+ "tar",
+ "ureq",
 ]
 
 [[package]]
@@ -490,6 +501,7 @@ dependencies = [
  "picobox-abi",
  "picobox-host",
  "picobox-image",
+ "picobox-oci",
  "serde_json",
  "tests-syscalls",
 ]
@@ -511,6 +523,7 @@ dependencies = [
  "picobox-abi",
  "picobox-host",
  "picobox-image",
+ "picobox-oci",
  "picobox-py",
  "serde_json",
  "tar",

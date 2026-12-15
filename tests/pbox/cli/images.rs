@@ -81,8 +81,8 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     let layer = layer.into_inner().unwrap();
     let config = b"{}".to_vec();
     let layers: Vec<Vec<u8>> = [layer].into_iter().chain(more.iter().cloned()).collect();
-    let hexes: Vec<String> = layers.iter().map(|l| picobox_host::oci::sha256(l)).collect();
-    let config_hex = picobox_host::oci::sha256(&config);
+    let hexes: Vec<String> = layers.iter().map(|l| picobox_oci::sha256(l)).collect();
+    let config_hex = picobox_oci::sha256(&config);
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
     let manifest = serde_json::json!({
         "schemaVersion": 2,
@@ -94,7 +94,7 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
             "digest": format!("sha256:{hex}")})).collect::<Vec<_>>(),
     });
     let manifest = manifest.to_string().into_bytes();
-    let hex = &picobox_host::oci::sha256(&manifest);
+    let hex = &picobox_oci::sha256(&manifest);
     let size = manifest.len();
     let blobs = hexes.iter().zip(layers).chain([(&config_hex, config), (hex, manifest)]);
     let files = blobs.map(|(hex, bytes)| (format!("blobs/sha256/{hex}"), bytes));
@@ -102,7 +102,7 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// A loaded image whose layer the load left a blob (docker's empty layer,
-/// 1024 zero bytes) runs: `pbox-images local` converts it, pulling nothing.
+/// 1024 zero bytes) runs: `pbox-oci local` converts it, pulling nothing.
 #[test]
 fn a_loaded_layer_left_a_blob_converts_at_its_run() {
     let store = own_store("converted");

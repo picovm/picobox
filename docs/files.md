@@ -71,7 +71,7 @@ invariant **I1** below).
 
 #### Init layer and devices
 
-The synthetic layer overlaid on every image at import (`import::ours`,
+The synthetic layer overlaid on every image at import (`store::ours`,
 [images.md](images.md)) provides:
 - `/dev` devices (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`,
   `/dev/ptmx`, `/dev/tty`, `/dev/pts`, `/dev/shm`, and `/proc/self/fd` links).

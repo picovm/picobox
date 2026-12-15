@@ -244,9 +244,9 @@ fn pbox_alone_names_the_kernels_functions() {
     let copy = format!("{dir}/pbox");
     std::fs::copy(pbox_exe(), &copy).unwrap();
     // For a pull, if its image isn't here yet.
-    let images = format!("{dir}/pbox-images");
+    let images = format!("{dir}/pbox-oci");
     let _ = std::fs::remove_file(&images);
-    std::fs::hard_link(pbox_images(), images).unwrap();
+    std::fs::hard_link(pbox_oci(), images).unwrap();
     let alone = |args: &[&str]| {
         let mut command = Command::new(&copy);
         command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);

@@ -70,9 +70,8 @@ pub struct Options<'a> {
     /// snapshots end with (`Server::owner`), its starter, this process's
     /// parent. This process then serves the environment itself (no fork),
     /// printing its name once it is up, killed when the starter ends
-    /// (`end_with`). Its pidfd is opened by the starting process, so an
-    /// owner gone before a fork's child looks is seen (its pid then perhaps
-    /// another's); the child inherits it.
+    /// (`end_with`). Its pidfd is opened at once, so an owner gone
+    /// meanwhile is seen (its pid then perhaps another's).
     pub owner: Option<u32>,
 }
 

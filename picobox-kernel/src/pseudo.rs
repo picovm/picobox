@@ -19,7 +19,7 @@ use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 // ## Devices
 
 /// A read of device `number` (`Body::Dev`'s), one of /dev's devices,
-/// which our layer over every image names (`import::ours`; an image's own
+/// which our layer over every image names (`store::ours`; an image's own
 /// devices aren't imported). It gives zeros, random bytes, or the end.
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     match number {
@@ -83,7 +83,7 @@ fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
 // ## /proc
 //
 // /proc's files that depend on processes. Our layer names /proc and its
-// constant files (`import::ours`'s); each other name in /proc (`self`, each
+// constant files (`store::ours`'s); each other name in /proc (`self`, each
 // process's directory) is made as it is looked up, so a fork or exit pays
 // nothing and nothing goes stale (procps's ps, pgrep, and pkill).
 

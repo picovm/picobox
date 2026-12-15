@@ -13,9 +13,9 @@ dynamic = ["version"]
 [tool.maturin]
 module-name = "picobox"
 # The module's package, which the release fills with pbox and
-# pbox-images (release.yml), the binding's first choice (lib.rs, `pbox`).
+# pbox-oci (release.yml), the binding's first choice (lib.rs, `pbox`).
 python-source = "python"
 include = [
   { path = "picobox/pbox", format = "wheel" },
-  { path = "picobox/pbox-images", format = "wheel" },
+  { path = "picobox/pbox-oci", format = "wheel" },
 ]

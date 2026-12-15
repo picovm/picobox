@@ -1,12 +1,14 @@
-//! `pbox-images`: the commands of images (`pbox pull`, `load`, `build`,
+//! `pbox-oci`: the commands of images (`pbox pull`, `load`, `build`,
 //! `local` and `gc`), which `pbox` execs, and runs for a pull of an image not
 //! here. Apart, so `pbox`, which serves every VM, links none of their
 //! code: TLS, HTTP, archives (running.md).
 
+// `pbox`'s too: a user types `pbox` for either's commands.
+#[path = "../../picobox-host/src/bin/args.rs"]
 mod args;
 
 use args::{memory, reference, usage, value};
-use picobox_host::{oci, store};
+use picobox_host::store;
 use std::error::Error;
 use std::io;
 use std::path::Path;
@@ -25,8 +27,8 @@ fn images() -> Result<(), Box<dyn Error>> {
     let data = &store::data_dir();
     match args.as_slice() {
         ["pull", image] => {
-            let hex = oci::pull(data, reference(image))?;
-            store::layers(data, &hex)?;
+            let hex = picobox_oci::pull(data, reference(image))?;
+            picobox_oci::layers(data, &hex)?;
             println!("sha256:{hex}");
             Ok(())
         }
@@ -34,10 +36,10 @@ fn images() -> Result<(), Box<dyn Error>> {
         // (`store::local`): pulled if not named here, else its layers
         // converted from their blobs, as a load or build left them.
         ["local", image] => {
-            store::image(data, reference(image))?;
+            picobox_oci::image(data, reference(image))?;
             Ok(())
         }
-        ["load", image] => oci::load(data, io::stdin().lock(), reference(image)),
+        ["load", image] => picobox_oci::load(data, io::stdin().lock(), reference(image)),
         ["build", rest @ ..] => {
             let (mut tag, mut file, mut build_args) = (None, None, Vec::new());
             let mut no_cache = false;
@@ -59,7 +61,7 @@ fn images() -> Result<(), Box<dyn Error>> {
             }
             // As docker's: a -f from here, its Dockerfile from the context.
             let dockerfile = &file.map_or_else(|| context.join("Dockerfile"), Into::into);
-            let ask = picobox_host::oci::dockerfile::Ask {
+            let ask = picobox_oci::dockerfile::Ask {
                 dockerfile,
                 context,
                 build_args: &build_args,
@@ -67,7 +69,7 @@ fn images() -> Result<(), Box<dyn Error>> {
                 no_cache,
                 memory,
             };
-            let hex = picobox_host::oci::dockerfile::build(data, &ask)?;
+            let hex = picobox_oci::dockerfile::build(data, &ask)?;
             println!("sha256:{hex}");
             Ok(())
         }

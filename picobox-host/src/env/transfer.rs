@@ -1,15 +1,13 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
 //! as the file stream (`picobox_init::Head`), for a RUN's layer
-//! (`Env::changes_then_stop`) and copies out (`Env::download`); `cat
+//! (`Env::changed`) and copies out (`Env::download`); `cat
 //! <path>` writes one file's bytes (`Env::read`); `load <dir>` reads a
 //! stream on stdin, for copies in (`Env::upload`, `Env::write`). Each is
 //! init's own binary, so an image without a shell or tar takes them; what
 //! goes in is a command's stdin, so the journal keeps it.
 
 use super::Env;
-use crate::oci::{self, blob};
-use crate::store;
 use picobox_init::*;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -27,34 +25,16 @@ fn tool(args: &[&str]) -> Vec<String> {
 }
 
 impl Env {
-    /// The data directory the environment is in (its socket is in `run/`).
-    fn data(&self) -> &Path {
-        self.socket.parent().and_then(Path::parent).expect("a socket in run/")
-    }
-
-    /// What this environment's run changed, as a layer over manifest `base`
-    /// (`oci::changes` of `dump --changed /` run here: its stream, and its
-    /// listing on stderr, once the dump has ended well), then the
-    /// environment stopped.
-    pub(crate) fn changes_then_stop(&self, base: &str) -> Result<(String, u64), Box<dyn Error>> {
-        let data = self.data();
-        let aside = store::aside(&blob(data, "dump"));
+    /// What this environment's run changed (init's `dump --changed /`): the
+    /// file stream of each entry it changed, to `out`, and its listing (on
+    /// stderr: each changed directory's names), once the dump has ended well.
+    pub fn changed(&self, out: &mut File) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut listing = Vec::new();
         let argv = tool(&["dump", "--changed", "/"]);
-        let ran = File::create(&aside).and_then(|mut out| {
-            self.exec("/", "", &argv, &[], 0, None, None, &mut out, &mut listing)
-        });
-        let layer = |stream| oci::changes(data, base, stream, &listing);
-        let made = match ran {
-            Ok((0, ..)) => File::open(&aside).map_err(Box::from).and_then(layer),
-            Ok((code, ..)) => Err(failed("dump", code, &listing).into()),
-            Err(e) => Err(e.into()),
-        };
-        let _ = fs::remove_file(&aside);
-        let stopped = self.stop();
-        let made = made?;
-        stopped?;
-        Ok(made)
+        match self.exec("/", "", &argv, &[], 0, None, None, out, &mut listing)? {
+            (0, ..) => Ok(listing),
+            (code, ..) => Err(failed("dump", code, &listing).into()),
+        }
     }
 
     /// The host's `local` into the environment at `path`, owned by root:
@@ -180,7 +160,7 @@ pub fn bytes(stream: &mut impl Read, len: u64) -> io::Result<Vec<u8>> {
 }
 
 /// An entry to `stream`, root's (load makes each its runner's).
-pub(crate) fn put(stream: &mut Vec<u8>, kind: u8, mode: u32, mtime: u64, path: &[u8], data: &[u8]) {
+pub fn put(stream: &mut Vec<u8>, kind: u8, mode: u32, mtime: u64, path: &[u8], data: &[u8]) {
     let (path_len, len) = (path.len() as u32, data.len() as u64);
     stream.extend(Head { kind, mode, uid: 0, gid: 0, mtime, path_len, len }.bytes());
     stream.extend(path);

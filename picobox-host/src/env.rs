@@ -36,7 +36,7 @@ pub use picobox_init::{DIR, END, ENTRY, FILE, Head, TERMINAL};
 pub use protocol::{COUNTED, Exited};
 pub use server::{Server, serve};
 pub use start::{Addr, Options, journal, plan, replay, restore, start};
-pub use transfer::{Entry, bytes, read_entry};
+pub use transfer::{Entry, bytes, put, read_entry};
 
 use std::fs::File;
 use std::io::{self, Read};

@@ -511,7 +511,7 @@ fn is_running(pid: u32) -> bool {
 
 /// The host's python3, 3.9 or newer (the module is abi3), with
 /// the built module importable and this tree's `pbox` (and the
-/// `pbox-images` it execs) beside it.
+/// `pbox-oci` it execs) beside it.
 fn python() -> Command {
     // Built as libpicobox_py.so; Python imports it as picobox.so (copied
     // once: the tests run at once).
@@ -521,7 +521,7 @@ fn python() -> Command {
         fs::copy(env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py"), module.join("picobox.so"))
             .unwrap();
         let pbox = tests_common::pbox();
-        for name in ["pbox", "pbox-images"] {
+        for name in ["pbox", "pbox-oci"] {
             fs::hard_link(pbox.with_file_name(name), module.join(name)).unwrap();
         }
         module

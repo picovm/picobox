@@ -1,6 +1,6 @@
-//! The host's side, but for the VMM: images (pulled into the data
-//! directory and converted to our format), journals, live environments and
-//! their checkpoints, and the kernel a VM boots. The `pbox` command
+//! The host's side, but for the VMM: the store of images (as picobox-oci
+//! pulls and converts them into the data directory), journals, live
+//! environments and their checkpoints, and the kernel a VM boots. The `pbox` command
 //! (bin/pbox/) runs them. What users need of the VMM, we re-export.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
@@ -43,14 +43,14 @@ const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-k
 /// KERNEL's digest (build.rs): the store keeps its files by it (`store::kernel_path`).
 pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
 /// Our init (picobox-init), built for its own target, as the kernel is: a
-/// file of our layer (`import::ours`, /pbox-init), which the kernel
+/// file of our layer (`store::ours`, /pbox-init), which the kernel
 /// boots as pid 1.
-pub(crate) const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_INIT"));
+pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_INIT"));
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,
 /// so our layer's changeset, and so every image's metadata, stay the same as
 /// init changes, and only our layer's blocks are kept per init
 /// (`store::ours`, by `INIT_DIGEST`).
-pub(crate) const INIT_ROOM: usize = 32 << 10;
+pub const INIT_ROOM: usize = 32 << 10;
 const _: () = assert!(
     INIT.len() <= INIT_ROOM,
     "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's META (every image's metadata changes)"
