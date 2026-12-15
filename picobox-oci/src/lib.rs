@@ -30,7 +30,7 @@ use picobox_runtime::store::{
     Stored, changeset, if_there, layer_files, layer_path, meta_path, write_aside,
 };
 use registry::fetch;
-use ring::digest::SHA256;
+use ring::digest::{Context, SHA256};
 use serde_json::Value;
 use std::error::Error;
 use std::fs::{self, File};
@@ -136,7 +136,7 @@ pub(crate) fn store_blob(
     (&mut body).take(512).read_to_end(&mut head)?;
     let gzip = head.starts_with(&[0x1f, 0x8b]);
     let tar = head.get(257..262) == Some(b"ustar");
-    let mut read = Hashed { body: io::Cursor::new(head).chain(body), hash: layer::Hashing::new() };
+    let mut read = Hashed { body: io::Cursor::new(head).chain(body), hash: Context::new(&SHA256) };
     if !gzip && !tar {
         return write_aside(&blob(data, hex), |f| {
             io::copy(&mut read, f)?;
@@ -156,7 +156,7 @@ pub(crate) fn store_blob(
 /// What a blob's reader reads, hashed as it passes.
 struct Hashed<R> {
     body: R,
-    hash: layer::Hashing,
+    hash: Context,
 }
 
 impl<R: Read> Hashed<R> {
@@ -164,7 +164,7 @@ impl<R: Read> Hashed<R> {
     /// end blocks, gzip's trailer), and check the whole is blob `hex`.
     fn rest_checked(mut self, hex: &str, from: &str) -> Result<(), Box<dyn Error>> {
         io::copy(&mut self, &mut io::sink())?;
-        if self.hash.hex() != hex {
+        if crate::hex(self.hash.finish()) != hex {
             return Err(format!("sha256:{hex}: {from} other bytes").into());
         }
         Ok(())
@@ -174,7 +174,7 @@ impl<R: Read> Hashed<R> {
 impl<R: Read> Read for Hashed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.body.read(buf)?;
-        self.hash.write_all(&buf[..n])?;
+        self.hash.update(&buf[..n]);
         Ok(n)
     }
 }

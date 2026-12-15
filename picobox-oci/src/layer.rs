@@ -388,7 +388,7 @@ pub(crate) fn make_layer(
     fill(&mut layer)?;
     let changeset = serde_json::to_vec(&layer.finish()?)?;
     blocks.hash.update(&changeset);
-    Ok((blocks.hex(), changeset))
+    Ok((super::hex(blocks.hash.finish()), changeset))
 }
 
 /// The layer `fill` makes (`make_layer`) stored by its digest, so the same
@@ -483,22 +483,9 @@ fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
 }
 
 /// A writer that hashes what it is given, sha256, and passes it on to `out`.
-pub(crate) struct Hashing<W = io::Sink> {
+struct Hashing<W> {
     hash: Context,
     out: W,
-}
-
-impl Hashing {
-    pub fn new() -> Hashing {
-        Hashing { hash: Context::new(&SHA256), out: io::sink() }
-    }
-}
-
-impl<W> Hashing<W> {
-    /// The hex of what it was given.
-    pub fn hex(self) -> String {
-        super::hex(self.hash.finish())
-    }
 }
 
 impl<W: Write> Write for Hashing<W> {
