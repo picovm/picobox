@@ -63,9 +63,7 @@ Cloning into 'Hello-World'...
 
 ![One picoVM running an Xfce desktop with VS Code, Firefox with JupyterLab, and LibreOffice Calc on Picobox's own kernel](docs/one-picovm.png)
 
-*One picoVM running an Xfce desktop with VS Code (Electron/Chromium), Firefox
-with JupyterLab, and LibreOffice Calc, all unmodified on Picobox's 7.8k-line
-kernel.*
+<p align="center"><sub>One picoVM running an Xfce desktop with VS Code (Electron/Chromium), Firefox with JupyterLab, and LibreOffice Calc, all unmodified on Picobox's 7.8k-line kernel.</sub></p>
 
 ### Determinism
 
