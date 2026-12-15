@@ -150,8 +150,8 @@ pub fn boot(
 }
 
 /// The host's support of each feature the kernel is built to use
-/// (Cargo.toml's `target-feature`s, which the guest's pinned CPUID has
-/// too).
+/// (`.cargo/config.toml`'s `target-feature`s for bare metal, which the
+/// guest's pinned CPUID has too).
 fn kernel_features() -> [(&'static str, bool); 5] {
     [
         ("popcnt", is_x86_feature_detected!("popcnt")),
@@ -319,15 +319,15 @@ mod tests {
     }
 
     /// The host is checked for exactly the features the kernel is built
-    /// with (Cargo.toml's two kernel profiles), which this host has.
+    /// with (`.cargo/config.toml`'s bare-metal flags), which this host has.
     #[test]
     fn the_host_check_names_the_kernels_features() {
-        let manifest = include_str!("../../Cargo.toml");
-        let kernel = |line: &&str| line.contains("-Ctarget-feature=+popcnt");
-        let built: Vec<&str> = manifest.lines().filter(kernel).collect();
+        let config = include_str!("../../.cargo/config.toml");
+        let built: Vec<&str> =
+            config.lines().map(str::trim).filter(|l| l.contains("-Ctarget-feature=")).collect();
         let names = kernel_features().map(|(name, _)| format!("+{name}"));
-        let checked = format!("rustflags = [\"-Ctarget-feature={}\"]", names.join(","));
-        assert_eq!(built, [checked.as_str(); 2], "the dev and release kernel profiles");
+        let checked = format!("\"-Ctarget-feature={}\",", names.join(","));
+        assert_eq!(built, [checked.as_str()], "the bare-metal target's flags");
         host_has_kernel_features().unwrap();
     }
 

@@ -1,5 +1,3 @@
-cargo-features = ["profile-rustflags"]
-
 [workspace]
 # picobox-*/: the system. tests/: testing it, a crate a tier (tests/common:
 # what they share).
@@ -49,7 +47,6 @@ panic = "abort"
 opt-level = 1
 # One unit, as release: with more, the debug kernel barely fits its room.
 codegen-units = 1
-rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
 # Our init, a file of our layer (32 KiB at most, picobox-oci's `INIT_ROOM`):
 # optimized for size and stripped in a debug build too, so it fits; its
@@ -65,13 +62,9 @@ strip = true
 panic = "abort"
 
 # One unit, so unrelated edits don't move the guest's instruction counts
-# by changing the layout. The kernel may use a Haswell's integer
-# instructions (debug's too), which the guest's pinned CPUID has and pbox
-# checks the host for (picobox-runtime's `host_has_kernel_features`); no SSE
-# or AVX, whose registers a syscall's entry doesn't save.
+# by changing the layout.
 [profile.release.package.picobox-kernel]
 codegen-units = 1
-rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
 # The kernel and the test programs build as build dependencies (picobox-runtime's,
 # tests'), whose settings are these and not the profile's: here, release's.

@@ -47,13 +47,13 @@ case $commit in
 esac
 
 cp -r $crates README.md LICENSE Cargo.lock "$stage"
-# The workspace's manifest without what stable refuses (profile rustflags,
-# the repository's builds' alone) and with what a registry needs (publish,
-# versions); the profiles' panic setting is the one they keep, in the
-# workspace's and in picobox's own, which `cargo install picobox` reads
-# (a package's profile counts only where it is the root).
+# The workspace's manifest without the repository's builds' profiles and
+# with what a registry needs (publish, versions); the profiles' panic
+# setting is the one they keep, in the workspace's and in picobox's own,
+# which `cargo install picobox` reads (a package's profile counts only
+# where it is the root).
 abort='[profile.release]\npanic = "abort"\n'
-sed -e '/^cargo-features/d' -e '/^default-members/d' -e '/^\[profile/,$d' \
+sed -e '/^default-members/d' -e '/^\[profile/,$d' \
 	-e 's/^publish = false/publish = true/' -e "$versioned" \
 	-e "s/^members = .*/members = [$(printf '"%s", ' $crates)]/" \
 	Cargo.toml >"$stage/Cargo.toml"

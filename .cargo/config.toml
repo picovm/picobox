@@ -3,13 +3,20 @@
 # binaries built for bare metal, so cargo tracks them as any other unit.
 bindeps = true
 
-# The kernel and the test programs run where they are linked, with nothing
-# to apply relocations, so their code needn't be position-independent (the
-# target's default), which costs size and GOT loads; rustc then links them
-# non-PIE too. Fat LTO (the test programs' too, as `lto` can't be a
-# package's profile setting), for fewer guest instructions.
+# The kernel, init and the test programs run where they are linked, with
+# nothing to apply relocations, so their code needn't be
+# position-independent (the target's default), which costs size and GOT
+# loads; rustc then links them non-PIE too. Fat LTO (the test programs'
+# too, as `lto` can't be a package's profile setting), for fewer guest
+# instructions. They may use a Haswell's integer instructions, which the
+# guest's pinned CPUID has and pbox checks the host for
+# (picobox-runtime's `host_has_kernel_features`); no SSE or AVX, whose
+# registers a syscall's entry doesn't save.
 [target.x86_64-unknown-none]
-rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes"]
+rustflags = [
+    "-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes",
+    "-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe",
+]
 
 # pbox and pbox-oci, this target's only binaries, linked non-PIE (a static
 # executable, not static-pie): a start applies no relocations, which
