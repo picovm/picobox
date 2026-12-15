@@ -303,16 +303,6 @@ keystrokes. That makes journals small and lets you branch a live
 environment from any past step, not just watch it again.
 </details>
 
-## Testing
-
-Tests run in tiers via `./test.sh` (all except `lint`, Kani proofs, and the
-VMM fuzzer need KVM; images cache in
-`${XDG_DATA_HOME:-~/.local/share}/picobox-test-store`):
-
-- `./test.sh`: unit tier and repository checks
-- `./test.sh <tier>`: run one tier (see `./test.sh` header)
-- `./test.sh all`: all tiers except proofs, fuzzers, and `stress-ng`
-
 ## License
 
 Apache-2.0.
