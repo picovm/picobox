@@ -1,22 +1,18 @@
-# Picobox: Deterministic, Branchable, Linux-Compatible Environments for AI Agents [![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603)
+# Picobox: Deterministic, Branchable, Linux-Compatible Environments for AI Agents [![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603) [![Open in Codespaces](https://img.shields.io/badge/Open_in-Codespaces-2ea44f?logo=github)](https://codespaces.new/picovm/picobox)
 
 A tiny Rust kernel (7.8k lines) and VMM (0.8k) that run unmodified container images as deterministic, branchable environments for AI agents.
 
-- **Lightweight:**
-  - **Minimal:** Kernel about the size of xv6 or Linux 0.01 (~20x smaller than
-    gVisor).
-  - **Fast:** Cold-start in **1.58 ms**, launching **25.6k** environments in
-    30 s.
-  - **Dense:** Idle Python environment in **~1 MB**, fitting **32k**
-    environments in 32 GB.
+- **Lightweight:** Cold-start in **1.58 ms**, launching **25.6k** environments
+  in 30 s; an idle Python environment takes **~1 MB**.
 - **Deterministic:** Same inputs, same execution; record external I/O to
   replay offline or rewind to any step.
-- **Branchable:** Fork a running environment copy-on-write in **2.3–3.4 ms**
-  (**0.78 MB** per branch).
+- **Branchable:** Fork a running environment, even one holding 2 GB,
+  copy-on-write in **2.3–3.4 ms** (**0.78 MB** per branch).
 - **Linux-compatible:** Runs unmodified OCI images (Python, Node, Chrome, VS
   Code, LibreOffice).
 
-Read the preprint: [PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM Co-Design](https://arxiv.org/abs/2612.16603).
+Read the paper: [PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM Co-Design](https://arxiv.org/abs/2612.16603)
+<br>Shawn Wanxiang Zhong, Junxuan Liao, Xiangpeng Hao, Andrea C. Arpaci-Dusseau, and Remzi H. Arpaci-Dusseau
 
 ![Picobox launching and branching performance relative to Kata Containers on Firecracker](docs/teaser.png)
 
@@ -105,8 +101,6 @@ with picobox.replay("session.pbox", at=step1).branch() as env:
 
 ## Quick start
 
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/picovm/picobox)
-
 Requires an x86-64 Linux host (6.8+) with KVM. `./setup.sh` prepares Ubuntu
 hosts (using `sudo` for system settings):
 
@@ -150,24 +144,81 @@ use `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## How it works
 
-![Comparison of Containers, gVisor, MicroVMs, and PicoVMs: Picobox keeps all environment state in guest RAM for in-memory CoW branching and journal replay](docs/arch.png)
+Picobox pairs its own small Linux-compatible kernel with a minimal VMM. The
+guest has no virtual devices: all I/O goes through a handful of synchronous
+hypercalls, which are also what a journal records. Because an environment's
+whole state lives in guest memory, branching is a copy-on-write fork of the
+VMM process, and because the kernel runs one vCPU with virtual time and
+seeded randomness, replaying the journal rebuilds any past state.
 
-Picobox co-designs the guest kernel and VMM around three principles:
+The [paper](https://arxiv.org/abs/2612.16603) has the full design and
+evaluation.
 
-- **Deviceless interface.** No virtual devices. Its kernel, about 7,800 lines
-  of Rust (~165 Linux syscalls), talks to an ~800-line VMM over seven
-  synchronous hypercalls, the sole boundary for external I/O and journaling.
-- **Self-contained state.** Container images map read-only into guest memory
-  (shared via the host page cache, zero copy); writes and processes live in
-  guest RAM, with host-coordinated reclamation. Branching is host CoW `fork`;
-  checkpointing saves vCPU registers and non-zero pages directly.
-- **Deterministic execution.** Virtual time, single-vCPU cooperative
-  scheduling, and fixed-seed randomness remove internal nondeterminism, so a
-  compact journal of hypercall inputs rebuilds any past state.
+## FAQ
 
-See [docs/design.md](docs/design.md) and the
-[preprint](https://arxiv.org/abs/2612.16603) for the full design, limits, and
-subsystem docs.
+<details>
+<summary><b>Why not just use Docker?</b></summary>
+
+Docker is great at packaging, and Picobox happily runs Docker's images. But
+a container is a set of processes on the host's kernel, which means it
+inherits the host's clock, its scheduler, and its randomness: run the same
+agent twice and you get two different worlds. Copying a running container
+is also hard, since its state is spread across the host kernel, so tools
+like CRIU have to dump and restore it piece by piece. And because every
+container shares that one kernel, a bad command is only one kernel bug
+away from the host.
+</details>
+
+<details>
+<summary><b>What about gVisor?</b></summary>
+
+gVisor gets the isolation right: it puts a Linux reimplementation between
+the program and the host. But that kernel is about 20x larger than
+Picobox's, runs threads in parallel, and lets real time and randomness leak
+in, so runs still diverge. Picobox makes the opposite trade: a kernel small
+enough to read, built so that the same inputs always produce the same run.
+</details>
+
+<details>
+<summary><b>And microVMs like Firecracker or Kata?</b></summary>
+
+MicroVMs give strong isolation by booting a full Linux guest, with virtio
+devices for disk and network. That is a lot of machinery to start, hold in
+memory, and copy, and the state ends up split between the guest kernel and
+the VMM's device emulation. A picoVM has no devices at all, so it starts in
+milliseconds, idles in about 1 MB, and branches by simply forking: one
+process becomes two, with the memory shared copy-on-write.
+</details>
+
+<details>
+<summary><b>Isn't this just a unikernel?</b></summary>
+
+Unikernels are tiny and fast too, but they usually mean rebuilding one
+application around a library OS. Agents don't run one application: they
+open a shell, `pip install` things, start a server, and run the tests.
+Picobox runs those unmodified container images, with real processes,
+`fork`, and `exec`.
+</details>
+
+<details>
+<summary><b>Why not WebAssembly or a language sandbox?</b></summary>
+
+They are a good fit when you control the code. An agent's environment is
+the opposite: whatever the task needs, from `apt` packages to compiled
+binaries to a browser. WebAssembly needs programs compiled for it, and a
+Python or JavaScript sandbox runs only its own language. Picobox runs any
+x86-64 Linux binary.
+</details>
+
+<details>
+<summary><b>How is replay different from rr?</b></summary>
+
+rr records one process tree, for debugging, and pays for watching every
+nondeterministic event. Picobox removes the nondeterminism instead, so its
+journal only needs what came from outside, such as network replies and
+keystrokes. That makes journals small and lets you branch a live
+environment from any past step, not just watch it again.
+</details>
 
 ## Testing
 
