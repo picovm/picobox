@@ -477,16 +477,15 @@ pub fn run() -> u64 {
     let mut peer = [0u8; 16];
     let conn = syscall4(__NR_accept4, server, peer.as_mut_ptr() as u64, &raw mut len as u64, 0);
     println!("accepted {}, from {:?}", conn >= 0, &peer[4..8]);
-    // An option set reads back as set (gRPC checks TCP_NODELAY so).
-    let one = 1u32;
+    // An option set reads back as last set (gRPC checks TCP_NODELAY so).
     let (mut got, mut len) = (0u32, 4u32);
-    let opt = |level: u32, name: u32, got: &mut u32, len: &mut u32| {
+    let opt = |level: u32, name: u32, value: u32, got: &mut u32, len: &mut u32| {
         guest::syscall6(
             __NR_setsockopt,
             client,
             level as u64,
             name as u64,
-            &raw const one as u64,
+            &raw const value as u64,
             4,
             0,
         );
@@ -501,9 +500,10 @@ pub fn run() -> u64 {
         );
         *got
     };
-    let nodelay = opt(IPPROTO_TCP as u32, TCP_NODELAY, &mut got, &mut len);
-    let reuse = opt(SOL_SOCKET, SO_REUSEADDR, &mut got, &mut len);
-    println!("options read back: TCP_NODELAY {nodelay}, SO_REUSEADDR {reuse}");
+    let nodelay = opt(IPPROTO_TCP as u32, TCP_NODELAY, 1, &mut got, &mut len);
+    let reuse = opt(SOL_SOCKET, SO_REUSEADDR, 1, &mut got, &mut len);
+    let unset = opt(IPPROTO_TCP as u32, TCP_NODELAY, 0, &mut got, &mut len);
+    println!("options read back: TCP_NODELAY {nodelay}, SO_REUSEADDR {reuse}, then {unset}");
     // A peek leaves the bytes for the next receive (Chromium and chromedriver
     // talk so over loopback).
     guest::write(client, b"peek");

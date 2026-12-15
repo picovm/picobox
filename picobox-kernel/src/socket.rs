@@ -16,7 +16,7 @@ use crate::inet::{self, HostChannel, Inet};
 use crate::pipe::{self, Pipe, PipeEnds, PipeRef, Received};
 use crate::wait::{self, would_block};
 use crate::{OneCpu, Result, Unchecked, fd, netdev, uaccess};
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -43,7 +43,7 @@ pub struct Socket {
     state: State,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
-    options: BTreeMap<(u32, u32), u32>,
+    options: Vec<((u32, u32), u32)>,
     /// Its number, which its fstat gives (`fs::new_ino`).
     pub ino: u64,
 }
@@ -95,7 +95,12 @@ const TYPE_MASK: u32 = 0xf;
 impl Socket {
     /// A socket numbered `ino` (`fs::new_ino`'s).
     fn new(ty: u32, family: u32, state: State, ino: u64) -> Socket {
-        Socket { ty, family, local: None, state, options: BTreeMap::new(), ino }
+        Socket { ty, family, local: None, state, options: Vec::new(), ino }
+    }
+
+    /// The value an option was last set to, if any.
+    fn option(&self, key: (u32, u32)) -> Option<u32> {
+        self.options.iter().find(|&&(set, _)| set == key).map(|&(_, value)| value)
     }
 
     /// The peer's address, once connected (or connecting).
@@ -406,7 +411,9 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     }
     let mut s = socket.borrow_mut();
     if len >= 4 {
-        s.options.insert(key, uaccess::read_struct::<u32>(val)?);
+        let value = uaccess::read_struct::<u32>(val)?;
+        s.options.retain(|&(set, _)| set != key);
+        s.options.push((key, value));
     }
     Ok(0)
 }
@@ -420,7 +427,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     let key = (level as u32, name as u32);
-    let set = s.options.get(&key).copied();
+    let set = s.option(key);
     let int = |value: u32| value.to_le_bytes().to_vec();
     let value = match key {
         // How a connect that went on went: 0 if done or going on, else its
@@ -548,7 +555,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         missing!("recv's flags {flags:#x} (MSG_WAITALL, MSG_OOB, MSG_ERRQUEUE ignored)");
     }
     let s = &mut *socket.borrow_mut();
-    let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
+    let passcred = s.option((SOL_SOCKET, SO_PASSCRED)).is_some_and(|on| on != 0);
     let (ends, from) = match &mut s.state {
         // An unnamed sender's address is empty, as Linux gives it.
         State::Connected { ends, peer, .. } if *peer == Addr::Unnamed => (ends, Vec::new()),
@@ -648,9 +655,20 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
 // found by its file's path; a socketpair is connected at once. Each
 // connection is a pair of pipes (`PipeEnds`), one each way.
 
-/// The guest's sockets bound to a name, each until it drops; a Unix
-/// socket bound at a path is held by its file there instead (`bind_path`).
-static NAMES: Unchecked<BTreeMap<Name, Weak<RefCell<Socket>>>> = Unchecked::new(BTreeMap::new());
+/// The guest's sockets bound to a name, each until it drops, sorted by
+/// name; a Unix socket bound at a path is held by its file there instead
+/// (`bind_path`).
+static NAMES: Unchecked<Vec<(Name, Weak<RefCell<Socket>>)>> = Unchecked::new(Vec::new());
+
+/// Where `name` is in `NAMES`, or where it would go.
+fn find(name: &Name) -> core::result::Result<usize, usize> {
+    NAMES.get().binary_search_by(|(bound, _)| bound.cmp(name))
+}
+
+/// The live socket bound to `name`, if any.
+fn bound(name: &Name) -> Option<SocketRef> {
+    NAMES.get()[find(name).ok()?].1.upgrade()
+}
 
 /// A bound socket's key in `NAMES`.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -677,9 +695,10 @@ impl Drop for Socket {
             Some(Addr::Unix(path)) if is_abstract(path) => Name::Abstract(path.clone()),
             _ => return,
         };
-        let names = NAMES.get();
-        if names.get(&name).is_some_and(|entry| entry.strong_count() == 0) {
-            names.remove(&name);
+        if let Ok(at) = find(&name)
+            && NAMES.get()[at].1.strong_count() == 0
+        {
+            NAMES.get().remove(at);
         }
     }
 }
@@ -700,11 +719,8 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
         let name = Name::Abstract(path.to_vec());
-        let names = NAMES.get();
-        if names.contains_key(&name) {
-            return Err(EADDRINUSE);
-        }
-        names.insert(name, Rc::downgrade(socket));
+        let Err(at) = find(&name) else { return Err(EADDRINUSE) };
+        NAMES.get().insert(at, (name, Rc::downgrade(socket)));
     } else {
         let mode = S_IFSOCK | fd::umasked(0o777);
         fs::walk_to(AT_FDCWD as u64, path)
@@ -723,14 +739,14 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     }
     // Ports are kept per family, as Linux keeps them when IPv6 is IPv6 only
     // (Redis binds 0.0.0.0 and [::] to one port), and per type.
-    let names = NAMES.get();
-    let taken = |port| names.contains_key(&Name::Port(s.family, s.ty, port));
+    let taken = |port| find(&Name::Port(s.family, s.ty, port)).is_ok();
     let port = match at.port() {
         0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    names.insert(Name::Port(s.family, s.ty, port), Rc::downgrade(socket));
+    let name = Name::Port(s.family, s.ty, port);
+    NAMES.get().insert(find(&name).unwrap_err(), (name, Rc::downgrade(socket)));
     s.local = Some(Addr::Ip(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
@@ -772,7 +788,7 @@ fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
         let name = Name::Abstract(path.to_vec());
-        return Ok(NAMES.get().get(&name).and_then(Weak::upgrade));
+        return Ok(bound(&name));
     }
     let vnode = fs::lookup_at(AT_FDCWD as u64, path, true)?;
     let Body::Socket(socket) = &vnode.borrow().body else { return Ok(None) };
@@ -785,10 +801,9 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
     // An IPv6 listener takes IPv4 connections too, as Linux's do unless
     // IPv6 only.
     let families: &[u32] = if at.is_ipv4() { &[AF_INET, AF_INET6] } else { &[AF_INET6] };
-    let names = NAMES.get();
     families
         .iter()
-        .filter_map(|&family| names.get(&Name::Port(family, SOCK_STREAM, at.port()))?.upgrade())
+        .filter_map(|&family| bound(&Name::Port(family, SOCK_STREAM, at.port())))
         .find(|listener| can_accept(socket, listener))
 }
 
