@@ -12,7 +12,8 @@
 //!   blobs/sha256/<hex>     manifests and configs, by their digest (a
 //!                          layer only until its load converts it)
 //! layers/<c>/<hex>         the blocks of the layer blob <hex>, as
-//!                          conversion version <c> (`CHANGESET`) writes them
+//!                          conversion version <c> (`CHANGESET`) writes them;
+//!                          a built layer's <hex> is of these and its changeset
 //! layers/<c>/<hex>.json    its changeset, written first, so blocks here
 //!                          are a layer converted
 //! meta/<c>.<t>/<hex>       the metadata of the image of manifest <hex>: its
@@ -105,7 +106,7 @@ pub fn write_aside(
 /// bytes; it stays, as a VM may map it, and is touched young (`GRACE`)
 /// before the link, so one a gc takes after the touch is linked again.
 /// `tmp` goes whatever fails.
-fn install(tmp: &Path, path: &Path) -> io::Result<()> {
+pub fn install(tmp: &Path, path: &Path) -> io::Result<()> {
     let touched = match if_there(File::open(path)) {
         Ok(Some(there)) => there.set_modified(SystemTime::now()),
         Ok(None) => Ok(()),
@@ -217,9 +218,10 @@ pub(crate) fn kernel_path(data: &Path) -> PathBuf {
 
 /// Where `pbox build` caches its steps, by its kernel's and init's
 /// digests: another kernel or init replays a RUN's journal otherwise, or
-/// can't read it.
+/// can't read it; and by `CHANGESET`, as a built layer's digest is of its
+/// converted form, which a RUN made again under another can't reproduce.
 pub fn step_cache(data: &Path) -> PathBuf {
-    let build = format!("{}-{:016x}", crate::KERNEL_DIGEST, crate::INIT_DIGEST);
+    let build = format!("{}-{:016x}-{CHANGESET}", crate::KERNEL_DIGEST, crate::INIT_DIGEST);
     data.join("builds/cache").join(build)
 }
 

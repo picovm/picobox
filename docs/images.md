@@ -24,7 +24,7 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 |---|---|
 | `oci/blobs/sha256/` | Manifests and image configs (layers are kept only converted) |
 | `oci/names` | Reference-to-manifest-digest index (one `<ref> <digest>` line per image) |
-| `layers/<c>/` | Converted layers for `CHANGESET` version `<c>`: blocks (`<hex>`) and changeset (`<hex>.json`) |
+| `layers/<c>/` | Our layers, converted or built, for `CHANGESET` version `<c>`: blocks (`<hex>`) and changeset (`<hex>.json`) |
 | `meta/<c>.<t>/` | Merged image metadata for `CHANGESET` `<c>` and `META` `<t>` |
 | `builds/` | Build records and per-build step caches (`builds/cache/`) |
 | `kernel/` | Cached guest kernel binaries (one ~360 KB file per `pbox` build) |
@@ -214,18 +214,24 @@ run exits with code `125` and an error on stderr.
 `pbox build` ([running.md](running.md)) constructs images using the same
 content-addressed layer pipeline:
 
-- **`RUN` layers (`picobox-oci/src/layer.rs`):** The host builds a tar containing renamed
+- **`RUN` layers (`picobox-oci/src/layer.rs`):** The host makes, straight into
+  `LayerBuilder` with no tar between, a layer of renamed
   or moved image files/directories (copied from the base image's metadata and
   blocks by inode number), new or modified files from `dump --changed /`, and
-  `.wh.<name>` whiteouts for deleted entries in changed directories. A renamed
+  whiteouts for deleted entries in changed directories. A renamed
   hard link becomes an independent file in the new layer.
-- **`COPY` layers:** Built as a tar from the host build context
+- **`COPY` layers:** Made the same way from the host build context
   (`layer::host_files`), or from another stage or image for `COPY --from`
   (`layer::image_files`).
 
-Each generated tar is hashed, converted via `layer::store_tar`, and deleted; a
-conversion error fails the build step immediately. The new layer is appended to
-the manifest and to `rootfs.diff_ids` in the config (`layer::Manifest`), and
+A built layer is ours, not a tar: its digest is the SHA-256 of its blocks and
+then its changeset's JSON, as stored (`layer::store_layer`), its media type
+`application/vnd.picobox.layer.v1`, so its manifest claims no tar. That digest
+names it in the store and the step cache, and a RUN made again from its journal
+must reproduce it. An error making it fails the build step immediately. Nothing
+exports a built image, so no tar of one is made. The new layer is appended to
+the manifest and to `rootfs.diff_ids` in the config (`layer::Manifest`: that
+same digest of ours, not a tar's), and
 merged metadata is generated before the image name is recorded. Build records
 and step caches are stored under `builds/`.
 

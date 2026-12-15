@@ -1,28 +1,31 @@
-//! A RUN's changes (`pbox build`'s) as a layer over its image, from what
-//! init's `dump --changed /` writes (the file stream of every entry
-//! without NODUMP, and on stderr each changed directory's names,
-//! `listings`).
+//! `pbox build`'s layers, made into our format and stored: a RUN's
+//! changes over its image, from what init's `dump --changed /` writes (the
+//! file stream of every entry without NODUMP, and on stderr each changed
+//! directory's names, `listings`), and a COPY's files.
 
+use crate::builder::{Kind, LayerBuilder, Node};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use picobox_host::ImageFile;
 use picobox_host::env::{Entry, Env, bytes, read_entry};
 use picobox_host::oci::{blob, config_blob, edit_names, is_complete, lock_names, name, read_json};
 use picobox_host::store::{self, write_aside};
-use picobox_image::{Inode, Meta, Perm, ROOT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use picobox_image::{Inode, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_init::{DIR, FILE, LINK, SYMLINK};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-/// A layer's media type, as `import::layer` reads it: a plain tar.
-pub(crate) const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+/// A built layer's media type: ours, its blocks and then its changeset
+/// (`store_layer`), not a tar, as no registry's layer is.
+pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
+
+/// A second in ns, the format's times' unit (the dump's are seconds).
+const SEC: i64 = 1_000_000_000;
 
 /// A name in a changed directory, as `dump --changed` lists it.
 #[derive(Clone)]
@@ -100,21 +103,20 @@ impl Base<'_> {
     }
 }
 
-/// Writes the layer's tar: the image's inodes a rename or move put at a
-/// new path, the dump's entries, then the whiteouts.
-struct Writer<'a, W: Write> {
+/// Makes the layer: the image's inodes a rename or move put at a new
+/// path, and the whiteouts of the image's names gone.
+struct Changes<'a, W: Write> {
     base: Base<'a>,
     changed: BTreeMap<String, Vec<Named>>,
-    tar: tar::Builder<W>,
-    /// The image's files copied so far, by inode, to the path of the first:
-    /// a hard link's other names link to it.
-    copied: HashMap<u32, String>,
-    whiteouts: Vec<String>,
+    layer: &'a mut LayerBuilder<W>,
+    /// The image's files copied so far, by inode, each as first made: a
+    /// hard link's other names are its node again.
+    copied: HashMap<u32, Node>,
     /// The directories left to walk (`directory`'s arguments).
     todo: Vec<(String, u32, Option<u32>)>,
 }
 
-impl<W: Write> Writer<'_, W> {
+impl<W: Write> Changes<'_, W> {
     /// Directory `path` of the run's tree, its inode `ino` (read only if it
     /// isn't listed, so the image's), and the image's inode at `path`,
     /// `below`, if a directory: the image's names it no longer has are
@@ -136,7 +138,7 @@ impl<W: Write> Writer<'_, W> {
             for e in meta.children(&meta.inodes[below as usize]) {
                 let name = String::from_utf8_lossy(meta.name(e));
                 if !now.contains(&*name) {
-                    self.whiteouts.push(join(path, &format!(".wh.{name}")));
+                    self.layer.whiteout(&join(path, &name));
                 }
             }
         }
@@ -149,7 +151,7 @@ impl<W: Write> Writer<'_, W> {
             }
             let moved = nodump && there != Some(ino);
             if moved {
-                entry(&self.base, &mut self.copied, &mut self.tar, &at, ino)?;
+                entry(&self.base, &mut self.copied, self.layer, &at, ino)?;
             }
             // A changed directory's names are listed; an image directory
             // moved is copied whole; one in place is walked only to the
@@ -171,54 +173,49 @@ impl<W: Write> Writer<'_, W> {
     }
 }
 
-/// The image's inode `ino` at `path`, as a tar entry: a file (its data
-/// from the image's blocks, or a hard link to where `copied` says it was
-/// written first), a symlink, or a directory (what is in it follows).
-/// The entry keeps the inode's owner, mode and time.
+/// The image's inode `ino` at `path`, into `layer`: a file (its data from
+/// the image's blocks, or the node `copied` says it was made as first, a
+/// hard link), a symlink, or a directory (what is in it follows). It keeps
+/// the inode's owner, mode and time.
 fn entry(
     base: &Base,
-    copied: &mut HashMap<u32, String>,
-    tar: &mut tar::Builder<impl Write>,
+    copied: &mut HashMap<u32, Node>,
+    layer: &mut LayerBuilder<impl Write>,
     path: &str,
     ino: u32,
 ) -> io::Result<()> {
     let meta = &base.meta;
     let inode = &meta.inodes[ino as usize];
     let perm = meta.perm(inode);
-    let mut header = header(perm, inode.stat.mtime);
-    match perm.mode & S_IFMT {
+    let mode = perm.mode & 0o7777;
+    let node = |kind| Node { kind, mode, uid: perm.uid, gid: perm.gid, mtime: inode.stat.mtime };
+    let node = match perm.mode & S_IFMT {
         S_IFREG => {
             if let Some(first) = copied.get(&ino) {
-                header.set_entry_type(tar::EntryType::Link);
-                return tar.append_link(&mut header, path, first);
+                first.clone()
+            } else {
+                let file = node(layer.file(base.data(inode))?);
+                copied.insert(ino, file.clone());
+                file
             }
-            copied.insert(ino, path.to_owned());
-            let data = base.data(inode);
-            header.set_size(data.len() as u64);
-            tar.append_data(&mut header, path, data)
         }
-        S_IFLNK => {
-            header.set_entry_type(tar::EntryType::Symlink);
-            let target = String::from_utf8_lossy(meta.target(inode)).into_owned();
-            tar.append_link(&mut header, path, target)
-        }
-        S_IFDIR => {
-            header.set_entry_type(tar::EntryType::Directory);
-            tar.append_data(&mut header, path, io::empty())
-        }
-        _ => Ok(()), // devices: our layer's alone, under /dev, which dump skips
-    }
+        S_IFLNK => node(Kind::Symlink(String::from_utf8_lossy(meta.target(inode)).into_owned())),
+        S_IFDIR => node(Kind::Dir { opaque: false, implied: false }),
+        _ => return Ok(()), // devices: our layer's alone, under /dev, which dump skips
+    };
+    layer.insert(path, node);
+    Ok(())
 }
 
-/// Append to `tar` the files of `image` (`crate::layers`'s) at `path` (a
+/// Into `layer`, the files of `image` (`crate::layers`'s) at `path` (a
 /// layer path, its symlinks followed) as `name` (`pbox build`'s COPY
 /// --from): a directory as what is in it, not itself (as `host_files`),
-/// each entry as `entry` writes it, a hard link within the subtree a link.
+/// each entry as `entry` makes it, a hard link within the subtree a link.
 pub(crate) fn image_files(
     image: &[ImageFile],
     path: &str,
     name: &str,
-    tar: &mut tar::Builder<impl Write>,
+    layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     let (meta, blocks) = image.split_last().unwrap();
     let base = Base { meta: Meta::new(meta), blocks };
@@ -230,7 +227,7 @@ pub(crate) fn image_files(
     while let Some((ino, name, top)) = todo.pop() {
         let dir = base.is_dir(ino);
         if !(top && dir) {
-            entry(&base, &mut copied, tar, &name, ino)?;
+            entry(&base, &mut copied, layer, &name, ino)?;
         }
         if dir {
             let children = base.meta.children(&base.meta.inodes[ino as usize]);
@@ -243,24 +240,12 @@ pub(crate) fn image_files(
     Ok(())
 }
 
-/// An empty tar entry's header, a regular file's (`set_entry_type` for
-/// another), of `perm`'s mode and owner, its mtime `mtime` (ns).
-fn header(perm: &Perm, mtime: i64) -> tar::Header {
-    let mut header = tar::Header::new_ustar();
-    header.set_mode(perm.mode & 0o7777);
-    header.set_uid(perm.uid.into());
-    header.set_gid(perm.gid.into());
-    header.set_mtime((mtime / 1_000_000_000).max(0) as u64);
-    header.set_size(0);
-    header
-}
-
 /// `path`'s child `name`, as a layer's path.
 pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 
-/// Append to `tar` the host's file or directory `path` (followed, if a
+/// Into `layer`, the host's file or directory `path` (followed, if a
 /// symlink) as `name` (`pbox build`'s COPY), a directory as what is in it,
 /// not itself. Entries are root's, of their file's mode and time (or
 /// `mtime`, in ns, if given), by name; symlinks under a directory stay
@@ -269,99 +254,90 @@ pub(crate) fn host_files(
     path: &Path,
     name: &str,
     mtime: Option<i64>,
-    tar: &mut tar::Builder<impl Write>,
+    layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     // A worklist, as `layer`'s: each host path, its metadata, its name, and
     // whether it is `path` itself.
     let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
     while let Some((path, meta, name, top)) = todo.pop() {
-        let perm = Perm { mode: meta.mode(), uid: 0, gid: 0 };
-        let own = meta.mtime() * 1_000_000_000; // seconds: ustar's
-        let mut header = header(&perm, mtime.unwrap_or(own));
+        let mtime = mtime.unwrap_or(meta.mtime() * SEC + meta.mtime_nsec());
+        let node = |kind| Node { kind, mode: meta.mode() & 0o7777, uid: 0, gid: 0, mtime };
         if meta.is_dir() {
             if !top {
-                header.set_entry_type(tar::EntryType::Directory);
-                tar.append_data(&mut header, format!("{name}/"), io::empty())?;
+                layer.insert(&name, node(Kind::Dir { opaque: false, implied: false }));
             }
             let children = fs::read_dir(&path)?.map(|e| Ok(e?.file_name()));
             let mut children = children.collect::<io::Result<Vec<_>>>()?;
             children.sort();
             for child in children.into_iter().rev() {
                 let at = path.join(&child);
+                let child = child.into_string().map_err(|c| format!("{c:?}: a name not UTF-8"))?;
                 let meta = fs::symlink_metadata(&at)?;
-                todo.push((at, meta, join(&name, &child.to_string_lossy()), false));
+                todo.push((at, meta, join(&name, &child), false));
             }
         } else if meta.is_symlink() {
-            header.set_entry_type(tar::EntryType::Symlink);
-            tar.append_link(&mut header, &name, fs::read_link(&path)?)?;
+            let target = fs::read_link(&path)?.into_os_string().into_string();
+            let target = target.map_err(|_| format!("{}: a link not UTF-8", path.display()))?;
+            layer.insert(&name, node(Kind::Symlink(target)));
         } else if meta.is_file() {
-            header.set_size(meta.len());
-            tar.append_data(&mut header, &name, File::open(&path)?)?;
+            let file = layer.file(File::open(&path)?)?;
+            layer.insert(&name, node(file));
         }
     }
     Ok(())
 }
 
-/// Write to `out` the layer of a run's changes over `image`, as a tar
-/// `import::layer` reads: from the image, what a rename or move put
-/// elsewhere (`Writer::directory`); then `dump`'s entries, so a file
-/// changed in a moved directory is the dump's; then the whiteouts.
-pub(crate) fn layer(
+/// Make into `layer` the changes of a run over `image`: from the image,
+/// what a rename or move put elsewhere and the whiteouts of what is gone
+/// (`Changes::directory`); then `dump`'s entries, so a file changed in a
+/// moved directory is the dump's.
+pub(crate) fn run_changes(
     image: &[ImageFile],
     dump: impl Read,
     listing: &[u8],
-    out: impl Write,
+    layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     let (meta, blocks) = image.split_last().unwrap();
     let base = Base { meta: Meta::new(meta), blocks };
     let changed = listings(listing)?;
-    let tar = tar::Builder::new(out);
     let todo = vec![(String::new(), ROOT, Some(ROOT))];
-    let copied = HashMap::new();
-    let whiteouts = Vec::new();
-    let mut w = Writer { base, changed, tar, copied, whiteouts, todo };
+    let mut w = Changes { base, changed, layer, copied: HashMap::new(), todo };
     // A worklist, not recursion: the guest makes the tree's depth.
     while let Some((path, ino, below)) = w.todo.pop() {
         w.directory(&path, ino, below)?;
     }
     let mut dump = io::BufReader::new(dump);
     while let Some(Entry { head, path }) = read_entry(&mut dump)? {
-        let ty = match head.kind {
-            FILE => tar::EntryType::Regular,
-            DIR => tar::EntryType::Directory,
-            SYMLINK => tar::EntryType::Symlink,
-            LINK => tar::EntryType::Link,
+        let path = path.into_os_string().into_string();
+        let path = path.map_err(|p| format!("{p:?}: not UTF-8"))?;
+        let kind = match head.kind {
+            FILE => w.layer.file((&mut dump).take(head.len))?,
+            DIR => Kind::Dir { opaque: false, implied: false },
+            SYMLINK => Kind::Symlink(String::from_utf8(bytes(&mut dump, head.len)?)?),
+            LINK => {
+                // The same file as the dump's earlier entry it names.
+                let first = String::from_utf8(bytes(&mut dump, head.len)?)?;
+                let node = w
+                    .layer
+                    .get(&first)
+                    .ok_or_else(|| format!("{path}: a link to {first}, not made"))?;
+                let node = node.clone();
+                w.layer.insert(&path, node);
+                continue;
+            }
             _ => continue, // a device or fifo: our layer has /dev's (`import::layer`)
         };
-        let mut header = tar::Header::new_ustar();
-        header.set_entry_type(ty);
-        header.set_mode(head.mode);
-        header.set_uid(head.uid.into());
-        header.set_gid(head.gid.into());
-        header.set_mtime(head.mtime);
-        header.set_size(0);
-        match head.kind {
-            FILE => {
-                header.set_size(head.len);
-                w.tar.append_data(&mut header, path, (&mut dump).take(head.len))?;
-            }
-            DIR => w.tar.append_data(&mut header, path, io::empty())?,
-            _ => {
-                let target = OsString::from_vec(bytes(&mut dump, head.len)?);
-                w.tar.append_link(&mut header, path, target)?;
-            }
-        }
+        let secs = i64::try_from(head.mtime).ok();
+        let ns = secs.and_then(|secs| secs.checked_mul(SEC));
+        let mtime = ns.ok_or_else(|| format!("{path}: an mtime past 2262"))?;
+        let node = Node { kind, mode: head.mode, uid: head.uid, gid: head.gid, mtime };
+        w.layer.insert(&path, node);
     }
-    for path in &w.whiteouts {
-        let mut header = header(&Perm::default(), 0);
-        w.tar.append_data(&mut header, path, io::empty())?;
-    }
-    w.tar.into_inner()?.flush()?;
     Ok(())
 }
 
-/// The layer of a run's changes over manifest `base` (`layer`), stored
-/// (`store_tar`): its hex and size.
+/// The layer of a run's changes over manifest `base` (`run_changes`), stored
+/// (`store_layer`): its hex and size.
 pub fn changes(
     data: &Path,
     base: &str,
@@ -369,7 +345,7 @@ pub fn changes(
     listing: &[u8],
 ) -> Result<(String, u64), Box<dyn Error>> {
     let image = crate::layers(data, base)?;
-    store_tar(data, |out| layer(&image, dump, listing, out))
+    store_layer(data, |layer| run_changes(&image, dump, listing, layer))
 }
 
 /// What `env`'s run changed (`Env::changed`), as a layer over manifest
@@ -389,28 +365,38 @@ pub(crate) fn changes_then_stop(
     Ok(made)
 }
 
-/// A layer, the plain tar `write` writes, stored by its digest, so the
-/// same layer stored twice is one: its hex and size, the tar's. It is kept
-/// converted, its tar removed once read; a tar the converter refuses fails
-/// here, as it is ours, not a registry's.
-pub(crate) fn store_tar(
+/// The layer `fill` makes, its blocks written to `out`: its digest (the
+/// sha256 of its blocks and then its changeset's JSON, as `store_layer`
+/// stores them) and that JSON.
+pub(crate) fn make_layer(
+    out: impl Write,
+    fill: impl FnOnce(&mut LayerBuilder<&mut dyn Write>) -> Result<(), Box<dyn Error>>,
+) -> Result<(String, Vec<u8>), Box<dyn Error>> {
+    let mut blocks = Hashing { hash: Context::new(&SHA256), out };
+    let mut layer = LayerBuilder::new(&mut blocks as &mut dyn Write)?;
+    fill(&mut layer)?;
+    let changeset = serde_json::to_vec(&layer.finish()?)?;
+    blocks.hash.update(&changeset);
+    Ok((blocks.hex(), changeset))
+}
+
+/// The layer `fill` makes (`make_layer`) stored by its digest, so the same
+/// layer stored twice is one: its hex and size (its blocks' and
+/// changeset's bytes). A `fill` that fails leaves no file.
+pub(crate) fn store_layer(
     data: &Path,
-    write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Box<dyn Error>>,
+    fill: impl FnOnce(&mut LayerBuilder<&mut dyn Write>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(String, u64), Box<dyn Error>> {
-    let aside = store::aside(&blob(data, "layer"));
+    let aside = store::aside(&store::layer_path(data, "new"));
     let stored = File::create(&aside).map_err(Box::from).and_then(|f| {
-        let mut out = BufWriter::new(f);
-        write(&mut out)?;
-        out.flush()?;
-        let mut hash = Hashing::new();
-        io::copy(&mut File::open(&aside)?, &mut hash)?;
-        let (hex, size) = (hash.hex(), fs::metadata(&aside)?.len());
-        crate::convert(&store::layer_path(data, &hex), |f| super::import::layer(&aside, TAR, f))?;
+        let (hex, changeset) = make_layer(BufWriter::new(f), fill)?;
+        let blocks = store::layer_path(data, &hex);
+        write_aside(&store::changeset(&blocks), |f| Ok(f.write_all(&changeset)?))?;
+        let size = fs::metadata(&aside)?.len() + changeset.len() as u64;
+        store::install(&aside, &blocks)?;
         Ok((hex, size))
     });
-    // Not checked: a gc may have taken the tar, young no more, as it was
-    // converted (`store::GRACE`); the layer is whole all the same.
-    let _ = fs::remove_file(&aside);
+    let _ = fs::remove_file(&aside); // left only by a failure: `install` moves it
     stored
 }
 
@@ -430,14 +416,14 @@ impl Manifest {
         Ok(Manifest { manifest, config })
     }
 
-    /// One layer more, a plain tar as `store_tar` gives it (its hex
-    /// and size), its digest added to the config's `diff_ids` too.
+    /// One layer more, ours as `store_layer` gives it (its hex and size),
+    /// its digest added to the config's `diff_ids` too.
     pub fn push(&mut self, (hex, size): (String, u64)) -> Result<(), Box<dyn Error>> {
         let digest = format!("sha256:{hex}");
         let diff_ids = self.config["rootfs"]["diff_ids"].as_array_mut();
         diff_ids.ok_or("a config without diff_ids")?.push(digest.clone().into());
         let layers = self.manifest["layers"].as_array_mut().ok_or("manifest without layers")?;
-        layers.push(json!({ "mediaType": TAR, "digest": digest, "size": size }));
+        layers.push(json!({ "mediaType": LAYER_TYPE, "digest": digest, "size": size }));
         Ok(())
     }
 
@@ -484,28 +470,34 @@ fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     write_aside(&blob(data, &super::sha256(&bytes)), |f| Ok(f.write_all(&bytes)?))
 }
 
-/// A writer that hashes what it is given, sha256.
-pub(crate) struct Hashing(Context);
+/// A writer that hashes what it is given, sha256, and passes it on to `out`.
+pub(crate) struct Hashing<W = io::Sink> {
+    hash: Context,
+    out: W,
+}
 
 impl Hashing {
     pub fn new() -> Hashing {
-        Hashing(Context::new(&SHA256))
-    }
-
-    /// The hex of what it was given.
-    pub fn hex(self) -> String {
-        super::hex(self.0.finish())
+        Hashing { hash: Context::new(&SHA256), out: io::sink() }
     }
 }
 
-impl Write for Hashing {
+impl<W> Hashing<W> {
+    /// The hex of what it was given.
+    pub fn hex(self) -> String {
+        super::hex(self.hash.finish())
+    }
+}
+
+impl<W: Write> Write for Hashing<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
+        let n = self.out.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.out.flush()
     }
 }
 
@@ -563,7 +555,8 @@ mod tests {
             let manifest = json!({
                 "schemaVersion": 2,
                 "config": { "digest": format!("sha256:{config}") },
-                "layers": [{ "mediaType": TAR, "digest": format!("sha256:{layer}") }],
+                "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                    "digest": format!("sha256:{layer}") }],
             });
             let base = put(&data, &serde_json::to_vec(&manifest).unwrap());
             let image = crate::layers(&data, &base).unwrap();
@@ -933,11 +926,9 @@ mod tests {
         t.dir("src/d");
         t.file("src/d/g", b"g");
         let source = store.image(t, &listing);
-        let layer = store_tar(&store.data, |out| {
-            let mut tar = tar::Builder::new(out);
-            image_files(&source.0, "src", "dst", &mut tar)?;
-            image_files(&source.0, "src/d/g", "one", &mut tar)?;
-            Ok(tar.finish()?)
+        let layer = store_layer(&store.data, |layer| {
+            image_files(&source.0, "src", "dst", layer)?;
+            image_files(&source.0, "src/d/g", "one", layer)
         });
         let hex = layered(&store.data, &store.base, layer.unwrap()).unwrap();
         let image = Image(crate::layers(&store.data, &hex).unwrap());
@@ -954,14 +945,59 @@ mod tests {
         let link = base.meta.children(inode("dst")).iter().find(|e| base.meta.name(e) == b"l");
         let link = base.meta.inode(link.unwrap());
         assert_eq!(base.meta.target(link), b"f", "a symlink as it is");
-        let missing = image_files(&source.0, "nowhere", "x", &mut tar::Builder::new(Vec::new()));
+        let missing = make_layer(io::sink(), |layer| image_files(&source.0, "nowhere", "x", layer));
         assert!(missing.unwrap_err().to_string().contains("/nowhere: not found"));
     }
 
-    /// A tar the converter refuses (a sparse file) fails its step at once,
-    /// leaving neither a tar nor a layer: ours, it is never kept for later.
+    /// The host's files as a COPY's layer (`host_files`): each root's, of
+    /// its mode and its time to the ns (or `mtime`'s), a symlink kept.
     #[test]
-    fn a_refused_tar_fails_leaving_nothing() {
+    fn a_host_s_files_copied() {
+        let store = Store::new("host-files");
+        let dir = store.data.join("context");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("x"), b"x").unwrap();
+        fs::set_permissions(dir.join("x"), std::os::unix::fs::PermissionsExt::from_mode(0o751))
+            .unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::new(1000, 123_456_789);
+        File::options().write(true).open(dir.join("x")).unwrap().set_modified(time).unwrap();
+        std::os::unix::fs::symlink("x", dir.join("l")).unwrap();
+        let copied = |mtime| {
+            let layer = store_layer(&store.data, |layer| host_files(&dir, "c", mtime, layer));
+            let hex = layered(&store.data, &store.base, layer.unwrap()).unwrap();
+            Image(crate::layers(&store.data, &hex).unwrap())
+        };
+        let image = copied(None);
+        let base = image.base();
+        let inode = |path| &base.meta.inodes[image.ino(path).unwrap() as usize];
+        let perm = base.meta.perm(inode("c/x"));
+        assert_eq!((perm.uid, perm.gid, perm.mode & 0o7777), (0, 0, 0o751));
+        assert_eq!(inode("c/x").stat.mtime, 1000 * SEC + 123_456_789);
+        let link = base.meta.children(inode("c")).iter().find(|e| base.meta.name(e) == b"l");
+        assert_eq!(base.meta.target(base.meta.inode(link.unwrap())), b"x", "a symlink kept");
+        let image = copied(Some(0));
+        let base = image.base();
+        assert_eq!(base.meta.inodes[image.ino("c/x").unwrap() as usize].stat.mtime, 0);
+    }
+
+    /// A stored layer's digest is the sha256 of its blocks and then its
+    /// changeset, as stored; its size, theirs.
+    #[test]
+    fn a_layer_s_digest_is_its_files() {
+        let store = Store::new("digest");
+        let mut t = dump();
+        t.file("added", b"new");
+        let (hex, size) = changes(&store.data, &store.base, &t.end()[..], &[]).unwrap();
+        let blocks = store::layer_path(&store.data, &hex);
+        let mut both = fs::read(&blocks).unwrap();
+        both.extend(fs::read(store::changeset(&blocks)).unwrap());
+        assert_eq!((sha256(&both), both.len() as u64), (hex, size));
+    }
+
+    /// A run's layer that can't be made (an mtime past 2262) fails its
+    /// step at once, leaving no file.
+    #[test]
+    fn a_refused_layer_fails_leaving_nothing() {
         let store = Store::new("refused");
         let files = || {
             let dirs = [blob(&store.data, ""), store::layer_path(&store.data, "")];
@@ -969,20 +1005,14 @@ mod tests {
             names.map(|e| e.unwrap().file_name()).collect::<BTreeSet<_>>()
         };
         let before = files();
-        let error = store_tar(&store.data, |out| {
-            let mut h = tar::Header::new_gnu();
-            h.set_entry_type(tar::EntryType::GNUSparse);
-            h.set_size(512);
-            let gnu = h.as_gnu_mut().unwrap();
-            gnu.sparse[0].set_length(512);
-            gnu.set_real_size(512);
-            h.set_cksum();
-            let mut tar = tar::Builder::new(out);
-            tar.append_data(&mut h, "s", &[b'x'; 512][..])?;
-            Ok(tar.finish()?)
-        });
-        let error = error.unwrap_err().to_string();
-        assert!(error.contains("sparse"), "{error}");
-        assert_eq!(files(), before, "a refused tar left a file");
+        let mut t = dump();
+        t.file("ok", b"ok");
+        let (mtime, path_len) = (u64::MAX, 5);
+        let head = Head { kind: FILE, mode: 0o644, uid: 0, gid: 0, mtime, path_len, len: 0 };
+        t.0.extend(head.bytes());
+        t.0.extend(b"later");
+        let error = changes(&store.data, &store.base, &t.end()[..], &[]).unwrap_err().to_string();
+        assert!(error.contains("later: an mtime past 2262"), "{error}");
+        assert_eq!(files(), before, "a refused layer left a file");
     }
 }

@@ -160,7 +160,7 @@ Each logical line is one instruction (backslash continuations joined, comments s
 
 ### Step caching and build records
 
-`pbox build` caches steps per `pbox` build under `builds/cache/<b>/` (keyed by kernel and init digests, so upgrading `pbox` invalidates old caches; bare `pbox gc` prunes caches from other builds):
+`pbox build` caches steps per `pbox` build under `builds/cache/<b>/` (keyed by kernel and init digests and the layer format, `CHANGESET`, so upgrading `pbox` invalidates old caches; bare `pbox gc` prunes caches from other builds):
 
 - **`RUN` cache key**: current manifest digest (all prior layers + config), command, `ARG`s, and `ENV` (not `-m` RAM size or upstream network changes; use `--no-cache` to bypass). Each cache entry stores the layer digest/size and the step's journal. If a cached layer was later garbage-collected, `pbox build` replays the cached journal to regenerate the identical layer rather than re-running against the live network.
 - **`COPY` cache key**: current manifest digest plus file names, modes, and contents (ignoring mtimes).

@@ -259,6 +259,9 @@ mod tests {
     use serde_json::json;
     use std::process;
 
+    /// A plain tar layer's media type.
+    const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+
     /// What `docker save` writes: an OCI layout as a tar, `files` its
     /// blobs (each its bytes, at `blobs/sha256/<its digest>`) and its index
     /// naming the last of them, the manifest.
@@ -350,7 +353,7 @@ mod tests {
     fn manifest(layers: &[&str], config: &str) -> Value {
         let layers: Vec<Value> = layers
             .iter()
-            .map(|h| json!({ "mediaType": layer::TAR, "digest": format!("sha256:{h}") }))
+            .map(|h| json!({ "mediaType": TAR, "digest": format!("sha256:{h}") }))
             .collect();
         json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
     }

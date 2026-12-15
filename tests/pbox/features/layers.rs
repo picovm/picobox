@@ -7,6 +7,7 @@ use picobox_host::{Exit, ImageFile};
 use picobox_image::{Meta, ROOT};
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -549,8 +550,8 @@ fn a_dockerfile_builds() {
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     let context = dir.to_str().unwrap();
     let first = pbox(&["build", "-t", &image, context]);
-    // Each layer the build made kept once, converted, with no tar blob
-    // beside it; the image runs from those alone, all there as named.
+    // Each layer the build made kept once, named by its own files (its
+    // blocks and changeset); the image runs from those alone, all there.
     let data = tests_common::data();
     assert!(picobox_host::store::local(data, &image).unwrap().is_some(), "named incomplete");
     let layers = |hex: &str| -> Vec<String> {
@@ -564,8 +565,10 @@ fn a_dockerfile_builds() {
     let made = layers(first.trim().strip_prefix("sha256:").unwrap());
     assert_eq!(made.len(), base.len() + 6, "three COPYs' layers and three RUNs'");
     for hex in &made[base.len()..] {
-        assert!(picobox_host::store::layer_path(data, hex).exists(), "{hex}: not converted");
-        assert!(!picobox_host::oci::blob(data, hex).exists(), "{hex}: its tar kept as a blob");
+        let blocks = picobox_host::store::layer_path(data, hex);
+        let mut files = fs::read(&blocks).unwrap();
+        files.extend(fs::read(picobox_host::store::changeset(&blocks)).unwrap());
+        assert_eq!(&picobox_oci::sha256(&files), hex, "a layer not named by its files");
     }
     let ran = tests_common::command(tests_common::pbox()).args(["run", &image]).output();
     let ran = ran.unwrap();
@@ -778,11 +781,25 @@ fn builds_share_their_steps() {
     for file in [picobox_host::store::changeset(&converted), converted] {
         fs::remove_file(file).unwrap();
     }
-    assert!(!picobox_host::oci::blob(data, gone).exists(), "a tar blob kept");
     let (again, cached, err) = build(&b_args);
     assert_eq!(cached, 3, "the COPY, its file new but the same, and both RUNs: {err}");
     assert!(err.contains("made again from its journal"), "{err}");
     assert_eq!(again, b, "the image made again");
+    // A RUN made again into another layer than its entry names fails the
+    // build: here its entries (the shared RUN's over either `hello`, the
+    // same layer) name one gone from the store.
+    let entries = fs::read_dir(picobox_host::store::step_cache(data)).unwrap().flatten();
+    let entries = entries.map(|e| e.path().join("entry"));
+    // Another build's at once may have no entry yet.
+    let entries = entries.filter(|e| fs::read_to_string(e).is_ok_and(|e| e.contains(gone)));
+    let other = "0".repeat(64);
+    for entry in entries {
+        let named = fs::read_to_string(&entry).unwrap().replace(gone.as_str(), &other);
+        fs::write(&entry, named).unwrap();
+    }
+    let (code, _, err) = run(&["build", b_args[0], b_args[1], dir.to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(err.contains(&format!("its layer is {gone}, the build's {other}")), "{err}");
     drop(owned);
 }
 
@@ -932,6 +949,26 @@ fn a_copy_from_stays_in_its_source() {
     let host = fs::read_to_string("/etc/passwd").unwrap();
     assert_ne!(theirs, host);
     assert_eq!(pbox(&["run", &tag]), theirs.repeat(4), "the source's, not the host's");
+    drop(owned);
+}
+
+/// A COPY to a name past 255 bytes, or of a host file whose name isn't
+/// UTF-8, fails its step with a message: no image holds either.
+#[test]
+fn a_copy_s_names_are_checked() {
+    let dir = std::env::temp_dir().join(format!("pbox-build-names-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    fs::create_dir_all(dir.join("odd")).unwrap();
+    fs::write(dir.join("odd").join(std::ffi::OsStr::from_bytes(b"\xff")), b"").unwrap();
+    let busybox = reference("busybox");
+    let cases =
+        [(format!("/{}", "n".repeat(256)), "a name past 255 bytes"), ("/d/".into(), "not UTF-8")];
+    for (dest, why) in cases {
+        fs::write(dir.join("Dockerfile"), format!("FROM {busybox}\nCOPY odd {dest}\n")).unwrap();
+        let (code, _, err) = run(&["build", dir.to_str().unwrap()]);
+        assert!(code != 0 && err.contains(why), "{dest}: {err}");
+    }
     drop(owned);
 }
 

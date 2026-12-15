@@ -10,8 +10,10 @@
 
 mod parse;
 
+use crate::builder::LayerBuilder;
 use crate::layer::{
-    Hashing, Manifest, changes_then_stop, host_files, image_files, join, name_stored, store_tar,
+    Manifest, changes_then_stop, host_files, image_files, join, make_layer, name_stored,
+    store_layer,
 };
 use crate::sha256;
 use parse::{Instruction, command, instructions, words};
@@ -23,8 +25,8 @@ use picobox_image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 
@@ -177,41 +179,29 @@ fn is_through_ours(path: &str) -> bool {
     path.is_empty() || OURS.iter().any(|ours| under(path, ours) || under(ours, path))
 }
 
-/// A layer, the tar of what `write` appends, stored (`store_tar`).
-fn store_layer(
-    data: &Path,
-    write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
-) -> Result<(String, u64), Box<dyn Error>> {
-    store_tar(data, |out| {
-        let mut tar = tar::Builder::new(out);
-        write(&mut tar)?;
-        Ok(tar.finish()?)
-    })
-}
-
-/// A COPY --from's files into `tar`: each of `copies`, a path in
+/// A COPY --from's files into `layer`: each of `copies`, a path in
 /// `image` (its files as `crate::layers` maps them) and its target
 /// (`image_files`).
 fn copy_files(
     image: &[picobox_host::ImageFile],
     copies: &[(String, String)],
-    tar: &mut tar::Builder<impl Write>,
+    layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     for (path, target) in copies {
-        image_files(image, path, target, tar)?;
+        image_files(image, path, target, layer)?;
     }
     Ok(())
 }
 
-/// A context COPY's files, each host path to its target, into `tar`
+/// A context COPY's files, each host path to its target, into `layer`
 /// (`host_files`, with `mtime`).
 fn context_files(
     files: &[(PathBuf, String)],
     mtime: Option<i64>,
-    tar: &mut tar::Builder<impl Write>,
+    layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
     for (real, target) in files {
-        host_files(real, target, mtime, tar)?;
+        host_files(real, target, mtime, layer)?;
     }
     Ok(())
 }
@@ -366,8 +356,8 @@ impl Building<'_> {
         Ok((hex, layers))
     }
 
-    /// The image with `layer` more (converted as `store_tar` stored
-    /// it), its manifest and config stored and named as the stage's
+    /// The image with `layer` more (as `store_layer`
+    /// gives it), its manifest and config stored and named as the stage's
     /// (`stage_name`), so that a `pbox gc` at once keeps them.
     fn push(&mut self, layer: (String, u64)) -> Result<(), Box<dyn Error>> {
         self.image.push(layer)?;
@@ -431,7 +421,7 @@ impl Building<'_> {
 
     /// `argv` run live in a new environment of the image so far, with
     /// `vars`, journaled to `journal`: the journal index after it, and its
-    /// layer (`store_tar`'s hex and size).
+    /// layer (`store_layer`'s hex and size).
     fn live(
         &mut self,
         argv: &[String],
@@ -523,7 +513,12 @@ impl Building<'_> {
         let named_dir = slash || self.workdirs.contains(&at);
         let into = !dir && (named_dir || self.is_dir(&at)?);
         let real = self.real(&at)?;
-        Ok(if into { join(&real, name) } else { real })
+        let target = if into { join(&real, name) } else { real };
+        // Linux's NAME_MAX, the most an image's dirent holds (`Dirent::new`).
+        if let Some(long) = target.split('/').find(|name| name.len() > 255) {
+            return Err(format!("{long}: a name past 255 bytes").into());
+        }
+        Ok(target)
     }
 
     /// Layer path `path` with each symlink on it in the image so far
@@ -591,13 +586,11 @@ impl Building<'_> {
         // Cached as BuildKit caches it: by the image so far and the files'
         // names, modes and contents, not their times, so a new checkout of
         // the same files is a hit.
-        let mut content = tar::Builder::new(Hashing::new());
-        context_files(&files, Some(0), &mut content)?;
-        let content = content.into_inner()?.hex();
+        let (content, _) = make_layer(io::sink(), |layer| context_files(&files, Some(0), layer))?;
         let targets: Vec<&str> = files.iter().map(|(_, target)| target.as_str()).collect();
         let key = format!("{}\n{}\n{content}", self.image.hex()?, targets.join("\n"));
         let key = sha256(key.as_bytes());
-        let layer = self.layer_cached(&key, |tar| context_files(&files, None, tar))?;
+        let layer = self.layer_cached(&key, |layer| context_files(&files, None, layer))?;
         self.push(layer)
     }
 
@@ -640,17 +633,17 @@ impl Building<'_> {
         }
         let key = format!("{}\nfrom {hex}\n{copies:?}", self.image.hex()?);
         let key = sha256(key.as_bytes());
-        let layer = self.layer_cached(&key, |tar| copy_files(&image, &copies, tar))?;
+        let layer = self.layer_cached(&key, |layer| copy_files(&image, &copies, layer))?;
         self.push(layer)
     }
 
-    /// The COPY layer cached at `key`, or else the tar of what `write`
-    /// appends stored and cached there: its `entry` the layer's hex and
+    /// The COPY layer cached at `key`, or else the layer `fill` makes
+    /// stored and cached there: its `entry` the layer's hex and
     /// size; one whose layer has left the store is made again.
     fn layer_cached(
         &mut self,
         key: &str,
-        write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
+        fill: impl FnOnce(&mut LayerBuilder<&mut dyn Write>) -> Result<(), Box<dyn Error>>,
     ) -> Result<(String, u64), Box<dyn Error>> {
         let cached = step_cache(self.data).join(key);
         let entry = self.entry(&cached);
@@ -659,7 +652,7 @@ impl Building<'_> {
             eprintln!("pbox build: cached, sha256:{hex}");
             return Ok((hex.to_owned(), size.parse()?));
         }
-        let layer = store_layer(self.data, write)?;
+        let layer = store_layer(self.data, fill)?;
         if entry.is_some() {
             let _ = fs::remove_dir_all(&cached); // its layer gone from the store
         }
