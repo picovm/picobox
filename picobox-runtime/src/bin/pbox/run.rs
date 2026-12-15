@@ -5,13 +5,13 @@
 use super::args::{memory, reference, usage, value};
 use super::{pbox_oci, pid, print_name, stat_form};
 use picobox_abi::*;
-use picobox_host::counts::{self, Stat};
-use picobox_host::env::{Addr, is_readable};
-use picobox_host::journal;
-use picobox_host::record::Recorder;
-use picobox_host::replay::Replay;
-use picobox_host::store;
-use picobox_host::{Exit, HostIo, Input, Live, Ran, Vm};
+use picobox_runtime::counts::{self, Stat};
+use picobox_runtime::env::{Addr, is_readable};
+use picobox_runtime::journal;
+use picobox_runtime::record::Recorder;
+use picobox_runtime::replay::Replay;
+use picobox_runtime::store;
+use picobox_runtime::{Exit, HostIo, Input, Live, Ran, Vm};
 use std::error::Error;
 use std::io::{self, Read, Write};
 use std::os::fd::{IntoRawFd, RawFd};
@@ -67,7 +67,7 @@ struct Options<'a> {
     /// `-e K=V`s, over the image's environment.
     vars: Vec<&'a str>,
     /// The run's and the environment's (`--publish`, `--no-publish` with `-d` alone).
-    env: picobox_host::env::Options<'a>,
+    env: picobox_runtime::env::Options<'a>,
     /// Not with `-d`.
     observers: Observers,
 }
@@ -125,15 +125,15 @@ impl HostIo for Terminal {
     }
 }
 
-/// As `docker run` (`picobox_host::env::plan`), or `docker run -d`
-/// (`picobox_host::env::start`, printing its name).
+/// As `docker run` (`picobox_runtime::env::plan`), or `docker run -d`
+/// (`picobox_runtime::env::start`, printing its name).
 fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let image = match store::local(data, reference)? {
         Some(image) => image,
         None => made_local(data, reference)?,
     };
-    let (image, mut header) = picobox_host::env::plan(data, image, args, &opts.env)?;
+    let (image, mut header) = picobox_runtime::env::plan(data, image, args, &opts.env)?;
     // An environment (-d) with none runs none; a run needs one.
     if header.run.cmd.is_empty() && !opts.detach {
         eprintln!("pbox: the image has no command; give one");
@@ -142,7 +142,7 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
     for var in opts.vars {
         let pair = var.split_once('=').filter(|(name, _)| !name.is_empty());
         let (name, value) = pair.ok_or(format!("-e {var}: not K=V"))?;
-        picobox_host::set_var(&mut header.run.env, name, value);
+        picobox_runtime::set_var(&mut header.run.env, name, value);
     }
     if !matches!(opts.env.addr, Addr::Free) && !opts.detach {
         return Err("--publish and --no-publish are for an environment (-d)".into());
@@ -159,12 +159,12 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
             return Err("--stat counts a run, not an environment (-d)".into());
         }
         return print_name(
-            picobox_host::env::start(data, reference, &image, header, &opts.env)?.name(),
+            picobox_runtime::env::start(data, reference, &image, header, &opts.env)?.name(),
         );
     }
-    let vm = picobox_host::boot(data, &image, &header.run, opts.env.console)?;
+    let vm = picobox_runtime::boot(data, &image, &header.run, opts.env.console)?;
     let terminal = Terminal { console: opts.env.console, stdin: opts.stdin };
-    let out = picobox_host::env::journal(opts.env.journal)?;
+    let out = picobox_runtime::env::journal(opts.env.journal)?;
     let record =
         Recorder::new(Live::new(terminal), out, &header, opts.env.journal.map(Into::into))?;
     looked(vm, record, opts.observers, started, |record| record.finish().map(drop))
@@ -184,7 +184,7 @@ fn made_local(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Err
 /// Run `vm`, served by `host`, looked at as `observers` say, then exit as
 /// it did: `finish` ends the responder (the stat's wall time is from
 /// `started`).
-fn looked<H: picobox_host::Responder>(
+fn looked<H: picobox_runtime::Responder>(
     mut vm: Vm,
     mut host: H,
     observers: Observers,
@@ -194,7 +194,7 @@ fn looked<H: picobox_host::Responder>(
     let stat = observers.stat.map(|form| Stat::start(form, started));
     let mut stderr = io::stderr();
     let trace = observers.trace.then_some(&mut stderr as &mut dyn Write);
-    let (ran, calls) = picobox_host::run_with(&mut vm, &mut host, trace)?;
+    let (ran, calls) = picobox_runtime::run_with(&mut vm, &mut host, trace)?;
     let Ran::Exited(exit) = ran else { unreachable!("only environments pause") };
     finish(host)?;
     if let Some(stat) = stat {
@@ -220,7 +220,7 @@ pub(super) fn replay(data: &Path, flags: &[&str], file: &str) -> Result<(), Box<
     let journal = journal::read(file.as_ref())?;
     let (header, _) = journal::parse(&journal)?;
     let image = store::local_layers(data, &header.image)?;
-    let vm = picobox_host::boot(data, &image, &header.run, console)?;
+    let vm = picobox_runtime::boot(data, &image, &header.run, console)?;
     let host = Replay::new(Terminal { console, stdin: false }, &journal)?;
     looked(vm, host, observers, started, |host| host.finish().map(drop))
 }
@@ -258,7 +258,7 @@ fn exit_before_teardown(vm: Vm) {
     // exits next.
     (0..3).for_each(|fd| _ = unsafe { libc::close(fd) });
     // Its number alone, open until we exit.
-    let Ok(pidfd) = picobox_host::env::pidfd(process::id()).map(IntoRawFd::into_raw_fd) else {
+    let Ok(pidfd) = picobox_runtime::env::pidfd(process::id()).map(IntoRawFd::into_raw_fd) else {
         return;
     };
     extern "C" fn teardown(pidfd: *mut libc::c_void) -> libc::c_int {

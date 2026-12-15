@@ -2,8 +2,8 @@
 //! and replayed; the internet's (DNS upstream, PyPI) in `the_internet`,
 //! which ./test.sh leaves out (its header says when to run it).
 
-use picobox_host::Exit;
-use picobox_host::journal::Header;
+use picobox_runtime::Exit;
+use picobox_runtime::journal::Header;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -146,9 +146,9 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     });
     use picobox_abi::{Channel, Hypercall, Response};
     /// Counts the POLLs a run makes, and its DIALs.
-    struct Waits<'a>(picobox_host::Live<Captured>, &'a mut [usize; 2]);
+    struct Waits<'a>(picobox_runtime::Live<Captured>, &'a mut [usize; 2]);
 
-    impl picobox_host::Responder for Waits<'_> {
+    impl picobox_runtime::Responder for Waits<'_> {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -157,7 +157,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             call: Hypercall,
             data: &mut [u8],
             give_back: &mut dyn FnMut(),
-        ) -> std::io::Result<(Response, usize, picobox_host::Then)> {
+        ) -> std::io::Result<(Response, usize, picobox_runtime::Then)> {
             self.1[0] += matches!(call, Hypercall::Poll { .. }) as usize;
             self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
             self.0.respond(call, data, give_back)
@@ -170,7 +170,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         script,
     ]);
     let mut counts = [0; 2];
-    let counting = Waits(picobox_host::Live::new(Captured::default()), &mut counts);
+    let counting = Waits(picobox_runtime::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -224,7 +224,7 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
     let (got, log) = got;
     let want = "False\nFalse\nTrue\nTrue b'x'\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let shown = picobox_host::journal::show(&journal, true).unwrap();
+    let shown = picobox_runtime::journal::show(&journal, true).unwrap();
     let polls = shown.lines().filter(|line| line.contains("POLL on"));
     let answered = polls.filter(|line| !line.contains("timeout")).count();
     assert!(answered < 50, "{answered} POLLs not their own timeouts");
@@ -237,9 +237,9 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
     use picobox_abi::{Channel, Hypercall, Response};
-    struct Undialed(picobox_host::Live<Captured>);
+    struct Undialed(picobox_runtime::Live<Captured>);
 
-    impl picobox_host::Responder for Undialed {
+    impl picobox_runtime::Responder for Undialed {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -248,10 +248,10 @@ fn a_connect_whose_channel_is_gone_fails() {
             call: Hypercall,
             data: &mut [u8],
             give_back: &mut dyn FnMut(),
-        ) -> std::io::Result<(Response, usize, picobox_host::Then)> {
+        ) -> std::io::Result<(Response, usize, picobox_runtime::Then)> {
             match call {
                 Hypercall::Dial { .. } => {
-                    Ok((Response::to(&call, 0, 0), 0, picobox_host::Then::Run))
+                    Ok((Response::to(&call, 0, 0), 0, picobox_runtime::Then::Run))
                 }
                 _ => self.0.respond(call, data, give_back),
             }
@@ -269,7 +269,7 @@ except OSError as e: print(type(e).__name__)",
         "-c".into(),
         script,
     ]);
-    let host = Undialed(picobox_host::Live::new(Captured::default()));
+    let host = Undialed(picobox_runtime::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");

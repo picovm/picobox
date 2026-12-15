@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// `pbox` is static-pie (picobox-host's profile links it with
+/// `pbox` is static-pie (picobox-runtime's profile links it with
 /// +crt-static, Cargo.toml; running.md): no program interpreter, so a
 /// start loads no libraries, and position-independent.
 #[test]
@@ -36,15 +36,15 @@ fn pbox_links_no_image_commands() {
     }
 }
 
-/// picobox-host, the library picobox-py links as well as `pbox`'s, names
+/// picobox-runtime, the library picobox-py links as well as `pbox`'s, names
 /// none of those crates (picobox-oci does).
 #[test]
 fn the_host_library_needs_no_image_crates() {
-    let toml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-host/Cargo.toml");
+    let toml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-runtime/Cargo.toml");
     let toml = std::fs::read_to_string(toml).unwrap();
     for name in ["rustls", "ureq", "ring", "tar", "flate2"] {
         let named = |line: &&str| line.split([' ', '=', '.']).next() == Some(name);
-        assert!(!toml.lines().any(|line| named(&line)), "picobox-host names {name}");
+        assert!(!toml.lines().any(|line| named(&line)), "picobox-runtime names {name}");
     }
 }
 
@@ -52,7 +52,7 @@ fn the_host_library_needs_no_image_crates() {
 /// so it holds no kernel, seen by the kernel's first bytes.
 #[test]
 fn only_pbox_holds_the_kernel() {
-    let start = &picobox_host::KERNEL[..64];
+    let start = &picobox_runtime::KERNEL[..64];
     assert!(has(pbox_exe(), start), "pbox lacks the kernel");
     assert!(!has(&pbox_oci(), start), "pbox-oci has the kernel");
 }

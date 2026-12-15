@@ -184,16 +184,16 @@ fn events(file: &[u8]) -> Vec<(i64, Vec<u8>)> {
 /// `events` of a journal's body; a POLL timeout counts as 0.
 fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let result_and_data = |event| match event {
-        picobox_host::journal::Event::Response(head, data) => (head.result, data.to_vec()),
-        picobox_host::journal::Event::Timeout(_) => (0, Vec::new()),
+        picobox_runtime::journal::Event::Response(head, data) => (head.result, data.to_vec()),
+        picobox_runtime::journal::Event::Timeout(_) => (0, Vec::new()),
     };
-    picobox_host::journal::events(events).map(result_and_data).collect()
+    picobox_runtime::journal::events(events).map(result_and_data).collect()
 }
 
 /// `pbox run -d args` (`detached`): a new environment.
-fn start(args: &[&str]) -> picobox_host::env::Env {
+fn start(args: &[&str]) -> picobox_runtime::env::Env {
     let name = served(&mut detached(args));
-    picobox_host::env::Env::open(tests_common::data(), &name).unwrap()
+    picobox_runtime::env::Env::open(tests_common::data(), &name).unwrap()
 }
 
 /// Held by the tests whose `pbox ps` sweeps run/.

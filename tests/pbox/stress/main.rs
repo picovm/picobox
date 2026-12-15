@@ -1,7 +1,7 @@
 //! stress-ng (github.com/ColinIanKing/stress-ng) in a live environment,
 //! in rounds, for PBOX_STRESS_SECONDS (60) of wall time.
 
-use picobox_host::env::Env;
+use picobox_runtime::env::Env;
 use std::fs;
 use std::io;
 use std::time::{Duration, Instant};

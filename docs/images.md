@@ -39,7 +39,7 @@ every VM, builds and links no TLS, HTTP, or archive code:
   metadata (`merge.rs`), the init layer (`ours.rs`), `pbox build`
   (`dockerfile.rs`), and building new layers from environment changes
   (`layer.rs`).
-- **`picobox-host`**: what `pbox` reads of the store: OCI names and blobs
+- **`picobox-runtime`**: what `pbox` reads of the store: OCI names and blobs
   (`oci.rs`), image config parsing (`oci/config.rs`), and in `store.rs` the
   store's layout and paths, opening an image's files (`stored_files`), and
   garbage collection (`gc`).
@@ -56,7 +56,7 @@ manifest is read, then converted by its media type and removed
 fails the pull or load, which names nothing (a refused blob no header marked
 stays until `pbox gc`).
 
-Two format version constants in `picobox-host/src/store.rs` govern cache
+Two format version constants in `picobox-runtime/src/store.rs` govern cache
 invalidation:
 
 - **`META`:** The merged binary metadata format (`picobox-image/src/lib.rs`).

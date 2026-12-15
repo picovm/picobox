@@ -9,7 +9,7 @@ dynamic = ["version"]
 
 # Published as picovm (PyPI's picobox and pbox are other projects'); the
 # Python module is `picobox`, and the Rust lib picobox_py, as the library
-# it binds is the crate `picobox-host` (Cargo.toml).
+# it binds is the crate `picobox-runtime` (Cargo.toml).
 [tool.maturin]
 module-name = "picobox"
 # The module's package, which the release fills with pbox and

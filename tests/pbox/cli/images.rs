@@ -31,7 +31,7 @@ fn remove_an_image() {
     // An older version's directories are every image's, which only a bare
     // gc removes.
     let old = [store.join("layers/1"), store.join("meta/1.2")];
-    let aged = std::time::SystemTime::now() - picobox_host::store::GRACE * 2;
+    let aged = std::time::SystemTime::now() - picobox_runtime::store::GRACE * 2;
     for dir in &old {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::File::open(dir).unwrap().set_modified(aged).unwrap(); // past gc's grace
@@ -46,15 +46,19 @@ fn remove_an_image() {
         left
     };
     assert_eq!(
-        left(picobox_host::store::layer_path(&store, "")),
+        left(picobox_runtime::store::layer_path(&store, "")),
         Vec::<String>::new(),
         "a layer is left"
     );
     // Our layer, which every image gets, stays, kept by pbox's init digest.
-    let made = left(picobox_host::store::meta_path(&store, ""));
+    let made = left(picobox_runtime::store::meta_path(&store, ""));
     let ours = made.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(made, [ours.clone(), format!("{ours}.json")], "metadata is left");
-    assert_eq!(left(picobox_host::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
+    assert_eq!(
+        left(picobox_runtime::oci::blob(&store, "")),
+        Vec::<String>::new(),
+        "a blob is left"
+    );
     assert!(
         !pbox(&["run", "localhost/built", "/zeroread"]).status.success(),
         "a removed image ran"

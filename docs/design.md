@@ -25,7 +25,7 @@ Inside the VM, execution is deterministic: one vCPU, cooperative thread switchin
 Three interfaces cross the system's boundaries:
 
 - **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
-- **The VM API** (`picobox_host::env`, [environments.md](environments.md)): the client-to-server interface over an environment's API socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
+- **The VM API** (`picobox_runtime::env`, [environments.md](environments.md)): the client-to-server interface over an environment's API socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
 - **The exec protocol** (`picobox-abi`'s `init`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
 The VM API and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
@@ -134,7 +134,7 @@ Environment state exists in four forms:
 
 The **snapshot** is the hub: every other form converts to or from a snapshot, and branching creates a live environment from one. Undoing a step means branching a prior snapshot and stopping the old environment (there is no in-place restore). Each branch's journal references its parent's journal and records only its own subsequent responses, so any branch can replay from boot; snapshots and checkpoints act as caches over replay.
 
-| Pair | Save | Use | Host (`picobox-host/src/env/`) | VMM |
+| Pair | Save | Use | Host (`picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
 | Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save_cpu`, `Vm::into_state` → `VmState`; fork, then `VmState::resume` |
 | Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | Serializes and deserializes `VmState` |
@@ -200,7 +200,7 @@ Agent RL resets an environment to a task's initial state, steps through policy c
 
 Recommended workflow ([environments.md](environments.md) covers costs):
 
-- **Drive via API:** use `picobox_host::env` (`Env`, `Snapshot`), the Python binding (`picobox-py`), or `pbox`. Driving the API socket directly avoids spawning a `pbox exec` process per step.
+- **Drive via API:** use `picobox_runtime::env` (`Env`, `Snapshot`), the Python binding (`picobox-py`), or `pbox`. Driving the API socket directly avoids spawning a `pbox exec` process per step.
 - **Branch from warm templates:** run task setup once (installs, imports, `pytest --collect-only` to warm `__pycache__`), snapshot it, and branch that snapshot per episode.
 - **Snapshot before risky steps:** if a command breaks or hangs the environment, branch the prior snapshot and stop the old environment. Recorded runs can also resume at any step via `pbox branch <journal> --at <index>`.
 - **Train offline when possible:** without network input, episodes repeat identically, including dates ([time.md](time.md)).
@@ -217,10 +217,10 @@ Recommended workflow ([environments.md](environments.md) covers costs):
 | [files.md](files.md) | Filesystem over images, fds, pipes, PTYs, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | [time.md](time.md) | Virtual clocks, real-time sync, deterministic RNG | `time.rs` |
 | [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
-| [images.md](images.md) | Pulling, layer conversion, image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-oci` |
-| [journals.md](journals.md) | Record and replay format and verification | `picobox-host/src/journal.rs`, `record.rs`, `replay.rs` |
-| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox-host`, `picobox-oci`, `picobox-py` |
-| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-host/src/env.rs`, `picobox-host/src/env/`, `picobox-init`, `picobox-abi/src/init.rs` |
+| [images.md](images.md) | Pulling, layer conversion, image format | `picobox-image`, `picobox-runtime/src/store.rs`, `picobox-oci` |
+| [journals.md](journals.md) | Record and replay format and verification | `picobox-runtime/src/journal.rs`, `record.rs`, `replay.rs` |
+| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox-runtime`, `picobox-oci`, `picobox-py` |
+| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/init.rs` |
 
 ## Limits
 

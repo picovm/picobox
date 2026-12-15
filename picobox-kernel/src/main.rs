@@ -64,7 +64,7 @@ use picobox_abi::*;
 /// One of the kernel's two kinds of static (the other is `Unchecked`): state
 /// read and written through `&` alone (`Cell`s, or a struct of them), so it
 /// is safe with no rule to keep. Transparent, so the host's trace can read
-/// `CLOCK` at the static's address (picobox-host/src/trace.rs).
+/// `CLOCK` at the static's address (picobox-runtime/src/trace.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 

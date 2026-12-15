@@ -4,11 +4,11 @@
 
 The VMM is the security boundary. Whatever the guest does, it can reach the host only through those seven hypercalls and `hlt`. Of the three interfaces in [design.md](design.md), this document covers **the hypercalls** between the kernel and the VMM; the VM API and exec protocol above it are in [running.md](running.md) and [environments.md](environments.md).
 
-Only `picobox-host` uses `picobox-vmm`. Its crate root re-exports the entire host-facing interface (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`, and from `live.rs`: `Live`, `Net`, `HostIo`, `Input`).
+Only `picobox-runtime` uses `picobox-vmm`. Its crate root re-exports the entire host-facing interface (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`, and from `live.rs`: `Live`, `Net`, `HostIo`, `Input`).
 
 | File / Crate | Responsibility |
 |---|---|
-| `picobox-vmm/src/lib.rs` | Security policy (`request_len`, `free_ranges`, `end`), `Responder`, `Vm::run`, and `hypercall`. Debug exits are returned directly as `Ran::Debug` so `picobox-host/src/trace.rs` can manage probes through the `Vm`'s `vcpu`. |
+| `picobox-vmm/src/lib.rs` | Security policy (`request_len`, `free_ranges`, `end`), `Responder`, `Vm::run`, and `hypercall`. Debug exits are returned directly as `Ran::Debug` so `picobox-runtime/src/trace.rs` can manage probes through the `Vm`'s `vcpu`. |
 | `picobox-vmm/src/cpu.rs` | vCPU lifecycle (`save_cpu`, `restore_cpu`, `Cpu`, `into_state`, `VmState::resume`) and x86/KVM setup: pinned CPUID (`PINNED`), 64-bit vCPU initialization (`create_vcpu`), KVM memory slots (`kvm_vm`), and the MSR filter (`msr_filter`). |
 | `picobox-vmm/src/memory.rs` | Guest memory (`Memory` over `Mmap`), image file mappings (`Image`), free 2 MiB page reclamation (`give_back`), and copy-on-write checkpoint mappings (`map_file`). |
 | `picobox-vmm/src/live.rs` | Live responder (`Live`) connecting `HostIo` (`output`, `stdin`, `stdin_fd`, `now`) and host sockets (`Net`). Translates dialed channels to host sockets, handles `POLL` (including `EDGE` and `stdin_fd`), and triggers idle memory give-back after 1 s (`GIVE_BACK_AFTER_MS`). |
@@ -24,11 +24,11 @@ The host and its journals are trusted. The VMM validates response shapes only en
 
 Before starting the guest, the host provides `Vm::new` with:
 
-- **The kernel binary** (`Image::kernel`): embedded in `pbox` (`picobox_host::KERNEL`), written once into the data directory (`picobox_host::kernel`), and mapped copy-on-write at the start of `KERNEL_SLOT` (`Memory::new`). Starting a VM copies no pages; guest writes to `.data` and `.bss` copy on demand, while code pages remain shared.
+- **The kernel binary** (`Image::kernel`): embedded in `pbox` (`picobox_runtime::KERNEL`), written once into the data directory (`picobox_runtime::kernel`), and mapped copy-on-write at the start of `KERNEL_SLOT` (`Memory::new`). Starting a VM copies no pages; guest writes to `.data` and `.bss` copy on demand, while code pages remain shared.
 - **The boot block**: encoded by `picobox-abi` (`Run::boot_block` / `boot_block`) containing the `Boot` header and `CONTROL`'s initial `EXEC` message (command, environment, working directory, boot wall clock, RAM size, and console flag). The VMM copies it verbatim to the start of `HYPERCALL_AREA`; the kernel reads it via `read_boot` before its first hypercall overwrites the area.
 - **The image** (`Image`): file descriptors and lengths for the image's metadata and layers, mapped read-only without reading their contents.
 
-The host validates all limits up front (`picobox_host::within_limits` and `picobox_host::boot`):
+The host validates all limits up front (`picobox_runtime::within_limits` and `picobox_runtime::boot`):
 
 - RAM size: 64 MiB to 63 GiB
 - Image layers: at most 128 GiB
@@ -52,7 +52,7 @@ An I/O port is used rather than MMIO or `vmcall`: KVM delivers port-I/O metadata
 
 ### Unsafe code
 
-`picobox-abi` forbids `unsafe` outright. Every `unsafe` block in `picobox-vmm`, `picobox-image`, and `picobox-host` carries a `// SAFETY:` comment. Each crate root denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
+`picobox-abi` forbids `unsafe` outright. Every `unsafe` block in `picobox-vmm`, `picobox-image`, and `picobox-runtime` carries a `// SAFETY:` comment. Each crate root denies `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks`.
 
 - Hypercall headers (`Request`, `Response`, and `POLL` pairs) and the boot block are read and written field-by-field in little-endian order with no `unsafe`.
 - The remaining `unsafe` blocks cover guest memory access via `Mmap`, vCPU state serialization, and raw `libc` calls (sockets, `epoll`, `fork`, stdio, pidfds, and `perf`).
@@ -84,7 +84,7 @@ Channels `0`–`3` exist from boot and are exposed in the guest as sockets:
 
 The guest allocates dialed channel numbers sequentially starting at `FIRST_DIALED` (`4`), up to 8,190 channels (`MAX_CHANNELS` = 8,191 including `CONTROL`). Because the guest chooses channel numbers deterministically, `DIAL` responses do not need to return a channel ID, and replays assign identical numbers without opening sockets.
 
-For tracing (`--trace`, [running.md](running.md)), the host can arm hardware breakpoint probes via KVM guest debugging (`picobox_host::trace::probe` on `Vm`'s `vcpu`). `Vm::run` returns debug exits as `Ran::Debug`; `trace::debugged` re-injects guest-owned trap exceptions and resumes past probes with `RF` set so probes add zero guest instructions.
+For tracing (`--trace`, [running.md](running.md)), the host can arm hardware breakpoint probes via KVM guest debugging (`picobox_runtime::trace::probe` on `Vm`'s `vcpu`). `Vm::run` returns debug exits as `Ran::Debug`; `trace::debugged` re-injects guest-owned trap exceptions and resumes past probes with `RF` set so probes add zero guest instructions.
 
 ### Every operation
 
@@ -139,7 +139,7 @@ Every guest-supplied number that indexes or addresses host memory is bounds-chec
 | `live.rs` `poll` | `(channel, events)` pairs | `decode`: whole pairs, `1..=MAX_CHANNELS`, each `CONTROL` or `Channel`. |
 | `Memory::give_back` | `HugePage` records (`HUGE_PAGES`) | `free_ranges`: checks only `allocated == 0`; computes host address from index within RAM (never the kernel's first GiB). |
 | `Memory::give_back_top` | Top 2 MiB page free list (`head`, `FRAMES` links) | Walks at most 512 links, validating each index is within the top 2 MiB page and stopping on the first out-of-range link. |
-| `picobox-host/src/trace.rs` `kernel_word` | Kernel-half virtual address | Checked against `Vm`'s memory (`guest_bytes`); returns `None` if out of range. |
+| `picobox-runtime/src/trace.rs` `kernel_word` | Kernel-half virtual address | Checked against `Vm`'s memory (`guest_bytes`); returns `None` if out of range. |
 
 **Verification**: `picobox-vmm/fuzz` provides two `cargo-fuzz` targets (`./test.sh fuzz-vmm`): `vmm` fuzzes `hypercall` against a mock `Responder` to verify no panics and no writes outside the response area, and `calls` fuzzes guest call sequences against `Live` without KVM (`picobox-vmm/fuzz/harness.rs`, regressions replayed in `picobox-vmm/tests/calls.rs`). Kani proves `decode` memory safety and `encode`/`decode` round-tripping for requests up to 64 bytes (`picobox-abi/src/proofs.rs`, `./test.sh kani`).
 
@@ -156,7 +156,7 @@ To keep execution deterministic across machines (glibc, OpenSSL, NumPy, and Open
 
 - **Model**: Intel Haswell (`GenuineIntel`, family `6`, model `0x3f`), 48-bit virtual / 39-bit physical addresses.
 - **Exposed features**: x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES, PCLMULQDQ, ERMS, XSAVEOPT, with `XCR0` (`picobox-abi`) enabling x87, SSE, and AVX.
-- **Host requirement**: Intel Haswell or AMD Zen 3 or newer. `picobox-host` checks `POPCNT`, `LZCNT`, `BMI1`, `BMI2`, and `MOVBE` before booting or restoring (`host_has_kernel_features`).
+- **Host requirement**: Intel Haswell or AMD Zen 3 or newer. `picobox-runtime` checks `POPCNT`, `LZCNT`, `BMI1`, `BMI2`, and `MOVBE` before booting or restoring (`host_has_kernel_features`).
 - **Omitted features**: AVX-512 (also disabled in `XCR0`) and ADX (vary across hosts); `RDRAND`/`RDSEED` (non-deterministic); hypervisor bit and KVM paravirtual leaves (including `kvmclock`); and TSC frequency (forcing calibration).
 
 ## Memory map and boot

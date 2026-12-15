@@ -3,10 +3,10 @@
 //! blob checked against its digest.
 
 use super::{amd64, sha256};
-use picobox_host::oci::{
+use picobox_runtime::oci::{
     DOCKER_HUB, Reference, Version, blob, hexes, is_complete, is_here, sha256_hex,
 };
-use picobox_host::store::write_aside;
+use picobox_runtime::store::write_aside;
 use serde_json::Value;
 use std::error::Error;
 use std::fs;

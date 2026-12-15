@@ -168,7 +168,7 @@ mod tests {
     fn blob(dir: &Path, data: &[u8]) -> String {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let hex = format!("{:064x}", NEXT.fetch_add(1, Ordering::Relaxed));
-        fs::write(picobox_host::oci::blob(dir, &hex), data).unwrap();
+        fs::write(picobox_runtime::oci::blob(dir, &hex), data).unwrap();
         hex
     }
 
@@ -182,7 +182,7 @@ mod tests {
     /// `media_type`); returns its manifest digest.
     fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
-        fs::create_dir_all(picobox_host::oci::blob(dir, "")).unwrap();
+        fs::create_dir_all(picobox_runtime::oci::blob(dir, "")).unwrap();
         let layers: Vec<String> =
             layers.iter().map(|l| descriptor(media_type, &blob(dir, l))).collect();
         let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
@@ -194,7 +194,7 @@ mod tests {
     /// The layers' hex `manifest` names, in the store at `dir`.
     fn layer_hexes(dir: &Path, manifest: &str) -> Vec<String> {
         let named: serde_json::Value =
-            serde_json::from_slice(&fs::read(picobox_host::oci::blob(dir, manifest)).unwrap())
+            serde_json::from_slice(&fs::read(picobox_runtime::oci::blob(dir, manifest)).unwrap())
                 .unwrap();
         let digests = named["layers"].as_array().unwrap().iter().map(|l| l["digest"].as_str());
         digests.map(|d| d.unwrap().strip_prefix("sha256:").unwrap().to_owned()).collect()
@@ -225,7 +225,7 @@ mod tests {
     }
 
     /// An image's layers' blocks and its metadata.
-    struct View(Vec<picobox_host::ImageFile>, picobox_host::ImageFile);
+    struct View(Vec<picobox_runtime::ImageFile>, picobox_runtime::ImageFile);
 
     impl View {
         fn meta(&self) -> Meta<'_> {
@@ -345,8 +345,8 @@ mod tests {
         let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
         let hex = &layer_hexes(&dir, &manifest)[0];
         crate::layers(&dir, &manifest).unwrap();
-        assert!(!picobox_host::oci::blob(&dir, hex).exists(), "the layer's blob kept");
-        fs::remove_file(picobox_host::store::layer_path(&dir, hex)).unwrap();
+        assert!(!picobox_runtime::oci::blob(&dir, hex).exists(), "the layer's blob kept");
+        fs::remove_file(picobox_runtime::store::layer_path(&dir, hex)).unwrap();
         let error = crate::layers(&dir, &manifest).err().unwrap().to_string();
         assert!(error.contains("pull it again"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
@@ -359,7 +359,7 @@ mod tests {
         let dir = scratch("no-blob");
         let layers = [tar_layer(|t| file(t, "a", b"x")), tar_layer(|t| file(t, ".wh.a", b""))];
         let manifest = layout(&dir, GZIP, &layers);
-        let meta = picobox_host::store::meta_path(&dir, &manifest);
+        let meta = picobox_runtime::store::meta_path(&dir, &manifest);
         crate::layers(&dir, &manifest).unwrap();
         let first = fs::read(&meta).unwrap();
         fs::remove_file(&meta).unwrap();
@@ -382,7 +382,7 @@ mod tests {
         let converting = opened();
         let hexes = layer_hexes(&dir, &manifest);
         let paths: Vec<_> =
-            hexes.iter().map(|hex| picobox_host::store::layer_path(&dir, hex)).collect();
+            hexes.iter().map(|hex| picobox_runtime::store::layer_path(&dir, hex)).collect();
         let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
         assert_eq!(opened(), converting);
@@ -761,7 +761,7 @@ mod tests {
     /// own, a file or a directory: INIT, then zeros to INIT_ROOM.
     #[test]
     fn our_init_over_the_image() {
-        let mut ours = picobox_host::INIT.to_vec();
+        let mut ours = picobox_runtime::INIT.to_vec();
         ours.resize(crate::ours::INIT_ROOM, 0);
         let a_file = tar_layer(|t| file(t, "pbox-init", b"own"));
         let a_dir = tar_layer(|t| file(t, "pbox-init/own", b"own"));
@@ -879,9 +879,9 @@ mod tests {
         let (_, cut) = docker_save(&layer, &layer[..layer.len() / 2], DIFF_TAR, false);
         let error = crate::load(&dir, &cut[..], "localhost/cut").unwrap_err().to_string();
         assert!(error.contains("docker save wrote other bytes"), "{error}");
-        assert_eq!(picobox_host::oci::resolve(&dir, "localhost/cut").unwrap(), None);
+        assert_eq!(picobox_runtime::oci::resolve(&dir, "localhost/cut").unwrap(), None);
         let left: Vec<_> =
-            [picobox_host::oci::blob(&dir, ""), picobox_host::store::layer_path(&dir, "")]
+            [picobox_runtime::oci::blob(&dir, ""), picobox_runtime::store::layer_path(&dir, "")]
                 .iter()
                 .flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()))
                 .collect();
@@ -890,12 +890,12 @@ mod tests {
         for (layer, media_type) in [(&layer, DIFF_TAR), (&gzip, GZIP)] {
             let (hex, whole) = docker_save(layer, layer, media_type, false);
             crate::load(&dir, &whole[..], "localhost/built/one").unwrap();
-            let named = picobox_host::oci::resolve(&dir, "localhost/built/one").unwrap();
+            let named = picobox_runtime::oci::resolve(&dir, "localhost/built/one").unwrap();
             assert_eq!(named, Some(hex.clone()));
             let layer_hex = crate::sha256(layer);
-            let converted = picobox_host::store::layer_path(&dir, &layer_hex);
+            let converted = picobox_runtime::store::layer_path(&dir, &layer_hex);
             assert!(converted.exists(), "{media_type}: not converted as it was read");
-            let blob = picobox_host::oci::blob(&dir, &layer_hex);
+            let blob = picobox_runtime::oci::blob(&dir, &layer_hex);
             assert!(!blob.exists(), "{media_type}: a converted layer's blob kept");
             let mut files = crate::layers(&dir, &hex).unwrap();
             let meta = files.pop().unwrap();
@@ -915,7 +915,7 @@ mod tests {
         let (hex, save) = docker_save(&layer, &layer, DIFF_TAR, true);
         crate::load(&dir, &save[..], "localhost/attested").unwrap();
         assert_eq!(
-            picobox_host::oci::resolve(&dir, "localhost/attested").unwrap(),
+            picobox_runtime::oci::resolve(&dir, "localhost/attested").unwrap(),
             Some(hex.clone())
         );
         let mut files = crate::layers(&dir, &hex).unwrap();
@@ -959,14 +959,14 @@ mod tests {
             if name == "old" {
                 loaded.unwrap();
                 let layer_hex = crate::sha256(layer);
-                assert!(!picobox_host::oci::blob(&dir, &layer_hex).exists(), "its blob kept");
-                let mut files = picobox_host::store::stored_files(&dir, &hex).unwrap().unwrap();
+                assert!(!picobox_runtime::oci::blob(&dir, &layer_hex).exists(), "its blob kept");
+                let mut files = picobox_runtime::store::stored_files(&dir, &hex).unwrap().unwrap();
                 let meta = files.pop().unwrap();
                 assert_eq!(View(files, meta).data(&["a"]), b"x");
             } else {
                 let error = loaded.err().unwrap().to_string();
                 assert!(error.contains("sparse file at s"), "{error}");
-                assert_eq!(picobox_host::oci::resolve(&dir, &reference).unwrap(), None);
+                assert_eq!(picobox_runtime::oci::resolve(&dir, &reference).unwrap(), None);
             }
         }
         fs::remove_dir_all(&dir).unwrap();

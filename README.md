@@ -142,7 +142,7 @@ it makes `/dev/kvm` yours, sets two sysctls, and installs the toolchain.
 ```sh
 git clone https://github.com/picovm/picobox && cd picobox
 ./setup.sh                                  # once: build tools and /dev/kvm
-cargo install --locked --path picobox-host  # installs pbox
+cargo install --locked --path picobox-runtime  # installs pbox
 cargo install --locked --path picobox-oci   # and pbox-oci, its image commands
 ```
 
@@ -175,7 +175,7 @@ with picobox.run("python:3-slim") as env:
 ```
 
 Full API in [docs/running.md](docs/running.md#python-picobox-py); from Rust,
-use `picobox_host::env`'s `Env` and `Snapshot`.
+use `picobox_runtime::env`'s `Env` and `Snapshot`.
 
 ## How it works
 

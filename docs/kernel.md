@@ -89,7 +89,7 @@ State structs use Rust's `default_field_values` so their statics initialize conc
 | `/proc` & PTYs | `pseudo.rs`, `pty.rs` | `/proc` inode numbers/names; next PTY number | Boot |
 | In-guest sockets | `socket.rs` | Bound socket names (`NAMES`), next ephemeral port | Boot; name removed with socket |
 | Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | Channel readiness, `EPOLLET` edges, stdin read-ahead | Cleared on channel hangup |
-| Clocks (`CLOCK`) | `time.rs` | Time since boot (`repr(C)` first field, read by `picobox-host/src/trace.rs`), boot wall time, per-process alarms | Boot; alarm cleared on process exit |
+| Clocks (`CLOCK`) | `time.rs` | Time since boot (`repr(C)` first field, read by `picobox-runtime/src/trace.rs`), boot wall time, per-process alarms | Boot; alarm cleared on process exit |
 | PRNG (`RANDOM`) | `pseudo.rs` | Random generator state | Boot |
 | Hypercall state (`CALLS`) | `hypercall.rs` | `POLL` pairs buffer, console flag, `missing` dedup hashes | Boot |
 | CPU tables | `arch.rs` | GDT, TSS, IDT | Boot |

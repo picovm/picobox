@@ -8,8 +8,8 @@
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use picobox_host::Exit;
-use picobox_host::env::{Options, plan};
+use picobox_runtime::Exit;
+use picobox_runtime::env::{Options, plan};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
     image(&case.reference); // pulls it, once for all its cases
     let data = tests_common::data();
-    let stored = picobox_host::store::local(data, &case.reference).unwrap().unwrap();
+    let stored = picobox_runtime::store::local(data, &case.reference).unwrap().unwrap();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
     let opts = Options { entrypoint: case.entrypoint.as_deref(), ..Options::default() };
     let (mapped, header) = plan(data, stored, &args, &opts).unwrap();

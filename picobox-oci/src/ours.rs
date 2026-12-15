@@ -2,9 +2,9 @@
 //! own (`layer`), kept once a pbox build's init (`file`).
 
 use crate::builder::{Changeset, Kind, LayerBuilder, Node};
-use picobox_host::store::{layer_path, meta_path, ours_path};
-use picobox_host::{INIT, ImageFile};
 use picobox_image::{DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO};
+use picobox_runtime::store::{layer_path, meta_path, ours_path};
+use picobox_runtime::{INIT, ImageFile};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read};
@@ -26,11 +26,11 @@ pub fn file(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,
 /// so our layer's changeset, and so every image's metadata, stay the same as
 /// init changes, and only our layer's blocks are kept per init (by
-/// picobox-host's `INIT_DIGEST`).
+/// picobox-runtime's `INIT_DIGEST`).
 pub(crate) const INIT_ROOM: usize = 32 << 10;
 const _: () = assert!(
     INIT.len() <= INIT_ROOM,
-    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump picobox-host's META (every image's metadata changes)"
+    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump picobox-runtime's META (every image's metadata changes)"
 );
 
 /// The files every image gets, in place of its own, and their modes.

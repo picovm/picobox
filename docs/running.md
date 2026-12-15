@@ -4,7 +4,7 @@
 
 ### Binaries
 
-`cargo install --path picobox-host` and `cargo install --path picobox-oci` install two statically linked binaries side by side:
+`cargo install --path picobox-runtime` and `cargo install --path picobox-oci` install two statically linked binaries side by side:
 
 - **`pbox`** runs, drives, and inspects environments and serves every VM.
 - **`pbox-oci`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s, so it boots no VM itself.
@@ -46,7 +46,7 @@ Commands that fail to start return Docker's standard exit codes ([environments.m
 
 ## Run statistics (`--stat`)
 
-`pbox run --stat` and `pbox replay --stat` print host-observed metrics to stderr after the run finishes (in `perf stat` style under a `pbox stat:` header). `--stat=json` prints the same fields as a single JSON object. Nothing is read from guest memory (`picobox-host/src/counts.rs`).
+`pbox run --stat` and `pbox replay --stat` print host-observed metrics to stderr after the run finishes (in `perf stat` style under a `pbox stat:` header). `--stat=json` prints the same fields as a single JSON object. Nothing is read from guest memory (`picobox-runtime/src/counts.rs`).
 
 | Field | Description |
 |---|---|
@@ -63,7 +63,7 @@ Guest virtual time is not included because the host does not track it. Replays r
 
 ## Syscall tracing (`--trace`)
 
-`pbox run --trace` and `pbox replay --trace` print one line per syscall to stderr (`picobox-host/src/trace.rs`). The VMM intercepts syscall entry and return from outside the guest, so tracing does not change guest execution or memory layout—a journal recorded without `--trace` replays identically with it.
+`pbox run --trace` and `pbox replay --trace` print one line per syscall to stderr (`picobox-runtime/src/trace.rs`). The VMM intercepts syscall entry and return from outside the guest, so tracing does not change guest execution or memory layout—a journal recorded without `--trace` replays identically with it.
 
 Each line has the format:
 
@@ -83,7 +83,7 @@ Syscalls that never return (such as `exit_group`) emit no line, and blocking sys
 
 ## Python (`picobox-py`)
 
-The `picobox` Python module wraps `picobox_host::env` via PyO3 (stable ABI, Python 3.9+), giving Python harnesses direct access to the environment API socket without spawning `pbox exec` per command.
+The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, Python 3.9+), giving Python harnesses direct access to the environment API socket without spawning `pbox exec` per command.
 
 ### Module functions
 
@@ -124,7 +124,7 @@ builds the wheel using `maturin`, without them, so it spawns the `pbox` on
 
 ## Files in and out (`pbox cp` and transfer APIs)
 
-File transfers run over the command channel with no host mounts (`picobox-host/src/env/transfer.rs`). They invoke Picobox's init binary (`/pbox-init`) directly in its tool modes (`dump`, `load`, and `cat`), so transfers work even in minimal images without `sh`, `cat`, or `tar`.
+File transfers run over the command channel with no host mounts (`picobox-runtime/src/env/transfer.rs`). They invoke Picobox's init binary (`/pbox-init`) directly in its tool modes (`dump`, `load`, and `cat`), so transfers work even in minimal images without `sh`, `cat`, or `tar`.
 
 Because transfers are ordinary `exec` requests, uploads travel over stdin and are recorded in the journal (large uploads produce large journals), whereas downloads travel over stdout and are not stored in the journal. Transfers run as root (UID 0), so images without `/etc/passwd` are supported.
 

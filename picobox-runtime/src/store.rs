@@ -26,7 +26,7 @@
 //!                          bytes alone change no metadata
 //!                          (picobox-oci's `INIT_ROOM`)
 //! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
-//!                          which VMs map (`picobox_host::kernel`)
+//!                          which VMs map (`picobox_runtime::kernel`)
 //! builds/cache/<b>/<key>/  a step cached by the build <b> (`step_cache`):
 //!                          `entry`, a RUN's journal index, layer and size
 //!                          and its `journal`, or a COPY's layer and size
@@ -211,7 +211,7 @@ pub fn ours_path(data: &Path) -> PathBuf {
     meta_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
 }
 
-/// Where this build's kernel is kept (`picobox_host::kernel`), by its digest.
+/// Where this build's kernel is kept (`picobox_runtime::kernel`), by its digest.
 pub(crate) fn kernel_path(data: &Path) -> PathBuf {
     data.join("kernel").join(crate::KERNEL_DIGEST)
 }
@@ -701,8 +701,8 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "521adace2c63e58a"));
-        assert_eq!((META, digest(&meta).as_str()), (40, "e912db45936070d5"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "df68b9b794bb0860"));
+        assert_eq!((META, digest(&meta).as_str()), (40, "6b58fe16529d6b93"));
     }
 
     /// A file a pull or build at once renames away while a gc sweeps is

@@ -7,7 +7,7 @@ use super::*;
 /// no command, and once stopped is gone.
 #[test]
 fn snapshot_and_branch() {
-    use picobox_host::env::Env;
+    use picobox_runtime::env::Env;
     let data = tests_common::data();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
@@ -54,7 +54,7 @@ fn snapshot_and_branch() {
 
     snapshot.stop().unwrap();
     assert!(
-        picobox_host::env::Snapshot::open(data, snapshot.name()).is_err(),
+        picobox_runtime::env::Snapshot::open(data, snapshot.name()).is_err(),
         "the snapshot is left"
     );
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
@@ -106,7 +106,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
         let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
         tick(14) + tick(15)
     };
-    let again = picobox_host::env::Snapshot::open(data, snapshot.name()).unwrap();
+    let again = picobox_runtime::env::Snapshot::open(data, snapshot.name()).unwrap();
     let branching = std::thread::spawn(move || again.branch());
     std::thread::sleep(std::time::Duration::from_millis(200));
     let before = cpu();
@@ -229,7 +229,7 @@ fn branches_point_at_their_parents() {
         pbox(&["stop", env]);
     }
     let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{a}.{b}"));
-    let flat = picobox_host::journal::read(chained.as_ref()).unwrap();
+    let flat = picobox_runtime::journal::read(chained.as_ref()).unwrap();
     let own = events(&std::fs::read(&chained).unwrap()).len();
     assert!(own < events(&flat).len(), "{own} responses of its own");
     let copy = format!("{journal}.copy");
@@ -279,7 +279,7 @@ fn restore_a_checkpoint() {
     let state = "cat /f; echo $$";
     let kept = pbox(&["exec", from_file, "sh", "-c", state]);
     assert!(kept.starts_with("kept\n"), "{kept}");
-    let header = picobox_host::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
+    let header = picobox_runtime::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
     let at = header.unwrap().2;
     assert_eq!(record(from_file)["parent"]["index"].as_u64(), Some(at));
     assert_eq!(pbox(&["exec", again, "sh", "-c", state]), kept);
@@ -366,10 +366,12 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     let again = pbox(&["checkpoint", &restored, "again"]).trim().to_owned();
     let pages = |file: &str| {
         let mut input = std::fs::File::open(file).unwrap();
-        picobox_host::checkpoint::header(&mut input).unwrap();
+        picobox_runtime::checkpoint::header(&mut input).unwrap();
         let mut pages = Vec::new();
-        picobox_host::checkpoint::pages(&mut input, |at, bytes| pages.push((at, bytes.to_vec())))
-            .unwrap();
+        picobox_runtime::checkpoint::pages(&mut input, |at, bytes| {
+            pages.push((at, bytes.to_vec()));
+        })
+        .unwrap();
         pages
     };
     assert!(pages(&file) == pages(&again), "the restore's checkpoint differs");
@@ -439,7 +441,7 @@ fn a_checkpoint_moves_with_its_journal() {
     pbox(&["stop", &restored]);
     // And `--at` its index finds it beside the journal moved: it reads
     // no journal, so one its owner can't read branches.
-    let header = picobox_host::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
+    let header = picobox_runtime::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
     let at = header.unwrap().2.to_string();
     let journal = format!("{moved}/journal");
     let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();

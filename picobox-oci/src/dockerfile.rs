@@ -17,11 +17,11 @@ use crate::layer::{
 };
 use crate::sha256;
 use parse::{Instruction, command, instructions, words};
-use picobox_host::env;
-use picobox_host::journal;
-use picobox_host::oci::{forget, is_here, qualified};
-use picobox_host::store::{aside, step_cache};
 use picobox_image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
+use picobox_runtime::env;
+use picobox_runtime::journal;
+use picobox_runtime::oci::{forget, is_here, qualified};
+use picobox_runtime::store::{aside, step_cache};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
@@ -183,7 +183,7 @@ fn is_through_ours(path: &str) -> bool {
 /// `image` (its files as `crate::layers` maps them) and its target
 /// (`image_files`).
 fn copy_files(
-    image: &[picobox_host::ImageFile],
+    image: &[picobox_runtime::ImageFile],
     copies: &[(String, String)],
     layer: &mut LayerBuilder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
@@ -312,7 +312,7 @@ impl Building<'_> {
                 let mut env = serde_json::from_value(config["Env"].take()).unwrap_or_default();
                 for word in words(args, &vars)? {
                     let (key, value) = word.split_once('=').ok_or(format!("{word}: not K=V"))?;
-                    picobox_host::set_var(&mut env, key, value);
+                    picobox_runtime::set_var(&mut env, key, value);
                 }
                 config["Env"] = json!(env);
             }
@@ -350,7 +350,7 @@ impl Building<'_> {
     }
 
     /// The image so far stored: its manifest's hex and its files, mapped.
-    fn stored(&mut self) -> Result<(String, Vec<picobox_host::ImageFile>), Box<dyn Error>> {
+    fn stored(&mut self) -> Result<(String, Vec<picobox_runtime::ImageFile>), Box<dyn Error>> {
         let hex = self.image.put(self.data)?;
         let layers = crate::layers(self.data, &hex)?;
         Ok((hex, layers))

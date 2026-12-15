@@ -273,7 +273,7 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let none_yet = -libc::EAGAIN as i64;
     let reads_before_the_wait = 2;
     let waiting = |journal: &[u8]| {
-        picobox_host::journal::parse(journal).is_ok_and(|(_, events)| {
+        picobox_runtime::journal::parse(journal).is_ok_and(|(_, events)| {
             let responses = events_of(events);
             let empty_reads = responses.iter().filter(|(result, _)| *result == none_yet).count();
             empty_reads >= reads_before_the_wait

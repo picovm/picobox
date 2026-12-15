@@ -2,11 +2,11 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
-use picobox_host::Run;
-use picobox_host::checkpoint;
-use picobox_host::env::{Entry, Env, Server, Snapshot, read_entry};
-use picobox_host::journal::{self, Header};
-use picobox_host::record::Recorder;
+use picobox_runtime::Run;
+use picobox_runtime::checkpoint;
+use picobox_runtime::env::{Entry, Env, Server, Snapshot, read_entry};
+use picobox_runtime::journal::{self, Header};
+use picobox_runtime::record::Recorder;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -176,7 +176,7 @@ fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
     // An EXEC (b'x') of no arguments whose argument count (at byte 6) says
     // five, and an EXEC of three bytes, too short for its flags and counts.
-    let mut counted = picobox_host::exec_message(0, "", "", &[], &[]);
+    let mut counted = picobox_runtime::exec_message(0, "", "", &[], &[]);
     counted[6] = 5;
     let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
     for ask in [counted, short] {
@@ -235,7 +235,7 @@ fn stdin_streams_as_it_comes() {
     let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
     let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
     let mut s = connected(&served);
-    s.write_all(&picobox_host::exec_message(0, "", "", &argv, &[])).unwrap();
+    s.write_all(&picobox_runtime::exec_message(0, "", "", &argv, &[])).unwrap();
     s.write_all(&stdin(b"a\n")).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
     s.write_all(&stdin(b"b\n")).unwrap();
@@ -244,7 +244,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
     assert_eq!(next_reply(&mut s).0, b'x');
     let mut s = connected(&served);
-    s.write_all(&picobox_host::exec_message(0, "", "", &["cat".to_owned()], &[])).unwrap();
+    s.write_all(&picobox_runtime::exec_message(0, "", "", &["cat".to_owned()], &[])).unwrap();
     s.write_all(&head(b'i', (64 << 10) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap(); // the server lets the client go
@@ -329,7 +329,7 @@ fn a_hung_up_client_kills_a_command_that_reads_nothing() {
     // Its sleeps' clock jumps, so it ends only when killed; its stdin
     // held open.
     let argv = ["sh", "-c", "while :; do sleep 1; done"].map(String::from);
-    s.write_all(&picobox_host::exec_message(0, "", "", &argv, &[])).unwrap();
+    s.write_all(&picobox_runtime::exec_message(0, "", "", &argv, &[])).unwrap();
     let mut to = s.try_clone().unwrap();
     // 8 MiB, more than any pipe and buffer between holds: the writes block.
     let sending = thread::spawn(move || {
@@ -943,7 +943,7 @@ impl Served {
         dir: &Path,
         name: &str,
         header: Header,
-        snapshot: Option<picobox_host::VmState>,
+        snapshot: Option<picobox_runtime::VmState>,
         listening: bool,
     ) -> Served {
         let socket = dir.join(format!("{name}.sock"));
@@ -958,7 +958,7 @@ impl Served {
             move || {
                 let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
-                let mut env = picobox_host::Live::new(
+                let mut env = picobox_runtime::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 if listening {
@@ -970,7 +970,7 @@ impl Served {
                     Some(snapshot) => snapshot.resume().unwrap(),
                     None => tests_common::boot(image(&header.image), &header.run),
                 };
-                picobox_host::env::serve(vm, host).unwrap();
+                picobox_runtime::env::serve(vm, host).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness
                 }
@@ -988,7 +988,7 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output, each ended by its code (`= <code>`).
 fn replay(file: &str) -> String {
-    let journal = picobox_host::journal::read(file.as_ref()).unwrap();
+    let journal = picobox_runtime::journal::read(file.as_ref()).unwrap();
     tests_common::replay(image(&reference("busybox")), &journal, true).0.output
 }
 
@@ -1050,7 +1050,7 @@ fn dump_writes_the_stream() {
     let mut stream = &stream[..];
     let (mut lines, mut data, mut mtimes) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     while let Some(Entry { head, path }) = read_entry(&mut stream).unwrap() {
-        let bytes = picobox_host::env::bytes(&mut stream, head.len).unwrap();
+        let bytes = picobox_runtime::env::bytes(&mut stream, head.len).unwrap();
         let path = path.display().to_string();
         let (kind, mode, len) = (head.kind as char, head.mode, head.len);
         let mut line = format!("{kind} {mode:o} {}/{} {len} {path}", head.uid, head.gid);
@@ -1117,7 +1117,7 @@ fn dump_changed_writes_the_changes() {
     let mut stream = &stream[..];
     let mut names = Vec::new();
     while let Some(Entry { head, path }) = read_entry(&mut stream).unwrap() {
-        picobox_host::env::bytes(&mut stream, head.len).unwrap();
+        picobox_runtime::env::bytes(&mut stream, head.len).unwrap();
         names.push(path.display().to_string());
     }
     names.sort();

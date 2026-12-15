@@ -3,7 +3,7 @@
 
 use super::args::usage;
 use super::{pid, print_name};
-use picobox_host::env::{Env, Snapshot, branches};
+use picobox_runtime::env::{Env, Snapshot, branches};
 use std::error::Error;
 use std::path::Path;
 
@@ -37,7 +37,7 @@ pub(super) fn branch_at(
     owner: &[&str],
 ) -> Result<(), Box<dyn Error>> {
     let end_with = end_with(owner)?;
-    branched(&picobox_host::env::replay(data, journal, at(n)?, end_with, false)?)
+    branched(&picobox_runtime::env::replay(data, journal, at(n)?, end_with, false)?)
 }
 
 /// `pbox branch <file>`, a checkpoint's.
@@ -47,7 +47,7 @@ pub(super) fn branch_checkpoint(
     owner: &[&str],
 ) -> Result<(), Box<dyn Error>> {
     let end_with = end_with(owner)?;
-    branched(&picobox_host::env::restore(data, file, end_with, false)?)
+    branched(&picobox_runtime::env::restore(data, file, end_with, false)?)
 }
 
 /// `pbox checkpoint <name> <checkpoint>`: the snapshot's or the
@@ -64,7 +64,7 @@ pub(super) fn checkpoint(data: &Path, name: &str, checkpoint: &str) -> Result<()
 /// `pbox restore <file>`: the checkpoint back to a snapshot.
 pub(super) fn restore(data: &Path, file: &str, owner: &[&str]) -> Result<(), Box<dyn Error>> {
     let end_with = end_with(owner)?;
-    print_name(picobox_host::env::restore(data, file, end_with, true)?.name())
+    print_name(picobox_runtime::env::restore(data, file, end_with, true)?.name())
 }
 
 /// `pbox replay <journal> --at <index>`: its first events to a snapshot.
@@ -75,15 +75,15 @@ pub(super) fn replay_at(
     owner: &[&str],
 ) -> Result<(), Box<dyn Error>> {
     let end_with = end_with(owner)?;
-    print_name(picobox_host::env::replay(data, journal, at(n)?, end_with, true)?.name())
+    print_name(picobox_runtime::env::replay(data, journal, at(n)?, end_with, true)?.name())
 }
 
 /// `pbox ps` (or `ls`): the environments and snapshots there are
-/// (`picobox_host::env::list`), oldest first, a line each: its name,
+/// (`picobox_runtime::env::list`), oldest first, a line each: its name,
 /// image, memory, address, and the source it was copied from and at what
 /// index. With `--json`, a record a line, as it is.
 pub(super) fn ps(data: &Path, json: bool) -> Result<(), Box<dyn Error>> {
-    let mut all = picobox_host::env::list(data)?;
+    let mut all = picobox_runtime::env::list(data)?;
     all.sort_by_key(|status| status.started);
     if json {
         all.iter().for_each(|status| println!("{}", serde_json::to_string(status).unwrap()));

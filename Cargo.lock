@@ -195,23 +195,6 @@ name = "picobox-abi"
 version = "0.1.0"
 
 [[package]]
-name = "picobox-host"
-version = "0.1.0"
-dependencies = [
- "kvm-bindings",
- "libc",
- "linux-raw-sys",
- "picobox-abi",
- "picobox-image",
- "picobox-init",
- "picobox-kernel",
- "picobox-vmm",
- "rustc-demangle",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "picobox-image"
 version = "0.1.0"
 dependencies = [
@@ -241,8 +224,8 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "picobox-abi",
- "picobox-host",
  "picobox-image",
+ "picobox-runtime",
  "ring",
  "serde",
  "serde_json",
@@ -254,8 +237,25 @@ dependencies = [
 name = "picobox-py"
 version = "0.1.0"
 dependencies = [
- "picobox-host",
+ "picobox-runtime",
  "pyo3",
+ "serde_json",
+]
+
+[[package]]
+name = "picobox-runtime"
+version = "0.1.0"
+dependencies = [
+ "kvm-bindings",
+ "libc",
+ "linux-raw-sys",
+ "picobox-abi",
+ "picobox-image",
+ "picobox-init",
+ "picobox-kernel",
+ "picobox-vmm",
+ "rustc-demangle",
+ "serde",
  "serde_json",
 ]
 
@@ -499,8 +499,8 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "picobox-abi",
- "picobox-host",
  "picobox-oci",
+ "picobox-runtime",
  "serde_json",
  "tests-syscalls",
 ]
@@ -509,7 +509,7 @@ dependencies = [
 name = "tests-images"
 version = "0.1.0"
 dependencies = [
- "picobox-host",
+ "picobox-runtime",
  "serde_json",
  "tests-common",
 ]
@@ -520,10 +520,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "picobox-abi",
- "picobox-host",
  "picobox-image",
  "picobox-oci",
  "picobox-py",
+ "picobox-runtime",
  "serde_json",
  "tar",
  "tests-common",
@@ -536,7 +536,7 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "picobox-abi",
- "picobox-host",
+ "picobox-runtime",
  "tests-common",
 ]
 

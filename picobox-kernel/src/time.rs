@@ -32,7 +32,7 @@ pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 pub const SEC: u64 = 1_000_000_000;
 
 /// The two numbers every clock is made of, in ns, and rdtsc's noise.
-#[repr(C)] // `now` first, because the host's trace reads it (picobox-host/src/trace.rs)
+#[repr(C)] // `now` first, because the host's trace reads it (picobox-runtime/src/trace.rs)
 struct Clock {
     /// Time since boot. It advances `CHARGE` per syscall and rdtsc, so work
     /// takes time and loops waiting for time to pass still finish, and it

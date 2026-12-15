@@ -5,9 +5,9 @@
 //! FIXTURE under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use picobox_host::journal::Header;
-use picobox_host::record::Recorder;
-use picobox_host::{Exit, ImageFile, Live};
+use picobox_runtime::journal::Header;
+use picobox_runtime::record::Recorder;
+use picobox_runtime::{Exit, ImageFile, Live};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
@@ -301,14 +301,14 @@ fn signals_traced() {
         let mut journal = Vec::new();
         let mut record =
             Recorder::new(Live::new(Captured::default()), &mut journal, &header, None).unwrap();
-        let mut vm = picobox_host::boot(data(), image, &header.run, false).unwrap();
+        let mut vm = picobox_runtime::boot(data(), image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            picobox_host::run_with(&mut vm, &mut record, Some(&mut trace)).map(|(ran, _)| ran)
+            picobox_runtime::run_with(&mut vm, &mut record, Some(&mut trace)).map(|(ran, _)| ran)
         } else {
-            picobox_host::run(&mut vm, &mut record)
+            picobox_runtime::run(&mut vm, &mut record)
         };
-        let picobox_host::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
+        let picobox_runtime::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
         let output = record.finish().unwrap().source.output;
         (journal, output, exit, String::from_utf8(trace).unwrap())
     };
@@ -331,13 +331,14 @@ fn signals_traced() {
 fn syscallregs_probed() {
     let image = image("syscallregs");
     let mut vm =
-        picobox_host::boot(data(), image, &test_run(&["/syscallregs"], &[], "/"), false).unwrap();
-    picobox_host::trace::probe(&vm, &[picobox_host::trace::HANDLE_SYSCALL]).unwrap();
+        picobox_runtime::boot(data(), image, &test_run(&["/syscallregs"], &[], "/"), false)
+            .unwrap();
+    picobox_runtime::trace::probe(&vm, &[picobox_runtime::trace::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
-    let at = picobox_host::trace::HANDLE_SYSCALL;
+    let at = picobox_runtime::trace::HANDLE_SYSCALL;
     let ran = vm.run(&mut host).unwrap();
-    assert!(matches!(ran, picobox_host::Ran::Debug { pc, .. } if pc == at), "{ran:?}");
-    let report = picobox_host::trace::report(&vm).unwrap();
+    assert!(matches!(ran, picobox_runtime::Ran::Debug { pc, .. } if pc == at), "{ran:?}");
+    let report = picobox_runtime::trace::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in picobox_kernel::handle_syscall\n");
     assert!(report.contains(&named), "{report}");
@@ -543,9 +544,9 @@ fn freedfault() {
         let run = test_run(&[&["/freedfault"], args].concat(), &[], "/");
         let mut vm = boot(image("freedfault"), &run);
         let mut host = Live::new(Captured::default());
-        let ran = picobox_host::run(&mut vm, &mut host).unwrap();
+        let ran = picobox_runtime::run(&mut vm, &mut host).unwrap();
         assert_eq!(tests_common::exited(ran), Exit::Code(0));
-        let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_PAGE_BYTES) as usize;
+        let len = (picobox_runtime::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_PAGE_BYTES) as usize;
         let bytes = &vm.memory.guest_bytes()[HUGE_PAGES.0 as usize..][..len];
         // Each record's first u16 is its count (abi's `HugePage`).
         let (records, _) = bytes.as_chunks::<{ HUGE_PAGE_BYTES as usize }>();

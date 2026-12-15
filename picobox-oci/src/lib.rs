@@ -1,4 +1,4 @@
-//! Images into the store (`picobox_host::store` has its layout), the code
+//! Images into the store (`picobox_runtime::store` has its layout), the code
 //! that `pbox`, which serves every VM, links none of: a pull from a
 //! registry (`registry`, over TLS) or a `docker save` (`load`), each blob
 //! checked against its digest; the conversion of a layer to our format
@@ -19,12 +19,12 @@ mod registry;
 
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 
-use picobox_host::ImageFile;
-use picobox_host::oci::{
+use picobox_runtime::ImageFile;
+use picobox_runtime::oci::{
     Reference, Version, blob, digest, edit_names, is_complete, is_here, lock_names, name,
     read_json, resolve, sha256_hex,
 };
-use picobox_host::store::{
+use picobox_runtime::store::{
     Stored, changeset, if_there, layer_files, layer_path, meta_path, write_aside,
 };
 use registry::fetch;
@@ -254,8 +254,8 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use picobox_host::oci::qualified;
-    use picobox_host::store::stored_files;
+    use picobox_runtime::oci::qualified;
+    use picobox_runtime::store::stored_files;
     use serde_json::json;
     use std::process;
 

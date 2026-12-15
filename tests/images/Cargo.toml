@@ -16,7 +16,7 @@ path = "main.rs"
 
 [dev-dependencies]
 tests-common = { path = "../common" }
-picobox-host = { path = "../../picobox-host" }
+picobox-runtime = { path = "../../picobox-runtime" }
 serde_json = "1.0.154"
 
 [lints]

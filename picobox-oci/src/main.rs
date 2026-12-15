@@ -4,11 +4,11 @@
 //! code: TLS, HTTP, archives (running.md).
 
 // `pbox`'s too: a user types `pbox` for either's commands.
-#[path = "../../picobox-host/src/bin/args.rs"]
+#[path = "../../picobox-runtime/src/bin/args.rs"]
 mod args;
 
 use args::{memory, reference, usage, value};
-use picobox_host::store;
+use picobox_runtime::store;
 use std::error::Error;
 use std::io;
 use std::path::Path;

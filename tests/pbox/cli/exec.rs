@@ -398,7 +398,7 @@ fn a_dropped_message_leaves_waiting_stdin_whole() {
     let socket = tests_common::data().join(format!("run/{}.sock", name.0));
     let argv = ["sh", "-c", "sleep 2; tr -d a | wc -c"].map(String::from);
     // Its head and payload, as it goes.
-    let exec = picobox_host::exec_message(0, "", "", &argv, &[]);
+    let exec = picobox_runtime::exec_message(0, "", "", &argv, &[]);
     let message = |kind: u8, payload: &[u8]| {
         let len = (payload.len() as u32).to_le_bytes();
         [&[kind][..], &len, payload].concat()

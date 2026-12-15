@@ -162,7 +162,7 @@ print("ok")
     let mut python = python();
     python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(FORGED);
     // Where this process can open the counter, a counted exec's server can.
-    let counter = picobox_host::counts::timed_counter();
+    let counter = picobox_runtime::counts::timed_counter();
     python.arg(if counter.is_ok() { "counter" } else { "none" });
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
@@ -283,7 +283,7 @@ print("ok")
         .args(["-c", script])
         .arg(&busybox)
         .arg(&dir);
-    python.args([picobox_host::COMMIT, env!("CARGO_PKG_VERSION")]);
+    python.args([picobox_runtime::COMMIT, env!("CARGO_PKG_VERSION")]);
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(store.parent().unwrap());
@@ -548,7 +548,7 @@ fn scratch(name: &str) -> PathBuf {
 fn store_of(name: &str, reference: &str) -> PathBuf {
     tests_common::image(reference); // pulled, if the tests' store lacks it
     let shared = tests_common::data();
-    let hex = picobox_host::oci::resolve(shared, reference).unwrap().unwrap();
+    let hex = picobox_runtime::oci::resolve(shared, reference).unwrap().unwrap();
     // The test process's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();
     let home = shared.with_extension(format!("py-{name}-{}", std::process::id()));

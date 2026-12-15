@@ -10,7 +10,7 @@ publish.workspace = true
 
 # The guest's init, /pbox-init (docs/environments.md, "init"): a static
 # program built for the bare-metal target, as the test programs are, which
-# picobox-host embeds (its Cargo.toml's artifact dependency) as a file of our
+# picobox-runtime embeds (its Cargo.toml's artifact dependency) as a file of our
 # layer, and the kernel boots as pid 1. Its protocol with the host is
 # picobox-abi's (`init`).
 

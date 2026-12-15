@@ -5,7 +5,7 @@ process, the API socket, and the operations that copy or persist environment
 state (branch, snapshot, checkpoint, restore, and replay to an index). For CLI
 usage and flags, see [running.md](running.md).
 
-## Live environments (`picobox-host/src/env/`)
+## Live environments (`picobox-runtime/src/env/`)
 
 Agent harnesses typically start a long-lived container and run a sequence of
 commands in it, much like `docker run -d` and `docker exec`. `pbox` mirrors
@@ -39,7 +39,7 @@ with those flags instead ([running.md](running.md#syscall-tracing---trace)).
 
 ### Client API and command execution
 
-The client side lives in `picobox_host::env`:
+The client side lives in `picobox_runtime::env`:
 
 - `Env` (`Env::open`, `run/<name>.sock`) runs commands (`exec`), creates
   copies (`branch` returning an `Env`, `snapshot` returning a `Snapshot`),
@@ -224,7 +224,7 @@ Each JSON record contains:
   ([network.md](network.md)); `pbox branch` prints these to stderr.
 - `memory`: `0` on disk; populated with `VmRSS` in bytes when listed.
 
-`picobox_host::env::list` (`pbox ps`, `pbox ls`, `picobox.list()`) reads
+`picobox_runtime::env::list` (`pbox ps`, `pbox ls`, `picobox.list()`) reads
 `run/*.json` and `/proc` directly without ever connecting to an API socket.
 Connecting to a live socket would wake an idle guest and append events to its
 journal, shifting journal indexes. Records whose pid no longer matches
@@ -345,7 +345,7 @@ Key properties:
   mode `0600` (existing or invalid names are refused). Because restores map the
   file directly, checkpoints are never overwritten or truncated in place.
 - **Single-pass streaming:** The snapshot's child writes the format documented
-  in `picobox-host/src/checkpoint.rs` directly from memory to disk (`t` with
+  in `picobox-runtime/src/checkpoint.rs` directly from memory to disk (`t` with
   path, then `w` on completion). If the write fails or is killed before `w`,
   the client removes the partial file. A live environment continues running as
   soon as its millisecond snapshot finishes.
@@ -361,7 +361,7 @@ Key properties:
 **Costs:** File size is roughly the amount of memory the guest has written.
 Writing takes milliseconds to ~0.1 s; mapped restores take milliseconds.
 
-## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
+## Restore (`picobox_runtime::env::restore`, `pbox restore <file>`)
 
 `pbox restore <file>` loads a checkpoint into a snapshot (requiring the image
 to be present in the local store) and prints its name:
@@ -380,7 +380,7 @@ with host connections reset and the original boot console setting (`--console`
 cannot be changed after boot). `--end-with <pid>` binds the snapshot and its
 branches to an owner process.
 
-## Replay to an index (`picobox_host::env::replay`, `pbox replay <journal> --at <index>`)
+## Replay to an index (`picobox_runtime::env::replay`, `pbox replay <journal> --at <index>`)
 
 `pbox replay <journal> --at <index>` reconstructs a recorded environment as a
 snapshot at any event index in its journal, even after the original environment

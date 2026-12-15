@@ -3,12 +3,12 @@
 //! keeps its output (`Captured`).
 
 use picobox_abi::*;
-use picobox_host::journal::{self, Header};
-use picobox_host::oci::EARLIEST;
-use picobox_host::record::Recorder;
-use picobox_host::replay::Replay;
-use picobox_host::{Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
 use picobox_oci::{Changeset, Kind, LayerBuilder, Node};
+use picobox_runtime::journal::{self, Header};
+use picobox_runtime::oci::EARLIEST;
+use picobox_runtime::record::Recorder;
+use picobox_runtime::replay::Replay;
+use picobox_runtime::{Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
@@ -43,7 +43,7 @@ pub fn data() -> &'static Path {
                 let _ = fs::remove_dir_all(dir.path()); // another's, if it can't
             }
         }
-        let store = picobox_host::store::data_dir().with_file_name("picobox-test-store");
+        let store = picobox_runtime::store::data_dir().with_file_name("picobox-test-store");
         let home = tmp.join(format!("pbox-test-{}", process::id()));
         let _ = fs::remove_dir_all(&home); // a gone process's of this pid
         let data = home.join("picobox");
@@ -92,7 +92,7 @@ pub fn pbox() -> &'static Path {
         let dir = Path::new(env!("OUT_DIR")).join("pbox");
         fs::create_dir_all(&dir).unwrap();
         let bins = [
-            ("pbox", env!("CARGO_BIN_FILE_PICOBOX_HOST_pbox")),
+            ("pbox", env!("CARGO_BIN_FILE_PICOBOX_RUNTIME_pbox")),
             ("pbox-oci", env!("CARGO_BIN_FILE_PICOBOX_OCI_pbox-oci")),
         ];
         for (name, built) in bins {
@@ -109,10 +109,10 @@ pub fn pbox() -> &'static Path {
 
 /// The config of `reference` in the data directory `data` (the tests'
 /// `data()`, or a caller's own), pulled first if it isn't (as `image`).
-pub fn config(data: &Path, reference: &str) -> picobox_host::oci::Config {
+pub fn config(data: &Path, reference: &str) -> picobox_runtime::oci::Config {
     mapped(data, reference);
-    let hex = picobox_host::oci::resolve(data, reference).unwrap().unwrap();
-    picobox_host::oci::config(data, &hex).unwrap()
+    let hex = picobox_runtime::oci::resolve(data, reference).unwrap().unwrap();
+    picobox_runtime::oci::config(data, &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -248,12 +248,12 @@ impl From<Piped> for Captured {
 /// `PATH` as an image's config gives it by default, as an environment
 /// variable.
 pub static PATH: LazyLock<String> =
-    LazyLock::new(|| format!("PATH={}", picobox_host::oci::DEFAULT_PATH));
+    LazyLock::new(|| format!("PATH={}", picobox_runtime::oci::DEFAULT_PATH));
 
 /// A VM for `run` on `image`, as a test makes one: the kernel's console
 /// on (tests read it).
 pub fn boot(image: &[ImageFile], run: &Run) -> Vm {
-    picobox_host::boot(data(), image, run, true).unwrap()
+    picobox_runtime::boot(data(), image, run, true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -266,7 +266,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         cwd: cwd.into(),
         user: String::new(),
         boot_time_ns: EARLIEST,
-        ram: picobox_host::RAM_SIZE,
+        ram: picobox_runtime::RAM_SIZE,
         serve: false,
     }
 }
@@ -306,7 +306,7 @@ pub fn vm_header(image: &[ImageFile], header: &Header, stdin: Option<&[u8]>) -> 
     first
 }
 
-/// Run `cmd` on `image` once, with the host's trace (`picobox_host::run_with`'s): a line per
+/// Run `cmd` on `image` once, with the host's trace (`picobox_runtime::run_with`'s): a line per
 /// syscall after the kernel's console: the outcome, and the console; None
 /// without a PMU (`has_pmu`).
 pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> {
@@ -317,7 +317,7 @@ pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> 
     let mut vm = boot(image, &test_run(cmd, &[], "/"));
     let mut trace = Vec::new();
     let trace_to = Some(&mut trace as &mut dyn io::Write);
-    let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to).unwrap().0);
+    let exit = exited(picobox_runtime::run_with(&mut vm, &mut host, trace_to).unwrap().0);
     let (outcome, log) = outcome(&host.source, exit);
     Some((outcome, log + &String::from_utf8_lossy(&trace)))
 }
@@ -331,9 +331,9 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u6
     }
     let mut host = Live::new(Captured::default());
     let mut vm = boot(image, &test_run(cmd, &[&PATH], "/"));
-    let counter = picobox_host::trace::counter().expect("perf's counter (./setup.sh allows it)");
-    let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    Some((outcome(&host.source, exit).0, picobox_host::trace::count(&counter).unwrap()))
+    let counter = picobox_runtime::trace::counter().expect("perf's counter (./setup.sh allows it)");
+    let exit = exited(picobox_runtime::run(&mut vm, &mut host).unwrap());
+    Some((outcome(&host.source, exit).0, picobox_runtime::trace::count(&counter).unwrap()))
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
@@ -346,8 +346,8 @@ pub fn run_on<H: Responder>(
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = picobox_host::boot(data(), image, run, console).unwrap();
-    let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
+    let mut vm = picobox_runtime::boot(data(), image, run, console).unwrap();
+    let exit = exited(picobox_runtime::run(&mut vm, &mut host).unwrap());
     outcome(&finish(host, &exit).unwrap(), exit)
 }
 
@@ -398,8 +398,8 @@ pub fn free_port() -> u16 {
 pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = picobox_host::boot(data(), image, &header.run, console).unwrap();
-    let ran = picobox_host::run(&mut vm, &mut replay);
+    let mut vm = picobox_runtime::boot(data(), image, &header.run, console).unwrap();
+    let ran = picobox_runtime::run(&mut vm, &mut replay);
     let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
     let exit = exited(ran);
     outcome(&replay.finish().unwrap(), exit)
@@ -510,7 +510,7 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
         Ok(builder.finish()?)
     };
     picobox_oci::convert(&aside, write).unwrap();
-    let changeset = picobox_host::store::changeset;
+    let changeset = picobox_runtime::store::changeset;
     fs::rename(changeset(&aside), changeset(&path)).unwrap();
     fs::rename(&aside, &path).unwrap();
     ImageFile::open(&path).unwrap()
@@ -699,7 +699,7 @@ fn reap() {
 /// VM); any other error is a host not set up, which fails.
 pub fn has_pmu() -> bool {
     static OPENS: OnceLock<bool> = OnceLock::new();
-    let opens = *OPENS.get_or_init(|| match picobox_host::trace::counter() {
+    let opens = *OPENS.get_or_init(|| match picobox_runtime::trace::counter() {
         Ok(_) => true,
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => false,
         Err(error) => panic!("perf's counter (./setup.sh allows it): {error}"),

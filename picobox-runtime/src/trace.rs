@@ -52,7 +52,7 @@ pub(crate) fn name(nr: u64) -> String {
     named.map_or_else(|| nr.to_string(), str::to_string)
 }
 
-/// A trace under way (`picobox_host::run_with`'s): a line to `out` for
+/// A trace under way (`picobox_runtime::run_with`'s): a line to `out` for
 /// each syscall: the journal's index at its entry (`pbox replay --at` it
 /// stops just before it), virtual time (ns), the thread (its slot in the
 /// kernel's table), the name, the first three arguments, the result (an

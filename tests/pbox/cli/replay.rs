@@ -6,8 +6,8 @@ use super::*;
 /// The events `journal` holds so far: an index after the commands that
 /// have returned.
 fn index(journal: &str) -> usize {
-    let bytes = picobox_host::journal::read(journal.as_ref()).unwrap();
-    picobox_host::journal::events(picobox_host::journal::parse(&bytes).unwrap().1).count()
+    let bytes = picobox_runtime::journal::read(journal.as_ref()).unwrap();
+    picobox_runtime::journal::events(picobox_runtime::journal::parse(&bytes).unwrap().1).count()
 }
 
 /// `cmd` run in environment `name`, by `pbox exec --index`: the index it
@@ -195,7 +195,8 @@ fn replay_at_a_checkpoints_index_reads_no_journal() {
     let checkpoint = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
     pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
     pbox(&["stop", &id]);
-    let header = picobox_host::checkpoint::header(&mut std::fs::File::open(&checkpoint).unwrap());
+    let header =
+        picobox_runtime::checkpoint::header(&mut std::fs::File::open(&checkpoint).unwrap());
     let at = header.unwrap().2;
     let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();
     mode(0o200);

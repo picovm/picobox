@@ -1,12 +1,12 @@
 //! picobox's Python binding: `picobox.Env` and `picobox.Snapshot`
-//! over `picobox_host::env`, the client `pbox` itself is (docs/running.md,
+//! over `picobox_runtime::env`, the client `pbox` itself is (docs/running.md,
 //! "Python"). A start spawns `pbox` (a fork inside a Python process of
 //! many threads could deadlock its child on a lock another thread held)
 //! and attaches to the new environment's API socket; everything else
 //! is a request on that socket, in this process, on the caller's thread
 //! (a command's timeout is the socket's: `Env::exec`'s deadline).
 
-use picobox_host::env;
+use picobox_runtime::env;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -72,7 +72,7 @@ struct Ran {
 #[pyfunction]
 fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let loads = py.import("json")?.getattr("loads")?;
-    let all = env::list(&picobox_host::store::data_dir())?;
+    let all = env::list(&picobox_runtime::store::data_dir())?;
     all.iter().map(|status| loads.call1((serde_json::to_string(status).unwrap(),))).collect()
 }
 
@@ -80,9 +80,9 @@ fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
 /// start of it runs; None if it isn't there.
 #[pyfunction]
 fn digest(image: &str) -> PyResult<Option<String>> {
-    let data = picobox_host::store::data_dir();
+    let data = picobox_runtime::store::data_dir();
     let hex =
-        picobox_host::oci::resolve(&data, image).map_err(|e| Error::new_err(e.to_string()))?;
+        picobox_runtime::oci::resolve(&data, image).map_err(|e| Error::new_err(e.to_string()))?;
     Ok(hex.map(|hex| format!("sha256:{hex}")))
 }
 
@@ -90,7 +90,7 @@ fn digest(image: &str) -> PyResult<Option<String>> {
 /// (`pbox --version`'s) as a PEP 440 local label, `+g<short>[.dirty]`.
 fn version() -> String {
     let package = env!("CARGO_PKG_VERSION");
-    let commit = picobox_host::COMMIT;
+    let commit = picobox_runtime::COMMIT;
     let (hex, dirty) = match commit.strip_suffix("-dirty") {
         Some(hex) => (hex, ".dirty"),
         None => (commit, ""),
@@ -102,8 +102,8 @@ fn version() -> String {
 /// <image>`): the bytes removed.
 #[pyfunction]
 fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
-    let data = picobox_host::store::data_dir();
-    let gone = py.detach(|| picobox_host::store::gc(&data, &[image]).map_err(|e| e.to_string()));
+    let data = picobox_runtime::store::data_dir();
+    let gone = py.detach(|| picobox_runtime::store::gc(&data, &[image]).map_err(|e| e.to_string()));
     let gone = gone.map_err(Error::new_err)?;
     Ok(gone.iter().map(|(_, size)| size).sum())
 }
@@ -113,7 +113,7 @@ impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
     #[staticmethod]
     fn open(name: &str) -> PyResult<Env> {
-        Ok(Env::of(env::Env::open(&picobox_host::store::data_dir(), name).map_err(ended)?))
+        Ok(Env::of(env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?))
     }
 
     #[getter]
@@ -427,7 +427,7 @@ fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
             return Err(Error::new_err(String::from_utf8_lossy(&made.stderr).trim().to_owned()));
         }
         let name = String::from_utf8_lossy(&made.stdout);
-        let snapshot = env::Snapshot::open(&picobox_host::store::data_dir(), name.trim());
+        let snapshot = env::Snapshot::open(&picobox_runtime::store::data_dir(), name.trim());
         Ok(Snapshot { snapshot: snapshot.map_err(ended)? })
     })
 }
@@ -473,7 +473,8 @@ fn started(
             server.wait()?;
             return Err(Error::new_err(why.trim().to_owned()));
         }
-        let env = env::Env::open(&picobox_host::store::data_dir(), name.trim()).map_err(ended)?;
+        let env =
+            env::Env::open(&picobox_runtime::store::data_dir(), name.trim()).map_err(ended)?;
         if detach {
             server.wait()?; // `pbox run -d` exits once the environment is up
             return Ok(Env::of(env));

@@ -9,7 +9,7 @@ members = ["picobox-*", "tests/*"]
 # only with their `programs` feature, which tests-common's artifact
 # dependency turns on; pbox embeds the kernel and the tests run the
 # programs.
-default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-host", "picobox-oci", "tests/*"]
+default-members = ["picobox-abi", "picobox-image", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
 resolver = "3"
 
 [workspace.package]
@@ -35,7 +35,7 @@ redundant_else = "warn"
 [workspace.dependencies]
 picobox-abi = { path = "picobox-abi" }
 picobox-image = { path = "picobox-image" }
-# The VMM's, and the trace's (picobox-host/src/trace.rs) on the `Vm`'s `vcpu`.
+# The VMM's, and the trace's (picobox-runtime/src/trace.rs) on the `Vm`'s `vcpu`.
 kvm-bindings = "0.14.2"
 
 # The kernel and guest programs can't unwind; this also lets editors check
@@ -67,7 +67,7 @@ panic = "abort"
 # One unit, so unrelated edits don't move the guest's instruction counts
 # by changing the layout. The kernel may use a Haswell's integer
 # instructions (debug's too), which the guest's pinned CPUID has and pbox
-# checks the host for (picobox-host's `host_has_kernel_features`); no SSE
+# checks the host for (picobox-runtime's `host_has_kernel_features`); no SSE
 # or AVX, whose registers a syscall's entry doesn't save.
 [profile.release.package.picobox-kernel]
 codegen-units = 1
@@ -80,16 +80,16 @@ rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 # Python, is a package of its own, linked dynamically, which a
 # +crt-static unit can't be; the host's library in it was built so too,
 # which changes no code of it (none reads the feature).
-[profile.release.package.picobox-host]
+[profile.release.package.picobox-runtime]
 rustflags = ["-Ctarget-feature=+crt-static"]
-[profile.dev.package.picobox-host]
+[profile.dev.package.picobox-runtime]
 rustflags = ["-Ctarget-feature=+crt-static"]
 [profile.release.package.picobox-oci]
 rustflags = ["-Ctarget-feature=+crt-static"]
 [profile.dev.package.picobox-oci]
 rustflags = ["-Ctarget-feature=+crt-static"]
 
-# The kernel and the test programs build as build dependencies (picobox-host's,
+# The kernel and the test programs build as build dependencies (picobox-runtime's,
 # tests'), whose settings are these and not the profile's: here, release's.
 [profile.release.build-override]
 opt-level = 3

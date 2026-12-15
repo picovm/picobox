@@ -9,8 +9,8 @@ deterministic, replaying the recorded inputs reproduces the entire run offline.
 
 ## How journals work
 
-Recording, replay, and the binary format live in `picobox-host/src/record.rs`,
-`picobox-host/src/replay.rs`, and `picobox-host/src/journal.rs`.
+Recording, replay, and the binary format live in `picobox-runtime/src/record.rs`,
+`picobox-runtime/src/replay.rs`, and `picobox-runtime/src/journal.rs`.
 
 ### Structure
 
@@ -133,7 +133,7 @@ A journal **index** is the count of events delivered so far. Because a VM stops
 only after a hypercall response ([vmm.md](vmm.md)), replay can stop at any
 event—even mid-command.
 
-`pbox replay <journal> --at <index>` (`picobox_host::env::replay`) produces a
+`pbox replay <journal> --at <index>` (`picobox_runtime::env::replay`) produces a
 snapshot of the environment as it stood after `<index>` events:
 
 1. It scans beside the journal for checkpoints named
