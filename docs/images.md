@@ -245,8 +245,10 @@ and step caches are stored under `builds/`.
   leftover temporary files no longer reachable from any remaining name.
 - **Bare `pbox gc`:** Sweeps unreachable objects, plus older format version
   directories, dead records and sockets in `run/`, other builds' step caches in
-  `builds/cache/`, and other builds' kernels in `kernel/` (checkpoints always
-  restore with the current build's kernel).
+  `builds/cache/`, other builds' kernels in `kernel/` (checkpoints always
+  restore with the current build's kernel), and other builds' init layers
+  (`ours-<digest>` in `meta/`), which `pbox gc <image>` leaves, so builds
+  sharing a store (as the tests' is) don't take each other's.
 
 Unreferenced files younger than `store::GRACE` (10 minutes) are spared so
 concurrent pulls or builds are not disturbed; images explicitly forgotten via

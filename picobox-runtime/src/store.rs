@@ -228,8 +228,8 @@ pub fn step_cache(data: &Path) -> PathBuf {
 /// `pbox gc`, the one way anything in the store is deleted: the names
 /// `images` go (nothing goes if one isn't there), then all in the current
 /// versions' oci/, layers/, and meta/ that the remaining names don't reach.
-/// With no `images`, older versions' directories, other builds' kernels
-/// and step caches, and gone servers' files go too. Under the names' lock,
+/// With no `images`, older versions' directories, other builds' kernels,
+/// init layers and step caches, and gone servers' files go too. Under the names' lock,
 /// so nothing gc takes is named meanwhile; what no name reached before,
 /// written within `GRACE`, stays. Returns each path removed and its size on disk.
 pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
@@ -261,8 +261,14 @@ pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn E
     // eviction frees its disk: an image forgotten.
     let goes_now = reached(data, &forgotten)?;
     let young_since = SystemTime::now() - GRACE;
+    // Another build's init layer is no image's: as its kernel, only a bare
+    // gc takes it (a store builds share, as tests' is, keeps each's).
+    let is_others_ours = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        !images.is_empty() && name.starts_with("ours-")
+    };
     let keeps = |path: &Path| -> io::Result<bool> {
-        if keep.contains(path) {
+        if keep.contains(path) || is_others_ours(path) {
             return Ok(true);
         }
         if goes_now.contains(path) {
@@ -572,6 +578,10 @@ mod tests {
         fs::create_dir_all(data.join("kernel")).unwrap();
         fs::write(&stale_kernel, b"kernel").unwrap();
         aged(&stale_kernel);
+        // So is another build's init layer (a store shared by builds).
+        let stale_ours = meta_path(&data, "ours-0123456789abcdef");
+        fs::write(&stale_ours, b"ours").unwrap();
+        aged(&stale_ours);
         let swept = gc(&data, &[&pinned(&gone)]).unwrap();
         let mut swept: Vec<PathBuf> = swept.into_iter().map(|g| g.0).collect();
         swept.sort();
@@ -580,7 +590,7 @@ mod tests {
         assert!(meta_path(&data, &kept).exists() && layer_path(&data, &shared).exists());
         assert!(is_complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
-        assert!(stale_kernel.exists());
+        assert!(stale_kernel.exists() && stale_ours.exists());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A name not there (now `gone`) fails the gc, the names before it kept.
         assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)]).is_err());
@@ -665,6 +675,8 @@ mod tests {
         let unnamed_blocks = layer_path(&data, &unnamed);
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.push(stale_kernel);
+        goes.push(meta_path(&data, "ours-0123456789abcdef"));
+        fs::write(meta_path(&data, "ours-0123456789abcdef"), b"ours").unwrap();
         goes.sort();
         assert!(gc(&data, &[]).unwrap().is_empty(), "a young file went");
         goes.iter().for_each(|path| aged(path));
