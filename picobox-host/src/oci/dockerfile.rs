@@ -21,9 +21,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::{self, Stdio};
 
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
 /// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
@@ -434,19 +433,20 @@ impl Building<'_> {
         journal: &Path,
     ) -> Result<(u64, (String, u64)), Box<dyn Error>> {
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-        // Named as the stage's, for the `pbox run` of it.
-        let (hex, _) = self.stored()?;
-        let image = self.stage_name()?;
-        oci::name_stored(self.data, &image, &hex)?;
-        let owner = process::id().to_string();
-        let memory = self.memory.map(|bytes| bytes.to_string());
-        let memory = memory.iter().flat_map(|bytes| ["-m", bytes]);
         // Its own command: none needed, the RUN is an exec.
-        let start =
-            ["run", "-d", "--end-with", &owner, "--journal", journal, "--entrypoint", "true"];
-        let args: Vec<&str> = start.into_iter().chain(memory).chain([image.as_str()]).collect();
-        let (mut server, name) = pbox(&args)?;
-        let env = env::Env::open(self.data, &name)?;
+        let entrypoint = Some("true");
+        let memory = self.memory;
+        let opts = env::Options {
+            journal: Some(journal),
+            entrypoint,
+            memory,
+            owner: Some(env::Owner::Us), // the RUN's VM ends with the build, killed too
+            ..Default::default()
+        };
+        let stored = self.stored()?;
+        let (layers, header) = env::plan(self.data, stored, &[], &opts)?;
+        let hex = header.image.clone();
+        let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
@@ -455,7 +455,6 @@ impl Building<'_> {
             Ok((0, at, _)) => at,
             failed => {
                 let _ = env.stop();
-                let _ = server.wait();
                 let (code, ..) = failed?; // an exec's own error as it is
                 // Where `build` keeps it, with the image it ran on.
                 let build = self.record.file_name().unwrap();
@@ -464,9 +463,7 @@ impl Building<'_> {
                 return Err(format!("exit code {code}; its journal: {}", kept.display()).into());
             }
         };
-        let layer = env.changes_then_stop(&hex);
-        server.wait()?;
-        Ok((at, layer?))
+        Ok((at, env.changes_then_stop(&hex)?))
     }
 
     /// COPY `[--from=<source>] <src>... <dest>`, into a layer the host
@@ -665,9 +662,9 @@ impl Building<'_> {
     }
 }
 
-/// The layer of the RUN `journal` recorded, made again: an environment
-/// branched from its replay to the end of its command, `at`, its changes
-/// dumped; an error unless it is `layer`, the build's.
+/// The layer of the RUN `journal` recorded, made again: a snapshot replayed
+/// to the end of its command, `at`, branched, its changes dumped; an error
+/// unless it is `layer`, the build's.
 fn replay_run(
     data: &Path,
     journal: &Path,
@@ -676,14 +673,14 @@ fn replay_run(
 ) -> Result<(String, u64), Box<dyn Error>> {
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-    // Its server is the replay's fork; the `pbox` that made it has ended.
-    let (at, owner) = (at.to_string(), process::id().to_string());
-    let (mut branching, name) = pbox(&["branch", journal, "--at", &at, "--end-with", &owner])?;
-    branching.wait()?;
-    let env = env::Env::open(data, &name)?;
+    let snapshot = env::replay(data, journal, at, None, false)?;
+    let env = snapshot.branch();
+    let stopped = snapshot.stop();
+    let env = env?;
     let again = env.changes_then_stop(&header.image);
+    stopped?;
     // The branch's own journal, a branch of the build's.
-    let _ = fs::remove_file(format!("{journal}.{name}"));
+    let _ = fs::remove_file(format!("{journal}.{}", env.name()));
     let again = again?;
     if again.0 != layer {
         return Err(
@@ -691,30 +688,6 @@ fn replay_run(
         );
     }
     Ok(again)
-}
-
-/// `pbox <args>`, `--end-with` this process among them, the `pbox` beside
-/// this binary (as it execs this one: running.md), and the name of the
-/// environment it printed once it was up: so this process boots no VM, and
-/// a build killed mid-RUN (SIGKILL, or a ^C, which misses the server's
-/// process group) takes the RUN's environment with it. Its process, to be
-/// waited for: a `run -d`'s serves the environment until it is stopped.
-fn pbox(args: &[&str]) -> Result<(process::Child, String), Box<dyn Error>> {
-    let pbox = std::env::current_exe()?.with_file_name("pbox");
-    let mut pbox = process::Command::new(pbox);
-    pbox.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = pbox.spawn()?;
-    // Its stdout to its end: the name once up (then /dev/null), or nothing.
-    let mut name = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut name)?;
-    if name.trim().is_empty() {
-        let mut why = String::new();
-        child.stderr.take().unwrap().read_to_string(&mut why)?;
-        child.wait()?;
-        let why = why.trim().trim_start_matches("pbox: ");
-        return Err(format!("pbox {}: {why}", args[0]).into());
-    }
-    Ok((child, name.trim().to_owned()))
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts

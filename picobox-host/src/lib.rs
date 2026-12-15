@@ -105,7 +105,7 @@ impl Run {
         let head = Boot {
             boot_time_ns: self.boot_time_ns,
             control: entry.len() as u32,
-            console: console as u8,
+            console,
             ram: self.ram,
         };
         boot_block(head, &entry)

@@ -29,9 +29,9 @@ once the VM is ready. The server detaches immediately so callers reading
 Passing `--end-with <pid>` (used by the Python binding and `pbox build` `RUN`
 steps) ties an environment—and every branch and snapshot derived from it—to
 that owner process. When the owner exits, the environment and its descendants
-terminate immediately, even mid-command. `pbox replay <journal> --at`,
-`pbox branch <journal> --at` or `<file>`, and `pbox restore <file>` accept
-`--end-with` as well; without it, a snapshot lives until explicitly stopped.
+terminate immediately, even mid-command. `pbox replay <journal> --at` and
+`pbox restore <file>` accept `--end-with` as well; without it, a snapshot
+lives until explicitly stopped.
 
 With `--console`, kernel console output goes to `run/<name>.console`.
 `--trace` and `--stat` are refused with `-d`; record a journal and replay it

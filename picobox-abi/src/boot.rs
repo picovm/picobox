@@ -11,23 +11,19 @@
 //! touch.
 
 use alloc::vec::Vec;
-use core::mem::offset_of;
 
 /// The boot information's fixed part, at HYPERCALL_AREA's start: below
 /// 2 MiB with the kernel, so that a run touches few of the host's 2 MiB
-/// pages, each of which the host zeroes on first touch. Its fields lie
-/// little-endian at their offsets here (packed: none between them).
-#[repr(C, packed)]
+/// pages, each of which the host zeroes on first touch. In the block, its
+/// fields in order, little-endian, a bool a byte.
 pub struct Boot {
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     /// The length of CONTROL's first message, after it.
     pub control: u32,
     /// Whether the kernel writes its console on channel CONSOLE, so a run
-    /// nobody watches spends nothing on it. A byte, not a bool, as the host
-    /// reads a boot block back from a journal, where a bool's other values
-    /// are UB.
-    pub console: u8,
+    /// nobody watches spends nothing on it.
+    pub console: bool,
     /// RAM, in bytes.
     pub ram: u64,
 }
@@ -35,26 +31,23 @@ pub struct Boot {
 /// The boot block: `head`, then `control` (`head` gives its length).
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
     let Boot { boot_time_ns, control: len, console, ram } = head;
-    let mut block = alloc::vec![0; size_of::<Boot>()];
-    let mut put = |at: usize, field: &[u8]| block[at..][..field.len()].copy_from_slice(field);
-    put(offset_of!(Boot, boot_time_ns), &boot_time_ns.to_le_bytes());
-    put(offset_of!(Boot, control), &len.to_le_bytes());
-    put(offset_of!(Boot, console), &[console]);
-    put(offset_of!(Boot, ram), &ram.to_le_bytes());
-    [&block[..], control].concat()
+    let fields =
+        [&boot_time_ns.to_le_bytes()[..], &len.to_le_bytes(), &[console as u8], &ram.to_le_bytes()];
+    [&fields.concat()[..], control].concat()
 }
 
 /// A boot block's head and CONTROL's first message.
 pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
-    let u32_at = |at| u32::from_le_bytes(*block[at..].first_chunk().unwrap());
-    let u64_at = |at| u64::from_le_bytes(*block[at..].first_chunk().unwrap());
+    let (boot_time_ns, rest) = block.split_first_chunk().unwrap();
+    let (len, rest) = rest.split_first_chunk().unwrap();
+    let (console, rest) = rest.split_first().unwrap();
+    let (ram, rest) = rest.split_first_chunk().unwrap();
     let head = Boot {
-        boot_time_ns: u64_at(offset_of!(Boot, boot_time_ns)),
-        control: u32_at(offset_of!(Boot, control)),
-        console: block[offset_of!(Boot, console)],
-        ram: u64_at(offset_of!(Boot, ram)),
+        boot_time_ns: u64::from_le_bytes(*boot_time_ns),
+        control: u32::from_le_bytes(*len),
+        console: *console != 0,
+        ram: u64::from_le_bytes(*ram),
     };
-    let rest = &block[size_of::<Boot>()..];
     let control = &rest[..head.control as usize];
     (head, control)
 }
@@ -101,7 +94,7 @@ mod tests {
         let head = Boot {
             boot_time_ns: 0x0102_0304_0506_0708,
             control: 2,
-            console: 1,
+            console: true,
             ram: 0x1112_1314_1516_1718,
         };
         let block = boot_block(head, b"rx");
@@ -115,7 +108,10 @@ mod tests {
         assert_eq!(block, fields.concat());
         let (boot, control) = read_boot(&block);
         let (time, len, console, ram) = (boot.boot_time_ns, boot.control, boot.console, boot.ram);
-        assert_eq!((time, len, console, ram), (0x0102_0304_0506_0708, 2, 1, 0x1112_1314_1516_1718));
+        assert_eq!(
+            (time, len, console, ram),
+            (0x0102_0304_0506_0708, 2, true, 0x1112_1314_1516_1718)
+        );
         assert_eq!(control, b"rx");
     }
 }

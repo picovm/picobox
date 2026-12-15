@@ -431,7 +431,8 @@ mod tests {
         let frame = boot_frame();
         let boot = frame.iter().skip(5).position(|&b| b == 0).unwrap() + 5 + 1;
         let mut console = frame.clone();
-        console[boot + std::mem::offset_of!(Boot, console)] = 2;
+        let console_at = size_of::<u64>() + size_of::<u32>(); // after the clock and the length
+        console[boot + console_at] = 2;
         assert_eq!(parse(&console).unwrap().0, header());
     }
 

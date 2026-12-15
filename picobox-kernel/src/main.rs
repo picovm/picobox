@@ -119,7 +119,7 @@ extern "C" fn kmain() -> ! {
     // bytes are copied out now; the heap needs only the direct map.
     let control = control.to_vec();
     // Set only after the copy, because a log line is a hypercall.
-    hypercall::CALLS.logging.set(boot.console != 0);
+    hypercall::CALLS.logging.set(boot.console);
     frame::init(boot.ram);
     fs::init();
     inet::init(control);

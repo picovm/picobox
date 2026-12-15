@@ -683,30 +683,25 @@ fn a_killed_build_leaves_no_environment() {
     build.args(["build", "--no-cache", dir.to_str().unwrap()]);
     build.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     let mut build = build.spawn().unwrap();
-    // The RUN's server, the `pbox` the build started to end with it.
-    let owner = build.id().to_string();
-    let server = || tests_common::pids_with(&["--end-with", &owner]);
     // Killed mid-RUN: once its command has begun (its output on the build's stderr).
     let stderr = std::io::BufReader::new(build.stderr.take().unwrap());
     let mut lines = std::io::BufRead::lines(stderr).map_while(Result::ok);
     assert!(lines.any(|line| line == "begun"), "the RUN never began");
-    assert!(!server().is_empty(), "no server of the RUN's");
     build.kill().unwrap();
     build.wait().unwrap();
     // Its command killed as its client went, the server, idle, sees its
     // owner gone: well before `sleep 30` would end.
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !left.pids().is_empty() || !server().is_empty() {
-        let pids = (left.pids(), server());
-        assert!(Instant::now() < deadline, "left running: {pids:?}");
+    while !left.pids().is_empty() {
+        assert!(Instant::now() < deadline, "left running: {:?}", left.pids());
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(owned);
 }
 
 /// The processes whose command line names a test's directory: the builds
-/// it started (whose RUNs' servers end with them). Killed when dropped,
-/// so a test that fails leaves none running.
+/// it started and their servers, forks that keep their starter's command
+/// line. Killed when dropped, so a test that fails leaves none running.
 struct Left(PathBuf);
 
 impl Left {

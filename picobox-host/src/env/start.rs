@@ -22,7 +22,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
@@ -66,14 +66,32 @@ pub struct Options<'a> {
     pub memory: Option<u64>,
     /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
     pub console: bool,
-    /// `--end-with`: the pid of the process it, its branches, and its
-    /// snapshots end with (`Server::owner`), its starter, this process's
-    /// parent. This process then serves the environment itself (no fork),
-    /// printing its name once it is up, killed when the starter ends
-    /// (`end_with`). Its pidfd is opened by the starting process, so an
-    /// owner gone before a fork's child looks is seen (its pid then perhaps
-    /// another's); the child inherits it.
-    pub owner: Option<u32>,
+    /// The process it ends with, if any (`Server::owner`).
+    pub owner: Option<Owner>,
+}
+
+/// The process an environment, its branches, and its snapshots end with.
+#[derive(Clone, Copy)]
+pub enum Owner {
+    /// `--end-with`: the starter's pid, this process's parent. This process
+    /// serves the environment itself (no fork), printing its name once it
+    /// is up, killed when the starter ends (`end_with`).
+    Pid(u32),
+    /// This process, which forks the server: a build's RUN, since a SIGKILL
+    /// or ^C to the build doesn't reach the server's process group.
+    Us,
+}
+
+impl Owner {
+    /// A pidfd of it: readable once it has ended. Opened by the starting
+    /// process, so an owner gone before a fork's child looks is seen (its
+    /// pid then perhaps another's); the child inherits it.
+    fn pidfd(self) -> io::Result<OwnedFd> {
+        pidfd(match self {
+            Owner::Pid(pid) => pid,
+            Owner::Us => process::id(),
+        })
+    }
 }
 
 /// A run planned: its image's layers, and its header.
@@ -142,7 +160,7 @@ pub fn start(
     // Held here, so a taken address fails before the fork; the child keeps it.
     let place = listen_at(opts.addr)?;
     let addr = place.as_ref().map(|&(address, _)| address);
-    let owner = opts.owner.map(pidfd).transpose()?;
+    let owner = opts.owner.map(Owner::pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and
     // its recording begun.
@@ -166,7 +184,7 @@ pub fn start(
     // A journal begun for a start that failed goes with it.
     let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
     let served = |(vm, host)| -> ! { exit(serve(vm, host)) };
-    if let Some(starter) = opts.owner {
+    if let Some(Owner::Pid(starter)) = opts.owner {
         end_with(starter)?;
         let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
         println!("{name}");
@@ -190,7 +208,7 @@ pub fn replay(
     data: &Path,
     file: &str,
     n: usize,
-    owner: Option<u32>,
+    owner: Option<Owner>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let n = n as u64; // an index, as a checkpoint's
@@ -232,7 +250,7 @@ fn absolute(path: &str) -> io::Result<String> {
 pub fn restore(
     data: &Path,
     file: &str,
-    owner: Option<u32>,
+    owner: Option<Owner>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
@@ -258,7 +276,7 @@ fn resume(
     file: &str,
     checkpoint: Option<Opened>,
     n: u64,
-    owner: Option<u32>,
+    owner: Option<Owner>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
     // There, read or not: its branches' journals point at it.
@@ -288,7 +306,7 @@ fn resume(
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
         let image_named = format!("sha256:{}", header.image);
-        let owner = owner.map(pidfd).transpose()?;
+        let owner = owner.map(Owner::pidfd).transpose()?;
         let listener = listen_with_record(&path, &image_named, None, None, &[])?;
         let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
         // Its branches listen at addresses of their own; the guest's
@@ -396,7 +414,7 @@ fn let_go() -> io::Result<()> {
     Ok(())
 }
 
-/// End this process when `starter`, its parent, ends (`Options::owner`):
+/// End this process when `starter`, its parent, ends (`Owner::Pid`):
 /// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
 /// the check, so a starter that ended in between is seen. Its copies, which
 /// a fork clears it in, watch the starter instead (`Server::owner`).
