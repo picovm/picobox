@@ -130,7 +130,8 @@ fn commit() {
     let top = text(git(&["rev-parse", "--show-toplevel"]));
     assert!(!top.is_empty(), "pbox is built from its git repository (git rev-parse failed)");
     let top = Path::new(top.trim());
-    let sources = ["picobox-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
+    let sources =
+        ["picobox", "picobox-*", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"];
     let of_sources = |args: &[&str]| {
         let mut git = Command::new("git");
         git.current_dir(top).args(args).arg("--").args(sources);

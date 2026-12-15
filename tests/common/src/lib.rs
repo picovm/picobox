@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn the_tests_never_reach_the_users_data_directory() {
         let plain = ["\"sh\"", "\"sleep\"", "\"pkill\"", "\"pgrep\"", "\"kill\"", "\"ip\""];
-        let plain = [&plain[..], &["\"cat\"", "\"chmod\"", "\"curl\""]].concat();
+        let plain = [&plain[..], &["\"cat\"", "\"chmod\"", "\"curl\"", "\"git\""]].concat();
         // A native test program, `command`'s own, and observe.rs's copy of
         // pbox, its environment cleared and XDG_DATA_HOME set by hand.
         let plain = [&plain[..], &["program", "&copy"]].concat();
@@ -767,5 +767,29 @@ mod tests {
             }
         }
         assert_eq!(asked.len(), 1, "only `data` asks for the data directory: {asked:?}");
+    }
+
+    /// `pbox --version`'s "-dirty" covers every crate of the system: the
+    /// pathspecs picobox-runtime's build.rs asks git about (`sources`) take
+    /// in the manifest of each crate at the top (the tests' are under
+    /// tests/), each tracked.
+    #[test]
+    fn the_commit_covers_every_crate() {
+        let build = fs::read_to_string(root().join("picobox-runtime/build.rs")).unwrap();
+        // The list, however rustfmt wraps it: from its name to its end.
+        let list = build.split("let sources").nth(1).unwrap().split("];").next().unwrap();
+        let sources: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        let mut git = std::process::Command::new("git");
+        let listed = git.current_dir(root()).args(["ls-files", "--"]).args(&sources).output();
+        let listed = listed.unwrap();
+        assert!(listed.status.success());
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        for dir in fs::read_dir(root()).unwrap() {
+            let name = dir.unwrap().file_name().into_string().unwrap();
+            if root().join(&name).join("Cargo.toml").is_file() {
+                let manifest = format!("{name}/Cargo.toml");
+                assert!(listed.lines().any(|f| f == manifest), "build.rs's sources miss {name}/");
+            }
+        }
     }
 }
