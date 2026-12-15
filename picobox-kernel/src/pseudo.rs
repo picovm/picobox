@@ -297,7 +297,14 @@ fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<Vn
     let argv = space.map_or(&[][..], |s| &s.argv[..]);
     let text = match name {
         // Each argument ended by a NUL.
-        b"cmdline" => argv.iter().flat_map(|a| a.iter().chain(&[0])).copied().collect(),
+        b"cmdline" => {
+            let mut text = Vec::new();
+            for arg in argv {
+                text.extend_from_slice(arg);
+                text.push(0);
+            }
+            text
+        }
         b"comm" => format!("{comm}\n").into_bytes(),
         // Linux's 52 fields, with those it counts given as 0 here.
         b"stat" => format!(
