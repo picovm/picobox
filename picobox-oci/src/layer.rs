@@ -12,7 +12,7 @@ use picobox_runtime::env::{Entry, Env, bytes, read_entry};
 use picobox_runtime::oci::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
 };
-use picobox_runtime::store::{self, write_aside};
+use picobox_runtime::store::{self, Stored, write_aside};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -439,11 +439,12 @@ impl Manifest {
     }
 
     /// Stored, its config and then its manifest, each by its digest, and
-    /// converted, its metadata made, as a pull's are: its manifest's hex.
-    pub fn store(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
+    /// converted, its metadata made, as a pull's are: its manifest's hex
+    /// and its files, mapped.
+    pub fn store(&mut self, data: &Path) -> Result<Stored, Box<dyn Error>> {
         let hex = self.put(data)?;
-        crate::layers(data, &hex)?;
-        Ok(hex)
+        let layers = crate::layers(data, &hex)?;
+        Ok((hex, layers))
     }
 
     /// Its config and manifest stored, each by its digest, its layers not
@@ -604,7 +605,7 @@ mod tests {
     fn layered(data: &Path, base: &str, layer: (String, u64)) -> Result<String, Box<dyn Error>> {
         let mut image = Manifest::read(data, base)?;
         image.push(layer)?;
-        image.store(data)
+        Ok(image.store(data)?.0)
     }
 
     impl Drop for Store {

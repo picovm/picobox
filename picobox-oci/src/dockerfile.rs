@@ -116,7 +116,7 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
             };
             done.map_err(|e| at(i, e))?;
         }
-        let hex = b.image.store(data)?;
+        let (hex, _) = b.image.store(data)?;
         if let Some(tag) = &tag {
             name_stored(data, tag, &hex)?;
         }
@@ -177,20 +177,6 @@ const OURS: [&str; 6] =
 fn is_through_ours(path: &str) -> bool {
     let under = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
     path.is_empty() || OURS.iter().any(|ours| under(path, ours) || under(ours, path))
-}
-
-/// A COPY --from's files into `layer`: each of `copies`, a path in
-/// `image` (its files as `crate::layers` maps them) and its target
-/// (`image_files`).
-fn copy_files(
-    image: &[picobox_runtime::ImageFile],
-    copies: &[(String, String)],
-    layer: &mut LayerBuilder<impl Write>,
-) -> Result<(), Box<dyn Error>> {
-    for (path, target) in copies {
-        image_files(image, path, target, layer)?;
-    }
-    Ok(())
 }
 
 /// A context COPY's files, each host path to its target, into `layer`
@@ -281,10 +267,17 @@ impl Building<'_> {
     /// The stage ended at the next FROM: its image stored, converted and
     /// named, for a later FROM or COPY --from.
     fn end(&mut self) -> Result<(), Box<dyn Error>> {
-        let hex = self.image.store(self.data)?;
-        name_stored(self.data, &self.stage_name()?, &hex)?;
+        let hex = self.store_named()?;
         self.stages.push(Stage { name: self.stage.take(), hex });
         Ok(())
+    }
+
+    /// The image so far stored and converted (`Manifest::store`), and
+    /// named as the stage's (`stage_name`): its manifest's hex.
+    fn store_named(&mut self) -> Result<String, Box<dyn Error>> {
+        let (hex, _) = self.image.store(self.data)?;
+        name_stored(self.data, &self.stage_name()?, &hex)?;
+        Ok(hex)
     }
 
     /// The name of this stage's image so far, `<name>-<n>`.
@@ -347,13 +340,6 @@ impl Building<'_> {
     /// The entry of the step cached at `cached`: none if `--no-cache`.
     fn entry(&self, cached: &Path) -> Option<String> {
         fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache)
-    }
-
-    /// The image so far stored: its manifest's hex and its files, mapped.
-    fn stored(&mut self) -> Result<(String, Vec<picobox_runtime::ImageFile>), Box<dyn Error>> {
-        let hex = self.image.put(self.data)?;
-        let layers = crate::layers(self.data, &hex)?;
-        Ok((hex, layers))
     }
 
     /// The image with `layer` more (as `store_layer`
@@ -430,9 +416,8 @@ impl Building<'_> {
     ) -> Result<(u64, (String, u64)), Box<dyn Error>> {
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
         // Named as the stage's, for the `pbox run` of it.
-        let hex = self.image.store(self.data)?;
+        let hex = self.store_named()?;
         let image = self.stage_name()?;
-        name_stored(self.data, &image, &hex)?;
         let owner = process::id().to_string();
         let memory = self.memory.map(|bytes| bytes.to_string());
         // Its own command: none needed, the RUN is an exec.
@@ -509,64 +494,20 @@ impl Building<'_> {
     /// is written through it, as docker's.
     fn target(&mut self, dest: &str, name: &str, dir: bool) -> Result<String, Box<dyn Error>> {
         let at = layer_path(&self.image.config["config"], dest);
+        let (_, layers) = self.image.store(self.data)?;
+        let meta = Meta::new(layers.last().unwrap());
         let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
         let named_dir = slash || self.workdirs.contains(&at);
-        let into = !dir && (named_dir || self.is_dir(&at)?);
-        let real = self.real(&at)?;
+        let ino = meta.walk(ROOT, at.as_bytes());
+        let image_dir = ino.is_some_and(|ino| meta.mode(ino) & S_IFMT == S_IFDIR);
+        let into = !dir && (named_dir || image_dir);
+        let real = real(&meta, &at)?;
         let target = if into { join(&real, name) } else { real };
         // Linux's NAME_MAX, the most an image's dirent holds (`Dirent::new`).
         if let Some(long) = target.split('/').find(|name| name.len() > 255) {
             return Err(format!("{long}: a name past 255 bytes").into());
         }
         Ok(target)
-    }
-
-    /// Layer path `path` with each symlink on it in the image so far
-    /// followed, as docker copies through one (`/bin/` where `/bin` links to
-    /// `usr/bin`); past the image's names, as it is. Not `Meta::walk`, which
-    /// gives none past a name the image lacks, where a COPY makes the rest.
-    fn real(&mut self, path: &str) -> Result<String, Box<dyn Error>> {
-        let (_, layers) = self.stored()?;
-        let meta = Meta::new(layers.last().unwrap());
-        // Names left to resolve, a stack: the first last.
-        let names = |path: &str| -> Vec<String> {
-            path.split('/')
-                .rev()
-                .filter(|n| !n.is_empty() && *n != ".")
-                .map(str::to_owned)
-                .collect()
-        };
-        let mut todo = names(path);
-        let mut real: Vec<String> = Vec::new();
-        let mut links = 0;
-        while let Some(name) = todo.pop() {
-            if name == ".." {
-                real.pop();
-                continue;
-            }
-            let dir = if real.is_empty() {
-                Some(ROOT)
-            } else {
-                meta.walk(ROOT, real.join("/").as_bytes())
-            };
-            let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
-            let children = dir.map_or_default(|dir| meta.children(&meta.inodes[dir as usize]));
-            let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);
-            let Some(link) = found.filter(|e| e.ty() == S_IFLNK) else {
-                real.push(name);
-                continue;
-            };
-            links += 1;
-            if links > MAX_SYMLINKS {
-                return Err(format!("/{path}: too many symlinks").into());
-            }
-            let target = String::from_utf8_lossy(meta.target(meta.inode(link))).into_owned();
-            if target.starts_with('/') {
-                real.clear();
-            }
-            todo.extend(names(&target));
-        }
-        Ok(real.join("/"))
     }
 
     /// COPY's `sources` from the context to `dest` (`host_files`).
@@ -633,7 +574,9 @@ impl Building<'_> {
         }
         let key = format!("{}\nfrom {hex}\n{copies:?}", self.image.hex()?);
         let key = sha256(key.as_bytes());
-        let layer = self.layer_cached(&key, |layer| copy_files(&image, &copies, layer))?;
+        let layer = self.layer_cached(&key, |layer| {
+            copies.iter().try_for_each(|(path, target)| image_files(&image, path, target, layer))
+        })?;
         self.push(layer)
     }
 
@@ -658,14 +601,6 @@ impl Building<'_> {
         }
         remember(&cached, &format!("{} {}", layer.0, layer.1), None)?;
         Ok(layer)
-    }
-
-    /// Whether the image so far has a directory at `path` (a layer path).
-    fn is_dir(&mut self, path: &str) -> Result<bool, Box<dyn Error>> {
-        let (_, layers) = self.stored()?;
-        let meta = Meta::new(layers.last().unwrap());
-        let ino = meta.walk(ROOT, path.as_bytes());
-        Ok(ino.is_some_and(|ino| meta.mode(ino) & S_IFMT == S_IFDIR))
     }
 }
 
@@ -729,6 +664,45 @@ fn pbox(data: &Path, args: &[&str]) -> Result<(process::Child, env::Env), Box<dy
             Err(e)
         }
     }
+}
+
+/// Layer path `path` with each symlink on it in `meta`'s image
+/// followed, as docker copies through one (`/bin/` where `/bin` links to
+/// `usr/bin`); past the image's names, as it is. Not `Meta::walk`, which
+/// gives none past a name the image lacks, where a COPY makes the rest.
+fn real(meta: &Meta, path: &str) -> Result<String, Box<dyn Error>> {
+    // Names left to resolve, a stack: the first last.
+    let names = |path: &str| -> Vec<String> {
+        path.split('/').rev().filter(|n| !n.is_empty() && *n != ".").map(str::to_owned).collect()
+    };
+    let mut todo = names(path);
+    let mut real: Vec<String> = Vec::new();
+    let mut links = 0;
+    while let Some(name) = todo.pop() {
+        if name == ".." {
+            real.pop();
+            continue;
+        }
+        let dir =
+            if real.is_empty() { Some(ROOT) } else { meta.walk(ROOT, real.join("/").as_bytes()) };
+        let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
+        let children = dir.map_or_default(|dir| meta.children(&meta.inodes[dir as usize]));
+        let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);
+        let Some(link) = found.filter(|e| e.ty() == S_IFLNK) else {
+            real.push(name);
+            continue;
+        };
+        links += 1;
+        if links > MAX_SYMLINKS {
+            return Err(format!("/{path}: too many symlinks").into());
+        }
+        let target = String::from_utf8_lossy(meta.target(meta.inode(link))).into_owned();
+        if target.starts_with('/') {
+            real.clear();
+        }
+        todo.extend(names(&target));
+    }
+    Ok(real.join("/"))
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts
