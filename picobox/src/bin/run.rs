@@ -264,24 +264,27 @@ fn exit_before_teardown(vm: Vm) {
     extern "C" fn teardown(pidfd: *mut libc::c_void) -> libc::c_int {
         let fd = pidfd as libc::c_int; // a number, not a pointer
         let mut ended = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: syscall wrappers and cpu_set_t helpers alone, on this
-        // child's own stack: nothing of the parent's memory changes.
+        let priority: libc::c_int = 0; // the kernel's sched_param, whole
+        let every = [u64::MAX; 16]; // a cpu_set_t: 1024 cores
+        // SAFETY: bare system calls on this child's locals and stack. CLONE_VM
+        // shares the parent's thread pointer too, so a libc wrapper would
+        // read and write errno and cancellation state in the parent's
+        // thread while it exits.
         unsafe {
-            // Idle, so it never runs before whoever waits for our exit. By
-            // the syscall: musl's sched_setscheduler only returns ENOSYS.
-            let idle: libc::sched_param = std::mem::zeroed();
-            libc::syscall(libc::SYS_sched_setscheduler, 0, libc::SCHED_IDLE, &idle);
+            // Idle, so it never runs before whoever waits for our exit.
+            let policy = libc::SCHED_IDLE as usize;
+            bare_syscall(libc::SYS_sched_setscheduler, 0, policy, &raw const priority as usize);
             // Any core may run it, not only our caller's.
-            let mut every: libc::cpu_set_t = std::mem::zeroed();
-            for core in 0..libc::CPU_SETSIZE as usize {
-                libc::CPU_SET(core, &mut every);
-            }
-            libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &every);
+            let cores = every.as_ptr() as usize;
+            bare_syscall(libc::SYS_sched_setaffinity, 0, size_of_val(&every), cores);
             // poll never restarts after a signal; on any other error the
             // teardown just comes early.
-            while libc::poll(&mut ended, 1, -1) < 0 && *libc::__errno_location() == libc::EINTR {}
-            libc::_exit(0)
+            let forever = -1isize as usize;
+            let interrupted = -libc::EINTR as isize;
+            let fds = &raw mut ended as usize;
+            while bare_syscall(libc::SYS_poll, fds, 1, forever) == interrupted {}
         }
+        0 // clone's trampoline passes it to the exit system call
     }
     let stack = Box::leak(vec![0u128; 1024].into_boxed_slice()); // 16 KiB
     let top = stack.as_mut_ptr_range().end.cast();
@@ -293,4 +296,18 @@ fn exit_before_teardown(vm: Vm) {
         return;
     }
     std::mem::forget(vm); // the child's exit frees it
+}
+
+/// A system call's result, or its negated errno: no libc wrapper, so no
+/// errno written.
+unsafe fn bare_syscall(number: libc::c_long, a: usize, b: usize, c: usize) -> isize {
+    let result;
+    // SAFETY: the caller's, for the call; the instruction itself clobbers
+    // rcx and r11 alone and touches no stack.
+    unsafe {
+        std::arch::asm!("syscall", inlateout("rax") number as isize => result,
+            in("rdi") a, in("rsi") b, in("rdx") c,
+            lateout("rcx") _, lateout("r11") _, options(nostack));
+    }
+    result
 }
