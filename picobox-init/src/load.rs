@@ -10,7 +10,7 @@ use crate::dump::{PATH_MAX, check, fail, usage, write_or_fail};
 use crate::sys::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_init::*;
+use picobox_abi::init::*;
 
 pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
     let (Some(dir), None) = (args.next(), args.next()) else { usage() };

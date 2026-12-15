@@ -21,7 +21,7 @@ use core::arch::naked_asm;
 use core::mem::MaybeUninit;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_init::*;
+use picobox_abi::init::*;
 use serve::serve;
 use spawn::{DEFAULTS, DEFAULTS_ROOM, Spawn, Stdio, child, defaults, has_var, parse};
 use sys::*;
@@ -128,6 +128,21 @@ fn say_no_directory(cwd: &[u8], e: u32) {
         let _ = write_all(2, part);
     }
 }
+
+// picobox-abi, init's protocol's crate, links `alloc` (`Hypercall::decode`'s
+// error), which needs an allocator; init allocates nothing.
+struct NoHeap;
+
+// SAFETY: every allocation fails (null), as `GlobalAlloc` allows.
+unsafe impl core::alloc::GlobalAlloc for NoHeap {
+    unsafe fn alloc(&self, _: core::alloc::Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe fn dealloc(&self, _: *mut u8, _: core::alloc::Layout) {}
+}
+
+#[global_allocator]
+static HEAP: NoHeap = NoHeap;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

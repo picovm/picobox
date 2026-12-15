@@ -36,8 +36,8 @@ picobox-vmm = { path = "../picobox-vmm" }
 # The vCPU's debug registers (trace.rs), through the `Vm`'s `vcpu`.
 kvm-bindings.workspace = true
 # Our init (/pbox-init), a file of our layer (`INIT`), built for the
-# bare-metal target as the kernel is; its library the control protocol.
-picobox-init = { path = "../picobox-init", artifact = "bin", target = "x86_64-unknown-none", lib = true }
+# bare-metal target as the kernel is.
+picobox-init = { path = "../picobox-init", artifact = "bin", target = "x86_64-unknown-none" }
 
 [build-dependencies]
 # The kernel's symbols by their paths (build.rs).

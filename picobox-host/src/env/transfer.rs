@@ -1,6 +1,6 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
-//! as the file stream (`picobox_init::Head`), for a RUN's layer
+//! as the file stream (`picobox_abi::init::Head`), for a RUN's layer
 //! (`Env::changed`) and copies out (`Env::download`); `cat
 //! <path>` writes one file's bytes (`Env::read`); `load <dir>` reads a
 //! stream on stdin, for copies in (`Env::upload`, `Env::write`). Each is
@@ -8,7 +8,7 @@
 //! goes in is a command's stdin, so the journal keeps it.
 
 use super::Env;
-use picobox_init::*;
+use picobox_abi::init::*;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};

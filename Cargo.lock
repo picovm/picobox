@@ -223,6 +223,7 @@ name = "picobox-init"
 version = "0.1.0"
 dependencies = [
  "linux-raw-sys",
+ "picobox-abi",
 ]
 
 [[package]]
@@ -242,7 +243,6 @@ dependencies = [
  "picobox-abi",
  "picobox-host",
  "picobox-image",
- "picobox-init",
  "ring",
  "serde",
  "serde_json",

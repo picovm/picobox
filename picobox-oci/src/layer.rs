@@ -4,13 +4,13 @@
 //! directory's names, `listings`), and a COPY's files.
 
 use crate::builder::{Kind, LayerBuilder, Node};
+use picobox_abi::init::{DIR, FILE, LINK, SYMLINK};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use picobox_host::ImageFile;
 use picobox_host::env::{Entry, Env, bytes, read_entry};
 use picobox_host::oci::{blob, config_blob, edit_names, is_complete, lock_names, name, read_json};
 use picobox_host::store::{self, write_aside};
 use picobox_image::{Inode, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
-use picobox_init::{DIR, FILE, LINK, SYMLINK};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -507,8 +507,8 @@ impl<W: Write> Write for Hashing<W> {
 mod tests {
     use super::*;
     use crate::sha256;
+    use picobox_abi::init::{END, ENTRY, Head, OTHER};
     use picobox_host::env;
-    use picobox_init::{END, ENTRY, Head, OTHER};
     use std::path::PathBuf;
 
     /// The base image's one layer.

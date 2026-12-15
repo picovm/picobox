@@ -9,7 +9,7 @@ mod config;
 mod reference;
 
 pub use config::{Config, EARLIEST, config};
-pub use picobox_init::DEFAULT_PATH;
+pub use picobox_abi::init::DEFAULT_PATH;
 pub use reference::{DOCKER_HUB, Reference, Version};
 
 use crate::store::{aside, if_there, layer_path};

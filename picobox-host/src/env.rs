@@ -32,7 +32,7 @@ pub(crate) mod transfer;
 pub use client::{Env, Snapshot, api_socket, branches, stop};
 pub(crate) use list::gone;
 pub use list::{Listing, list};
-pub use picobox_init::{DIR, END, ENTRY, FILE, Head, TERMINAL};
+pub use picobox_abi::init::{DIR, END, ENTRY, FILE, Head, TERMINAL};
 pub use protocol::{COUNTED, Exited};
 pub use server::{Server, serve};
 pub use start::{Addr, Options, journal, plan, replay, restore, start};

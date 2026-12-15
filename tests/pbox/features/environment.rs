@@ -1027,7 +1027,7 @@ fn out(s: &str, code: i32) -> (String, i32) {
 }
 
 /// `/pbox-init dump <path>`, run as a command, writes the file stream of
-/// the tree whole (`picobox_init::Head`): modes, owners, times, hard
+/// the tree whole (`picobox_abi::init::Head`): modes, owners, times, hard
 /// links, symlinks, a fifo, an empty directory, a file past the dump's
 /// buffer, and a name, link and uid past what a tar header holds.
 #[test]

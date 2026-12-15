@@ -3,7 +3,7 @@
 //! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
 use crate::counts::Counts;
-use picobox_init::{HEAD, head, payload_len};
+use picobox_abi::init::{HEAD, head, payload_len};
 use std::io::{self, Read};
 
 /// A command's ask: init's EXEC message (the directory and the user spec,
@@ -91,7 +91,7 @@ pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 /// What a client asks of the API socket: its first message's type, its
 /// payload empty but an exec's, a branch's, and a checkpoint's (`Ask`).
 pub(super) mod request {
-    pub(in crate::env) use picobox_init::EXEC;
+    pub(in crate::env) use picobox_abi::init::EXEC;
     pub(in crate::env) const BRANCH: u8 = b'b';
     pub(in crate::env) const SNAPSHOT: u8 = b'k';
     pub(in crate::env) const CHECKPOINT: u8 = b'c';

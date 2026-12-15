@@ -35,8 +35,6 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 picobox-abi.workspace = true
 picobox-host = { path = "../picobox-host" }
 picobox-image.workspace = true
-# The file stream of init's dump (src/layer.rs).
-picobox-init = { path = "../picobox-init" }
 
 [lints]
 workspace = true

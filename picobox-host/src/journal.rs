@@ -133,8 +133,8 @@ pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
 fn header(bytes: &[u8]) -> Header {
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let (boot, control) = read_boot(&bytes[nul + 1..]);
-    let (&flags, payload) = control[picobox_init::HEAD..].split_first().unwrap();
-    let (argc, envc, strings) = picobox_init::command(payload);
+    let (&flags, payload) = control[init::HEAD..].split_first().unwrap();
+    let (argc, envc, strings) = init::command(payload);
     let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
     let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
     let cwd = take(1).concat();
@@ -146,7 +146,7 @@ fn header(bytes: &[u8]) -> Header {
         user,
         boot_time_ns: boot.boot_time_ns,
         ram: boot.ram,
-        serve: flags & picobox_init::BACKGROUND != 0,
+        serve: flags & init::BACKGROUND != 0,
     };
     Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run }
 }

@@ -1,8 +1,9 @@
 //! `/pbox-init dump [--changed] <path>` writes what is under the path to
-//! stdout as the file stream (`picobox_init::Head`); `load` (load.rs) reads
-//! one. With `--changed`, only what lacks statx's NODUMP (what the run made
-//! or changed), then each changed directory's names on stderr, for the
-//! host's deletions and renames (docs/running.md, "Files in and out").
+//! stdout as the file stream (`picobox_abi::init::Head`); `load` (load.rs)
+//! reads one. With `--changed`, only what lacks statx's NODUMP (what the
+//! run made or changed), then each changed directory's names on stderr,
+//! for the host's deletions and renames (docs/running.md, "Files in and
+//! out").
 //! /proc, /dev and /sys are skipped, and sockets left out. `cat <path>`
 //! writes one file's bytes, read to its end. An error ends the tool, its
 //! path and errno on stderr, exit code 1.
@@ -12,7 +13,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_init::*;
+use picobox_abi::init::*;
 
 pub const PATH_MAX: usize = 4096;
 /// Room for the first names of inodes with more than one, each its inode

@@ -12,7 +12,7 @@ Only `picobox-host` uses `picobox-vmm`. Its crate root re-exports the entire hos
 | `picobox-vmm/src/cpu.rs` | vCPU lifecycle (`save_cpu`, `restore_cpu`, `Cpu`, `into_state`, `VmState::resume`) and x86/KVM setup: pinned CPUID (`PINNED`), 64-bit vCPU initialization (`create_vcpu`), KVM memory slots (`kvm_vm`), and the MSR filter (`msr_filter`). |
 | `picobox-vmm/src/memory.rs` | Guest memory (`Memory` over `Mmap`), image file mappings (`Image`), free 2 MiB page reclamation (`give_back`), and copy-on-write checkpoint mappings (`map_file`). |
 | `picobox-vmm/src/live.rs` | Live responder (`Live`) connecting `HostIo` (`output`, `stdin`, `stdin_fd`, `now`) and host sockets (`Net`). Translates dialed channels to host sockets, handles `POLL` (including `EDGE` and `stdin_fd`), and triggers idle memory give-back after 1 s (`GIVE_BACK_AFTER_MS`). |
-| `picobox-abi` | Shared contract re-exported at the crate root: `hypercall.rs` (port, ops, `CallArea`, `Channel`, `DialKind`, `How`, `Hypercall`, `Request`, `Response`), `address.rs` (`inet_addr`, `sockaddr`), `memory.rs` (layout constants, `HUGE_PAGES`, `HugePage`, `RAM_START`, limits), `boot.rs` (boot block, CPU startup constants, `GUEST_MSRS`), and `proofs.rs` (Kani proofs). |
+| `picobox-abi` | Shared contract re-exported at the crate root: `hypercall.rs` (port, ops, `CallArea`, `Channel`, `DialKind`, `How`, `Hypercall`, `Request`, `Response`), `address.rs` (`inet_addr`, `sockaddr`), `memory.rs` (layout constants, `HUGE_PAGES`, `HugePage`, `RAM_START`, limits), `boot.rs` (boot block, CPU startup constants, `GUEST_MSRS`), and `proofs.rs` (Kani proofs); beside them, not re-exported, `init.rs` (the exec protocol with our init, [environments.md](environments.md)). |
 
 ## The boundary
 

@@ -88,7 +88,7 @@ impl Run {
     /// The boot block that starts this run, the kernel logging as `console`
     /// says.
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
-        let flags = if self.serve { picobox_init::BACKGROUND } else { 0 };
+        let flags = if self.serve { init::BACKGROUND } else { 0 };
         let entry = exec_message(flags, &self.cwd, &self.user, &self.cmd, &self.env);
         let head = Boot {
             boot_time_ns: self.boot_time_ns,
@@ -121,8 +121,8 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
         strings.push(0);
     }
     let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
-    let len = picobox_init::FLAGS + picobox_init::COUNTS + strings.len();
-    let head = picobox_init::head(picobox_init::EXEC, len);
+    let len = init::FLAGS + init::COUNTS + strings.len();
+    let head = init::head(init::EXEC, len);
     [&head[..], &[flags], counts.as_flattened(), &strings].concat()
 }
 

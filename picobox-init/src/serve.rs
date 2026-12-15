@@ -7,7 +7,7 @@ use crate::sys::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCGPTN;
-use picobox_init::*;
+use picobox_abi::init::*;
 
 /// The strings of a command's payload before its arguments: the
 /// directory and the user.

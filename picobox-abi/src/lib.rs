@@ -1,4 +1,5 @@
-//! The interface between the VMM and the guest kernel. Both depend on this
+//! The interface between the VMM and the guest kernel, and in `init` the
+//! exec protocol between the host and our init. Each side depends on this
 //! crate, so they can't disagree about it.
 //!
 //! The guest and the host exchange bytes on numbered channels by seven
@@ -28,6 +29,11 @@ pub use address::*;
 pub use boot::*;
 pub use hypercall::*;
 pub use memory::*;
+
+// Init's protocol, over a channel's bytes rather than the call area: its
+// own namespace, as its short names (HEAD, FILE, END) would read as the
+// calls' here.
+pub mod init;
 
 #[cfg(kani)]
 mod proofs;

@@ -1,10 +1,8 @@
-//! The exec protocol between the host and our init (src/main.rs,
-//! src/serve.rs): messages, each its type (a byte), its payload's length
-//! (a u32), and the payload; numbers little-endian. CONTROL (channel 0,
-//! init's fd 0) brings the host's (EXEC, STDIN, SIGNAL) and takes init's
-//! (STDIN, EXITED).
-
-#![no_std]
+//! The exec protocol between the host and our init (picobox-init's
+//! main.rs and serve.rs): messages, each its type (a byte), its payload's
+//! length (a u32), and the payload; numbers little-endian. CONTROL
+//! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, SIGNAL) and
+//! takes init's (STDIN, EXITED).
 
 /// A message's head: its type and its payload's length.
 pub const HEAD: usize = 5;

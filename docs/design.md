@@ -26,7 +26,7 @@ Three interfaces cross the system's boundaries:
 
 - **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
 - **The VM API** (`picobox_host::env`, [environments.md](environments.md)): the client-to-server interface over an environment's API socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
-- **The exec protocol** (`picobox-init`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
+- **The exec protocol** (`picobox-abi`'s `init`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
 The VM API and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
 
@@ -220,7 +220,7 @@ Recommended workflow ([environments.md](environments.md) covers costs):
 | [images.md](images.md) | Pulling, layer conversion, image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-oci` |
 | [journals.md](journals.md) | Record and replay format and verification | `picobox-host/src/journal.rs`, `record.rs`, `replay.rs` |
 | [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox-host`, `picobox-oci`, `picobox-py` |
-| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-host/src/env.rs`, `picobox-host/src/env/`, `picobox-init` |
+| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-host/src/env.rs`, `picobox-host/src/env/`, `picobox-init`, `picobox-abi/src/init.rs` |
 
 ## Limits
 
