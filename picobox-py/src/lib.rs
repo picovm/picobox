@@ -193,8 +193,13 @@ impl Env {
     /// by root: a file as the file, a directory's contents into the
     /// directory, made if missing.
     fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<()> {
-        let copied = py.detach(|| self.env.upload(&local, path).map_err(|e| e.to_string()));
-        copied.map_err(Error::new_err)
+        let copied = py.detach(|| {
+            env::Packed::of(&local)
+                .map_err(Box::from)
+                .and_then(|packed| self.env.upload(packed, path))
+                .map_err(|e| e.to_string())
+        });
+        copied.map(drop).map_err(Error::new_err)
     }
 
     /// The environment's `path` copied out to the host's `local`: a file

@@ -13,7 +13,7 @@ Environments:
            [--console] [--trace] [--stat[=json]] <image> [args]...
   pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>]
             [--stat[=json]] <name> <cmd>...
-  pbox cp <name>:<path> <dest>
+  pbox cp <name>:<path> <dest> | pbox cp <src> <name>:<path>
   pbox stop <name> | pbox rm -f <name>
   pbox ps [--json]                      (or ls)
 

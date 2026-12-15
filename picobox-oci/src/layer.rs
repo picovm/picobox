@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// A built layer's media type: ours, its blocks and then its changeset
@@ -220,83 +219,9 @@ fn entry(
     Ok(())
 }
 
-/// Into `layer`, the files of `image` (`crate::layers`'s) at `path` (a
-/// layer path, its symlinks followed) as `name` (`pbox build`'s COPY
-/// --from): a directory as what is in it, not itself (as `host_files`),
-/// each entry as `entry` makes it, a hard link within the subtree a link.
-pub(crate) fn image_files(
-    image: &[ImageFile],
-    path: &str,
-    name: &str,
-    layer: &mut LayerBuilder<impl Write>,
-) -> Result<(), Box<dyn Error>> {
-    let base = Base::new(image);
-    let ino = crate::walk(base.meta, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
-    let mut copied = HashMap::new();
-    // A worklist, as `layer`'s: each inode, its name, and whether it is
-    // `path` itself.
-    let mut todo = vec![(ino, name.to_owned(), true)];
-    while let Some((ino, name, top)) = todo.pop() {
-        let dir = base.is_dir(ino);
-        if !(top && dir) {
-            entry(&base, &mut copied, layer, &name, ino)?;
-        }
-        if dir {
-            let children = base.meta.children(&base.meta.inodes[ino as usize]);
-            for e in children.iter().rev() {
-                let child = String::from_utf8_lossy(base.meta.name(e));
-                todo.push((e.ino(), join(&name, &child), false));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// `path`'s child `name`, as a layer's path.
 pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
-}
-
-/// Into `layer`, the host's file or directory `path` (followed, if a
-/// symlink) as `name` (`pbox build`'s COPY), a directory as what is in it,
-/// not itself. Entries are root's, of their file's mode and time (or
-/// `mtime`, in ns, if given), by name; symlinks under a directory stay
-/// symlinks; sockets, fifos and devices are left out.
-pub(crate) fn host_files(
-    path: &Path,
-    name: &str,
-    mtime: Option<i64>,
-    layer: &mut LayerBuilder<impl Write>,
-) -> Result<(), Box<dyn Error>> {
-    // A worklist, as `layer`'s: each host path, its metadata, its name, and
-    // whether it is `path` itself.
-    let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
-    while let Some((path, meta, name, top)) = todo.pop() {
-        let mtime = mtime.unwrap_or(meta.mtime() * SEC + meta.mtime_nsec());
-        let node = |kind| Node { kind, mode: meta.mode() & 0o7777, uid: 0, gid: 0, mtime };
-        if meta.is_dir() {
-            if !top {
-                layer.insert(&name, node(Kind::Dir { opaque: false, implied: false }));
-            }
-            let children = fs::read_dir(&path)?.map(|e| Ok(e?.file_name()));
-            let mut children = children.collect::<io::Result<Vec<_>>>()?;
-            children.sort();
-            for child in children.into_iter().rev() {
-                let at = path.join(&child);
-                let child = child.into_string().map_err(|c| format!("{c:?}: a name not UTF-8"))?;
-                let meta = fs::symlink_metadata(&at)?;
-                todo.push((at, meta, join(&name, &child), false));
-            }
-        } else if meta.is_symlink() {
-            let target = fs::read_link(&path)?.into_os_string().into_string();
-            let target = target.map_err(|_| format!("{}: a link not UTF-8", path.display()))?;
-            layer.insert(&name, node(Kind::Symlink(target)));
-        } else if meta.is_file() {
-            let file = layer.file(File::open(&path)?)?;
-            layer.insert(&name, node(file));
-        }
-    }
-    Ok(())
 }
 
 /// Make into `layer` the changes of a run over `image`: from the image,
@@ -549,7 +474,7 @@ mod tests {
 
         /// The base image's inode at `path`, as the guest numbers it.
         fn ino(&self, path: &str) -> u32 {
-            crate::walk(self.meta(), path.as_bytes()).unwrap()
+            ino_at(&Base::new(&self.image), path).unwrap()
         }
 
         /// Into `out`, the listing of changed directory `dir`: the names of
@@ -601,6 +526,13 @@ mod tests {
         }
     }
 
+    /// The inode at `path` in `base`, name by name: no test's path
+    /// crosses a symlink.
+    fn ino_at(base: &Base, path: &str) -> Option<u32> {
+        let mut names = path.split('/').filter(|name| !name.is_empty());
+        names.try_fold(ROOT, |dir, name| base.child(dir, name))
+    }
+
     struct Image(Vec<ImageFile>);
 
     impl Image {
@@ -609,7 +541,7 @@ mod tests {
         }
 
         fn ino(&self, path: &str) -> Option<u32> {
-            crate::walk(self.base().meta, path.as_bytes())
+            ino_at(&self.base(), path)
         }
 
         /// The file at `path`'s data, if there is one.
@@ -860,91 +792,6 @@ mod tests {
         assert_eq!(made(), made());
     }
 
-    /// A subtree of an image written as another's layer (`image_files`):
-    /// a directory's contents under the new name, each entry's owner, mode
-    /// and time the image's, a hard link within it one inode, the top
-    /// directory not written; a file as the name itself.
-    #[test]
-    fn an_image_s_files_copied() {
-        let store = Store::new("image-files");
-        let mut listing = Vec::new();
-        store.list(&mut listing, "", Some("/"), &[], &[("src", NEW, false)]);
-        let mut t = dump();
-        // Its own mode, which the copy's top directory doesn't take.
-        t.entry(DIR, "src", 0o700, b"");
-        let f = Head {
-            kind: FILE,
-            mode: 0o640,
-            uid: 1000,
-            gid: 1000,
-            mtime: 1000,
-            path_len: 5,
-            len: 1,
-        };
-        t.0.extend(f.bytes());
-        t.0.extend(b"src/f");
-        t.0.extend(b"f");
-        t.entry(LINK, "src/h", 0o640, b"src/f");
-        t.entry(SYMLINK, "src/l", 0o777, b"f");
-        t.dir("src/d");
-        t.file("src/d/g", b"g");
-        let source = store.image(t, &listing);
-        let layer = store_layer(&store.data, |layer| {
-            image_files(&source.0, "src", "dst", layer)?;
-            image_files(&source.0, "src/d/g", "one", layer)
-        });
-        let hex = layered(&store.data, &store.base, layer.unwrap()).unwrap();
-        let image = Image(crate::layers(&store.data, &hex).unwrap());
-        assert_eq!(image.read("dst/f"), some(b"f"));
-        assert_eq!(image.read("dst/d/g"), some(b"g"));
-        assert_eq!(image.read("one"), some(b"g"));
-        assert_eq!(image.ino("dst/h"), image.ino("dst/f"), "a hard link, one inode");
-        let base = image.base();
-        let inode = |path| &base.meta.inodes[image.ino(path).unwrap() as usize];
-        let perm = base.meta.perm(inode("dst/f"));
-        assert_eq!((perm.uid, perm.gid, perm.mode & 0o7777), (1000, 1000, 0o640));
-        assert_eq!(inode("dst/f").stat.mtime, 1000 * 1_000_000_000);
-        assert_eq!(base.meta.perm(inode("dst")).mode & 0o7777, 0o755, "the converter's, not src's");
-        let link = base.meta.children(inode("dst")).iter().find(|e| base.meta.name(e) == b"l");
-        let link = base.meta.inode(link.unwrap());
-        assert_eq!(base.meta.target(link), b"f", "a symlink as it is");
-        let missing = make_layer(io::sink(), |layer| image_files(&source.0, "nowhere", "x", layer));
-        assert!(missing.unwrap_err().to_string().contains("/nowhere: not found"));
-    }
-
-    /// The host's files as a COPY's layer (`host_files`): each root's, of
-    /// its mode and its time to the ns (or `mtime`'s), a symlink kept.
-    #[test]
-    fn a_host_s_files_copied() {
-        let store = Store::new("host-files");
-        let dir = store.data.join("context");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("x"), b"x").unwrap();
-        fs::set_permissions(dir.join("x"), std::os::unix::fs::PermissionsExt::from_mode(0o751))
-            .unwrap();
-        let time = std::time::UNIX_EPOCH + std::time::Duration::new(1000, 123_456_789);
-        File::options().write(true).open(dir.join("x")).unwrap().set_modified(time).unwrap();
-        std::os::unix::fs::symlink("x", dir.join("l")).unwrap();
-        let copied = |mtime| {
-            let layer = store_layer(&store.data, |layer| host_files(&dir, "c", mtime, layer));
-            let hex = layered(&store.data, &store.base, layer.unwrap()).unwrap();
-            Image(crate::layers(&store.data, &hex).unwrap())
-        };
-        let image = copied(None);
-        let base = image.base();
-        let inode = |path| &base.meta.inodes[image.ino(path).unwrap() as usize];
-        let perm = base.meta.perm(inode("c/x"));
-        assert_eq!((perm.uid, perm.gid, perm.mode & 0o7777), (0, 0, 0o751));
-        assert_eq!(inode("c/x").stat.mtime, 1000 * SEC + 123_456_789);
-        let link = base.meta.children(inode("c")).iter().find(|e| base.meta.name(e) == b"l");
-        assert_eq!(base.meta.target(base.meta.inode(link.unwrap())), b"x", "a symlink kept");
-        let image = copied(Some(0));
-        let base = image.base();
-        assert_eq!(base.meta.inodes[image.ino("c/x").unwrap() as usize].stat.mtime, 0);
-    }
-
-    /// A stored layer's digest is the sha256 of its blocks and then its
-    /// changeset, as stored; its size, theirs.
     #[test]
     fn a_layer_s_digest_is_its_files() {
         let store = Store::new("digest");

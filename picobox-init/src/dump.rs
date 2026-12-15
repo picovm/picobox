@@ -3,10 +3,10 @@
 //! reads one. With `--changed`, only what lacks statx's NODUMP (what the
 //! run made or changed), then each changed directory's names on stderr,
 //! for the host's deletions and renames (docs/running.md, "Files in and
-//! out").
-//! /proc, /dev and /sys are skipped, and sockets left out. `cat <path>`
-//! writes one file's bytes, read to its end. An error ends the tool, its
-//! path and errno on stderr, exit code 1.
+//! out"). The path itself, if a symlink, is what it leads to (a COPY
+//! --from's source, a download's); symlinks under it stay symlinks.
+//! /proc, /dev and /sys are skipped, and sockets left out. An error ends
+//! the tool, its path and errno on stderr, exit code 1.
 
 use crate::sys::*;
 use core::mem::offset_of;
@@ -25,6 +25,8 @@ const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 struct Dump {
     /// `--changed`: only the entries without NODUMP.
     only_changed: bool,
+    /// The next statx is the path's own, which follows a symlink.
+    at_top: bool,
     /// The entry's path, NUL-ended.
     path: [u8; PATH_MAX + 1],
     out: Out,
@@ -38,7 +40,6 @@ pub fn tool(args: &[*const u8]) -> ! {
     match args.next() {
         Some(b"dump") => {}
         Some(b"load") => crate::load::load(args),
-        Some(b"cat") => cat(args),
         _ => usage(),
     }
     let mut path = args.next();
@@ -56,6 +57,7 @@ pub fn tool(args: &[*const u8]) -> ! {
     let links = unsafe { core::slice::from_raw_parts_mut(links as *mut u8, LINKS) };
     let mut dump = Dump {
         only_changed: changed,
+        at_top: true,
         path: [0; PATH_MAX + 1],
         out: Out { bytes: [0; 1 << 16], used: 0 },
         links,
@@ -72,7 +74,7 @@ pub fn tool(args: &[*const u8]) -> ! {
 }
 
 pub fn usage() -> ! {
-    say(&[b"usage: /pbox-init dump [--changed] <path> | load <dir> | cat <path>\n"]);
+    say(&[b"usage: /pbox-init dump [--changed] <path> | load <dir> [<name>]\n"]);
     exit(2)
 }
 
@@ -245,11 +247,12 @@ impl Dump {
         close(fd);
     }
 
-    fn statx(&self, end: usize) -> statx {
+    fn statx(&mut self, end: usize) -> statx {
         // SAFETY: a C struct of integers: all zeros is a value.
         let mut x: statx = unsafe { core::mem::zeroed() };
         let path = self.path.as_ptr();
-        let flags = AT_SYMLINK_NOFOLLOW;
+        let flags = if self.at_top { 0 } else { AT_SYMLINK_NOFOLLOW };
+        self.at_top = false;
         let got = syscall!(__NR_statx, AT_FDCWD, path, flags, STATX_BASIC_STATS, &raw mut x);
         self.check(end, got);
         x
@@ -289,21 +292,6 @@ impl Out {
     fn flush(&mut self) {
         write_or_fail(1, b"stdout", &self.bytes[..self.used]);
         self.used = 0;
-    }
-}
-
-/// `cat <path>`: the file's bytes to stdout, read to its end (a /proc
-/// file's too, whose size says 0), a symlink followed as open follows it.
-fn cat<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
-    let (Some(path), None) = (args.next(), args.next()) else { usage() };
-    let fd = check(path, syscall!(__NR_open, path.as_ptr(), O_RDONLY | O_CLOEXEC));
-    let mut data = [0u8; 1 << 16];
-    loop {
-        let got = check(path, syscall!(__NR_read, fd, data.as_mut_ptr(), data.len())) as usize;
-        if got == 0 {
-            exit(0)
-        }
-        write_or_fail(1, b"stdout", &data[..got]);
     }
 }
 

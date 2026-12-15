@@ -220,9 +220,10 @@ content-addressed layer pipeline:
   blocks by inode number), new or modified files from `dump --changed /`, and
   whiteouts for deleted entries in changed directories. A renamed
   hard link becomes an independent file in the new layer.
-- **`COPY` layers:** Made the same way from the host build context
-  (`layer::host_files`), or from another stage or image for `COPY --from`
-  (`layer::image_files`).
+- **`COPY` layers:** Made the same way: the sources are put in an
+  environment of the image so far (`Env::upload`, or `Env::copy_to` from
+  an environment of the source image for `COPY --from`) and dumped as a `RUN`'s
+  changes, so the guest's kernel resolves every path.
 
 A built layer is ours, not a tar: its digest is the SHA-256 of its blocks and
 then its changeset's JSON, as stored (`layer::store_layer`), its media type

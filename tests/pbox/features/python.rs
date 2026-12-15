@@ -389,11 +389,10 @@ with picobox.run(image) as env:
     env.write("/w/bytes", data)  # in a directory made, a file there replaced
     assert env.read("/w/bytes") == data
     assert env.read("/up/deep") == b"x"  # a symlink followed
-    big = os.urandom(200 << 10)  # past cat's 64 KiB a read
+    big = os.urandom(200 << 10)  # past init's 64 KiB a write
     env.write("/w/big", big)
     assert env.read("/w/big") == big
-    assert env.read("/proc/meminfo").startswith(b"MemTotal:")  # read to its end, not by size
-    for path, why in [("/up", "errno 21"), ("/nosuch", "errno 2")]:
+    for path, why in [("/up", "not a file"), ("/nosuch", "errno 2"), ("/proc/meminfo", "the kernel's")]:
         try:
             env.read(path)
             raise AssertionError(f"read {path}")

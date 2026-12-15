@@ -122,7 +122,11 @@ fn busybox_files() {
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
     // busybox's /etc/passwd, in its one layer, the first on the disk, beneath ours.
-    let passwd = meta.inodes[picobox_oci::walk(meta, b"/etc/passwd").unwrap() as usize];
+    let at = |dir, name: &str| {
+        let children = meta.children(dir);
+        meta.inode(&children[meta.search(children, name.as_bytes()).unwrap()])
+    };
+    let passwd = at(at(&meta.inodes[ROOT as usize], "etc"), "passwd");
     let passwd = &layers[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
@@ -515,6 +519,10 @@ fn a_run_layer_matches_the_environment() {
     // A file into a directory there, under its own name, as docker cp.
     pbox(&["cp", &format!("{id}:/new/file"), dir.to_str().unwrap()]);
     assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "made\n");
+    // And in: a host file into a directory there, under its own name.
+    fs::write(dir.join("back"), "in\n").unwrap();
+    pbox(&["cp", dir.join("back").to_str().unwrap(), &format!("{id}:/new")]);
+    assert_eq!(pbox(&["exec", &id, "cat", "/new/back"]), "in\n");
     drop(owned);
     let data = tests_common::data();
     assert_eq!(
@@ -714,7 +722,7 @@ impl Drop for Left {
 }
 
 /// `pbox build`'s step cache: a RUN shared by two Dockerfiles runs once;
-/// a changed ARG or copied file runs it again; a cached RUN whose layer
+/// a changed ARG or copied file runs it again; a cached step whose layer
 /// left the store is made again from its journal; `--no-cache` runs all.
 #[test]
 fn builds_share_their_steps() {
@@ -775,15 +783,18 @@ fn builds_share_their_steps() {
     let (_, cached, _) = build(&b_args);
     assert_eq!(cached, 0, "a changed file copied before it");
     fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
-    // The shared RUN's layer gone (this test's alone), then built again.
+    // The COPY's and the shared RUN's layers gone (this test's alone),
+    // then each made again from its journal, as any step's.
     let gone = &a[shared - 1];
-    let converted = picobox_runtime::store::layer_path(data, gone);
-    for file in [picobox_runtime::store::changeset(&converted), converted] {
-        fs::remove_file(file).unwrap();
+    for layer in [&a[shared - 2], gone] {
+        let converted = picobox_runtime::store::layer_path(data, layer);
+        for file in [picobox_runtime::store::changeset(&converted), converted] {
+            fs::remove_file(file).unwrap();
+        }
     }
     let (again, cached, err) = build(&b_args);
     assert_eq!(cached, 3, "the COPY, its file new but the same, and both RUNs: {err}");
-    assert!(err.contains("made again from its journal"), "{err}");
+    assert_eq!(err.matches("made again from its journal").count(), 2, "{err}");
     assert_eq!(again, b, "the image made again");
     // A RUN made again into another layer than its entry names fails the
     // build: here its entries (the shared RUN's over either `hello`, the
@@ -861,7 +872,8 @@ fn a_multi_stage_build() {
     let dockerfile = format!(
         "ARG GREETING=hi\nFROM {busybox} AS Build\nARG GREETING\n\
         RUN mkdir /out && echo \"$GREETING {pid}\" > /out/a && ln -s a /out/sym && \
-        echo owned > /out/owned && chown 1000:1000 /out/owned && chmod 640 /out/owned\n\
+        echo owned > /out/owned && chown 1000:1000 /out/owned && chmod 640 /out/owned && \
+        mkfifo /out/fifo\n\
         FROM build as more\nRUN echo \"[$GREETING]\" > /out/b\n\
         FROM scratch\nCOPY --from=build /bin /bin/\nCOPY --from=1 /out /out/\n\
         COPY --from=MORE /out/a /out/b /two/\nCOPY --from={busybox} /bin/busybox /bb/\n\
@@ -953,7 +965,8 @@ fn a_copy_from_stays_in_its_source() {
 }
 
 /// A COPY to a name past 255 bytes, or of a host file whose name isn't
-/// UTF-8, fails its step with a message: no image holds either.
+/// UTF-8, fails its step with a message: no image holds either. So does
+/// a COPY --from of a source missing, or to a destination under a file.
 #[test]
 fn a_copy_s_names_are_checked() {
     let dir = std::env::temp_dir().join(format!("pbox-build-names-{}", std::process::id()));
@@ -962,12 +975,20 @@ fn a_copy_s_names_are_checked() {
     fs::create_dir_all(dir.join("odd")).unwrap();
     fs::write(dir.join("odd").join(std::ffi::OsStr::from_bytes(b"\xff")), b"").unwrap();
     let busybox = reference("busybox");
-    let cases =
-        [(format!("/{}", "n".repeat(256)), "a name past 255 bytes"), ("/d/".into(), "not UTF-8")];
-    for (dest, why) in cases {
-        fs::write(dir.join("Dockerfile"), format!("FROM {busybox}\nCOPY odd {dest}\n")).unwrap();
+    let long = "n".repeat(256);
+    // And a COPY --from whose dump fails, and one whose load fails while
+    // the dump still writes: each fails the build, none hangs.
+    let cases = [
+        (format!("COPY odd /{long}"), "a name past 255 bytes"),
+        ("COPY odd /d/".into(), "not UTF-8"),
+        ("COPY --from=0 /nosuch /x/".into(), "dump failed"),
+        ("COPY --from=0 /bin /etc/passwd/x".into(), "load failed"),
+    ];
+    for (copy, why) in cases {
+        fs::write(dir.join("Dockerfile"), format!("FROM {busybox}\nFROM {busybox}\n{copy}\n"))
+            .unwrap();
         let (code, _, err) = run(&["build", dir.to_str().unwrap()]);
-        assert!(code != 0 && err.contains(why), "{dest}: {err}");
+        assert!(code != 0 && err.contains(why), "{copy}: {err}");
     }
     drop(owned);
 }
@@ -997,6 +1018,31 @@ fn a_copy_through_a_symlink() {
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     pbox(&["build", "-t", &image, dir.to_str().unwrap()]);
     assert_eq!(pbox(&["run", &image]), format!("f {pid}\nf {pid}\nf {pid}\ne\nf {pid}\nlinks\n"));
+    drop(owned);
+}
+
+/// A COPY resolves its destination in the guest, as docker's: through a
+/// dangling symlink to the target it names, made; a file into a directory
+/// of the image named without a trailing `/`, by its own name; a hard
+/// link of the image replaced, its other name kept.
+#[test]
+fn a_copy_s_destination_is_the_guest_s() {
+    let image = format!("localhost/pbox-test-copy-dest:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("pbox-build-copy-dest-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id(); // so no earlier build's COPY is a hit
+    fs::write(dir.join("f"), format!("f {pid}\n")).unwrap();
+    let dockerfile = format!(
+        "FROM {}\nRUN ln -s /here /dangling && mkdir /d && echo old > /h && ln /h /h2\n\
+        COPY f /dangling\nCOPY f /d\nCOPY f /h\n\
+        ENTRYPOINT [\"sh\", \"-c\", \"cat /here /d/f /h /h2; [ -L /dangling ] && echo link\"]\n",
+        reference("busybox")
+    );
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    pbox(&["build", "-t", &image, dir.to_str().unwrap()]);
+    assert_eq!(pbox(&["run", &image]), format!("f {pid}\nf {pid}\nf {pid}\nold\nlink\n"));
     drop(owned);
 }
 

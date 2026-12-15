@@ -90,7 +90,10 @@ fn stress() {
 
 /// The environment's free memory, /proc/meminfo's MemFree, in KiB.
 fn mem_free(env: &Env) -> u64 {
-    let meminfo = String::from_utf8(env.read("/proc/meminfo").unwrap()).unwrap();
+    let (mut out, argv) = (Vec::new(), ["cat".to_string(), "/proc/meminfo".to_string()]);
+    let ran = env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut std::io::sink());
+    assert_eq!(ran.unwrap().0, 0);
+    let meminfo = String::from_utf8(out).unwrap();
     let line = meminfo.lines().find(|l| l.starts_with("MemFree:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }

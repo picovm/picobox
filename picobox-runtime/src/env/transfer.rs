@@ -12,7 +12,7 @@ use picobox_abi::init::*;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -37,21 +37,60 @@ impl Env {
         }
     }
 
-    /// The host's `local` into the environment at `path`, owned by root:
-    /// a file as the file `path`, a directory's contents into the
-    /// directory `path`, made if missing (`pack`, then `load`).
+    /// The host's `local` into the environment at `path`, owned by root
+    /// (`pack`, then `load`: the kernel resolves `path`, through the
+    /// environment's symlinks): a directory's contents into the directory
+    /// `path`, made if missing; a file as the file `path`, or inside it by
+    /// `local`'s own name if `path` is a directory or ends in `/`.
     /// Modes and mtimes are the host's; a hard link arrives as a copy; a
     /// device, fifo or socket is skipped, an error naming it once the rest
-    /// is in.
-    pub fn upload(&self, local: &Path, path: &str) -> Result<(), Box<dyn Error>> {
-        // `local` itself followed, if a symlink: what it names is copied.
-        let local = fs::canonicalize(local)?;
-        let (dir, name) = if local.is_dir() { (path, "") } else { dir_and_name(path) };
-        let mut stream = Vec::new();
-        let mut skipped = Vec::new();
-        pack(&local, name.as_bytes(), &mut stream, &mut skipped)?;
-        self.load(dir, stream)?;
-        none_skipped(&skipped)
+    /// is in. The journal's index after it.
+    pub fn upload(&self, packed: Packed, path: &str) -> Result<u64, Box<dyn Error>> {
+        let at = self.load(path, packed.is_dir, ended(packed.stream))?;
+        none_skipped(&packed.skipped)?;
+        Ok(at)
+    }
+
+    /// `path` here (followed, if a symlink) into `other` at `dest`, as
+    /// `upload` puts a host's there, a file by `path`'s last name; owners,
+    /// modes, times and hard links as they are here, devices and fifos left
+    /// out (init's `dump`, its stream `retarget`ed as it comes, then
+    /// `load`). `other`'s journal index after it.
+    pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
+        let (dumped, mut out) = io::pipe()?;
+        let (input, to_load) = io::pipe()?;
+        let argv = tool(&["dump", path]);
+        std::thread::scope(|s| {
+            let dumping = s.spawn(move || {
+                let mut err = Vec::new();
+                let ran = self.exec("/", "0", &argv, &[], 0, None, None, &mut out, &mut err);
+                drop(out); // the stream's end
+                (ran, err)
+            });
+            let mut dumped = BufReader::new(dumped);
+            // The dump's first entry is `path` itself: a directory's
+            // contents go into `dest`, a file to or into it.
+            let first = read_entry(&mut dumped);
+            let is_dir = matches!(&first, Ok(Some(top)) if top.head.kind == DIR);
+            let loading = s.spawn(move || {
+                other.load(dest, is_dir, Box::new(input)).map_err(|e| e.to_string())
+            });
+            let mut to_load = BufWriter::new(to_load);
+            let top = path.trim_start_matches('/').as_bytes();
+            let wrote = first.and_then(|first| retarget(first, &mut dumped, top, &mut to_load));
+            // Their ends, so a side still writing or reading fails, not waits.
+            drop((dumped, to_load));
+            let loaded = loading.join().unwrap();
+            let (ran, err) = dumping.join().unwrap();
+            // A dump that failed cut its stream short; a load that failed
+            // stopped reading it, and so the rewriting and then the dump.
+            match (ran, loaded) {
+                (Ok((code, ..)), _) if code != 0 => Err(failed("dump", code, &err).into()),
+                (_, Err(why)) => Err(why.into()),
+                (Err(e), _) => Err(e.into()),
+                (Ok(_), Ok(at)) => wrote.map(|()| at).map_err(Box::from),
+            }
+        })
     }
 
     /// The environment's `path` copied out to the host's `local` (`dump
@@ -78,43 +117,107 @@ impl Env {
     }
 
     /// `data` as the file `path` in the environment, replacing what is
-    /// there (a symlink too, not followed), root's, 0644, its mtime now:
-    /// `upload` of bytes, no host file.
+    /// there (written through a symlink, as `upload`), root's, 0644, its
+    /// mtime now: `upload` of bytes, no host file.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<(), Box<dyn Error>> {
-        let (dir, name) = dir_and_name(path);
+        let (_, name) = dir_and_name(path);
         if name.is_empty() {
             return Err(format!("{path}: names no file").into());
         }
         let now = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
         let mut stream = Vec::new();
         put(&mut stream, FILE, 0o644, now, name.as_bytes(), data);
-        self.load(dir, stream)
+        self.load(path, false, ended(stream)).map(drop)
     }
 
-    /// The bytes of the environment's file `path` (init's `cat <path>`),
-    /// a symlink followed: `download` to memory.
+    /// The bytes of the environment's file `path`, a symlink followed:
+    /// `download` to memory (`dump <path>`), as many bytes as its size
+    /// says: none of /proc's or /sys's, which are refused.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+        // The kernel's files say no size: refused, not read as empty.
+        if ["/proc/", "/sys/"].iter().any(|kernel| path.starts_with(kernel)) {
+            return Err(format!("{path}: the kernel's, read it with the image's cat").into());
+        }
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let argv = tool(&["cat", path]);
+        let argv = tool(&["dump", path]);
         match self.exec("/", "0", &argv, &[], 0, None, None, &mut out, &mut err)? {
-            (0, ..) => Ok(out),
-            (code, ..) => Err(failed("cat", code, &err).into()),
+            (0, ..) => {}
+            (code, ..) => return Err(failed("dump", code, &err).into()),
+        }
+        let mut dumped = &out[..];
+        match read_entry(&mut dumped)? {
+            Some(Entry { head, .. }) if head.kind == FILE => Ok(bytes(&mut dumped, head.len)?),
+            _ => Err(format!("{path}: not a file").into()),
         }
     }
 
-    /// Init's `load <dir>` of `stream` (its end added), as root (as docker
-    /// cp's), by its uid: an image may have no /etc/passwd.
-    fn load(&self, dir: &str, mut stream: Vec<u8>) -> Result<(), Box<dyn Error>> {
-        stream.extend([END; ENTRY]);
-        let input = Box::new(io::Cursor::new(stream));
-        let argv = tool(&["load", dir]);
+    /// Init's `load` of the stream `input` at `path`: a directory's
+    /// entries into the directory `path`, a file's one entry as `path`
+    /// (`load <dir> <name>`) or, for a `path` ending in `/`, inside it.
+    /// As root (as docker cp's), by its uid: an image may have no
+    /// /etc/passwd. The journal's index after it.
+    fn load(
+        &self,
+        path: &str,
+        is_dir: bool,
+        input: Box<dyn Read + Send>,
+    ) -> Result<u64, Box<dyn Error>> {
+        let (dir, name) = if is_dir { (path, "") } else { dir_and_name(path) };
+        let argv = match name {
+            "" => tool(&["load", dir]),
+            name => tool(&["load", dir, name]),
+        };
         let mut err = Vec::new();
         let sink = &mut io::sink();
         match self.exec("/", "0", &argv, &[], 0, None, Some(input), sink, &mut err)? {
-            (0, ..) => Ok(()),
+            (0, at, _) => Ok(at),
             (code, ..) => Err(failed("load", code, &err).into()),
         }
     }
+}
+
+/// `stream` with its end, as `load` reads it.
+fn ended(mut stream: Vec<u8>) -> Box<dyn Read + Send> {
+    stream.extend([END; ENTRY]);
+    Box::new(io::Cursor::new(stream))
+}
+
+/// `dump <top>`'s entries, `first` the first, to `to` as `load` takes
+/// them at the destination: each path made relative to `top`, a hard
+/// link's first name too, the top a file's own name (a directory's left
+/// out); devices and fifos left out; each directory again last, for the
+/// mtime what went in changed; then the stream's end.
+fn retarget(
+    first: Option<Entry>,
+    dumped: &mut impl Read,
+    top: &[u8],
+    to: &mut impl Write,
+) -> io::Result<()> {
+    let own = top.rsplit(|&b| b == b'/').next().unwrap_or_default();
+    let under = |path: &[u8]| path[top.len() + 1..].to_vec();
+    let mut dirs = Vec::new();
+    let mut next = first;
+    while let Some(Entry { head, path }) = next {
+        let data = bytes(dumped, head.len)?;
+        next = read_entry(dumped)?;
+        let path = path.as_os_str().as_bytes();
+        let name = match head.kind {
+            OTHER => continue,
+            DIR if path == top => continue,
+            _ if path == top => own.to_vec(),
+            _ => under(path),
+        };
+        let data = if head.kind == LINK { under(&data) } else { data };
+        let head = Head { path_len: name.len() as u32, len: data.len() as u64, ..head };
+        let entry = [&head.bytes()[..], &name, &data].concat();
+        if head.kind == DIR {
+            dirs.extend(&entry);
+        }
+        to.write_all(&entry)?;
+    }
+    to.write_all(&dirs)?;
+    to.write_all(&[END; ENTRY])?;
+    to.flush()
 }
 
 /// A tool's failure: its exit code and what it said.
@@ -157,6 +260,46 @@ pub fn bytes(stream: &mut impl Read, len: u64) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     Ok(got)
+}
+
+/// A host's file or directory as the stream `upload` sends.
+pub struct Packed {
+    stream: Vec<u8>,
+    is_dir: bool,
+    /// What `pack` left out.
+    skipped: Vec<String>,
+}
+
+impl Packed {
+    /// `local` (followed, if a symlink): a directory's entries by their
+    /// names under it, a file by `local`'s own name.
+    pub fn of(local: &Path) -> io::Result<Packed> {
+        let own = local.file_name().unwrap_or_default().as_bytes().to_vec();
+        let local = fs::canonicalize(local)?;
+        let is_dir = local.is_dir();
+        let name = if is_dir { &[][..] } else { &own[..] };
+        let (mut stream, mut skipped) = (Vec::new(), Vec::new());
+        pack(&local, name, &mut stream, &mut skipped)?;
+        Ok(Packed { stream, is_dir, skipped })
+    }
+
+    /// Whether it is a directory, then its stream, each mtime 0: the same
+    /// for the same files however checked out (a COPY's cache key); an
+    /// error if it skipped any.
+    pub fn key(&self) -> Result<Vec<u8>, Box<dyn Error>> {
+        none_skipped(&self.skipped)?;
+        let mut stream = [&[self.is_dir as u8][..], &self.stream].concat();
+        let mut at = 1; // past the is_dir byte
+        while at < stream.len() {
+            let entry = &mut stream[at..at + ENTRY];
+            let head_bytes: &[u8; ENTRY] = (&*entry).try_into().unwrap();
+            let mut head = Head::of(head_bytes);
+            head.mtime = 0;
+            entry.copy_from_slice(&head.bytes());
+            at += ENTRY + head.path_len as usize + head.len as usize;
+        }
+        Ok(stream)
+    }
 }
 
 /// An entry to `stream`, root's (load makes each its runner's).

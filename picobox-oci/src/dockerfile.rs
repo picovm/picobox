@@ -3,21 +3,17 @@
 //! FROM's image from the store (pulled if missing); a RUN in a new
 //! environment of the image so far, its changes then a layer
 //! (`Env::changed`), cached as docker's are, with its journal to make the
-//! layer again if the store lost it; a COPY's layer made on the host from
-//! the context, or with `--from` from an earlier stage or another image.
+//! layer again if the store lost it; a COPY the same, its sources put in
+//! that environment from the context, or with `--from` from an
+//! environment of an earlier stage or another image.
 //! `docs/running.md` has what is supported: the instructions and forms
 //! agent benchmarks' Dockerfiles use, the rest refused with a message.
 
 mod parse;
 
-use crate::builder::LayerBuilder;
-use crate::layer::{
-    Manifest, changes_then_stop, host_files, image_files, join, make_layer, name_stored,
-    store_layer,
-};
+use crate::layer::{Manifest, changes_then_stop, name_stored};
 use crate::sha256;
 use parse::{Instruction, command, instructions, words};
-use picobox_abi::image::{MAX_SYMLINKS, Meta, ROOT, S_IFDIR, S_IFLNK, S_IFMT};
 use picobox_runtime::env;
 use picobox_runtime::journal;
 use picobox_runtime::oci::{forget, is_here, qualified};
@@ -26,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 
@@ -176,19 +172,6 @@ fn is_through_ours(path: &str, ours: &[String]) -> bool {
     path.is_empty() || ours.iter().any(|ours| under(path, ours) || under(ours, path))
 }
 
-/// A context COPY's files, each host path to its target, into `layer`
-/// (`host_files`, with `mtime`).
-fn context_files(
-    files: &[(PathBuf, String)],
-    mtime: Option<i64>,
-    layer: &mut LayerBuilder<impl Write>,
-) -> Result<(), Box<dyn Error>> {
-    for (real, target) in files {
-        host_files(real, target, mtime, layer)?;
-    }
-    Ok(())
-}
-
 /// A stage ended: its name (`AS`, lowercased) and its image's manifest hex.
 struct Stage {
     name: Option<String>,
@@ -297,7 +280,7 @@ impl Building<'_> {
         match i.keyword.as_str() {
             "ARG" => declare(&mut self.args, &self.given, &self.globals, &words(args, &vars)?),
             "RUN" => return self.run(i.line, args, &vars),
-            "COPY" => return self.copy(&words(args, &vars)?),
+            "COPY" => return self.copy(i.line, &words(args, &vars)?),
             "ENV" => {
                 let mut env = serde_json::from_value(config["Env"].take()).unwrap_or_default();
                 for word in words(args, &vars)? {
@@ -366,21 +349,59 @@ impl Building<'_> {
         let mut vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
         vars.sort(); // the same environment, in the same order, every build
         let key = sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
-        let journal = self.record.join(format!("{line}.journal"));
-        let cached = step_cache(self.data).join(&key);
-        let hit = self.cached(&cached, &journal)?;
-        let layer = if let Some(layer) = hit {
-            layer
-        } else {
-            let (at, layer) = self.live(&argv, &vars, &journal)?;
-            remember(&cached, &format!("{at} {} {}", layer.0, layer.1), Some(&journal))?;
-            layer
+        let user = self.image.config["config"]["User"].as_str().unwrap_or_default().to_owned();
+        // Where `build` keeps its journal if it fails, with the image it ran on.
+        let record = self.record.file_name().unwrap();
+        let kept = self.data.join("builds/failed").join(record).join(journal_name(line));
+        self.in_vm(line, &key, |_, env| {
+            let out = &mut io::stderr(); // stdout is the image's digest
+            let err = &mut io::stderr();
+            match env.exec("", &user, &argv, &vars, 0, None, None, out, err)? {
+                (0, at, _) => Ok(at),
+                (code, ..) => {
+                    Err(format!("exit code {code}; its journal: {}", kept.display()).into())
+                }
+            }
+        })
+    }
+
+    /// A step's layer, pushed: the one cached at `key` (`cached`), or else
+    /// what `put` does in a new environment of the image so far, journaled
+    /// to `journal_name(line)` in the record (`put` gives the journal's index
+    /// after it), its changes the layer (`changes_then_stop`), cached with
+    /// the journal and that index, so a layer the store lost is replayed.
+    fn in_vm(
+        &mut self,
+        line: usize,
+        key: &str,
+        put: impl FnOnce(&Self, &env::Env) -> Result<u64, Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        let journal = self.record.join(journal_name(line));
+        let cached = step_cache(self.data).join(key);
+        if let Some(layer) = self.cached(&cached, &journal)? {
+            return self.push(layer);
+        }
+        let hex = self.store_named()?;
+        let journal_arg = journal.to_str().ok_or("a data directory not UTF-8")?;
+        let (mut server, env) = self.start(&self.stage_name()?, Some(journal_arg))?;
+        let layer = match put(self, &env) {
+            Ok(at) => changes_then_stop(self.data, &env, &hex).map(|layer| (at, layer)),
+            Err(e) => {
+                let _ = env.stop();
+                Err(e)
+            }
         };
+        if layer.is_err() {
+            let _ = server.kill(); // its stop perhaps among what failed
+        }
+        server.wait()?;
+        let (at, layer) = layer?;
+        remember(&cached, &format!("{at} {} {}", layer.0, layer.1), &journal)?;
         self.push(layer)
     }
 
-    /// The RUN cached at `cached`: the layer, its journal linked at
-    /// `journal`, its layer made again from it (`replay_run`) if the store
+    /// The step cached at `cached`: the layer, its journal linked at
+    /// `journal`, its layer made again from it (`replay_step`) if the store
     /// lost it; a replay that fails fails the build. None if none is cached
     /// (or `--no-cache`).
     fn cached(
@@ -399,63 +420,36 @@ impl Building<'_> {
         }
         eprintln!("pbox build: cached, its layer made again from its journal");
         self.image.put(self.data)?; // the image it ran on, which a `pbox gc` may have taken
-        Ok(Some(replay_run(self.data, journal, at as usize, hex)?))
+        Ok(Some(replay_step(self.data, journal, at as usize, hex)?))
     }
 
-    /// `argv` run live in a new environment of the image so far, with
-    /// `vars`, journaled to `journal`: the journal index after it, and its
-    /// layer (`store_layer`'s hex and size).
-    fn live(
-        &mut self,
-        argv: &[String],
-        vars: &[String],
-        journal: &Path,
-    ) -> Result<(u64, (String, u64)), Box<dyn Error>> {
-        let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-        // Named as the stage's, for the `pbox run` of it.
-        let hex = self.store_named()?;
-        let image = self.stage_name()?;
+    /// A new environment of `image` (the stage's so far by its name, as
+    /// `store_named` names it), journaled to `journal` if given, with the
+    /// build's `-m`: its server, to wait for, and the environment.
+    fn start(
+        &self,
+        image: &str,
+        journal: Option<&str>,
+    ) -> Result<(process::Child, env::Env), Box<dyn Error>> {
         let owner = process::id().to_string();
         let memory = self.memory.map(|bytes| bytes.to_string());
-        // Its own command: none needed, the RUN is an exec.
-        let mut args = vec!["run", "-d", "--end-with", &owner, "--journal", journal];
-        args.extend(["--entrypoint", "true"]);
+        // Its own command: none needed, each step an exec.
+        let mut args = vec!["run", "-d", "--end-with", &owner, "--entrypoint", "true"];
+        if let Some(journal) = journal {
+            args.extend(["--journal", journal]);
+        }
         if let Some(bytes) = &memory {
             args.extend(["-m", bytes]);
         }
-        args.push(&image);
-        let (mut server, env) = pbox(self.data, &args)?;
-        let out = &mut io::stderr(); // stdout is the image's digest
-        let err = &mut io::stderr();
-        let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
-        let ran = env.exec("", user, argv, vars, 0, None, None, out, err);
-        let at = match ran {
-            Ok((0, at, _)) => at,
-            failed => {
-                if env.stop().is_err() {
-                    let _ = server.kill();
-                }
-                let _ = server.wait();
-                let (code, ..) = failed?; // an exec's own error as it is
-                // Where `build` keeps it, with the image it ran on.
-                let build = self.record.file_name().unwrap();
-                let name = Path::new(journal).file_name().unwrap();
-                let kept = self.data.join("builds/failed").join(build).join(name);
-                return Err(format!("exit code {code}; its journal: {}", kept.display()).into());
-            }
-        };
-        let layer = changes_then_stop(self.data, &env, &hex);
-        if layer.is_err() {
-            let _ = server.kill(); // its stop perhaps among what failed
-        }
-        server.wait()?;
-        Ok((at, layer?))
+        args.push(image);
+        pbox(self.data, &args)
     }
 
-    /// COPY `[--from=<source>] <src>... <dest>`, into a layer the host
-    /// makes: from the context, or from `<source>`'s image (`copy_from`).
+    /// COPY `[--from=<source>] <src>... <dest>`, put in an environment of
+    /// the image so far (`in_vm`): from the context, or from `<source>`'s
+    /// image (`copy_from`).
     /// More than one `<src>` needs a `<dest>` ending in `/`, as docker's.
-    fn copy(&mut self, words: &[String]) -> Result<(), Box<dyn Error>> {
+    fn copy(&mut self, line: usize, words: &[String]) -> Result<(), Box<dyn Error>> {
         let (from, words) = match words.split_first() {
             Some((flag, rest)) if flag.starts_with("--from=") => {
                 (Some(&flag["--from=".len()..]), rest)
@@ -478,66 +472,70 @@ impl Building<'_> {
             return Err("wildcards in a source are not supported".into());
         }
         match from {
-            Some(from) => self.copy_from(from, sources, dest),
-            None => self.copy_context(sources, dest),
+            Some(from) => self.copy_from(line, from, sources, dest),
+            None => self.copy_context(line, sources, dest),
         }
     }
 
-    /// Where COPY puts a source named `name` (a directory if `dir`) given
-    /// `dest`: a directory's contents go into `dest`; a file goes to
-    /// `dest`, or into it if it ends in `/` or `.`, or is a WORKDIR or a
-    /// directory of the image. A relative `dest` is from WORKDIR, found
-    /// through the image's symlinks (`real`): a file onto a link to a file
-    /// is written through it, as docker's.
-    fn target(&mut self, dest: &str, name: &str, dir: bool) -> Result<String, Box<dyn Error>> {
+    /// Where COPY puts its sources given `dest`, a path in `upload`'s
+    /// terms: a directory's contents go into `dest`; a file goes to `dest`,
+    /// or inside it if `dest` ends in `/` or `.`, or is a WORKDIR (made if
+    /// missing), or is a directory of the image. A relative `dest` is from
+    /// WORKDIR; the kernel follows the image's symlinks on the way, so a
+    /// COPY writes through them, as docker's does.
+    fn target(&self, dest: &str) -> Result<String, Box<dyn Error>> {
         let at = layer_path(&self.image.config["config"], dest);
-        let (_, layers) = self.image.store(self.data)?;
-        let meta = Meta::new(layers.last().unwrap());
-        let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
-        let named_dir = slash || self.workdirs.contains(&at);
-        let ino = crate::walk(meta, at.as_bytes());
-        let image_dir = ino.is_some_and(|ino| meta.mode(ino) & S_IFMT == S_IFDIR);
-        let into = !dir && (named_dir || image_dir);
-        let real = real(&meta, &at)?;
-        let target = if into { join(&real, name) } else { real };
         // Linux's NAME_MAX, the most an image's dirent holds (`Dirent::new`).
-        if let Some(long) = target.split('/').find(|name| name.len() > 255) {
+        if let Some(long) = at.split('/').find(|name| name.len() > 255) {
             return Err(format!("{long}: a name past 255 bytes").into());
         }
-        Ok(target)
+        let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
+        let is_dir = slash || self.workdirs.contains(&at);
+        Ok(if is_dir { format!("/{at}/") } else { format!("/{at}") })
     }
 
-    /// COPY's `sources` from the context to `dest` (`host_files`).
-    fn copy_context(&mut self, sources: &[String], dest: &str) -> Result<(), Box<dyn Error>> {
-        let mut files = Vec::new();
+    /// COPY's `sources` from the context to `dest`, uploaded into an
+    /// environment of the image so far (`in_vm`).
+    fn copy_context(
+        &mut self,
+        line: usize,
+        sources: &[String],
+        dest: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        let target = self.target(dest)?;
+        // Cached as BuildKit caches it: by the image so far, the files'
+        // names, modes and contents, not their times, so a new checkout of
+        // the same files is a hit, and where they go.
+        let mut key = format!("{}\n{target}\n", self.image.hex()?).into_bytes();
+        let mut packs = Vec::new();
         for src in sources {
             let path = self.context.join(src.trim_start_matches('/'));
             let real = fs::canonicalize(&path).map_err(|e| format!("{src}: {e}"))?;
             if !real.starts_with(&self.context) {
                 return Err(format!("{src}: outside the context").into());
             }
-            // A symlink copied by its own name, not its target's.
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let target = self.target(dest, &name, real.is_dir())?;
-            files.push((real, target));
+            let packed = env::Packed::of(&path).map_err(|e| format!("{src}: {e}"))?;
+            key.extend(packed.key().map_err(|e| format!("{src}: {e}"))?);
+            packs.push(packed);
         }
-        // Cached as BuildKit caches it: by the image so far and the files'
-        // names, modes and contents, not their times, so a new checkout of
-        // the same files is a hit.
-        let (content, _) = make_layer(io::sink(), |layer| context_files(&files, Some(0), layer))?;
-        let targets: Vec<&str> = files.iter().map(|(_, target)| target.as_str()).collect();
-        let key = format!("{}\n{}\n{content}", self.image.hex()?, targets.join("\n"));
-        let key = sha256(key.as_bytes());
-        let layer = self.layer_cached(&key, |layer| context_files(&files, None, layer))?;
-        self.push(layer)
+        let key = sha256(&key);
+        self.in_vm(line, &key, |_, env| {
+            let mut at = 0;
+            for packed in packs {
+                at = env.upload(packed, &target)?;
+            }
+            Ok(at)
+        })
     }
 
     /// COPY --from=`from`'s `sources` to `dest`: from an earlier stage's
     /// image (by name or number), or else the image `from` names, its
-    /// files, owners and times as they are there. Cached by the image so
-    /// far, the source image's digest, and what goes where.
+    /// files, owners and times as they are there, each source followed if
+    /// a symlink, resolved in an environment of that image. Cached by the
+    /// image so far, the source image's digest, and what goes where.
     fn copy_from(
         &mut self,
+        line: usize,
         from: &str,
         sources: &[String],
         dest: &str,
@@ -550,62 +548,44 @@ impl Building<'_> {
         if let Some(path) = paths.iter().find(|path| is_through_ours(path, &ours)) {
             return Err(format!("/{path}: through pbox's own files, not supported").into());
         }
-        let hex = if let Ok(n) = from.parse::<usize>() {
-            let stage = self.stages.get(n).ok_or(format!("--from={n}: not an earlier stage"))?;
-            stage.hex.clone()
-        } else {
-            let named = self.stages.iter().find(|s| s.name == Some(from.to_lowercase()));
-            match named {
-                Some(stage) => stage.hex.clone(),
-                None => self.resolved(from)?,
-            }
+        // The source image's name, to run, and its digest.
+        let stage = match from.parse::<usize>() {
+            Ok(n) if n < self.stages.len() => Some(n),
+            Ok(_) => return Err(format!("--from={from}: not an earlier stage").into()),
+            Err(_) => self.stages.iter().position(|s| s.name == Some(from.to_lowercase())),
         };
-        let image = crate::layers(self.data, &hex)?;
-        let meta = Meta::new(image.last().unwrap());
-        let mut copies = Vec::new();
-        for path in paths {
-            let ino = crate::walk(meta, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
-            let dir = meta.mode(ino) & S_IFMT == S_IFDIR;
-            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-            let target = self.target(dest, &name, dir)?;
-            copies.push((path, target));
-        }
-        let key = format!("{}\nfrom {hex}\n{copies:?}", self.image.hex()?);
+        let (image, hex) = match stage {
+            Some(n) => (qualified(&format!("{}-{n}", self.name))?, self.stages[n].hex.clone()),
+            None => (from.to_owned(), self.resolved(from)?),
+        };
+        let target = self.target(dest)?;
+        let key = format!("{}\nfrom {hex}\n{paths:?}\n{target}", self.image.hex()?);
         let key = sha256(key.as_bytes());
-        let layer = self.layer_cached(&key, |layer| {
-            copies.iter().try_for_each(|(path, target)| image_files(&image, path, target, layer))
-        })?;
-        self.push(layer)
-    }
-
-    /// The COPY layer cached at `key`, or else the layer `fill` makes
-    /// stored and cached there: its `entry` the layer's hex and
-    /// size; one whose layer has left the store is made again.
-    fn layer_cached(
-        &mut self,
-        key: &str,
-        fill: impl FnOnce(&mut LayerBuilder<&mut dyn Write>) -> Result<(), Box<dyn Error>>,
-    ) -> Result<(String, u64), Box<dyn Error>> {
-        let cached = step_cache(self.data).join(key);
-        let entry = self.entry(&cached);
-        let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
-        if let Some((hex, size)) = hit.filter(|(hex, _)| is_here(self.data, hex)) {
-            eprintln!("pbox build: cached, sha256:{hex}");
-            return Ok((hex.to_owned(), size.parse()?));
-        }
-        let layer = store_layer(self.data, fill)?;
-        if entry.is_some() {
-            let _ = fs::remove_dir_all(&cached); // its layer gone from the store
-        }
-        remember(&cached, &format!("{} {}", layer.0, layer.1), None)?;
-        Ok(layer)
+        self.in_vm(line, &key, |build, env| {
+            let (mut server, source) = build.start(&image, None)?;
+            let copy_all = || {
+                let mut at = 0;
+                for path in &paths {
+                    at = source.copy_to(&format!("/{path}"), env, &target)?;
+                }
+                Ok(at)
+            };
+            let copied = copy_all();
+            let stopped = source.stop();
+            if stopped.is_err() {
+                let _ = server.kill();
+            }
+            server.wait()?;
+            stopped?;
+            copied
+        })
     }
 }
 
-/// The layer of the RUN `journal` recorded, made again: an environment
+/// The layer of the step `journal` recorded, made again: an environment
 /// branched from its replay to the end of its command, `at`, its changes
 /// dumped; an error unless it is `layer`, the build's.
-fn replay_run(
+fn replay_step(
     data: &Path,
     journal: &Path,
     at: usize,
@@ -664,48 +644,6 @@ fn pbox(data: &Path, args: &[&str]) -> Result<(process::Child, env::Env), Box<dy
     }
 }
 
-/// Layer path `path` with each symlink on it in `meta`'s image
-/// followed, as docker copies through one (`/bin/` where `/bin` links to
-/// `usr/bin`); past the image's names, as it is. Not `walk`, which
-/// gives none past a name the image lacks, where a COPY makes the rest.
-fn real(meta: &Meta, path: &str) -> Result<String, Box<dyn Error>> {
-    // Names left to resolve, a stack: the first last.
-    let names = |path: &str| -> Vec<String> {
-        path.split('/').rev().filter(|n| !n.is_empty() && *n != ".").map(str::to_owned).collect()
-    };
-    let mut todo = names(path);
-    let mut real: Vec<String> = Vec::new();
-    let mut links = 0;
-    while let Some(name) = todo.pop() {
-        if name == ".." {
-            real.pop();
-            continue;
-        }
-        let dir = if real.is_empty() {
-            Some(ROOT)
-        } else {
-            crate::walk(*meta, real.join("/").as_bytes())
-        };
-        let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
-        let children = dir.map_or_default(|dir| meta.children(&meta.inodes[dir as usize]));
-        let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);
-        let Some(link) = found.filter(|e| e.ty() == S_IFLNK) else {
-            real.push(name);
-            continue;
-        };
-        links += 1;
-        if links > MAX_SYMLINKS {
-            return Err(format!("/{path}: too many symlinks").into());
-        }
-        let target = String::from_utf8_lossy(meta.target(meta.inode(link))).into_owned();
-        if target.starts_with('/') {
-            real.clear();
-        }
-        todo.extend(names(&target));
-    }
-    Ok(real.join("/"))
-}
-
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts
 /// dropped (`..` kept: `Path::components` keeps it), without the root's slash.
 fn layer_path(config: &Value, dest: &str) -> String {
@@ -714,14 +652,17 @@ fn layer_path(config: &Value, dest: &str) -> String {
     path.to_string_lossy().trim_start_matches('/').to_owned()
 }
 
-/// Keep a step in the cache at `cached`: its `entry` and a RUN's `journal`,
+/// A step's journal's name in the build's record.
+fn journal_name(line: usize) -> String {
+    format!("{line}.journal")
+}
+
+/// Keep a step in the cache at `cached`: its `entry` and its `journal`,
 /// written aside and renamed, so an entry is whole; one there stays.
-fn remember(cached: &Path, entry: &str, journal: Option<&Path>) -> Result<(), Box<dyn Error>> {
+fn remember(cached: &Path, entry: &str, journal: &Path) -> Result<(), Box<dyn Error>> {
     let aside = aside(cached);
     fs::create_dir_all(&aside)?;
-    if let Some(journal) = journal {
-        fs::hard_link(journal, aside.join("journal"))?;
-    }
+    fs::hard_link(journal, aside.join("journal"))?;
     fs::write(aside.join("entry"), entry)?;
     if fs::rename(&aside, cached).is_err() {
         let _ = fs::remove_dir_all(&aside);
