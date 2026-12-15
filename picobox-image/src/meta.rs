@@ -1,4 +1,4 @@
-//! Metadata (a layer's or an image's: lib.rs), read where it is mapped:
+//! An image's metadata (lib.rs), read where it is mapped:
 //! its parts are views of the bytes, one cast each, on x86-64.
 //!
 //! ```text
@@ -84,12 +84,12 @@ impl Dirent {
 pub struct Inode {
     /// What stat says of it, as the kernel's vnodes keep it too.
     pub stat: Stat,
-    /// A file's first page in the image's layers (a layer's: in the layer), a
-    /// symlink's target in the names, a directory's first child dirent, a
-    /// device's number (`st_rdev`).
+    /// A file's first page in the image's layers, a symlink's target in
+    /// the names, a directory's first child dirent, a device's number
+    /// (`st_rdev`).
     pub off: u32,
     /// A directory's one parent (the root's is itself), by its place in
-    /// the inodes; 0, no inode, for anything else, and in a layer. Only
+    /// the inodes; 0, no inode, for anything else. Only
     /// `walk`'s `..` reads it.
     pub parent: u32,
 }
@@ -111,8 +111,7 @@ pub struct Stat {
     pub size: u64,
 }
 
-/// An inode's type and permissions, as in `st_mode` (a layer's: with
-/// flags), and its owner.
+/// An inode's type and permissions, as in `st_mode`, and its owner.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub struct Perm {

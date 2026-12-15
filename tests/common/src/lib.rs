@@ -526,13 +526,6 @@ fn aside(path: &Path) -> PathBuf {
     path.with_extension(format!("{}-{n}.{extension}", std::process::id()))
 }
 
-/// The changesets of `layers` (blocks), from beside each one's file, as
-/// the store and `layer_of` keep them.
-pub fn changesets(layers: &[ImageFile]) -> Vec<Changeset> {
-    let read = |l: &ImageFile| fs::read(picobox_host::store::changeset(&l.path)).unwrap();
-    layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap()).collect()
-}
-
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`picobox_oci::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {

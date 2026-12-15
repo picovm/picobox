@@ -101,10 +101,9 @@ pub fn layer_from(
 /// (`crate::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
-    use crate::merge::{LayerIno, Merged, MetaBuilder, layer_meta, merge, root};
     use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
     use picobox_image::meta::{Dirent, Inode, Meta, ROOT, key};
-    use picobox_image::{IMPLIED, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT};
+    use picobox_image::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
     use std::collections::HashMap;
 
     const PAGE: usize = PAGE_SIZE as usize;
@@ -200,132 +199,73 @@ mod tests {
         digests.map(|d| d.unwrap().strip_prefix("sha256:").unwrap().to_owned()).collect()
     }
 
-    /// The metadata of `layers` (blocks), made from the changesets beside
-    /// them, as `merge` reads them (the changesets kept for the test's life).
-    fn tables_of(layers: &[picobox_host::ImageFile]) -> Vec<MetaBuilder<'static>> {
-        let read = |l: &picobox_host::ImageFile| {
-            fs::read(picobox_host::store::changeset(&l.path)).unwrap()
-        };
-        let changesets = layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap());
-        changesets.map(|c| layer_meta(Box::leak(Box::new(c)))).collect()
-    }
-
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
     /// as the store converts them (`crate::layers`), then ours (`crate::ours`:
-    /// /dev, /proc, and docker's /etc files), and its metadata, checked against
-    /// them (`View::check`); or the error.
+    /// /dev, /proc, and docker's /etc files), and its metadata, checked
+    /// (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = scratch(name);
         let manifest = layout(&dir, media_type, layers);
         let view = crate::layers(&dir, &manifest).map(|mut files| {
             let meta = files.pop().unwrap();
-            let tables = tables_of(&files);
-            View(files, meta, tables)
+            View(files, meta)
         });
         fs::remove_dir_all(&dir).unwrap();
         let view = view.map_err(|e| e.to_string())?;
-        let mut seen = Seen::default();
-        view.check(&root(&view.layers()), ROOT, &mut seen);
-        for (ino, names) in seen.names {
+        let mut names = HashMap::new();
+        // Every name but the root's own is under it.
+        let reached = view.check(ROOT, &mut names);
+        assert_eq!(1 + reached, view.meta().dirents.len(), "a name nothing reaches");
+        for (ino, names) in names {
             assert_eq!(view.meta().inodes[ino as usize].stat.nlink, names, "a file's link count");
         }
         view.check_inodes();
         Ok(view)
     }
 
-    /// An image's layers' blocks, its metadata, and its layers' metadata.
-    struct View(Vec<picobox_host::ImageFile>, picobox_host::ImageFile, Vec<MetaBuilder<'static>>);
-
-    /// What `View::check` saw: each layer inode's inode in the metadata, and
-    /// back, and how many names each file has there.
-    #[derive(Default)]
-    struct Seen {
-        inode_of: HashMap<LayerIno, u32>,
-        at_of: HashMap<u32, LayerIno>,
-        names: HashMap<u32, u32>,
-    }
+    /// An image's layers' blocks and its metadata.
+    struct View(Vec<picobox_host::ImageFile>, picobox_host::ImageFile);
 
     impl View {
         fn meta(&self) -> Meta<'_> {
             Meta::new(&self.1)
         }
 
-        fn layers(&self) -> Vec<Meta<'_>> {
-            self.2.iter().map(MetaBuilder::meta).collect()
-        }
-
-        fn layer(&self, i: usize) -> Meta<'_> {
-            self.2[i].meta()
-        }
-
-        /// A directory's entries, merged: names and nodes.
-        fn entries(&self, dir: &Merged) -> Vec<(String, Merged)> {
-            let mut entries = Vec::new();
-            merge(&self.layers(), &dir.sources, |name, m| {
-                entries.push((String::from_utf8(name.to_vec()).unwrap(), m));
-            });
-            entries
-        }
-
-        /// The inode `at` in its layer.
-        fn inode(&self, (layer, ino): LayerIno) -> Inode {
-            self.layer(layer).inodes[ino as usize]
-        }
-
-        /// What shows of `m`: its mode (no layer's flags), uid, gid, and
-        /// mtime.
-        fn shown(&self, m: &Merged) -> (u32, u32, u32, i64) {
-            let (inode, layer) = (self.inode(m.shown), self.layer(m.shown.0));
-            let p = layer.perm(&inode);
-            (p.mode & !(OPAQUE | IMPLIED), p.uid, p.gid, inode.stat.mtime)
-        }
-
-        /// The metadata has `dir` (merged) as inode `ino`, and every
-        /// directory under it: its entries in order, their metadata and data,
-        /// a directory's link count, and each layer's inode as one inode of
-        /// the metadata, both ways.
-        fn check(&self, dir: &Merged, ino: u32, seen: &mut Seen) {
+        /// The metadata has directory `ino` as the kernel reads it, and
+        /// every directory under it: its entries sorted, each one's key and
+        /// type, its link count, and its files' data on the disk; `names`
+        /// counts each file's names. How many names it reached.
+        fn check(&self, ino: u32, names: &mut HashMap<u32, u32>) -> usize {
             let meta = self.meta();
-            let at = &meta.inodes[ino as usize];
-            let entries = self.entries(dir);
-            let names: Vec<&[u8]> = meta.children(at).iter().map(|e| meta.name(e)).collect();
-            assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
-            assert!(meta.children(at).iter().all(|e| e.key == key(meta.name(e))));
-            assert!(meta.children(at).iter().all(|e| e.ty() == meta.mode(e.ino()) & S_IFMT));
-            let dirs = entries.iter().filter(|(_, m)| m.is_dir()).count();
-            assert_eq!(at.stat.nlink as usize, 2 + dirs);
-            for ((name, m), e) in entries.iter().zip(meta.children(at)) {
-                assert_eq!(*seen.inode_of.entry(m.at).or_insert(e.ino()), e.ino(), "{name}");
-                assert_eq!(*seen.at_of.entry(e.ino()).or_insert(m.at), m.at, "{name}");
-                let inode = meta.inode(e);
-                let p = meta.perm(inode);
-                assert_eq!((p.mode, p.uid, p.gid, inode.stat.mtime), self.shown(m), "{name}");
-                match p.mode & S_IFMT {
-                    S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
-                    S_IFDIR => self.check(m, e.ino(), seen),
-                    S_IFLNK => assert_eq!(meta.target(inode), self.data_of(m), "{name}"),
-                    _ => {
-                        let on_disk =
-                            self.disk(inode.off as usize * PAGE, inode.stat.size as usize);
-                        assert_eq!(on_disk, self.data_of(m), "{name}");
-                        *seen.names.entry(e.ino()).or_default() += 1;
+            let dir = &meta.inodes[ino as usize];
+            let entries = meta.children(dir);
+            let sorted = entries.windows(2).all(|pair| meta.name(&pair[0]) < meta.name(&pair[1]));
+            assert!(sorted, "inode {ino}'s entries out of order");
+            let dirs = entries.iter().filter(|e| e.ty() == S_IFDIR).count();
+            assert_eq!(dir.stat.nlink as usize, 2 + dirs);
+            let mut reached = entries.len();
+            for e in entries {
+                assert_eq!(e.key, key(meta.name(e)));
+                assert_eq!(e.ty(), meta.mode(e.ino()) & S_IFMT);
+                match e.ty() {
+                    S_IFDIR => reached += self.check(e.ino(), names),
+                    S_IFREG => {
+                        self.data_of(e.ino()); // its bytes lie in one layer: it panics past them
+                        *names.entry(e.ino()).or_default() += 1;
                     }
+                    _ => {}
                 }
             }
+            reached
         }
 
         /// Nothing points at inode 0, empty, but as none: no name has it,
         /// and a `parent` is a directory's alone (the directory of its one
-        /// name, the root's itself), none in a layer.
+        /// name, the root's itself).
         fn check_inodes(&self) {
-            for (i, meta) in self.layers().into_iter().chain([self.meta()]).enumerate() {
-                assert!(meta.inodes[0] == Inode::default(), "{i}'s inode 0 is empty");
-                assert!(meta.dirents.iter().all(|e| e.ino() != 0), "{i} names inode 0");
-            }
-            for meta in self.layers() {
-                assert!(meta.inodes.iter().all(|d| d.parent == 0), "a layer's parent");
-            }
             let meta = self.meta();
+            assert!(meta.inodes[0] == Inode::default(), "inode 0 is empty");
+            assert!(meta.dirents.iter().all(|e| e.ino() != 0), "a name of inode 0");
             let mut parent = vec![0; meta.inodes.len()];
             parent[ROOT as usize] = ROOT;
             let dirs = meta.inodes.iter().enumerate();
@@ -338,45 +278,60 @@ mod tests {
             }
         }
 
-        /// `len` bytes at `off` on the disk.
-        fn disk(&self, off: usize, len: usize) -> &[u8] {
-            if len == 0 {
-                return &[]; // an empty file's `off` may be its layer's end
-            }
+        /// The layer byte `off` of the disk is in, and where in it.
+        fn layer_at(&self, off: usize) -> (&[u8], usize) {
             let mut base = 0;
             for layer in &self.0 {
                 let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
                 if off < base + span {
-                    return &layer[off - base..][..len];
+                    return (layer, off - base);
                 }
                 base += span;
             }
             panic!("{off} is past the layers")
         }
 
-        fn lookup(&self, path: &[&str]) -> Merged {
-            let mut node = root(&self.layers());
-            for c in path {
-                node = self.entries(&node).into_iter().find(|(n, _)| n == c).unwrap().1;
+        /// The inode at `path` from the root.
+        fn lookup(&self, path: &[&str]) -> u32 {
+            let meta = self.meta();
+            let mut ino = ROOT;
+            for name in path {
+                ino = child(&meta, &meta.inodes[ino as usize], name.as_bytes()).ino();
             }
-            node
+            ino
         }
 
         fn names(&self, path: &[&str]) -> Vec<String> {
-            self.entries(&self.lookup(path)).into_iter().map(|(name, _)| name).collect()
+            let meta = self.meta();
+            let entries = meta.children(&meta.inodes[self.lookup(path) as usize]);
+            entries.iter().map(|e| String::from_utf8(meta.name(e).to_vec()).unwrap()).collect()
         }
 
-        /// A file's contents or a symlink's target, in its layer.
-        fn data_of(&self, m: &Merged) -> &[u8] {
-            let (layer, inode) = (self.layer(m.at.0), self.inode(m.at));
-            match layer.mode(m.at.1) & S_IFMT {
-                S_IFLNK => layer.target(&inode),
-                _ => &self.0[m.at.0][inode.off as usize * PAGE..][..inode.stat.size as usize],
+        /// What shows of inode `ino`: its mode, uid, gid, and mtime.
+        fn shown(&self, ino: u32) -> (u32, u32, u32, i64) {
+            let meta = self.meta();
+            let inode = &meta.inodes[ino as usize];
+            let p = meta.perm(inode);
+            (p.mode, p.uid, p.gid, inode.stat.mtime)
+        }
+
+        /// A file's contents, on the disk, or a symlink's target.
+        fn data_of(&self, ino: u32) -> &[u8] {
+            let meta = self.meta();
+            let inode = &meta.inodes[ino as usize];
+            let len = inode.stat.size as usize;
+            match meta.mode(ino) & S_IFMT {
+                S_IFLNK => meta.target(inode),
+                _ if len == 0 => &[], // an empty file's `off` may be its layer's end
+                _ => {
+                    let (layer, off) = self.layer_at(inode.off as usize * PAGE);
+                    &layer[off..][..len]
+                }
             }
         }
 
         fn data(&self, path: &[&str]) -> &[u8] {
-            self.data_of(&self.lookup(path))
+            self.data_of(self.lookup(path))
         }
     }
 
@@ -462,28 +417,24 @@ mod tests {
         assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
         assert_eq!(img.names(&["opaque"]), ["new"]);
 
-        let (mode, _, _, mtime) = img.shown(&img.lookup(&["etc", "passwd"]));
+        let (mode, _, _, mtime) = img.shown(img.lookup(&["etc", "passwd"]));
         assert_eq!(img.data(&["etc", "passwd"]), b"root\nuser\n");
         assert_eq!((mode, mtime), (0o100644, 1000 * super::SEC));
         assert_eq!(img.data(&["bin", "sh"]), b"bb");
         // A hard link is the same inode, with two names.
-        let (bb, sh) = (img.lookup(&["bin", "busybox"]).at, img.lookup(&["bin", "sh"]).at);
-        assert_eq!((bb, img.inode(bb).stat.nlink), (sh, 2));
-        let meta = img.meta();
-        let bin = meta.inode(child(&meta, &meta.inodes[ROOT as usize], b"bin"));
-        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| child(&meta, bin, name).ino());
-        assert_eq!((bb, meta.inodes[bb as usize].stat.nlink), (sh, 2), "in the metadata too");
-        // Every file has pages of its own: it starts on a page boundary,
-        // and zeros follow it to the next one (the guest writes it there).
+        let [bb, sh] = [["bin", "busybox"], ["bin", "sh"]].map(|path| img.lookup(&path));
+        assert_eq!((bb, img.meta().inodes[bb as usize].stat.nlink), (sh, 2));
+        // Every file has pages of its own: it starts on a page boundary
+        // (its `off` is in pages), and zeros follow it to the next one (the
+        // guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
-            let bytes = &img.0[img.lookup(path).at.0];
-            let data = img.data(path);
-            let off = data.as_ptr() as usize - bytes.as_ptr() as usize;
-            let end = (off + data.len()).next_multiple_of(PAGE);
-            assert_eq!(off % PAGE, 0, "{path:?} isn't page-aligned");
-            assert!(bytes[off + data.len()..end].iter().all(|&b| b == 0), "{path:?} shares a page");
+            let inode = img.meta().inodes[img.lookup(path) as usize];
+            let (bytes, off) = img.layer_at(inode.off as usize * PAGE);
+            let end = off + inode.stat.size as usize;
+            let rest = &bytes[end..end.next_multiple_of(PAGE)];
+            assert!(rest.iter().all(|&b| b == 0), "{path:?} shares a page");
         }
-        assert_eq!(img.shown(&img.lookup(&["bin", "ls"])).0 & S_IFMT, S_IFLNK);
+        assert_eq!(img.shown(img.lookup(&["bin", "ls"])).0 & S_IFMT, S_IFLNK);
         assert_eq!(img.data(&["bin", "ls"]), b"busybox");
     }
 
@@ -634,15 +585,37 @@ mod tests {
         let img = build("implied", GZIP, &[lower.clone(), upper, top]).unwrap();
         assert_eq!(img.names(&["a", "b"]), ["c"]);
         assert_eq!(img.names(&["tmp"]), ["new", "old", "top"]);
-        assert_eq!(img.shown(&img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
+        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
         // Implied and opaque: lower entries hidden, the metadata still theirs.
         let opaque = tar_layer(|t| {
             file(t, "tmp/.wh..wh..opq", b"");
             file(t, "tmp/new", b"new");
         });
-        let img = build("implied-opaque", GZIP, &[lower, opaque]).unwrap();
+        let img = build("implied-opaque", GZIP, &[lower.clone(), opaque]).unwrap();
         assert_eq!(img.names(&["tmp"]), ["new"]);
-        assert_eq!(img.shown(&img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
+        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
+        // A directory not implied over an older one: its metadata, the
+        // older entries kept.
+        let explicit = tar_layer(|t| {
+            let mut h = header(tar::EntryType::Directory, 0, 0o700);
+            h.set_mtime(3000);
+            t.append_data(&mut h, "tmp", &[][..]).unwrap();
+        });
+        let img = build("explicit-over-dir", GZIP, &[lower, explicit]).unwrap();
+        assert_eq!(img.names(&["tmp"]), ["old"]);
+        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o40700, 0, 0, 3000 * super::SEC));
+    }
+
+    /// An opaque marker at the root hides every older layer's entry.
+    #[test]
+    fn an_opaque_root() {
+        let lower = tar_layer(|t| file(t, "old", b"old"));
+        let upper = tar_layer(|t| {
+            file(t, ".wh..wh..opq", b"");
+            file(t, "new", b"new");
+        });
+        let img = build("opaque-root", GZIP, &[lower, upper]).unwrap();
+        assert_eq!(img.names(&[]), ["dev", "etc", "new", "pbox-init", "proc", "sys"]);
     }
 
     /// An opaque directory in a middle layer hides the layers below it,
@@ -672,10 +645,6 @@ mod tests {
             link(t, tar::EntryType::Link, "d/y", "b/x");
         });
         let img = build("links", GZIP, &[lower, upper]).unwrap();
-        let [ax, cy, bx, dy] =
-            [["a", "x"], ["c", "y"], ["b", "x"], ["d", "y"]].map(|p| img.lookup(&p).at);
-        assert_eq!((ax, bx), (cy, dy), "one inode a layer");
-        assert_eq!(ax.1, bx.1, "at the same place in each");
         let meta = img.meta();
         let ino = |dir, name| {
             let dir = meta.inode(child(&meta, &meta.inodes[ROOT as usize], dir));
@@ -826,10 +795,10 @@ mod tests {
         let version = format!("Linux version {} {}\n", field(2), field(3));
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
         assert!(bare.data(&["proc", "mounts"]).starts_with(b"overlay / tmpfs"));
-        let at = bare.lookup(&["dev", "null"]).at;
-        let null = bare.inode(at);
-        assert_eq!((bare.layer(at.0).perm(&null).mode, null.off), (S_IFCHR | 0o666, 0x103));
-        assert_eq!(bare.shown(&bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
+        let null = |img: &View| img.lookup(&["dev", "null"]);
+        let off = |img: &View| img.meta().inodes[null(img) as usize].off;
+        assert_eq!((bare.shown(null(&bare)).0, off(&bare)), (S_IFCHR | 0o666, 0x103));
+        assert_eq!(bare.shown(bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
         assert_eq!(bare.data(&["dev", "stdin"]), b"/proc/self/fd/0");
         let own = tar_layer(|t| {
             file(t, "dev/null", b"a file");
@@ -842,7 +811,7 @@ mod tests {
         for dir in [&["dev"][..], &["proc"]] {
             assert_eq!(own.names(dir), bare.names(dir), "{dir:?}");
         }
-        assert_eq!(own.inode(own.lookup(&["dev", "null"]).at).off, 0x103);
+        assert_eq!(off(&own), 0x103);
     }
 
     /// What `docker save` writes of an image of one layer (`wrote` in
@@ -929,8 +898,7 @@ mod tests {
             assert!(!blob.exists(), "{media_type}: a converted layer's blob kept");
             let mut files = crate::layers(&dir, &hex).unwrap();
             let meta = files.pop().unwrap();
-            let tables = tables_of(&files);
-            assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
+            assert_eq!(View(files, meta).data(&["a"]), b"x");
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -951,8 +919,7 @@ mod tests {
         );
         let mut files = crate::layers(&dir, &hex).unwrap();
         let meta = files.pop().unwrap();
-        let tables = tables_of(&files);
-        assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
+        assert_eq!(View(files, meta).data(&["a"]), b"x");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -994,8 +961,7 @@ mod tests {
                 assert!(!picobox_host::oci::blob(&dir, &layer_hex).exists(), "its blob kept");
                 let mut files = picobox_host::store::stored_files(&dir, &hex).unwrap().unwrap();
                 let meta = files.pop().unwrap();
-                let tables = tables_of(&files);
-                assert_eq!(View(files, meta, tables).data(&["a"]), b"x");
+                assert_eq!(View(files, meta).data(&["a"]), b"x");
             } else {
                 let error = loaded.err().unwrap().to_string();
                 assert!(error.contains("sparse file at s"), "{error}");

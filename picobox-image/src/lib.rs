@@ -21,16 +21,10 @@
 //! The formats have no magic or version: only this build writes and reads
 //! them.
 //!
-//! A layer's metadata (made from its changeset, in memory, for the merge) is
-//! an image's (meta.rs) but for what only layers have: a file's `off` is its
-//! first page in the layer's blocks; a whiteout (an inode of no type, mode
-//! 0) hides its name in older layers; a directory's mode has the `OPAQUE`
-//! and `IMPLIED` flags; a directory's link count is 1, and its `parent` 0.
-//!
 //! An image's metadata is the image as the guest sees it, its layers merged
-//! as the OCI image spec merges them: no whiteouts and no flags. The layers'
-//! blocks lie oldest first from `picobox_abi::LAYERS`, each from a 2 MiB
-//! boundary; the metadata is at `picobox_abi::META`.
+//! as the OCI image spec merges them (a whiteout leaves no name). The
+//! layers' blocks lie oldest first from `picobox_abi::LAYERS`, each from a
+//! 2 MiB boundary; the metadata is at `picobox_abi::META`.
 
 #![no_std]
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
@@ -65,9 +59,3 @@ pub const DEV_RANDOM: u32 = device(1, 8);
 pub const DEV_URANDOM: u32 = device(1, 9);
 pub const DEV_TTY: u32 = device(5, 0);
 pub const DEV_PTMX: u32 = device(5, 2);
-
-/// A layer's directory's mode bits above a mode's: it hides older layers'
-/// entries under it, and the layer has it only as the parent of its
-/// entries.
-pub const OPAQUE: u32 = 1 << 16;
-pub const IMPLIED: u32 = 1 << 17;

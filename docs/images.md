@@ -184,16 +184,17 @@ and merges the image's changesets into a single binary metadata file
 (`picobox-oci/src/merge.rs`); `pbox` only opens
 them (`store::stored_files`, on run, replay, and restore):
 
-- Each changeset is converted to in-memory layer metadata
-  (`picobox_oci::layer_meta`) and merged according to the OCI spec
-  (`picobox_oci::merge`): newest layer wins, whiteouts hide lower entries,
-  and opaque directories stop recursion into lower layers.
-- Implied parent directories keep lower layers' permissions (e.g., adding a
+- The changesets are applied oldest first, as the OCI spec applies them,
+  into one map of what shows at each path: a newer layer's entry replaces
+  an older one's, a whiteout removes the path and everything under it, an
+  opaque directory removes what older layers had under it, and anything
+  but a directory removes what was under its name.
+- Implied parent directories keep a lower layer's mode, owner, and mtime (e.g., adding a
   file under `/tmp` preserves mode `1777`).
-- Merged metadata (`picobox-image/src/meta.rs`) strips whiteouts and layer
-  flags, sorts directory entries by name for binary search ([files.md](files.md)),
-  and assigns stable inode numbers by table index (hard links are multiple
-  dirents referencing one inode).
+- The map is written breadth first as the metadata
+  (`picobox-image/src/meta.rs`): each directory's entries sorted by name
+  for binary search ([files.md](files.md)), and stable inode numbers by
+  table index (hard links are multiple dirents referencing one inode).
 - Images exceeding 4 Mi inodes (`INODES_MAX`) or 16 MiB of filenames are
   refused at merge time.
 

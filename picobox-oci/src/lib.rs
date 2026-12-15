@@ -18,7 +18,6 @@ pub mod ours;
 mod registry;
 
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
-pub use merge::{MetaBuilder, layer_meta, merge, root};
 
 use picobox_host::ImageFile;
 use picobox_host::oci::{

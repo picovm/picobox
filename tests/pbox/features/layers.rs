@@ -5,16 +5,13 @@
 
 use picobox_host::{Exit, ImageFile};
 use picobox_image::meta::{Meta, ROOT};
-use picobox_oci::{MetaBuilder, layer_meta, merge, root};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tests_common::{
-    Outcome, PATH, changesets, image, reference, served, vm, vm_console, with_meta,
-};
+use tests_common::{Outcome, PATH, image, reference, served, vm, vm_console, with_meta};
 
 fn busybox() -> &'static [ImageFile] {
     image(&reference("busybox"))
@@ -114,26 +111,18 @@ fn layers_in_the_kernel() {
 /// File-reading applets see the image.
 #[test]
 fn busybox_files() {
-    let (_tree, layers) = busybox().split_last().unwrap();
-    let changesets = changesets(layers);
-    let tables: Vec<MetaBuilder> = changesets.iter().map(layer_meta).collect();
-    let layers: Vec<Meta> = tables.iter().map(MetaBuilder::meta).collect();
+    let (meta, layers) = busybox().split_last().unwrap();
+    let meta = Meta::new(meta);
     // The image's top directories, the kernel's /proc among them.
-    let mut names = Vec::new();
-    merge(&layers, &root(&layers).sources, |name, _| {
-        names.push(String::from_utf8(name.to_vec()).unwrap() + "\n");
-    });
+    let root = meta.children(&meta.inodes[ROOT as usize]);
+    let names: Vec<String> =
+        root.iter().map(|e| String::from_utf8(meta.name(e).to_vec()).unwrap() + "\n").collect();
     assert!(names.contains(&"proc\n".into()));
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
-    let img = layers[0]; // busybox's, beneath the kernel's
-    let child = |dir, name: &[u8]| {
-        let children = img.children(dir);
-        &children[img.search(children, name).unwrap()]
-    };
-    let etc = img.inode(child(&img.inodes[ROOT as usize], b"etc"));
-    let passwd = img.inode(child(etc, b"passwd"));
-    let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
+    // busybox's /etc/passwd, in its one layer, the first on the disk, beneath ours.
+    let passwd = meta.inodes[meta.walk(ROOT, b"/etc/passwd").unwrap() as usize];
+    let passwd = &layers[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }

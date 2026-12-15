@@ -700,8 +700,8 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "fec012f048a2244f"));
-        assert_eq!((META, digest(&meta).as_str()), (40, "cc28925cf04201c5"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "5cb6985714a8c493"));
+        assert_eq!((META, digest(&meta).as_str()), (40, "8cdc1d18e357bce0"));
     }
 
     /// A file a pull or build at once renames away while a gc sweeps is
