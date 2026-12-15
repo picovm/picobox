@@ -192,14 +192,12 @@ event journal that rebuilds any past state offline.
 
 ![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
 
-### Design
-
-<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
-
 Inside the guest, unmodified x86-64 Linux applications run on a 7.8k-line Rust
 kernel (~165 syscalls). On the host, a 0.8k-line deviceless VMM handles the
 seven hypercalls, delegates external sockets to the host network, and records
 hypercall responses into the journal.
+
+<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
 
 **Host-coordinated memory.** Guest RAM is backed by the host's demand-zeroed
 anonymous memory: metadata tables encode zero as empty, so initialization takes
@@ -218,19 +216,6 @@ that copies files up on first change, so files branch together with processes
 and need no disk blocks or crash consistency.
 
 <p align="center"><img src="docs/fs-layout.png" width="60%" alt="Direct-access filesystem: a host-mapped read-only lower layer and an in-memory writable upper layer"></p>
-
-### Performance
-
-Without device setup or a Linux boot, a picoVM cold-starts in 1.58 ms, compared
-with 156 ms for bare Firecracker and 1.8–2.0 s for Kata:
-
-![Launch latency of a one-shot command, broken down per runtime](docs/launch.png)
-
-Direct-access files and small per-process state also make core syscalls, file
-operations, and loopback networking faster than Kata on Firecracker, with bulk
-external downloads while journaling as the main trade-off:
-
-![Microbenchmarks relative to Kata on Firecracker for Docker, gVisor, Kata-QEMU, and Picobox](docs/microbenchmarks.png)
 
 See [docs/design.md](docs/design.md) and the
 [preprint](https://arxiv.org/abs/2612.16603) for the full design and
