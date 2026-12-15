@@ -10,7 +10,6 @@ fn commands_bring_the_time() {
     let name = format!("clock-{}", std::process::id());
     let _env = Stopping::run(&["--name", &name, &reference("busybox")]);
     let date: u64 = pbox(&["exec", &name, "date", "+%s"]).trim().parse().unwrap();
-    pbox(&["stop", &name]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.unwrap().as_secs();
     assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
@@ -119,7 +118,6 @@ fn an_environment_drops_inherited_fds() {
         let open = fds.filter_map(|fd| std::fs::metadata(fd.ok()?.path()).ok());
         open.filter(|m| inode(m) == ours).count()
     });
-    pbox(&["stop", &id]);
     std::fs::remove_file(&file).unwrap();
     assert_eq!(fds.unwrap(), 0, "the environment holds the caller's file");
 }
@@ -188,7 +186,6 @@ fn a_typed_interrupt_ends_the_command() {
     terminal.wait_for("ready");
     terminal.type_in(b"\x03");
     let (ended, _, restored) = terminal.end();
-    pbox(&["stop", name]);
     assert_eq!((ended.code(), restored), (Some(130), true));
 }
 
@@ -208,7 +205,6 @@ fn a_signalled_exec_restores_the_tty() {
         let (ended, _, restored) = terminal.end();
         assert_eq!((ended.signal(), restored), (Some(signal), true));
     }
-    pbox(&["stop", name]);
 }
 
 /// Docker's cases: `-it` with stdin no tty fails, exit 1; `-t` alone runs
@@ -220,7 +216,6 @@ fn exec_t_without_a_tty() {
     let it = pbox_command().args(["exec", "-it", name, "true"]).output().unwrap();
     let t = pbox_command().args(["exec", "-t", name, "sh", "-c", "tty; stty size"]).output();
     let t = t.unwrap();
-    pbox(&["stop", name]);
     let refused = String::from_utf8_lossy(&it.stderr);
     assert_eq!((refused.trim(), it.status.code()), ("the input device is not a TTY", Some(1)));
     let shown = String::from_utf8_lossy(&t.stdout);
@@ -257,7 +252,6 @@ fn exec_t_shows_all_of_a_large_output() {
     let name: &str = &name;
     let dd = "exec dd if=/dev/zero bs=1048576 count=1 2>/dev/null";
     let shown = pbox_command().args(["exec", "-t", name, "sh", "-c", dd]).output().unwrap();
-    pbox(&["stop", name]);
     let zeros = shown.stdout.iter().filter(|&&b| b == 0).count();
     assert_eq!((shown.stdout.len(), zeros), (1 << 20, 1 << 20));
 }
@@ -358,13 +352,11 @@ fn pid_1_is_our_init() {
     let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /pbox-init'; \
         (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
     let shown = pbox_command().args(["exec", &name, "sh", "-c", script]).output().unwrap();
-    pbox(&["stop", &name]);
     let out = String::from_utf8_lossy(&shown.stdout);
     assert_eq!(out, "/pbox-init\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
     let none = Stopping::start(&["run", "-d", &reference("busybox"), "nosuch"]);
     let next = pbox_command().args(["exec", &none, "echo", "next"]).output().unwrap();
-    pbox(&["stop", &none]);
     assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
 }
 
@@ -383,7 +375,6 @@ fn a_hung_up_command_is_cancelled() {
     drop(client); // killed, as by the harness's timeout
     let left = "cat /proc/[0-9]*/comm | grep -c '^sleep$'";
     let after = pbox_command().args(["exec", &name, "sh", "-c", left]).output().unwrap();
-    pbox(&["stop", &name]);
     let out = String::from_utf8_lossy(&after.stdout);
     assert_eq!((out.as_ref(), after.status.code()), ("0\n", Some(1))); // grep -c finding none
 }
@@ -423,6 +414,5 @@ fn a_dropped_message_leaves_waiting_stdin_whole() {
             _ => {}
         }
     }
-    pbox(&["stop", &name.0]);
     assert_eq!(String::from_utf8_lossy(&out).trim(), "0", "bytes not the client's");
 }

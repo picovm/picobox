@@ -85,7 +85,6 @@ fn a_stopped_environment_goes_on() {
     let exec = exec.map(Owned::new).unwrap();
     stop_and_go(pid);
     let out = exec.wait_with_output().unwrap();
-    pbox(&["stop", &id]);
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout)), (Some(0), LOOP.1.into()));
 }
 

@@ -199,9 +199,7 @@ fn snapshot_journals() {
     let copy = Stopping::start(&["branch", snapshot]);
     let copy: &str = &copy;
     assert_eq!(pbox(&["exec", copy, "echo", "branched"]), "branched\n");
-    for env in [copy, snapshot] {
-        pbox(&["stop", env]);
-    }
+    pbox(&["stop", copy]);
     // The environment's journal is its own still, whole.
     assert!(pbox(&["replay", &journal]).contains("dropped"));
     let replayed = pbox(&["replay", &format!("{journal}.{copy}")]);
@@ -305,9 +303,6 @@ fn restore_a_checkpoint() {
         let why = String::from_utf8_lossy(&none.stderr);
         assert!(!none.status.success() && why.contains("recorded"), "{why}");
     }
-    for env in [name, from_file, again, &one_step, &restored, &snapshot, &unrecorded] {
-        pbox(&["stop", env]);
-    }
     let gone = pbox_command().args(["restore", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);
     assert!(why.contains("No such file or directory"), "{why}");
@@ -339,9 +334,6 @@ fn a_copys_checkpoint_is_of_its_journal() {
     pbox(&["stop", &branch]);
     let replayed = pbox(&["replay", &format!("{journal}.{}.{}", &*copy, &*branch)]);
     assert!(replayed.contains("before-it") && !replayed.contains("after-it"), "{replayed}");
-    for env in [&copy, &name] {
-        pbox(&["stop", env]);
-    }
     for branch in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
     }
@@ -405,9 +397,6 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     let changed = Stopping::start(&["branch", &file]);
     std::fs::write(&file, b"").unwrap();
     assert_eq!(pbox(&["exec", &changed, "cat", "/f"]), "changed\n");
-    for env in [name, &restored, &branch, &changed, &written, &from_touched] {
-        pbox(&["stop", env]);
-    }
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
@@ -438,7 +427,6 @@ fn a_checkpoint_moves_with_its_journal() {
     pbox(&["stop", &branch]);
     let replayed = pbox(&["replay", &format!("{moved}/journal.{}", &*branch)]);
     assert!(replayed.contains("kept\n"), "{replayed}");
-    pbox(&["stop", &restored]);
     // And `--at` its index finds it beside the journal moved: it reads
     // no journal, so one its owner can't read branches.
     let header = picobox_runtime::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
@@ -449,7 +437,6 @@ fn a_checkpoint_moves_with_its_journal() {
     let branch = Stopping::start(&["branch", &journal, "--at", &at]);
     mode(0o600);
     assert_eq!(pbox(&["exec", &branch, "cat", "/f"]), "kept\n");
-    pbox(&["stop", &branch]);
     std::fs::remove_dir_all(&moved).unwrap();
 }
 
@@ -485,9 +472,6 @@ fn a_snapshots_checkpoint_is_its_environments() {
     let from_live = state(&live);
     assert!(from_live.starts_with("kept\n"), "{from_live}");
     assert_eq!(state(&kept), from_live);
-    for env in [name, &snapshot] {
-        pbox(&["stop", env]);
-    }
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
@@ -512,9 +496,6 @@ fn only_a_kept_restore_maps_its_checkpoint() {
     assert!(maps(&kept).contains(&path), "a kept restore doesn't map its checkpoint");
     let one = Stopping::start(&["branch", &file]);
     assert!(!maps(&one).contains(&path), "a one-step branch maps its checkpoint");
-    for env in [&name, &kept, &one] {
-        pbox(&["stop", env]);
-    }
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }

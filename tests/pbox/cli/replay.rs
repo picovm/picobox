@@ -36,7 +36,6 @@ fn replay_a_recording_at() {
     let copy = Stopping::start(&["branch", name]);
     let copied = exec_at(&copy, "true");
     assert!(copied.parse::<usize>().unwrap() > one.parse().unwrap(), "{copied} after {one}");
-    pbox(&["stop", &copy]);
     pbox(&["exec", name, "sh", "-c", "echo two >> /f"]);
     pbox(&["stop", name]);
     // The response at `one` is the read for the next command, none yet.
@@ -62,12 +61,10 @@ fn replay_a_recording_at() {
     let again = Stopping::start(&["branch", &branched, "--at", &three]);
     let again: &str = &again;
     assert_eq!(pbox(&["exec", again, "cat", "/f"]), "one\nthree\n");
-    pbox(&["stop", again]);
 
     let start = Stopping::start(&["branch", &journal, "--at", "0"]);
     let start: &str = &start;
     assert_eq!(pbox(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
-    pbox(&["stop", start]);
     ends_with_its_owner(&["branch", &journal, "--at", "0"]);
     let past = (index(&journal) + 1).to_string();
     let before = branches_of(&journal);
@@ -176,9 +173,7 @@ fn replay_at_a_checkpoint() {
     std::fs::write(&checkpoint, other).unwrap();
     let booted = Stopping::start(&["branch", &journal, "--at", &two]);
     assert_eq!(pbox(&["exec", &booted, "cat", "/f"]), "one\ntwo\n");
-    pbox(&["stop", &booted]);
-    let start = Stopping::start(&["replay", &journal, "--at", "0"]);
-    pbox(&["stop", &start]);
+    Stopping::start(&["replay", &journal, "--at", "0"]);
     for file in [journal, checkpoint, after] {
         std::fs::remove_file(file).unwrap();
     }
@@ -209,7 +204,6 @@ fn replay_at_a_checkpoints_index_reads_no_journal() {
     pbox(&["stop", &branch]);
     let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
     assert!(replayed.contains("kept\n") && !replayed.contains("changed"), "{replayed}");
-    pbox(&["stop", &snapshot]);
     for branch in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
     }

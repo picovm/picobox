@@ -41,8 +41,6 @@ fn journals_and_checkpoints_are_private() {
     let branch = Stopping::start(&["branch", name]);
     let branch: &str = &branch;
     let checkpoint = pbox(&["checkpoint", name, "kept"]).trim().to_owned();
-    pbox(&["stop", name]);
-    pbox(&["stop", branch]);
     let mode = |file: &str| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
     let branched = format!("{journal}.{branch}");
     let modes = [&journal, &branched, &checkpoint].map(|f| mode(f));
