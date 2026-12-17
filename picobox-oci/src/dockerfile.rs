@@ -82,7 +82,8 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
             match i.keyword.as_str() {
                 "ARG" => {
                     let words = words(&i.args, &globals)?;
-                    declare(&mut globals, &given, &HashMap::new(), &words);
+                    let declared = declare(&mut globals, &given, &HashMap::new(), &words);
+                    declared.map_err(|e| at(i, e))?;
                 }
                 "FROM" => break i,
                 _ => return Err(at(i, "before FROM".into()).into()),
@@ -147,21 +148,38 @@ fn scratch() -> Manifest {
 /// ARG's `words` into `args`: each `K` or `K=default`, its value
 /// `--build-arg`'s (`given`), else its default, else for `K` alone the
 /// global ARG's (`globals`, those before the first FROM), else empty.
+/// BuildKit's platform ARGs are refused.
 fn declare(
     args: &mut HashMap<String, String>,
     given: &HashMap<String, String>,
     globals: &HashMap<String, String>,
     words: &[String],
-) {
+) -> Result<(), Box<dyn Error>> {
     for arg in words {
         let (name, default) = match arg.split_once('=') {
             Some((name, default)) => (name, Some(default)),
             None => (arg.as_str(), globals.get(arg).map(String::as_str)),
         };
+        // BuildKit gives these the build's platform; here they would be empty.
+        if PLATFORM_ARGS.contains(&name) {
+            return Err(format!("{name}: BuildKit's platform ARGs are not supported").into());
+        }
         let value = given.get(name).map(String::as_str).or(default).unwrap_or_default();
         args.insert(name.into(), value.into());
     }
+    Ok(())
 }
+
+const PLATFORM_ARGS: [&str; 8] = [
+    "TARGETPLATFORM",
+    "TARGETOS",
+    "TARGETARCH",
+    "TARGETVARIANT",
+    "BUILDPLATFORM",
+    "BUILDOS",
+    "BUILDARCH",
+    "BUILDVARIANT",
+];
 
 /// Whether layer path `path` is one of `ours` (`ours::paths`), under one,
 /// or above one: a stage's metadata has our layer's files over the image's
@@ -278,7 +296,7 @@ impl Building<'_> {
         let vars = self.vars();
         let config = &mut self.image.config["config"];
         match i.keyword.as_str() {
-            "ARG" => declare(&mut self.args, &self.given, &self.globals, &words(args, &vars)?),
+            "ARG" => declare(&mut self.args, &self.given, &self.globals, &words(args, &vars)?)?,
             "RUN" => return self.run(i.line, args, &vars),
             "COPY" => return self.copy(i.line, &words(args, &vars)?),
             "ENV" => {
@@ -803,6 +821,7 @@ mod tests {
             ("CMD [\"sh\"]", "CMD not supported"),
             ("HEALTHCHECK CMD true", "HEALTHCHECK not supported"),
             ("ENV A=${A:-x}", "only ${NAME} is supported"),
+            ("ARG TARGETARCH", "TARGETARCH: BuildKit's platform ARGs are not supported"),
         ];
         for (text, why) in refused {
             let e = steps(&mut building(&context), text).unwrap_err();
@@ -826,6 +845,7 @@ mod tests {
             ("FROM busybox AS\n", "FROM's flags are not supported"),
             ("ENV A=1\nFROM busybox\n", "line 1: ENV: before FROM"),
             ("ARG A\n", "no FROM"),
+            ("ARG TARGETOS\nFROM busybox\n", "line 1: ARG: TARGETOS: BuildKit's platform"),
         ];
         for (text, why) in before {
             fs::write(&dockerfile, text).unwrap();

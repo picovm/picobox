@@ -175,7 +175,7 @@ While a build is in progress, each stage's intermediate image is temporarily tag
 
 ### Unsupported Dockerfile features
 
-The following are rejected with an error message: `FROM` flags (`--platform`), `COPY` flags other than `--from` (`--chown`, `--chmod`, `--link`, `--parents`, `--exclude`), wildcards in `COPY` sources, `RUN` flags (`--mount`), standalone or non-`RUN` heredocs, parameter-expansion modifiers (`${NAME:-word}`), `.dockerignore`, `--target`, BuildKit platform `ARG`s (`TARGETARCH`, etc.), and other instructions (`ADD`, `CMD`, `LABEL`, `HEALTHCHECK`, etc.).
+The following are rejected with an error message: `FROM` flags (`--platform`), `COPY` flags other than `--from` (`--chown`, `--chmod`, `--link`, `--parents`, `--exclude`), wildcards in `COPY` sources, `RUN` flags (`--mount`), standalone or non-`RUN` heredocs, parameter-expansion modifiers (`${NAME:-word}`), `.dockerignore`, `--target`, declaring a BuildKit platform `ARG` (`TARGETARCH`, etc.), and other instructions (`ADD`, `CMD`, `LABEL`, `HEALTHCHECK`, etc.).
 
 ## Seeing a GUI program
 
