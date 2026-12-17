@@ -259,7 +259,8 @@ impl Env {
     }
 
     /// End the environment, its command with it. A stop that fails still
-    /// ends and reaps the server this process started, killed first.
+    /// ends and reaps the server this process started, killed first. In
+    /// a process forked from the one that made it, nothing.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
         self.end(py).map_err(ended)
     }
@@ -284,8 +285,13 @@ impl Env {
 }
 
 impl Env {
-    /// `stop`, the client's error kept for `__exit__` to tell one gone.
+    /// `stop`, the client's error kept for `__exit__` to tell one gone;
+    /// nothing in a process forked from the one that made it, whose
+    /// environment it is.
     fn end(&self, py: Python<'_>) -> io::Result<()> {
+        if self.owner.is_some_and(|owner| owner != process::id()) {
+            return Ok(());
+        }
         py.detach(|| self.end_detached())
     }
 
@@ -348,6 +354,15 @@ impl Snapshot {
     fn owned(snapshot: env::Snapshot) -> Snapshot {
         Snapshot { snapshot, owner: process::id() }
     }
+
+    /// `stop`, the client's error kept for `__exit__`; nothing in a
+    /// process forked from the one that made it.
+    fn end(&self, py: Python<'_>) -> io::Result<()> {
+        if self.owner != process::id() {
+            return Ok(());
+        }
+        py.detach(|| self.snapshot.stop())
+    }
 }
 
 impl Drop for Snapshot {
@@ -395,9 +410,10 @@ impl Snapshot {
         py.detach(|| self.snapshot.checkpoint(name)).map_err(ended)
     }
 
-    /// End the snapshot, freeing its memory.
+    /// End the snapshot, freeing its memory; in a process forked from the
+    /// one that made it, nothing.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.snapshot.stop()).map_err(ended)
+        self.end(py).map_err(ended)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -412,7 +428,7 @@ impl Snapshot {
         _value: Py<PyAny>,
         _traceback: Py<PyAny>,
     ) -> PyResult<bool> {
-        match py.detach(|| self.snapshot.stop()) {
+        match self.end(py) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(ended(e)),
             _ => Ok(false),
         }

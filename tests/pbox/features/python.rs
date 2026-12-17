@@ -277,6 +277,36 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
+/// A process forked from the one that made an environment or snapshot
+/// (`os.fork`, a worker pool's) leaves them to it: its `with`, `stop`,
+/// and drop of its copies stop nothing.
+#[test]
+fn a_forked_child_leaves_its_parent_s_environments() {
+    let script = r#"
+import os, sys, picobox
+env = picobox.run(sys.argv[1])
+snapshot = env.snapshot()
+child = os.fork()
+if child == 0:
+    with env, snapshot:
+        pass
+    env.stop()
+    snapshot.stop()
+    del env, snapshot
+    os._exit(0)
+assert os.waitpid(child, 0)[1] == 0
+assert env.exec(["true"]).exit_code == 0
+with snapshot.branch() as branched:
+    assert branched.exec(["true"]).exit_code == 0
+env.stop()
+snapshot.stop()
+print("ok")
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
 /// What a harness asks the CLI for: the version (`pbox --version`'s
 /// commit, as a PEP 440 local label), files copied out (`download`, as
 /// `pbox cp`), and an image built and removed
