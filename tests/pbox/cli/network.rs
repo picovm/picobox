@@ -197,10 +197,17 @@ for _ in range(200):
     except ConnectionRefusedError: time.sleep(0.05)"
     );
     assert_eq!(pbox(&["exec", &env, "python3", "-c", &ask]), "guest\n");
-    // Every address from it on, held by another environment or not: one
-    // held now may be let go before the branch, and the copy take it.
+    // The port at every address a copy may be given (127.0.81.1 up to
+    // 127.1.0.0, where its pid picks the first it tries), held by another
+    // environment or not: one held now may be let go before the branch,
+    // and the copy take it. A listener an address, so fds past 1024.
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    limit.rlim_cur = limit.rlim_max;
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
     let first = u32::from(std::net::Ipv4Addr::new(127, 0, 81, 1));
-    let taken: Vec<_> = (first..first + 1024)
+    let past = u32::from(std::net::Ipv4Addr::new(127, 1, 0, 0));
+    let taken: Vec<_> = (first..past)
         .filter_map(|n| std::net::TcpListener::bind((std::net::Ipv4Addr::from(n), port)).ok())
         .collect();
     let out = pbox_command().args(["branch", &env]).output().unwrap();

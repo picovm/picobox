@@ -31,8 +31,8 @@ use std::process;
 /// Where an environment's servers are on the host (`Options::addr`).
 #[derive(Default, Clone, Copy)]
 pub enum Addr {
-    /// The first address from `FIRST_FREE` up that is free
-    /// (`free_address`), as a branch's is.
+    /// A free address from `FIRST_FREE` up (`free_address`), as a
+    /// branch's is.
     #[default]
     Free,
     /// `--publish`'s (`hold_address`).

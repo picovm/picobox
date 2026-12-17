@@ -96,11 +96,16 @@ pub(super) fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket
 /// address fails a start soon.
 const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
 
-/// The first address from `FIRST_FREE` up that no live environment
-/// holds, held as `hold_address` holds one.
+/// A free address from `FIRST_FREE` to `PAST_FREE`, held as
+/// `hold_address` holds one: the first that no live environment holds,
+/// tried from one this process's pid picks and around. Pids grow, so that
+/// one is after the last taken, and a start or a copy tries about one bind,
+/// not one for each environment listening.
 pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
-    for n in u32::from(FIRST_FREE)..u32::from(PAST_FREE) {
-        let address = Ipv4Addr::from(n);
+    let (first, past) = (u32::from(FIRST_FREE), u32::from(PAST_FREE));
+    let start = process::id() % (past - first);
+    for n in (start..past - first).chain(0..start) {
+        let address = Ipv4Addr::from(first + n);
         match UdpSocket::bind((address, HOLDING_PORT)) {
             Ok(held) => return Ok((address, held)),
             Err(e) if e.kind() == io::ErrorKind::AddrInUse => {} // another's
@@ -839,6 +844,17 @@ mod tests {
         assert!(why.len() == 1 && why[0].starts_with(&said), "{why:?}");
         assert!(net.listeners().is_empty(), "the guest's alone");
         assert!(net.listen_at.is_some(), "its address kept");
+    }
+
+    /// A free address is tried from the one the pid picks, not from
+    /// `FIRST_FREE`: it is that one or soon after (others' taken).
+    #[test]
+    fn a_free_address_is_tried_from_the_pids() {
+        let (first, past) = (u32::from(FIRST_FREE), u32::from(PAST_FREE));
+        let picked = process::id() % (past - first);
+        let (address, _held) = free_address().unwrap();
+        let after = (u32::from(address) - first + (past - first) - picked) % (past - first);
+        assert!(after < 64, "{address}: {after} past the pid's");
     }
 
     /// An exec asked with one fd left, the accept's, runs: its watch takes
