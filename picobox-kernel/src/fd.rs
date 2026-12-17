@@ -116,16 +116,19 @@ pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
     Ok(&slot(fd)?.file)
 }
 
-/// Put `file` at the lowest free fd >= `min`, if below the limit. `min`
-/// is an int (F_DUPFD's), so the search can't overflow.
+/// Put `file` at the lowest free fd >= `min`, if below the limit.
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
-    let Files { fds, nofile, .. } = files();
-    let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
-    if fd >= *nofile {
-        return Err(EMFILE);
-    }
+    let fd = lowest_free(min)?;
     install_at(fd, file, cloexec);
     Ok(fd as u64)
+}
+
+/// The lowest free fd from `min`, or EMFILE if it is past the limit. `min`
+/// is an int (F_DUPFD's), so the search can't overflow.
+pub fn lowest_free(min: usize) -> Result<usize> {
+    let Files { fds, nofile, .. } = files();
+    let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
+    if fd >= *nofile { Err(EMFILE) } else { Ok(fd) }
 }
 
 /// Install both of `ends` with `install`, in turn, and write the two fds as
@@ -174,7 +177,7 @@ fn number(fd: u64) -> usize {
 }
 
 /// Put `file` at `fd`, growing the table.
-fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
+pub fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
     fds.resize(fds.len().max(fd + 1), None);
     // The old file drops only once it is out of its slot, because its drop

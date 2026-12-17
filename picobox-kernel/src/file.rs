@@ -15,7 +15,7 @@
 //! - Directory entries: `getdents64`.
 //! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
 
-use crate::fd::{self, install};
+use crate::fd;
 use crate::fs::{self, Body, VnodeRef, lookup_at};
 use crate::pipe::PipeEnds;
 use crate::poll::{Epoll, EventFd};
@@ -336,11 +336,16 @@ pub fn is_borrowable(file: &OpenFileRef) -> bool {
 /// kept beneath `dirfd` if `beneath` (`fs::walk`).
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64, beneath: bool) -> Result<u64> {
     let flags = flags as u32;
-    let vnode = find_or_create(dirfd, uaccess::path(path)?, flags, mode as u32, beneath)?;
+    let path = uaccess::path(path)?;
+    // The fd first: an open with none (EMFILE) creates and truncates nothing.
+    let fd = fd::lowest_free(0)?;
+    let vnode = find_or_create(dirfd, path, flags, mode as u32, beneath)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    install(open_file(opened(&vnode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
+    let file = open_file(opened(&vnode, flags)?, kept);
+    fd::install_at(fd, file, flags & O_CLOEXEC != 0);
+    Ok(fd as u64)
 }
 
 /// openat with `open_how`'s flags and mode, and of its `resolve` flags

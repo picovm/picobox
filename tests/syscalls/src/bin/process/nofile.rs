@@ -15,6 +15,9 @@ pub fn run() -> u64 {
     };
     println!("both raised past the hard: {}", set(limit[1] + 1, limit[1] + 1));
     set(64, limit[1]);
+    let file = guest::open(c"data/nofile", O_WRONLY | O_CREAT | O_TRUNC) as u64;
+    guest::write(file, b"hello");
+    guest::close(file);
     // The lowest free fd up from 0, until there is none under 64.
     let fill = || {
         let mut last = 0;
@@ -37,6 +40,14 @@ pub fn run() -> u64 {
     let mut fds = [0u32; 2];
     let pipe = syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     println!("a pipe at one fd free: {pipe}, then a dup: {}", syscall3(__NR_dup, 0, 0, 0));
+    // None free: an open changes nothing, as it has no fd.
+    let flags = O_WRONLY | O_CREAT | O_TRUNC;
+    let truncate = guest::open(c"data/nofile", flags);
+    let create = guest::open(c"data/nofile-new", flags);
+    println!("an open to truncate: {truncate}, to create: {create}");
+    let size = guest::stat(c"data/nofile", 0).map(|st| st.st_size);
+    let new = guest::stat(c"data/nofile-new", 0).err();
+    println!("the file after: {size:?}, the new name: {new:?}");
     for fd in 3..64 {
         guest::close(fd);
     }

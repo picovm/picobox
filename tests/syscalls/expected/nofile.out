@@ -4,6 +4,8 @@ both raised past the hard: -1
 a child's fds up to: (63, -24)
 fds up to: (63, -24), dup2 to 64: -9
 a pipe at one fd free: -24, then a dup: 63
+an open to truncate: -24, to create: -24
+the file after: Ok(5), the new name: Some(-2)
 dup2 to 3000: 3000, F_DUPFD from 2000: 2000
 read "through 3000"
 poll of fd 3000: 1, revents 0x4
