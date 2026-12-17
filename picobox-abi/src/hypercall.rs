@@ -141,13 +141,10 @@ pub enum How {
 /// A SEND's flags: TO, its data starting with where to (a sockaddr).
 const TO: u32 = 1;
 
-/// A request's data's fixed part, before its bytes: none, an address (a
-/// sockaddr_in's or sockaddr_in6's bytes), or a POLL's timeout.
-enum Fixed {
-    None,
-    Address(SocketAddr),
-    Timeout(u64),
-}
+/// A request's data's fixed part, before its bytes, and its length: none,
+/// an address (a sockaddr_in's or sockaddr_in6's bytes), or a POLL's timeout.
+type Fixed = ([u8; SOCKADDR_IN6_SIZE], usize);
+const NO_FIXED: Fixed = ([0; SOCKADDR_IN6_SIZE], 0);
 
 /// A request, as `decode` reads it: each operation, its fields in range.
 /// `Dial` dials a channel of its `DialKind` (a stream's connect going on in the
@@ -179,21 +176,10 @@ impl Hypercall<'_> {
     /// Its request in `buf`: the head, then its data; returns its length.
     #[inline]
     pub fn encode(&self, buf: &mut [u8]) -> usize {
-        let (request, fixed, bytes) = self.parts();
+        let (request, (fixed, n), bytes) = self.parts();
         request.write(buf);
         let data = &mut buf[REQUEST_HEAD..];
-        let n = match fixed {
-            Fixed::None => 0,
-            Fixed::Timeout(ns) => {
-                data[..size_of::<u64>()].copy_from_slice(&ns.to_le_bytes());
-                size_of::<u64>()
-            }
-            Fixed::Address(at) => {
-                let (at, len) = sockaddr(at);
-                data[..len].copy_from_slice(&at[..len]);
-                len
-            }
-        };
+        data[..n].copy_from_slice(&fixed[..n]);
         data[n..][..bytes.len()].copy_from_slice(bytes);
         REQUEST_HEAD + n + bytes.len()
     }
@@ -210,20 +196,23 @@ impl Hypercall<'_> {
                     DialKind::Udp { v6, to } => (UDP | family(v6), to),
                     DialKind::Icmp { v6 } => (ICMP | family(v6), None),
                 };
-                (DIAL, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), none)
+                (DIAL, channel.0, 0, flags, to.map_or(NO_FIXED, sockaddr), none)
             }
-            Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
-            Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
+            Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, NO_FIXED, none),
+            Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, NO_FIXED, none),
             Recv { channel, most, peek } => {
-                (RECV, channel.0, most as u32, peek as u32, Fixed::None, none)
+                (RECV, channel.0, most as u32, peek as u32, NO_FIXED, none)
             }
             Send { channel, to, bytes } => {
                 let flags = if to.is_some() { TO } else { 0 };
-                (SEND, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
+                (SEND, channel.0, 0, flags, to.map_or(NO_FIXED, sockaddr), bytes)
             }
-            Hangup { channel, how } => (HANGUP, channel.0, 0, how as u32, Fixed::None, none),
+            Hangup { channel, how } => (HANGUP, channel.0, 0, how as u32, NO_FIXED, none),
             Poll { channels, timeout } => {
-                (POLL, 0, 0, 0, Fixed::Timeout(timeout), channels.as_flattened())
+                let mut fixed = NO_FIXED;
+                fixed.0[..size_of::<u64>()].copy_from_slice(&timeout.to_le_bytes());
+                fixed.1 = size_of::<u64>();
+                (POLL, 0, 0, 0, fixed, channels.as_flattened())
             }
         };
         (Request { op, channel, arg, flags }, fixed, bytes)
