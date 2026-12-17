@@ -171,6 +171,11 @@ with picobox.run("python:3-slim") as env:
     results = [b.exec(["python3", "/app/main.py"]) for b in branches]
 ```
 
+`exec`'s `timeout` stops the whole environment, not just the command (one
+spinning without syscalls can only be ended by stopping its VM): run a command
+that may hang in a branch, `b.exec(argv, timeout=60)`, so a timeout loses only
+the branch.
+
 Full API in [docs/running.md](docs/running.md#python-picobox-py); from Rust,
 use `picobox_runtime::env`'s `Env` and `Snapshot` (and `Source`, their name,
 branches, and stop).
