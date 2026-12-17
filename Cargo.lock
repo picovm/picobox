@@ -213,7 +213,6 @@ version = "0.1.1"
 dependencies = [
  "picobox-runtime",
  "pyo3",
- "serde_json",
 ]
 
 [[package]]

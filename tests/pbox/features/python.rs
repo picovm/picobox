@@ -16,10 +16,27 @@ use tests_common::{pids_with, reference};
 /// line and 0), then exiting 4: its code is still 4 (out of band).
 const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 
+/// What the scripts that look at a server from outside the module start
+/// with, as the module has no `ps` or `Env.open`: `record`, the record
+/// `pbox run` wrote (`pid`, `addr`); `up`, the environments and snapshots
+/// whose API sockets are there; `pbox_stop`, `pbox stop` of one.
+const RECORDS: &str = r#"
+import json, os, subprocess, picobox
+RUN = os.path.join(os.environ["XDG_DATA_HOME"], "picobox", "run")
+def record(name):
+    with open(os.path.join(RUN, name + ".json")) as f:
+        return json.load(f)
+def up():
+    return {f.rsplit(".", 1)[0] for f in os.listdir(RUN) if f.endswith((".sock", ".snap"))}
+def pbox_stop(name):
+    pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
+    subprocess.run([pbox, "stop", name], check=True, capture_output=True)
+"#;
+
 #[test]
 fn each_call_on_a_live_environment() {
     let script = r#"
-import os, sys, time, picobox
+import os, sys, picobox
 image, dir, forged, counter = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.run(image, journal=journal)
@@ -111,7 +128,7 @@ for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
 # A snapshot as a context: stopped after its block, or already stopped in it.
 with picobox.replay(journal, at=at[0]) as snapshot, snapshot.branch() as back:
     assert back.exec(["test", "-f", "/made"]).exit_code == 1
-assert snapshot.name not in [status["name"] for status in picobox.ps()]
+assert snapshot.name not in up()
 with picobox.replay(journal, at=at[0]) as snapshot:
     snapshot.stop()
 
@@ -126,11 +143,6 @@ with picobox.run(image) as env:
         raise AssertionError("ran after its timeout")
     except picobox.Ended as e:
         assert "no such environment" in str(e), e
-try:
-    picobox.Env.open("nosuch")
-    raise AssertionError("opened an environment not there")
-except picobox.Ended:
-    pass
 
 # memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
@@ -138,7 +150,7 @@ for memory in [256 << 20, "256m"]:
         assert env.exec(["true"]).exit_code == 0
 # publish: a free address by default, in the record; False for none (`--no-publish`).
 with picobox.run(image) as free, picobox.run(image, publish=False) as none:
-    listed = {r["name"]: r for r in picobox.ps()}
+    listed = {n: record(n) for n in [free.name, none.name]}
     assert listed[free.name]["addr"].startswith("127."), listed[free.name]
     assert listed[none.name]["addr"] is None, listed[none.name]
 try:
@@ -146,17 +158,6 @@ try:
     raise AssertionError("ran with memory='lots'")
 except picobox.Error as e:
     assert "not a size" in str(e), e
-try:
-    picobox.run(image, detach=True, timeout=1)  # a kill would miss its forked server
-    raise AssertionError("a detached start with a timeout")
-except ValueError:
-    pass
-
-# Not ending with this process: `with` stops it, a failed assert too.
-with picobox.run(image, detach=True) as detached:
-    same = picobox.Env.open(detached.name)
-    assert same.exec(["true"]).exit_code == 0
-    same.stop()
 
 # Started by a thread that ends (asyncio's pool's do): it runs on, as
 # its starter, this process, does.
@@ -169,16 +170,9 @@ with started[0] as env:
     assert env.exec(["true"]).exit_code == 0
 
 # Copies outlive what they were copied from: the step back (branch the
-# snapshot, stop the old environment) with no `detach`.
+# snapshot, stop the old environment).
 env = picobox.run(image)
 copy, snapshot = env.branch(), env.snapshot()
-listed = {status["name"]: status for status in picobox.ps()}
-ours = listed[env.name]
-assert ours["parent"] is None and ours["memory"] > 0, ours
-assert 0 <= time.time() - ours["started"] < 600, ours
-for status in [listed[copy.name], listed[snapshot.name]]:
-    assert status["parent"]["name"] == env.name and status["parent"]["index"] > 0, status
-    assert status["image"] == image and status["pid"] != ours["pid"], status
 env.stop()
 assert copy.exec(["true"]).exit_code == 0
 back = snapshot.branch()
@@ -190,7 +184,8 @@ print("ok")
 "#;
     let dir = scratch("calls");
     let mut python = python();
-    python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(FORGED);
+    let script = [RECORDS, script].concat();
+    python.args(["-c", &script]).arg(reference("busybox")).arg(&dir).arg(FORGED);
     // Where this process can open the counter, a counted exec's server can.
     let counter = picobox_runtime::counts::timed_counter();
     python.arg(if counter.is_ok() { "counter" } else { "none" });
@@ -268,33 +263,26 @@ time.sleep(600)
 }
 
 /// A handle that made its environment or snapshot stops it once dropped
-/// (a harness's exception drops what it held), what `Env.open` and
-/// `detach` gave do not.
+/// (a harness's exception drops what it held).
 #[test]
 fn a_dropped_handle_stops_what_it_made() {
     let script = r#"
 import gc, os, sys, picobox
 image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
-def names():
-    return {status["name"] for status in picobox.ps()}
 env = picobox.run(image, journal=journal)
 at = env.exec(["true"]).index
 made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.replay(journal, at=at)]
 made.append(made[-1].branch())
 gone = [m.name for m in made]
-detached = picobox.run(image, detach=True)
-kept = [detached.name]
-picobox.Env.open(detached.name)  # dropped at once
-del env, made, detached
+del env, made
 gc.collect()
-assert not names() & set(gone), names() & set(gone)
-assert set(kept) <= names(), kept
-picobox.Env.open(kept[0]).stop()
+assert not up() & set(gone), up() & set(gone)
 print("ok")
 "#;
     let dir = scratch("dropped");
-    let ran = python().args(["-c", script, &reference("busybox")]).arg(&dir).output().unwrap();
+    let script = [RECORDS, script].concat();
+    let ran = python().args(["-c", &script, &reference("busybox")]).arg(&dir).output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
@@ -568,7 +556,7 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// An environment stopped through another handle (`Env.open`), then by
+/// An environment stopped from outside (`pbox stop`), then by
 /// the Env that started it: that stop raises, as the environment is gone,
 /// and its server, this process's child, is still reaped, not left a
 /// zombie.
@@ -577,8 +565,8 @@ fn a_failed_stop_reaps_its_server() {
     let script = r#"
 import sys, time, picobox
 env = picobox.run(sys.argv[1])
-pid = next(s["pid"] for s in picobox.ps() if s["name"] == env.name)
-picobox.Env.open(env.name).stop()
+pid = record(env.name)["pid"]
+pbox_stop(env.name)
 try:
     env.stop()
     raise AssertionError("a stopped environment's stop succeeded")
@@ -596,7 +584,8 @@ while state() not in ["Z", "gone"] and time.monotonic() < deadline:
     time.sleep(0.01)
 print(state())
 "#;
-    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    let script = [RECORDS, script].concat();
+    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
 }
@@ -610,7 +599,7 @@ fn a_failed_stop_at_a_with_s_end_reaps_its_server() {
 import os, signal, sys, picobox
 try:
     with picobox.run(sys.argv[1]) as env:
-        pid = next(s["pid"] for s in picobox.ps() if s["name"] == env.name)
+        pid = record(env.name)["pid"]
         os.kill(pid, signal.SIGSTOP)
     raise AssertionError("a stop not taken succeeded")
 except picobox.Error:
@@ -621,7 +610,8 @@ try:
 except FileNotFoundError:
     print("gone")
 "#;
-    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    let script = [RECORDS, script].concat();
+    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
 }
