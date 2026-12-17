@@ -6,7 +6,7 @@ use super::args::{memory, reference, usage, value};
 use super::{pbox_oci, pid, print_name, stat_form};
 use picobox_abi::*;
 use picobox_runtime::counts::{self, Stat};
-use picobox_runtime::env::{Addr, exit_before_teardown, is_readable};
+use picobox_runtime::env::{Addr, Source, exit_before_teardown, is_readable};
 use picobox_runtime::journal;
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;

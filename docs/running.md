@@ -4,7 +4,7 @@
 
 ### Binaries
 
-`cargo install --path picobox --target x86_64-unknown-linux-musl` installs the `picobox` crate's two binaries side by side, statically linked as released (its `src/bin/`; its library is `picobox-runtime`'s, re-exported; without `--target`, they link glibc dynamically):
+`cargo install --path picobox --target x86_64-unknown-linux-musl` installs the `picobox` crate's two binaries side by side, statically linked as released (its `src/bin/`; without `--target`, they link glibc dynamically):
 
 - **`pbox`** runs, drives, and inspects environments and serves every VM.
 - **`pbox-oci`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s and `COPY`s, so it boots no VM itself.

@@ -1,9 +1,10 @@
 //! `pbox`'s commands of environments and snapshots but `run`, `exec`, and `stop`:
-//! snapshot, branch, checkpoint, restore, `replay --at`, ps, and cp (both ways).
+//! checkpoint, ps, and cp (both ways), and what `branch`, `restore`, and
+//! `replay --at` share (`pbox.rs` makes each in its arm).
 
 use super::args::usage;
 use super::{pid, print_name};
-use picobox_runtime::env::{Env, Packed, Snapshot, branches};
+use picobox_runtime::env::{Env, Packed, Snapshot, Source};
 use std::error::Error;
 use std::path::Path;
 
@@ -25,37 +26,6 @@ pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Erro
     Env::open(data, env)?.download(path, &dest)
 }
 
-/// `pbox snapshot <name>`: the live environment frozen in memory.
-pub(super) fn snapshot(data: &Path, name: &str) -> Result<(), Box<dyn Error>> {
-    print_name(Env::open(data, name)?.snapshot()?.name())
-}
-
-/// `pbox branch <name>`: a live copy of the environment or snapshot at `socket`.
-pub(super) fn branch(socket: &Path) -> Result<(), Box<dyn Error>> {
-    print_copy(&branches(socket, 1)?[0])
-}
-
-/// `pbox branch <journal> --at <index>`.
-pub(super) fn branch_at(
-    data: &Path,
-    journal: &str,
-    n: &str,
-    owner: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let end_with = end_with(owner)?;
-    branched(&picobox_runtime::env::replay(data, journal, at(n)?, end_with, false)?)
-}
-
-/// `pbox branch <file>`, a checkpoint's.
-pub(super) fn branch_checkpoint(
-    data: &Path,
-    file: &str,
-    owner: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let end_with = end_with(owner)?;
-    branched(&picobox_runtime::env::restore(data, file, end_with, false)?)
-}
-
 /// `pbox checkpoint <name> <checkpoint>`: the snapshot's or the
 /// environment's (`Snapshot::checkpoint`), its file's path printed.
 pub(super) fn checkpoint(data: &Path, name: &str, checkpoint: &str) -> Result<(), Box<dyn Error>> {
@@ -65,23 +35,6 @@ pub(super) fn checkpoint(data: &Path, name: &str, checkpoint: &str) -> Result<()
     };
     println!("{}", file.display());
     Ok(())
-}
-
-/// `pbox restore <file>`: the checkpoint back to a snapshot.
-pub(super) fn restore(data: &Path, file: &str, owner: &[&str]) -> Result<(), Box<dyn Error>> {
-    let end_with = end_with(owner)?;
-    print_name(picobox_runtime::env::restore(data, file, end_with, true)?.name())
-}
-
-/// `pbox replay <journal> --at <index>`: its first events to a snapshot.
-pub(super) fn replay_at(
-    data: &Path,
-    journal: &str,
-    n: &str,
-    owner: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let end_with = end_with(owner)?;
-    print_name(picobox_runtime::env::replay(data, journal, at(n)?, end_with, true)?.name())
 }
 
 /// `pbox ps` (or `ls`): the environments and snapshots there are
@@ -105,7 +58,7 @@ pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
 /// `pbox branch` of a checkpoint or `--at`: a new environment from the
 /// restored or replayed `snapshot`, which is then stopped (its name
 /// printed even if the stop fails, so it can be stopped).
-fn branched(snapshot: &Snapshot) -> Result<(), Box<dyn Error>> {
+pub(super) fn branched(snapshot: &Snapshot) -> Result<(), Box<dyn Error>> {
     let branched = snapshot.branch();
     let stopped = snapshot.stop();
     print_copy(&branched?)?;
@@ -114,7 +67,7 @@ fn branched(snapshot: &Snapshot) -> Result<(), Box<dyn Error>> {
 
 /// A branch's name, printed, and on stderr why each listener the host
 /// couldn't take at its address is the guest's alone (`Listing::unreachable`).
-fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
+pub(super) fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
     let unreachable = copy.status().map_or_default(|status| status.unreachable);
     for why in unreachable {
         eprintln!("{why}");
@@ -124,7 +77,7 @@ fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
 
 /// `restore`'s, `replay --at`'s, and `branch <file>`'s or `--at`'s owner: none,
 /// or `--end-with <pid>`.
-fn end_with(owner: &[&str]) -> Result<Option<u32>, Box<dyn Error>> {
+pub(super) fn end_with(owner: &[&str]) -> Result<Option<u32>, Box<dyn Error>> {
     match owner {
         [] => Ok(None),
         ["--end-with", n] => Ok(Some(pid(n)?)),
@@ -133,6 +86,6 @@ fn end_with(owner: &[&str]) -> Result<Option<u32>, Box<dyn Error>> {
 }
 
 /// `--at`'s index.
-fn at(n: &str) -> Result<usize, Box<dyn Error>> {
+pub(super) fn at(n: &str) -> Result<usize, Box<dyn Error>> {
     Ok(n.parse().map_err(|_| format!("{n}: not an index"))?)
 }

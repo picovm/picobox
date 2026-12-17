@@ -14,7 +14,7 @@ mod exec;
 mod run;
 
 use picobox_runtime::counts;
-use picobox_runtime::env::{api_socket, stop};
+use picobox_runtime::env::{Env, Source, api_socket, branches, replay, restore, stop};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::{env, io, process};
@@ -59,14 +59,26 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps" | "ls"] => envs::ps(data),
         // Snapshots and branches
-        ["snapshot", name] => envs::snapshot(data, name),
-        ["branch", name] if let Ok(socket) = api_socket(data, name) => envs::branch(&socket),
-        ["branch", journal, "--at", n, owner @ ..] => envs::branch_at(data, journal, n, owner),
-        ["branch", file, owner @ ..] => envs::branch_checkpoint(data, file, owner),
+        ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.name()),
+        ["branch", name] if let Ok(socket) = api_socket(data, name) => {
+            envs::print_copy(&branches(&socket, 1)?[0])
+        }
+        ["branch", journal, "--at", n, owner @ ..] => {
+            let end_with = envs::end_with(owner)?;
+            envs::branched(&replay(data, journal, envs::at(n)?, end_with, false)?)
+        }
+        ["branch", file, owner @ ..] => {
+            envs::branched(&restore(data, file, envs::end_with(owner)?, false)?)
+        }
         ["checkpoint", name, checkpoint] => envs::checkpoint(data, name, checkpoint),
-        ["restore", file, owner @ ..] => envs::restore(data, file, owner),
+        ["restore", file, owner @ ..] => {
+            print_name(restore(data, file, envs::end_with(owner)?, true)?.name())
+        }
         // Journals
-        ["replay", journal, "--at", n, owner @ ..] => envs::replay_at(data, journal, n, owner),
+        ["replay", journal, "--at", n, owner @ ..] => {
+            let end_with = envs::end_with(owner)?;
+            print_name(replay(data, journal, envs::at(n)?, end_with, true)?.name())
+        }
         ["replay", flags @ .., file] => run::replay(data, flags, file),
         ["journal", file] => run::journal(file),
         _ => images(),

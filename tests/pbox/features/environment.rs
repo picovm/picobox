@@ -5,7 +5,7 @@
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::Run;
 use picobox_runtime::checkpoint;
-use picobox_runtime::env::{Env, Packed, Server, Snapshot};
+use picobox_runtime::env::{Env, Packed, Server, Snapshot, Source};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use std::cell::RefCell;

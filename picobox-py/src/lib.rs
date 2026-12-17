@@ -7,7 +7,7 @@
 //! (a command's timeout and Python's signals are checked by `Env::exec`
 //! as it waits).
 
-use picobox_runtime::env;
+use picobox_runtime::env::{self, Source};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;

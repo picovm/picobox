@@ -39,17 +39,6 @@ pub struct Prefix {
 }
 
 impl Prefix {
-    /// The journal up to the end, read in `dir` (the branch's) if its
-    /// name isn't a full path.
-    pub fn journal(&self, dir: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-        let mut journal = read(&dir.join(&self.name))?;
-        if journal.len() < self.end as usize {
-            return Err(format!("{}: cut short", self.name).into());
-        }
-        journal.truncate(self.end as usize);
-        Ok(journal)
-    }
-
     /// The origin of a branch from here, a file beside the journal: it
     /// by its file name, so that a directory moved whole still reads.
     pub(crate) fn branch(&self) -> Origin {
@@ -99,7 +88,13 @@ pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut responses = &bytes[..];
     let Origin::Branch(parent) = origin(field(&mut responses)?)? else { return Ok(bytes) };
-    let mut journal = parent.journal(path.parent().unwrap())?;
+    // The parent's up to its end, beside this one if its name isn't a full
+    // path.
+    let mut journal = read(&path.parent().unwrap().join(&parent.name))?;
+    if journal.len() < parent.end as usize {
+        return Err(format!("{}: cut short", parent.name).into());
+    }
+    journal.truncate(parent.end as usize);
     journal.extend_from_slice(responses);
     Ok(journal)
 }

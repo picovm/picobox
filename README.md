@@ -172,7 +172,8 @@ with picobox.run("python:3-slim") as env:
 ```
 
 Full API in [docs/running.md](docs/running.md#python-picobox-py); from Rust,
-use `picobox_runtime::env`'s `Env` and `Snapshot`.
+use `picobox_runtime::env`'s `Env` and `Snapshot` (and `Source`, their name,
+branches, and stop).
 
 ## How it works
 

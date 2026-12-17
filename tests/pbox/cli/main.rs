@@ -1,5 +1,6 @@
 //! `pbox` as a command: a module a topic, and here what several share.
 
+use picobox_runtime::env::Source;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};

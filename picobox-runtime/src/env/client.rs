@@ -38,10 +38,6 @@ impl Env {
         Ok(Env { socket: socket(data, name, "sock")? })
     }
 
-    pub fn name(&self) -> &str {
-        name_of(&self.socket)
-    }
-
     /// Its record (`pbox ps`'s), if its server is there.
     pub fn status(&self) -> Option<Listing> {
         listed(&self.socket.with_extension("json"))
@@ -106,17 +102,6 @@ impl Env {
         ran
     }
 
-    /// A new environment beside this one, in its state between commands.
-    pub fn branch(&self) -> io::Result<Env> {
-        Ok(self.branches(1)?.remove(0))
-    }
-
-    /// `copies` new environments beside this one, each in its state between
-    /// commands, all at one pause (`branches`).
-    pub fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
-        branches(&self.socket, copies)
-    }
-
     /// A snapshot of the environment, which makes environments in this
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
@@ -140,31 +125,12 @@ impl Env {
         let file = written?;
         stopped.map(|()| file)
     }
-
-    /// End the environment (`stop`).
-    pub fn stop(&self) -> io::Result<()> {
-        stop(&self.socket)
-    }
 }
 
 impl Snapshot {
     /// The snapshot `name`, in the data directory `data`.
     pub fn open(data: &Path, name: &str) -> io::Result<Snapshot> {
         Ok(Snapshot { socket: socket(data, name, "snap")? })
-    }
-
-    pub fn name(&self) -> &str {
-        name_of(&self.socket)
-    }
-
-    /// A new environment in the snapshot's state.
-    pub fn branch(&self) -> io::Result<Env> {
-        Ok(self.branches(1)?.remove(0))
-    }
-
-    /// `copies` new environments in the snapshot's state (`branches`).
-    pub fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
-        branches(&self.socket, copies)
     }
 
     /// The snapshot as a checkpoint named `name`, a new file beside its
@@ -195,10 +161,42 @@ impl Snapshot {
         answered?;
         Err(io::Error::other(why))
     }
+}
 
-    /// End the snapshot, freeing its memory (`stop`).
-    pub fn stop(&self) -> io::Result<()> {
-        stop(&self.socket)
+/// What a live environment and a snapshot share, by their API socket: a
+/// name, the environments copied from it, and its end.
+pub trait Source {
+    fn socket(&self) -> &Path;
+
+    fn name(&self) -> &str {
+        name_of(self.socket())
+    }
+
+    /// A new environment in its state, an environment's between commands.
+    fn branch(&self) -> io::Result<Env> {
+        Ok(self.branches(1)?.remove(0))
+    }
+
+    /// `copies` new environments in its state, all at one pause (`branches`).
+    fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
+        branches(self.socket(), copies)
+    }
+
+    /// End it, freeing its memory (`stop`).
+    fn stop(&self) -> io::Result<()> {
+        stop(self.socket())
+    }
+}
+
+impl Source for Env {
+    fn socket(&self) -> &Path {
+        &self.socket
+    }
+}
+
+impl Source for Snapshot {
+    fn socket(&self) -> &Path {
+        &self.socket
     }
 }
 

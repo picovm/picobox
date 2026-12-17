@@ -19,10 +19,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn listen(path: &Path) -> io::Result<UnixListener> {
     let bound = path.with_extension(format!("{}.new", process::id()));
     let listener = UnixListener::bind(&bound)?;
-    let linked = fs::hard_link(&bound, path);
-    fs::remove_file(&bound)?;
-    linked?;
+    link_aside(&bound, path)?;
     Ok(listener)
+}
+
+/// Link the file `aside` at `path`, then remove it: a name taken fails the
+/// link.
+fn link_aside(aside: &Path, path: &Path) -> io::Result<()> {
+    let linked = fs::hard_link(aside, path);
+    fs::remove_file(aside)?;
+    linked
 }
 
 /// A copy's (a branch's or a snapshot's) source and the index it was
@@ -88,9 +94,7 @@ fn write_record(
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
     fs::write(&aside, serde_json::to_vec(&status)?)?;
-    let linked = fs::hard_link(&aside, socket.with_extension("json"));
-    fs::remove_file(&aside)?;
-    linked
+    link_aside(&aside, &socket.with_extension("json"))
 }
 
 /// The API socket at `path` (`listen`), its record written first
@@ -114,9 +118,12 @@ pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
 
 /// The environments and snapshots in the data directory `data`, by their
 /// records (`run/<name>.json`), those whose servers are there (`listed`),
-/// once the files of those that have gone are removed (`sweep`).
+/// once the files of those that have gone are removed (`gone`: a killed
+/// server can't remove its own).
 pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
-    sweep(data)?;
+    for path in gone(data)? {
+        let _ = fs::remove_file(path); // another sweep's already
+    }
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
@@ -130,14 +137,6 @@ pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
         }
     }
     Ok(all)
-}
-
-/// Remove what `gone` finds: a killed server can't remove its own files.
-pub(super) fn sweep(data: &Path) -> io::Result<()> {
-    for path in gone(data)? {
-        let _ = fs::remove_file(path); // another sweep's already
-    }
-    Ok(())
 }
 
 /// The records in the data directory `data` whose servers have gone

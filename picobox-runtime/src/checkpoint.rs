@@ -136,15 +136,13 @@ pub fn pages(input: &mut (impl Read + Seek), mut page: impl FnMut(usize, &[u8]))
 /// The extents' table, each one's guest address and page count, and the
 /// file offset their bytes start at, the next page's.
 fn table(input: &mut (impl Read + Seek)) -> io::Result<(Vec<(usize, usize)>, u64)> {
-    let extents = (0..u64_of(input)?).map(|_| extent(input)).collect::<io::Result<_>>()?;
+    let mut extents = Vec::new();
+    for _ in 0..u64_of(input)? {
+        let at = u64_of(input)? as usize;
+        let pages = u64_of(input)? as usize;
+        extents.push((at, pages));
+    }
     Ok((extents, input.stream_position()?.next_multiple_of(PAGE as u64)))
-}
-
-/// The next extent's guest address and page count.
-fn extent(input: &mut dyn Read) -> io::Result<(usize, usize)> {
-    let at = u64_of(input)? as usize;
-    let pages = u64_of(input)? as usize;
-    Ok((at, pages))
 }
 
 fn u64_of(input: &mut dyn Read) -> io::Result<u64> {

@@ -2,7 +2,7 @@
 //! COPY's changes over its image, from what init's `dump --changed` writes.
 
 use crate::builder::LayerBuilder;
-use picobox_runtime::env::Env;
+use picobox_runtime::env::{Env, Source};
 use picobox_runtime::oci::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
 };

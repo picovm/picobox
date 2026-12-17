@@ -12,13 +12,10 @@ publish = true
 # run.rs, its modules) and `pbox-oci` (src/bin/pbox-oci.rs), with what
 # both parse their arguments with (src/bin/args.rs), in one
 # package so `cargo install picobox` puts them side by side, where `pbox`
-# looks for `pbox-oci`; and as a library, picobox-runtime's, for Rust
-# users. `pbox` names none of picobox-oci's code, so links none of it.
+# looks for `pbox-oci`. `pbox` names none of picobox-oci's code, so links
+# none of it.
 # The repository's tests/pbox/cli/ runs the binaries as commands.
 autobins = false
-
-[lib]
-doctest = false
 
 [[bin]]
 name = "pbox"
