@@ -230,6 +230,7 @@ dependencies = [
  "rustc-demangle",
  "serde",
  "serde_json",
+ "tar",
 ]
 
 [[package]]

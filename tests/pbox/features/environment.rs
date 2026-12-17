@@ -5,7 +5,7 @@
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::Run;
 use picobox_runtime::checkpoint;
-use picobox_runtime::env::{Env, Named, Server, Snapshot, read_entry};
+use picobox_runtime::env::{Env, Packed, Server, Snapshot};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use std::cell::RefCell;
@@ -14,6 +14,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::ops::Deref;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -1027,12 +1028,14 @@ fn out(s: &str, code: i32) -> (String, i32) {
     (s.to_string(), code)
 }
 
-/// `/pbox-init dump <path>`, run as a command, writes the file stream of
-/// the tree whole (`picobox_abi::transfer::Entry`): modes, owners, times, hard
-/// links, symlinks, a fifo, an empty directory, a file past the dump's
-/// buffer, and a name, link and uid past what a tar header holds.
+/// `/pbox-init dump <path>`, run as a command, writes the tree whole as
+/// a tar (picobox-init's tar.rs), the directory `.` and what is in it by
+/// its names under it, each directory again after what is in it: modes, owners,
+/// times, hard links, symlinks, a fifo, an empty directory, a file past
+/// the dump's buffer, and a name, link and uid past what a tar header's
+/// fields hold.
 #[test]
-fn dump_writes_the_stream() {
+fn dump_writes_a_tar() {
     let served = Served::start("dump");
     let env = &served.env;
     let long = format!("d/sub/{}", "n".repeat(120));
@@ -1042,51 +1045,107 @@ fn dump_writes_the_stream() {
          && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
     );
     assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
-    let (stream, errors, code) = dumped(env, &["/d"]);
+    let (tar, errors, code) = dumped(env, &["/d"]);
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
-    // An entry a line: its kind, mode, owner, data's length and path, and
-    // a link's target; a file's data and mtime kept apart.
-    let mut stream = &stream[..];
+    // An entry a line: its kind, mode, owner, size and name, and a link's
+    // target; a file's data and mtime kept apart.
     let (mut lines, mut data, mut mtimes) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
-    while let Some(Named { entry, path }) = read_entry(&mut stream).unwrap() {
-        let bytes = picobox_runtime::env::bytes(&mut stream, entry.len).unwrap();
-        let path = path.display().to_string();
-        let (kind, mode, len) = (entry.kind as char, entry.mode, entry.len);
-        let mut line = format!("{kind} {mode:o} {}/{} {len} {path}", entry.uid, entry.gid);
-        match kind {
-            'f' => drop(data.insert(path.clone(), bytes)),
-            _ if len > 0 => line += &format!(" -> {}", String::from_utf8(bytes).unwrap()),
-            _ => {}
+    for (name, header, link, bytes) in entries(&tar) {
+        let (mode, size) = (header.mode().unwrap(), header.size().unwrap());
+        let (uid, gid) = (header.uid().unwrap(), header.gid().unwrap());
+        let mut line = format!("{} {mode:o} {uid}/{gid} {size} {name}", kind(&header));
+        if let Some(link) = link {
+            line += &format!(" -> {link}");
         }
-        mtimes.insert(path, entry.mtime);
+        if header.entry_type() == tar::EntryType::Regular {
+            data.insert(name.clone(), bytes);
+        }
+        mtimes.insert(name, header.mtime().unwrap());
         lines.push(line);
     }
-    assert!(stream.is_empty(), "bytes after the end");
     lines.sort();
+    let sub = format!("sub/{}", "n".repeat(120));
     let want = [
-        "d 755 0/0 0 d".into(),
-        "d 755 0/0 0 d/empty".into(),
-        "d 755 3000000/7 0 d/sub".into(),
-        "f 644 0/0 168894 d/big".into(),
-        "f 644 0/0 5 d/sub/".to_string() + &"n".repeat(120),
-        "f 751 0/0 2 d/a".into(),
-        "h 751 0/0 3 d/hard -> d/a".into(),
-        "l 777 0/0 1 d/sym -> a".into(),
-        format!("l 777 0/0 {} d/longsym -> /{long}", long.len() + 1),
-        "o 644 0/0 0 d/fifo".into(),
+        "d 755 0/0 0 .".into(),
+        "d 755 0/0 0 .".into(),
+        "d 755 0/0 0 empty".into(),
+        "d 755 0/0 0 empty".into(),
+        "d 755 3000000/7 0 sub".into(),
+        "d 755 3000000/7 0 sub".into(),
+        "f 644 0/0 168894 big".into(),
+        format!("f 644 0/0 5 {sub}"),
+        "f 751 0/0 2 a".into(),
+        "h 751 0/0 0 hard -> a".into(),
+        format!("l 777 0/0 0 longsym -> /{long}"),
+        "l 777 0/0 0 sym -> a".into(),
+        "p 644 0/0 0 fifo".into(),
     ];
     assert_eq!(lines, want);
     let big: String = (1..=30000).map(|n| format!("{n}\n")).collect();
-    assert_eq!(data["d/big"], big.as_bytes());
-    assert_eq!(data["d/a"], b"hi");
-    assert_eq!(data[&long], b"long\n");
-    assert_eq!(mtimes["d/a"], 1_000_000_000);
+    assert_eq!(data["big"], big.as_bytes());
+    assert_eq!(data["a"], b"hi");
+    assert_eq!(data[&sub], b"long\n");
+    assert_eq!(mtimes["a"], 1_000_000_000);
 }
 
-/// `/pbox-init load` fails a stream cut short (EIO) rather than ending as
-/// if it were whole.
+/// A host's tree goes in (`Env::upload`, the host's tar, a name and
+/// a link past a header's fields in entries of their own) and comes back
+/// out (`Env::download`, init's), the same: names, a symlink's target,
+/// data and modes; and one file of it reads back (`Env::read`).
+#[test]
+fn a_tree_goes_in_and_out_the_same() {
+    let served = Served::start("in-out");
+    let env = &served.env;
+    let long = "n".repeat(150);
+    let (from, back) = (served.dir.join("from"), served.dir.join("back"));
+    fs::create_dir_all(from.join("sub")).unwrap();
+    fs::write(from.join("sub").join(&long), "long\n").unwrap();
+    fs::set_permissions(from.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(format!("sub/{long}"), from.join("to-long")).unwrap();
+    env.upload(Packed::of(&from).unwrap(), "/up").unwrap();
+    env.download("/up", &back).unwrap();
+    let read = env.read("/up/to-long").unwrap();
+    served.stop();
+
+    assert_eq!(read, b"long\n");
+    assert_eq!(fs::read_to_string(back.join("sub").join(&long)).unwrap(), "long\n");
+    let target = fs::read_link(back.join("to-long")).unwrap();
+    assert_eq!(target, Path::new(&format!("sub/{long}")));
+    let mode = fs::metadata(back.join("sub")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o700);
+}
+
+/// A tar's entries: each one's name, header, link, and data.
+fn entries(tar: &[u8]) -> Vec<(String, tar::Header, Option<String>, Vec<u8>)> {
+    let mut archive = tar::Archive::new(tar);
+    let entries = archive.entries().unwrap().map(|entry| {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().display().to_string();
+        let link = entry.link_name().unwrap().map(|link| link.display().to_string());
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        (name, entry.header().clone(), link, data)
+    });
+    entries.collect()
+}
+
+/// A header's kind as a letter, as `ls -l` gives it, `h` a hard link.
+fn kind(header: &tar::Header) -> char {
+    match header.entry_type() {
+        tar::EntryType::Directory => 'd',
+        tar::EntryType::Regular => 'f',
+        tar::EntryType::Link => 'h',
+        tar::EntryType::Symlink => 'l',
+        tar::EntryType::Fifo => 'p',
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `/pbox-init load` fails a tar cut short (EIO) rather than ending as if
+/// it were whole, and a name past a path's 4,096 bytes, its NUL too
+/// (ENAMETOOLONG).
 #[test]
 fn load_fails_a_stream_cut_short() {
     let served = Served::start("load-cut");
@@ -1094,11 +1153,22 @@ fn load_fails_a_stream_cut_short() {
     let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
     let (out, err, code) = streams(&served.env, "", &load, &[b'f'; 10]);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
+    let mut long = tar::Header::new_gnu();
+    long.set_entry_type(tar::EntryType::GNULongName);
+    long.set_size(4097);
+    long.set_cksum();
+    let mut input = long.as_bytes().to_vec();
+    input.extend([b'n'; 4097]);
+    input.resize(input.len().next_multiple_of(512), 0);
+    let too_long = (String::new(), "/pbox-init: stdin: errno 36\n".to_string(), 1);
+    let (out, err, code) = streams(&served.env, "", &load, &input);
+    assert_eq!((String::from_utf8(out).unwrap(), err, code), too_long);
 }
 
 /// `dump --changed` writes what the run changed (the kernel's
-/// /proc/diff): a file written, chmodded, made or renamed, a whiteout
-/// (`D`) for a name gone, a new directory with what is in it, and every
+/// /proc/diff), as a layer's tar: a file written, chmodded, made or
+/// renamed, a whiteout (`.wh.<name>`) for a name gone, a new directory
+/// with what is in it (and again after it), and every
 /// name of a hard-linked image file it touched, each once (a link to the
 /// first one written): /bin/sh's, which the image links under /bin, given
 /// a name in a new directory and one in /etc, the kernel's name for it
@@ -1118,51 +1188,56 @@ fn dump_changed_writes_the_changes() {
     let (nlink, code) = run(env, "", &["sh", "-c", change]);
     assert_eq!(code, 0, "{nlink}");
     let nlink: usize = nlink.trim().parse().unwrap();
-    let (stream, errors, code) = dumped(env, &["--changed"]);
+    let (tar, errors, code) = dumped(env, &["--changed"]);
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&errors));
     // /dev is the kernel's, left out of the changes, but `dump <path>`
-    // still writes a file there.
+    // still writes a file there, by its own name.
     let (shm, _, _) = dumped(env, &["/dev/shm/x"]);
-    let shm = read_entry(&mut &shm[..]).unwrap().map(|e| e.path.display().to_string());
-    assert_eq!(shm.as_deref(), Some("dev/shm/x"));
+    let shm: Vec<String> = entries(&shm).into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(shm, ["x"]);
     served.stop();
 
-    // An entry its kind and path, and a link's first name: /bin's names
-    // apart.
-    let mut stream = &stream[..];
-    let (mut entries, mut bin, mut nw) = (Vec::new(), Vec::new(), Vec::new());
-    while let Some(Named { entry, path }) = read_entry(&mut stream).unwrap() {
-        let data = picobox_runtime::env::bytes(&mut stream, entry.len).unwrap();
-        let path = path.display().to_string();
-        let line = match entry.kind as char {
-            'h' => format!("h {path} -> {}", String::from_utf8(data).unwrap()),
-            kind => format!("{kind} {path}"),
+    // An entry its kind and path (`D` a whiteout's), and a link's first
+    // name: /bin's names apart.
+    let (mut lines, mut bin, mut nw) = (Vec::new(), Vec::new(), Vec::new());
+    for (path, header, link, _) in entries(&tar) {
+        let gone = path.rsplit_once(".wh.").map(|(dir, name)| format!("D {dir}{name}"));
+        let line = match (gone, link) {
+            (Some(gone), _) => gone,
+            (None, Some(link)) => format!("{} {path} -> {link}", kind(&header)),
+            (None, None) => format!("{} {path}", kind(&header)),
         };
         match path.split('/').next() {
             Some("bin") if path != "bin" => bin.push(line),
             Some("nw") if path != "nw" => nw.push(line),
-            _ => entries.push(line),
+            _ => lines.push(line),
         }
     }
     let want = [
         "d aa",
         "f aa/h",
+        "d aa",
         "d etc",
         "D etc/group",
         "f etc/group2",
         "f etc/made",
         "D etc/network",
         "d etc/network",
+        "d etc/network",
         "f etc/passwd",
         "h etc/sh2 -> aa/h",
         "D etc/shadow",
         "d nw",
+        "d nw",
+        "d nw-b",
         "d nw-b",
     ];
-    assert_eq!(entries, want);
-    // A renamed image tree whole, each entry once (in its listing's order).
+    assert_eq!(lines, want);
+    // A renamed image tree whole, each entry once, a directory's twice
+    // (in its listing's order).
     nw.sort();
-    let want = ["d nw/if-down.d", "d nw/if-post-down.d", "d nw/if-pre-up.d", "d nw/if-up.d"];
+    let dirs = ["d nw/if-down.d", "d nw/if-post-down.d", "d nw/if-pre-up.d", "d nw/if-up.d"];
+    let want: Vec<&str> = dirs.iter().flat_map(|dir| [*dir, *dir]).collect();
     assert_eq!(nw, [&want[..], &["f nw/if-up.d/h"]].concat());
     // Each of /bin's names of the file once, a link to its first.
     assert_eq!(bin.len(), nlink - 2, "{bin:?}");

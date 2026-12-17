@@ -27,10 +27,11 @@ fn has(bin: &str, bytes: &[u8]) -> bool {
 }
 
 /// `pbox`, which serves every VM, links none of `pbox-oci`'s code (TLS,
-/// HTTP, archives), seen by the crates' source paths in panic locations.
+/// HTTP, compression), seen by the crates' source paths in panic
+/// locations. Both link tar, for copies in and out and for layers.
 #[test]
 fn pbox_links_no_image_commands() {
-    for path in ["/rustls-", "/ureq-", "/ring-", "/tar-", "/flate2-"] {
+    for path in ["/rustls-", "/ureq-", "/ring-", "/flate2-"] {
         assert!(!has(pbox_exe(), path.as_bytes()), "pbox has {path}");
         assert!(has(&pbox_oci(), path.as_bytes()), "pbox-oci lacks {path}");
     }
@@ -42,7 +43,7 @@ fn pbox_links_no_image_commands() {
 fn the_host_library_needs_no_image_crates() {
     let toml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-runtime/Cargo.toml");
     let toml = std::fs::read_to_string(toml).unwrap();
-    for name in ["rustls", "ureq", "ring", "tar", "flate2"] {
+    for name in ["rustls", "ureq", "ring", "flate2"] {
         let named = |line: &&str| line.split([' ', '=', '.']).next() == Some(name);
         assert!(!toml.lines().any(|line| named(&line)), "picobox-runtime names {name}");
     }

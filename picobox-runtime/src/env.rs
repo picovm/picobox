@@ -35,7 +35,7 @@ pub use list::{Listing, list};
 pub use protocol::{COUNTED, Exited};
 pub use server::{Server, exit_before_teardown, serve};
 pub use start::{Addr, Options, journal, plan, replay, restore, start};
-pub use transfer::{Failed, Named, Packed, bytes, put, read_entry};
+pub use transfer::{Failed, Packed};
 
 use std::fs::File;
 use std::io::{self, Read};

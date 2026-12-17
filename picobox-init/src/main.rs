@@ -1,5 +1,5 @@
 //! Our init, /pbox-init (docs/environments.md, "init"): pid 1. Its fd 0 is
-//! CONTROL, the host's messages (picobox-abi's `init`), close-on-exec; 1 and 2 are stdout
+//! CONTROL, the host's messages (picobox-abi's `control`), close-on-exec; 1 and 2 are stdout
 //! and stderr. The first message, an EXEC, is the entrypoint: in the
 //! foreground, init becomes its program, the rest of CONTROL its stdin; in
 //! the background, init starts it and serves until CONTROL ends, running
@@ -15,6 +15,7 @@ mod load;
 mod serve;
 mod spawn;
 mod sys;
+mod tar;
 mod user;
 
 use core::arch::naked_asm;

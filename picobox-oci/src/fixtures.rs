@@ -110,12 +110,6 @@ impl<'a> Mapped<'a> {
         Mapped { meta: Meta::new(meta), blocks }
     }
 
-    /// The inode `name` names in directory `dir`.
-    pub fn child(&self, dir: u32, name: &str) -> Option<u32> {
-        let children = self.meta.children(&self.meta.inodes[dir as usize]);
-        Some(children[self.meta.search(children, name.as_bytes()).ok()?].ino())
-    }
-
     /// The blocks from byte `off` to its layer's end, counted from the
     /// first layer's start, each layer from a 2 MiB boundary; none past the
     /// last layer's end.
