@@ -10,7 +10,6 @@ use super::server::{
 use super::{pidfd, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
-use crate::oci;
 use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::store;
@@ -73,7 +72,7 @@ pub fn plan(
     args: &[&str],
     opts: &Options,
 ) -> Result<Planned, Box<dyn Error>> {
-    let config = oci::config(data, &hex)?;
+    let config = crate::image::config(data, &hex)?;
     let cmd = config.argv(args, opts.entrypoint);
     let mut run = config.run(cmd);
     if let Some(dir) = opts.workdir {

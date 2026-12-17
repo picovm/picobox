@@ -44,7 +44,7 @@
 //! directory, so `gc` removes an older one's files at once.
 
 use crate::ImageFile;
-use crate::oci::{
+use crate::image::{
     blob, digest, lock_names, named, names, qualified, read_json, resolve, sha256_hex, write_names,
 };
 use std::collections::HashSet;
@@ -386,7 +386,7 @@ pub fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oci::{edit_names, is_complete, name};
+    use crate::image::{edit_names, is_complete, name};
     use serde_json::{Value, json};
     use std::io::Write;
 
@@ -713,7 +713,7 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "7d428840e5462622"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "60177dfe344d7e86"));
         assert_eq!((META, digest(&meta).as_str()), (41, "767f81cd846cddd9"));
     }
 

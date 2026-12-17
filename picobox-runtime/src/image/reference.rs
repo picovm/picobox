@@ -83,7 +83,7 @@ pub const DOCKER_HUB: &str = "docker.io";
 
 #[cfg(test)]
 mod tests {
-    use crate::oci::qualified;
+    use crate::image::qualified;
 
     #[test]
     fn references() {

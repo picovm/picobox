@@ -5,7 +5,7 @@ use crate::sha256;
 use picobox_abi::image::{Inode, Meta};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use picobox_runtime::ImageFile;
-use picobox_runtime::oci::blob;
+use picobox_runtime::image::blob;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};

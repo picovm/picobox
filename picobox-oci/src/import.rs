@@ -121,7 +121,7 @@ mod tests {
         Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
     };
     use picobox_runtime::ImageFile;
-    use picobox_runtime::oci::{blob, resolve};
+    use picobox_runtime::image::{blob, resolve};
     use picobox_runtime::store::{layer_path, meta_path, stored_files};
     use serde_json::json;
     use std::collections::HashMap;

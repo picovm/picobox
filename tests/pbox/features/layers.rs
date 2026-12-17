@@ -529,7 +529,7 @@ fn a_run_layer_matches_the_environment() {
     drop(owned);
     let data = tests_common::data();
     assert_eq!(
-        picobox_runtime::oci::resolve(data, &image).unwrap(),
+        picobox_runtime::image::resolve(data, &image).unwrap(),
         None,
         "the image not forgotten"
     );
@@ -565,12 +565,12 @@ fn a_dockerfile_builds() {
     let data = tests_common::data();
     assert!(picobox_runtime::store::local(data, &image).unwrap().is_some(), "named incomplete");
     let layers = |hex: &str| -> Vec<String> {
-        let manifest = fs::read(picobox_runtime::oci::blob(data, hex)).unwrap();
+        let manifest = fs::read(picobox_runtime::image::blob(data, hex)).unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
         let layers = manifest["layers"].as_array().unwrap().iter();
         layers.map(|l| l["digest"].as_str().unwrap()[7..].to_owned()).collect()
     };
-    let base = picobox_runtime::oci::resolve(data, &reference("busybox")).unwrap().unwrap();
+    let base = picobox_runtime::image::resolve(data, &reference("busybox")).unwrap().unwrap();
     let base = layers(&base);
     let made = layers(first.trim().strip_prefix("sha256:").unwrap());
     assert_eq!(made.len(), base.len() + 6, "three COPYs' layers and three RUNs'");
@@ -751,7 +751,7 @@ fn builds_share_their_steps() {
             .unwrap()
             .to_owned();
         let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(picobox_runtime::oci::blob(data, &hex)).unwrap())
+            serde_json::from_slice(&fs::read(picobox_runtime::image::blob(data, &hex)).unwrap())
                 .unwrap();
         let layers: Vec<String> = manifest["layers"]
             .as_array()
@@ -830,13 +830,14 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
     let journals = entries.filter(new).map(|e| e.path().join("journal"));
     let ran_on: Vec<String> = journals_with(journals, &mark).into_iter().map(|h| h.image).collect();
     let [ran_on] = &ran_on[..] else { panic!("the RUN's cache entries: {ran_on:?}") };
-    let manifest = picobox_runtime::oci::blob(data, ran_on);
+    let manifest = picobox_runtime::image::blob(data, ran_on);
     assert!(manifest.is_file(), "the image the RUN ran on, stored for its start");
     fs::remove_file(manifest).unwrap();
     // The RUN's layer, the image's last, gone too (this test's alone).
     let hex = first.trim().strip_prefix("sha256:").unwrap();
     let built: serde_json::Value =
-        serde_json::from_slice(&fs::read(picobox_runtime::oci::blob(data, hex)).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(picobox_runtime::image::blob(data, hex)).unwrap())
+            .unwrap();
     let layer = built["layers"].as_array().unwrap().last().unwrap()["digest"].as_str().unwrap();
     let converted = picobox_runtime::store::layer_path(data, &layer["sha256:".len()..]);
     for file in [picobox_runtime::store::changeset(&converted), converted] {
@@ -899,13 +900,13 @@ fn a_multi_stage_build() {
     let hits: Vec<&str> = err.split("cached, sha256:").skip(1).map(|s| &s[..64]).collect();
     let data = tests_common::data();
     let hex = first.strip_prefix("sha256:").unwrap();
-    let tagged = picobox_runtime::oci::resolve(data, &image).unwrap();
+    let tagged = picobox_runtime::image::resolve(data, &image).unwrap();
     assert_eq!(tagged.as_deref(), Some(hex), "-t names the last stage's image");
     // No stage's image keeps a name; a `localhost/pbox-build/` name left
     // is another build's running at once.
     let names = fs::read_to_string(data.join("oci/names")).unwrap();
     let layers = |hex: &str| {
-        let manifest = fs::read(picobox_runtime::oci::blob(data, hex)).unwrap();
+        let manifest = fs::read(picobox_runtime::image::blob(data, hex)).unwrap();
         serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["layers"].clone()
     };
     for line in names.lines().filter(|l| l.starts_with("localhost/pbox-build/")) {
@@ -1281,7 +1282,7 @@ impl Drop for Owned {
         }
         let forgotten = match self.image.as_str() {
             "" => Ok(()), // named none
-            image => picobox_runtime::oci::forget(tests_common::data(), image),
+            image => picobox_runtime::image::forget(tests_common::data(), image),
         };
         if let Err(e) = forgotten {
             eprintln!("{}: not forgotten: {e}", self.image);

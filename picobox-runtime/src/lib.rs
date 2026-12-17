@@ -11,8 +11,8 @@
 pub mod checkpoint;
 pub mod counts;
 pub mod env;
+pub mod image;
 pub mod journal;
-pub mod oci;
 pub mod record;
 pub mod replay;
 pub mod store;

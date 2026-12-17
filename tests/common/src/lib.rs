@@ -5,8 +5,8 @@
 use picobox_abi::*;
 use picobox_oci::{Changeset, Kind, LayerBuilder, Node};
 use picobox_runtime::counts::{Count, Counts, timed_counter};
+use picobox_runtime::image::EARLIEST;
 use picobox_runtime::journal::{self, Header};
-use picobox_runtime::oci::EARLIEST;
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
 use picobox_runtime::{Exec, Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
@@ -110,10 +110,10 @@ pub fn pbox() -> &'static Path {
 
 /// The config of `reference` in the data directory `data` (the tests'
 /// `data()`, or a caller's own), pulled first if it isn't (as `image`).
-pub fn config(data: &Path, reference: &str) -> picobox_runtime::oci::Config {
+pub fn config(data: &Path, reference: &str) -> picobox_runtime::image::Config {
     mapped(data, reference);
-    let hex = picobox_runtime::oci::resolve(data, reference).unwrap().unwrap();
-    picobox_runtime::oci::config(data, &hex).unwrap()
+    let hex = picobox_runtime::image::resolve(data, reference).unwrap().unwrap();
+    picobox_runtime::image::config(data, &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest

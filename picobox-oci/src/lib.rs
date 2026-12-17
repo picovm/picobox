@@ -22,7 +22,7 @@ mod registry;
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 
 use picobox_runtime::ImageFile;
-use picobox_runtime::oci::{
+use picobox_runtime::image::{
     Reference, Version, blob, digest, edit_names, is_complete, is_here, lock_names, name,
     read_json, resolve, sha256_hex,
 };
@@ -257,7 +257,7 @@ pub fn convert(
 mod tests {
     use super::*;
     use crate::fixtures::{CONFIG, TAR, docker_save, manifest, put, put_image, store};
-    use picobox_runtime::oci::qualified;
+    use picobox_runtime::image::qualified;
     use picobox_runtime::store::stored_files;
 
     /// A loaded image's manifest is checked as a pull checks one: one

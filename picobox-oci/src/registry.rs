@@ -3,7 +3,7 @@
 //! blob checked against its digest.
 
 use super::{amd64, sha256};
-use picobox_runtime::oci::{
+use picobox_runtime::image::{
     DOCKER_HUB, Reference, Version, blob, hexes, is_complete, is_here, sha256_hex,
 };
 use picobox_runtime::store::write_aside;

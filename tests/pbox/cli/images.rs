@@ -14,7 +14,7 @@ fn remove_an_image() {
     assert!(load(&store, "localhost/built", &save).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "/zeroread"]).stdout, ran);
     // A load of what isn't a docker save fails with its message, exit 1,
-    // not a panic (oci.rs's tests check what a load refuses).
+    // not a panic (picobox-oci's tests check what a load refuses).
     let refused = load(&store, "localhost/none", b"");
     let why = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{why}");
@@ -55,7 +55,7 @@ fn remove_an_image() {
     let ours = made.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(made, [ours.clone(), format!("{ours}.json")], "metadata is left");
     assert_eq!(
-        left(picobox_runtime::oci::blob(&store, "")),
+        left(picobox_runtime::image::blob(&store, "")),
         Vec::<String>::new(),
         "a blob is left"
     );

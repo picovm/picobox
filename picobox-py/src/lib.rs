@@ -119,7 +119,7 @@ const REPR_BYTES: usize = 60;
 fn digest(image: &str) -> PyResult<Option<String>> {
     let data = picobox_runtime::store::data_dir();
     let hex =
-        picobox_runtime::oci::resolve(&data, image).map_err(|e| Error::new_err(e.to_string()))?;
+        picobox_runtime::image::resolve(&data, image).map_err(|e| Error::new_err(e.to_string()))?;
     Ok(hex.map(|hex| format!("sha256:{hex}")))
 }
 

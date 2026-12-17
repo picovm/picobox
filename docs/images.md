@@ -31,7 +31,7 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 | `run/` | Live environment sockets, JSON records, and console logs ([environments.md](environments.md)) |
 
 Image commands run in `pbox-oci`, a binary apart from `pbox` ([running.md](running.md#binaries));
-`pbox` reads the store through `picobox-runtime` (`oci.rs`, `store.rs`).
+`pbox` reads the store through `picobox-runtime` (`image.rs`, `store.rs`).
 
 ### Streaming conversion and format versions
 
@@ -65,7 +65,7 @@ restoring one fails and prompts you to pull it again: the run that recorded a
 journal wrote all its files, and a journal replays only on the `pbox` build
 that recorded it ([journals.md](journals.md)). Older
 version directories remain until `pbox gc` removes them. A pull skips any
-layer already present as either a blob or a converted layer (`oci::is_here`).
+layer already present as either a blob or a converted layer (`image::is_here`).
 
 ## Pulling and loading images
 
@@ -190,7 +190,7 @@ them (`store::stored_files`, on run, replay, and restore):
 
 ### Image configuration
 
-`oci::config` reads the image's entrypoint, command, environment, working
+`image::config` reads the image's entrypoint, command, environment, working
 directory, and creation time on the host and passes them in the boot block; the
 kernel never parses OCI config JSON. Our init (`picobox-init`) resolves the
 command on its `PATH`, as Docker does.

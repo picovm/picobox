@@ -684,7 +684,7 @@ fn scratch(name: &str) -> PathBuf {
 fn store_of(name: &str, reference: &str) -> PathBuf {
     tests_common::image(reference); // pulled, if the tests' store lacks it
     let shared = tests_common::data();
-    let hex = picobox_runtime::oci::resolve(shared, reference).unwrap().unwrap();
+    let hex = picobox_runtime::image::resolve(shared, reference).unwrap().unwrap();
     // The test process's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();
     let home = shared.with_extension(format!("py-{name}-{}", std::process::id()));
