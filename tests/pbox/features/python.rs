@@ -652,13 +652,17 @@ fn python() -> Command {
     // Built as libpicobox_py.so; Python imports it as picobox.so (copied
     // once: the tests run at once).
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
+    // The pure-Python client (picobox-py/client), its package copied
+    // with `pbox` beside its __init__.py.
     let module = MODULE.get_or_init(|| {
         let module = scratch("module");
-        fs::copy(env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py"), module.join("picobox.so"))
-            .unwrap();
+        let package = module.join("picobox");
+        fs::create_dir(&package).unwrap();
+        let client = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-py/client/picobox");
+        fs::copy(Path::new(client).join("__init__.py"), package.join("__init__.py")).unwrap();
         let pbox = tests_common::pbox();
         for name in ["pbox", "pbox-oci"] {
-            fs::hard_link(pbox.with_file_name(name), module.join(name)).unwrap();
+            fs::hard_link(pbox.with_file_name(name), package.join(name)).unwrap();
         }
         module
     });
