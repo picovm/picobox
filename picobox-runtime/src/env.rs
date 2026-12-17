@@ -73,10 +73,10 @@ pub fn is_readable(fd: i32, ms: i32) -> bool {
     unsafe { libc::poll(&mut ready, 1, ms) > 0 }
 }
 
-/// A new file at `path` (emptied if there) that only its owner reads,
-/// whatever the umask: a journal, which holds all that came
+/// A new file at `path` (EEXIST if one is there) that only its owner
+/// reads, whatever the umask: a journal, which holds all that came
 /// in (a password written through `pbox exec -i` too).
 fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
-    File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
+    File::options().write(true).create_new(true).mode(0o600).open(path)
 }

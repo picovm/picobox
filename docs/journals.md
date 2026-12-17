@@ -120,12 +120,14 @@ offset, reading fails as truncated.
 ### Immutability and cleanup
 
 Journals are never overwritten: `pbox run --journal FILE` refuses an existing
-file (streaming to a FIFO is allowed, though a FIFO recording cannot be
-branched), and every branch uses a new filename.
+file, creating the journal only if it is new, so two starts naming one file
+cannot both write it (streaming to an existing FIFO is allowed, though a FIFO
+recording cannot be branched), and every branch uses a new filename.
 
 Deleting a parent journal breaks all branches and checkpoints that point to it,
 so removing a journal should remove its `<journal>.*` siblings as well. `pbox`
-never deletes journals itself except for a failed branch's own file.
+never deletes journals itself except the one a failed start made (never a
+FIFO) and a failed branch's own file.
 
 ## Indexes and replaying to an index
 

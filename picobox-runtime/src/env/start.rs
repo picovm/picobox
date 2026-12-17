@@ -150,9 +150,7 @@ pub fn start(
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and
     // its recording begun.
-    let booted = || -> Result<(Vm, Served), Box<dyn Error>> {
-        close_inherited()?;
-        let out = self::journal(journal.as_deref())?;
+    let booted = |out| -> Result<(Vm, Served), Box<dyn Error>> {
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
@@ -167,8 +165,15 @@ pub fn start(
         let vm = crate::boot(data, image, &header.run, opts.console)?;
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
-    // A journal begun for a start that failed goes with it.
-    let ready = || booted().inspect_err(|_| _ = journal.as_deref().map(fs::remove_file));
+    let ready = || -> Result<(Vm, Served), Box<dyn Error>> {
+        close_inherited()?;
+        // A journal this start opens it made (`journal` makes only new
+        // files), so it goes with a start that fails; a FIFO, the caller's,
+        // stays.
+        let made = journal.as_deref().filter(|&file| !is_fifo(file));
+        let out = self::journal(journal.as_deref())?;
+        booted(out).inspect_err(|_| _ = made.map(fs::remove_file))
+    };
     let served = |(vm, host)| -> ! { exit(serve(vm, host).map(exit_before_teardown)) };
     if let Some(starter) = opts.owner {
         end_with(starter)?;
@@ -467,10 +472,17 @@ impl HostIo for Quiet {
     }
 }
 
+fn is_fifo(path: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo())
+}
+
 /// Where an environment's journal goes: `--journal`'s file, or nowhere
 /// (one is recorded either way, so both run the same code).
 pub fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
     match file {
+        // A FIFO the caller made, to read the journal as it is written.
+        Some(file) if is_fifo(file) => Ok(Box::new(File::options().write(true).open(file)?)),
         Some(file) => Ok(Box::new(private_file(file)?)),
         None => Ok(Box::new(io::sink())),
     }

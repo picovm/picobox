@@ -211,6 +211,30 @@ fn a_name_with_a_slash_is_refused() {
     assert!(!made.exists(), "a record outside run/: {}", made.display());
 }
 
+/// A start that fails once its journal is open leaves a FIFO journal, the
+/// caller's, where it was. Here the console's file is a directory.
+#[test]
+fn a_failed_start_leaves_a_fifo_journal() {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let name = format!("failed-start-{}", std::process::id());
+    let fifo = format!("{}/{name}.pbox", env!("CARGO_TARGET_TMPDIR"));
+    mkfifo(&fifo);
+    // Both ends held, so pbox's open finds a reader.
+    let mut ends = std::fs::File::options();
+    let _pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+    let console = tests_common::data().join(format!("run/{name}.console"));
+    std::fs::create_dir_all(&console).unwrap();
+    let busybox = reference("busybox");
+    let run = detached(&["--name", &name, "--console", "--journal", &fifo, &busybox]).output();
+    let run = run.unwrap();
+    let why = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success() && why.contains("didn't start"), "{why}");
+    let kind = std::fs::symlink_metadata(&fifo).map(|m| m.file_type().is_fifo());
+    assert!(matches!(kind, Ok(true)), "{kind:?}");
+    std::fs::remove_dir(&console).unwrap();
+    std::fs::remove_file(&fifo).unwrap();
+}
+
 /// A busybox environment journaling to the FIFO `fifo`, at its first wait
 /// for a command, and the journal so far. We hold both ends, not blocking,
 /// so pbox's open finds a reader.
