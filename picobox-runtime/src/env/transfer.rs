@@ -1,11 +1,12 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
-//! load.rs): `dump [--changed] <path>` writes the path's files to stdout
-//! as the file stream (`picobox_abi::init::Head`), for a RUN's layer
-//! (`Env::changed`) and copies out (`Env::download`); `cat
-//! <path>` writes one file's bytes (`Env::read`); `load <dir>` reads a
-//! stream on stdin, for copies in (`Env::upload`, `Env::write`). Each is
-//! init's own binary, so an image without a shell or tar takes them; what
-//! goes in is a command's stdin, so the journal keeps it.
+//! load.rs): `dump <path>` writes the path's files to stdout as the file
+//! stream (`picobox_abi::init::Head`), for copies out (`Env::download`),
+//! and `dump --changed` what the run changed, for a RUN's layer
+//! (`Env::changed`); `cat <path>` writes one file's bytes (`Env::read`);
+//! `load <dir>` reads a stream on stdin, for copies in (`Env::upload`,
+//! `Env::write`). Each is init's own binary, so an image without a shell or
+//! tar takes them; what goes in is a command's stdin, so the journal keeps
+//! it.
 
 use super::Env;
 use picobox_abi::init::*;
@@ -25,15 +26,14 @@ fn tool(args: &[&str]) -> Vec<String> {
 }
 
 impl Env {
-    /// What this environment's run changed (init's `dump --changed /`): the
-    /// file stream of each entry it changed, to `out`, and its listing (on
-    /// stderr: each changed directory's names), once the dump has ended well.
-    pub fn changed(&self, out: &mut File) -> Result<Vec<u8>, Box<dyn Error>> {
-        let mut listing = Vec::new();
-        let argv = tool(&["dump", "--changed", "/"]);
-        match self.exec("/", "", &argv, &[], 0, None, None, out, &mut listing)? {
-            (0, ..) => Ok(listing),
-            (code, ..) => Err(failed("dump", code, &listing).into()),
+    /// What this environment's run changed (init's `dump --changed`): the
+    /// file stream of each entry it changed and each name gone, to `out`.
+    pub fn changed(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
+        let mut errors = Vec::new();
+        let argv = tool(&["dump", "--changed"]);
+        match self.exec("/", "", &argv, &[], 0, None, None, out, &mut errors)? {
+            (0, ..) => Ok(()),
+            (code, ..) => Err(failed("dump", code, &errors).into()),
         }
     }
 

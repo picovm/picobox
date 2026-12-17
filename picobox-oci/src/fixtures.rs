@@ -2,6 +2,9 @@
 //! what `docker save` writes.
 
 use crate::sha256;
+use picobox_abi::image::{Inode, Meta};
+use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+use picobox_runtime::ImageFile;
 use picobox_runtime::oci::blob;
 use serde_json::json;
 use std::fs;
@@ -92,4 +95,44 @@ pub fn docker_save(blobs: &[&[u8]], cut: Option<&[u8]>) -> Vec<u8> {
         json!({ "manifests": [{ "digest": named }] }).to_string().as_bytes(),
     );
     save.into_inner().unwrap()
+}
+
+/// An image as `crate::layers` maps it, read back: its metadata, and its
+/// layers' blocks, ours last.
+pub struct Mapped<'a> {
+    pub meta: Meta<'a>,
+    blocks: &'a [ImageFile],
+}
+
+impl<'a> Mapped<'a> {
+    pub fn new(files: &'a [ImageFile]) -> Mapped<'a> {
+        let (meta, blocks) = files.split_last().unwrap();
+        Mapped { meta: Meta::new(meta), blocks }
+    }
+
+    /// The inode `name` names in directory `dir`.
+    pub fn child(&self, dir: u32, name: &str) -> Option<u32> {
+        let children = self.meta.children(&self.meta.inodes[dir as usize]);
+        Some(children[self.meta.search(children, name.as_bytes()).ok()?].ino())
+    }
+
+    /// The blocks from byte `off` to its layer's end, counted from the
+    /// first layer's start, each layer from a 2 MiB boundary; none past the
+    /// last layer's end.
+    pub fn at(&self, mut off: usize) -> &'a [u8] {
+        for layer in self.blocks {
+            let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
+            if off < span {
+                return &layer[off..];
+            }
+            off -= span;
+        }
+        &[]
+    }
+
+    /// A file's data, in the blocks from its first page (an empty file's
+    /// may be past the last layer's end).
+    pub fn data(&self, inode: &Inode) -> &'a [u8] {
+        &self.at(inode.off as usize * PAGE_SIZE as usize)[..inode.stat.size as usize]
+    }
 }

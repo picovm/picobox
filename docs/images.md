@@ -215,11 +215,16 @@ run exits with code `125` and an error on stderr.
 content-addressed layer pipeline:
 
 - **`RUN` layers (`picobox-oci/src/layer.rs`):** The host makes, straight into
-  `LayerBuilder` with no tar between, a layer of renamed
-  or moved image files/directories (copied from the base image's metadata and
-  blocks by inode number), new or modified files from `dump --changed /`, and
-  whiteouts for deleted entries in changed directories. A renamed
-  hard link becomes an independent file in the new layer.
+  `LayerBuilder` with no tar between, a layer of what `pbox-init dump
+  --changed` writes: from the kernel's `/proc/diff` ([files.md](files.md)),
+  sorted by path, a whiteout for each image name gone, each entry changed in
+  place, and each name added with all under it (a renamed image tree read in
+  the guest, as the run left it). A name gone and added again is a whiteout
+  and then the entry, so a directory made again is opaque. A file written
+  with more than one name has all its names in the layer, as links to the
+  first written: if any is not among what the list gives (a name the image
+  has elsewhere), one walk of the tree finds the rest. An entry touched but
+  not changed (`chmod` to the mode it has) is not in the layer.
 - **`COPY` layers:** Made the same way: the sources are put in an
   environment of the image so far (`Env::upload`, or `Env::copy_to` from
   an environment of the source image for `COPY --from`) and dumped as a `RUN`'s

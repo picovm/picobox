@@ -1096,50 +1096,80 @@ fn load_fails_a_stream_cut_short() {
     assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
 }
 
-/// `dump --changed` writes only what the run made or changed (what lacks
-/// NODUMP), and each changed directory's names, with their inodes, on
-/// stderr; a deleted file is in no listing.
+/// `dump --changed` writes what the run changed (the kernel's
+/// /proc/diff): a file written, chmodded, made or renamed, a whiteout
+/// (`D`) for a name gone, a new directory with what is in it, and every
+/// name of a hard-linked image file it touched, each once (a link to the
+/// first one written): /bin/sh's, which the image links under /bin, given
+/// a name in a new directory and one in /etc, the kernel's name for it
+/// (its `C` and `A` the same entry). A directory gone and made again is a
+/// whiteout before its entry; a renamed image tree is its entry and all
+/// under it once, though a name after it (`/nw-b`) sorts between them
+/// byte by byte. Nothing under /dev.
 #[test]
 fn dump_changed_writes_the_changes() {
     let served = Served::start("dump-changed");
     let env = &served.env;
-    let change = "echo more >> /etc/passwd && echo made > /etc/made && chmod 600 /etc/group \
-                  && rm /etc/shadow && ls -di /etc/passwd /etc/localtime";
-    let (inodes, code) = run(env, "", &["sh", "-c", change]);
-    assert_eq!(code, 0, "{inodes}");
-    let inode = |name: &str| {
-        let line = inodes.lines().find(|l| l.ends_with(&format!("/etc/{name}"))).unwrap();
-        line.split_whitespace().next().unwrap().to_owned()
-    };
-    let (stream, listing, code) = dumped(env, &["--changed", "/"]);
-    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&listing));
+    let change = "echo more >> /etc/passwd && echo made > /etc/made && rm /etc/shadow \
+                  && mv /etc/group /etc/group2 && chmod 600 /etc/group2 && mkdir /aa \
+                  && ln /bin/sh /aa/h && ln /bin/sh /etc/sh2 && touch -d @1000000000 /bin/sh \
+                  && echo s > /dev/shm/x && mv /etc/network /nw && echo h > /nw/if-up.d/h \
+                  && mkdir /nw-b /etc/network && stat -c %h /bin/sh";
+    let (nlink, code) = run(env, "", &["sh", "-c", change]);
+    assert_eq!(code, 0, "{nlink}");
+    let nlink: usize = nlink.trim().parse().unwrap();
+    let (stream, errors, code) = dumped(env, &["--changed"]);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&errors));
+    // /dev is the kernel's, left out of the changes, but `dump <path>`
+    // still writes a file there.
+    let (shm, _, _) = dumped(env, &["/dev/shm/x"]);
+    let shm = read_entry(&mut &shm[..]).unwrap().map(|e| e.path.display().to_string());
+    assert_eq!(shm.as_deref(), Some("dev/shm/x"));
     served.stop();
 
+    // An entry its kind and path, and a link's first name: /bin's names
+    // apart.
     let mut stream = &stream[..];
-    let mut names = Vec::new();
+    let (mut entries, mut bin, mut nw) = (Vec::new(), Vec::new(), Vec::new());
     while let Some(Entry { head, path }) = read_entry(&mut stream).unwrap() {
-        picobox_runtime::env::bytes(&mut stream, head.len).unwrap();
-        names.push(path.display().to_string());
-    }
-    names.sort();
-    assert_eq!(names, ["etc", "etc/group", "etc/made", "etc/passwd"]);
-    // The listing: a directory's path (from `/`), then its records.
-    let listing = String::from_utf8(listing).unwrap();
-    let mut dirs: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-    let mut dir = "";
-    for record in listing.strip_suffix('\0').unwrap().split('\0') {
-        match record.starts_with('/') {
-            true => dir = record,
-            false => dirs.entry(dir).or_default().push(record),
+        let data = picobox_runtime::env::bytes(&mut stream, head.len).unwrap();
+        let path = path.display().to_string();
+        let entry = match head.kind as char {
+            'h' => format!("h {path} -> {}", String::from_utf8(data).unwrap()),
+            kind => format!("{kind} {path}"),
+        };
+        match path.split('/').next() {
+            Some("bin") if path != "bin" => bin.push(entry),
+            Some("nw") if path != "nw" => nw.push(entry),
+            _ => entries.push(entry),
         }
     }
-    assert_eq!(dirs.keys().copied().collect::<Vec<_>>(), ["/etc"]);
-    let etc = &dirs["/etc"];
-    assert!(etc.contains(&format!("{} - passwd", inode("passwd")).as_str()), "{etc:?}");
-    assert!(etc.contains(&format!("{} d localtime", inode("localtime")).as_str()), "{etc:?}");
-    assert!(etc.iter().any(|r| r.ends_with(" - made")), "{etc:?}");
-    assert!(etc.iter().any(|r| r.ends_with(" - group")), "{etc:?}");
-    assert!(!etc.iter().any(|r| r.ends_with(" shadow")), "{etc:?}");
+    let want = [
+        "d aa",
+        "f aa/h",
+        "d etc",
+        "D etc/group",
+        "f etc/group2",
+        "f etc/made",
+        "D etc/network",
+        "d etc/network",
+        "f etc/passwd",
+        "h etc/sh2 -> aa/h",
+        "D etc/shadow",
+        "d nw",
+        "d nw-b",
+    ];
+    assert_eq!(entries, want);
+    // A renamed image tree whole, each entry once (in its listing's order).
+    nw.sort();
+    let want = ["d nw/if-down.d", "d nw/if-post-down.d", "d nw/if-pre-up.d", "d nw/if-up.d"];
+    assert_eq!(nw, [&want[..], &["f nw/if-up.d/h"]].concat());
+    // Each of /bin's names of the file once, a link to its first.
+    assert_eq!(bin.len(), nlink - 2, "{bin:?}");
+    let distinct: std::collections::BTreeSet<&String> = bin.iter().collect();
+    assert_eq!(distinct.len(), bin.len(), "{bin:?}");
+    assert!(bin.iter().all(|e| e.starts_with("h bin/") && e.ends_with(" -> aa/h")), "{bin:?}");
+    assert!(bin.contains(&"h bin/sh -> aa/h".to_string()), "{bin:?}");
 }
 
 /// `/pbox-init dump` of `args`: its output, its errors, and its code.

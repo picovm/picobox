@@ -570,25 +570,34 @@ fn files_sync() {
     assert_eq!(out.output, "sync 0\n", "{out:?}");
 }
 
-/// statx's NODUMP marks what is the image's unchanged: VM only, as
-/// a host's files lack it.
+/// /proc/diff lists what the run changed in the image (diff.rs):
+/// VM only, as a host has no such file.
 #[test]
-fn nodump() {
-    let out = run_in_vm("nodump");
-    let want = "an image file: nodump
-one held open: nodump
-removed while held: -
-written: -
-chmodded: -
-made: -
-an image directory: nodump
-an image directory held open: nodump
-a directory with a file made in it: -
-a directory with a file removed: -
-an image symlink: nodump
-its target: nodump
-";
-    assert_eq!(out.output, want, "{out:?}");
+fn diff() {
+    let out = run_in_vm("diff");
+    let mut records: Vec<&str> = out.output.lines().collect();
+    records.sort();
+    let want = [
+        "A/data/moved",
+        "A/data/new",
+        "A/data/newdir",
+        "A/data/three",
+        "A/data/two",
+        "C/",
+        "C/data",
+        "C/data/big",
+        "C/data/big2",
+        "C/data/sub/inner.txt",
+        "C/lower",
+        "C/moving",
+        "D/data/two",
+        "D/diff",
+        "D/lower/b",
+        "D/lower/f",
+        "D/lower/sub",
+        "D/moving/dir",
+    ];
+    assert_eq!(records, want, "{out:?}");
 }
 
 /// eth0's answers to ifconf.rs's device ioctls, as on Docker's network:

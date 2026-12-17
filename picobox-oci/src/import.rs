@@ -102,9 +102,8 @@ pub fn layer_from(
 #[cfg(test)]
 mod tests {
     use crate::fixtures::{
-        CONFIG, GZIP, docker_save, file, header, manifest, plain_layer, put_image, store,
+        CONFIG, GZIP, Mapped, docker_save, file, header, manifest, plain_layer, put_image, store,
     };
-    use crate::layer::Base;
     use picobox_abi::PAGE_SIZE;
     use picobox_abi::image::{
         Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
@@ -167,8 +166,8 @@ mod tests {
     struct View(Vec<ImageFile>);
 
     impl View {
-        fn base(&self) -> Base<'_> {
-            Base::new(&self.0)
+        fn base(&self) -> Mapped<'_> {
+            Mapped::new(&self.0)
         }
 
         fn meta(&self) -> Meta<'_> {
