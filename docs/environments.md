@@ -174,6 +174,8 @@ Clients talk to a live environment over its Unix stream socket at
 `run/<name>.sock` in the data directory (or `run/<name>.snap` for a snapshot).
 This socket speaks **the VM API**—the second of [design.md](design.md)'s three
 interfaces—using the same length-prefixed framing as init (`env/protocol.rs`).
+A message type's letter means one thing in both: `x` is EXEC and `e` EXITED in
+either, and the API's other letters are none of init's.
 
 Each connection carries a single request and reads replies until the server
 closes the socket. Reads time out after 10 s (`ASK_WITHIN`), dropping stalled
@@ -182,10 +184,10 @@ unknown request types close with no reply.
 
 | Request | Client messages | Server replies |
 |---|---|---|
-| `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `e` (stderr) byte chunks in write order; then `x` with exit code (`i32`), journal index (`u64`), and—if `COUNTED` (`--stat`) was set—instruction and branch counts (each tagged `0` + `u64`, `1` unavailable, or `2` multiplexed) |
+| `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and—if `COUNTED` (`--stat`) was set—instruction and branch counts (each tagged `0` + `u64`, `1` unavailable, or `2` multiplexed) |
 | `branch` | `b` with branch count (`u32`) | One line per branch name (`<name>.sock`) once all forks finish; fewer lines if a fork or setup failed |
-| `snapshot` | `k` | One line with the snapshot name (`<name>.snap`), or empty on failure |
-| `checkpoint` | `c` with checkpoint name (a filename) | `t` with the created path (`<journal>.<name>.checkpoint`), then `w` once written; or `e` with an error reason (client removes the file named by `t` if no `w` arrives) |
+| `snapshot` | `n` | One line with the snapshot name (`<name>.snap`), or empty on failure |
+| `checkpoint` | `c` with checkpoint name (a filename) | `t` with the created path (`<journal>.<name>.checkpoint`), then `w` once written; or `r` with an error reason (client removes the file named by `t` if no `w` arrives) |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
 
 ### Server records and listing

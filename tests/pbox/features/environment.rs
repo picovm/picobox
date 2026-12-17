@@ -195,9 +195,9 @@ fn a_malformed_exec_fails_alone() {
         s.shutdown(std::net::Shutdown::Write).unwrap();
         let mut reply = Vec::new();
         s.read_to_end(&mut reply).unwrap();
-        // Exited's type (b'x') and length, the code, then the journal's
+        // Exited's type (b'e') and length, the code, then the journal's
         // index.
-        let exited = [b'x', 12, 0, 0, 0, 126, 0, 0, 0];
+        let exited = [b'e', 12, 0, 0, 0, 126, 0, 0, 0];
         assert_eq!(reply.get(..9), Some(&exited[..]), "{ask:?}: {reply:?}");
         assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
     }
@@ -250,7 +250,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s), (b'o', b"got b\n".to_vec()));
     s.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
-    assert_eq!(next_reply(&mut s).0, b'x');
+    assert_eq!(next_reply(&mut s).0, b'e');
     let mut s = connected(&served);
     s.write_all(&tests_common::exec_message(&["cat"])).unwrap();
     s.write_all(&head(STDIN, (64 << 10) + 1)).unwrap();

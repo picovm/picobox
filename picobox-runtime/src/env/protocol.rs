@@ -86,10 +86,13 @@ pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 
 /// What a client asks of the API socket: its first message's type, its
 /// payload empty but an exec's, a branch's, and a checkpoint's (`Ask`).
+/// A letter means one thing across the API and init's messages
+/// (picobox-abi's `control`): an exec's is init's EXEC, and no other is
+/// one of init's.
 pub(super) mod request {
     pub(in crate::env) use picobox_abi::control::EXEC;
     pub(in crate::env) const BRANCH: u8 = b'b';
-    pub(in crate::env) const SNAPSHOT: u8 = b'k';
+    pub(in crate::env) const SNAPSHOT: u8 = b'n';
     pub(in crate::env) const CHECKPOINT: u8 = b'c';
     pub(in crate::env) const STOP: u8 = b's';
 }
@@ -127,11 +130,13 @@ impl Ask {
 /// server has taken it, `STOPPED` once it has ended, its journal whole; a
 /// checkpoint's, `TAKEN` and the file's path once it is made, `WRITTEN`
 /// once it is whole. A branch's or a snapshot's reply is each copy's name,
-/// a line each.
+/// a line each. As a request's, a letter means one thing across the API
+/// and init's messages: `EXITED` is init's, its payload init's code and
+/// more.
 pub(super) mod reply {
+    pub(in crate::env) use picobox_abi::control::EXITED;
     pub(in crate::env) const STDOUT: u8 = b'o';
-    pub(in crate::env) const STDERR: u8 = b'e';
-    pub(in crate::env) const EXITED: u8 = b'x';
+    pub(in crate::env) const STDERR: u8 = b'r';
     pub(in crate::env) const TAKEN: u8 = b't';
     pub(in crate::env) const STOPPED: u8 = b's';
     pub(in crate::env) const WRITTEN: u8 = b'w';

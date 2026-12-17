@@ -408,7 +408,7 @@ fn a_dropped_message_leaves_waiting_stdin_whole() {
         s.read_exact(&mut payload).unwrap();
         match head[0] {
             b'o' => out.extend(payload),
-            b'x' => break,
+            b'e' => break,
             _ => {}
         }
     }
