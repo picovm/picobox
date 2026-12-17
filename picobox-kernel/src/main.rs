@@ -286,10 +286,10 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // There is nothing to persist, and advice is only advice.
         __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
         __NR_syncfs => fd::hold(a0).map(|_| 0),
-        __NR_fstat => file::fstat(a0, a1),
-        __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
-        __NR_stat => file::newfstatat(CWD, a0, a1, 0),
-        __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
+        __NR_fstat => file::stat(&fs::vnode_of_fd(a0)?, a1),
+        __NR_newfstatat => file::stat(&fs::vnode_at(a0, a1, a3)?, a2),
+        __NR_stat => file::stat(&fs::vnode_at(CWD, a0, 0)?, a1),
+        __NR_lstat => file::stat(&fs::vnode_at(CWD, a0, AT_SYMLINK_NOFOLLOW as u64)?, a1),
         __NR_statx => file::statx(a0, a1, a2, a4),
         // There is one answer for every file system; the path or fd only
         // has to exist.

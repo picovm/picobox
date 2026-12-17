@@ -728,12 +728,8 @@ fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 
 // ## Metadata: `stat` and its kin, `statfs`, `faccessat`
 
-pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    uaccess::write_struct(buf, &stat_of(&as_vnode(&fd::hold(fd)?))).map(|_| 0)
-}
-
-pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    uaccess::write_struct(buf, &stat_of(&fs::vnode_at(dirfd, path, flags)?)).map(|_| 0)
+pub fn stat(vnode: &VnodeRef, buf: u64) -> Result<u64> {
+    uaccess::write_struct(buf, &stat_of(vnode)).map(|_| 0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
@@ -791,7 +787,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
 const STAT_BLOCK: u64 = 4096;
 
 /// What stat says of the file numbered `ino`, a device's number `rdev`.
-fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
+fn stat_from(ino: u64, of: &Stat, rdev: u32) -> stat {
     // SAFETY: a C struct of integers: all zeros is a value.
     let mut st: stat = unsafe { core::mem::zeroed() };
     st.st_dev = 1;
@@ -830,7 +826,7 @@ fn stat_of(vnode: &VnodeRef) -> stat {
         Body::Anon(ref file) => file.borrow().anon_stat().2,
         _ => 0,
     };
-    let mut st = stat(n.ino, &n.stat, rdev);
+    let mut st = stat_from(n.ino, &n.stat, rdev);
     if let Body::Proc(file) = n.body {
         pseudo::proc_stat(file, &mut st);
     }
