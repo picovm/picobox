@@ -1,13 +1,13 @@
 # Picobox: Deterministic, Branchable, Linux-Compatible Environments for AI Agents [![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603) [![Open in Codespaces](https://img.shields.io/badge/Open_in-Codespaces-2ea44f?logo=github)](https://codespaces.new/picovm/picobox)
 
-A tiny Rust kernel (7.8k lines) and VMM (0.8k) that run unmodified container images as deterministic, branchable environments for AI agents.
+A tiny Rust kernel (7.9k lines) and VMM (0.8k) that run unmodified container images as deterministic, branchable environments for AI agents.
 
 - *Lightweight:* **1.58 ms** cold start, **~1 MB** per idle Python
   environment, **25.6k** launched in 30 s.
 - *Deterministic:* Same inputs, same execution; record external I/O to
   replay offline or rewind to any step.
-- *Branchable:* Fork a running environment copy-on-write in **2.3–3.4 ms**
-  (**0.78 MB** per branch).
+- *Branchable:* Fork a running environment copy-on-write in **0.73 ms**
+  (**1.3 ms** with 2 GB in use; **0.78 MB** per branch).
 - *Linux-compatible:* Runs unmodified OCI images (Python, Node, Chrome, VS
   Code, LibreOffice).
 
@@ -62,7 +62,7 @@ Cloning into 'Hello-World'...
 ```
 
 ![One picoVM running an Xfce desktop with VS Code, Firefox with JupyterLab, and LibreOffice Calc on Picobox's own kernel](docs/one-picovm.png)
-<p align="center"><sub>Xfce desktop with VS Code (Electron/Chromium), Firefox with JupyterLab, and LibreOffice Calc, all unmodified on Picobox's 7.8k-line kernel.</sub></p>
+<p align="center"><sub>Xfce desktop with VS Code (Electron/Chromium), Firefox with JupyterLab, and LibreOffice Calc, all unmodified on Picobox's 7.9k-line kernel.</sub></p>
 
 ### Determinism
 
@@ -200,7 +200,7 @@ event journal that rebuilds any past state offline.
 
 ![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
 
-Inside the guest, unmodified x86-64 Linux applications run on a 7.8k-line Rust
+Inside the guest, unmodified x86-64 Linux applications run on a 7.9k-line Rust
 kernel (~165 syscalls). On the host, a 0.8k-line deviceless VMM handles the
 seven hypercalls, delegates external sockets to the host network, and records
 hypercall responses into the journal.
