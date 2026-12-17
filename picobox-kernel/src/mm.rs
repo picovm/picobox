@@ -150,8 +150,9 @@ impl Mm {
         }
     }
 
-    /// Make `start` and `end` VMA boundaries.
-    fn split(&mut self, start: u64, end: u64) {
+    /// Make `start` and `end` VMA boundaries; the indices of the VMAs now
+    /// inside [start, end).
+    fn split(&mut self, start: u64, end: u64) -> Range<usize> {
         let vmas = &mut self.vmas;
         for addr in [start, end] {
             let at = vmas.partition_point(|vma| vma.end <= addr);
@@ -164,12 +165,12 @@ impl Mm {
                 vmas.insert(at + 1, tail);
             }
         }
+        overlapping(vmas, start, end)
     }
 
     /// Unmap [start, end) and free its pages.
     fn unmap(&mut self, start: u64, end: u64) {
-        self.split(start, end);
-        let gone = overlapping(&self.vmas, start, end);
+        let gone = self.split(start, end);
         for vma in self.vmas.drain(gone) {
             paging::unmap(self.pml4, vma.start, vma.end, &mut |_, frame| frame::release(frame));
         }
@@ -339,8 +340,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         return Err(ENOMEM);
     }
     let new = mm.find_gap(new_len)?;
-    mm.split(old, old_end);
-    let at = mm.vmas.partition_point(|vma| vma.start < old);
+    let at = mm.split(old, old_end).start;
     let mut moved = mm.vmas.remove(at);
     paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&moved, frame));
     moved.start = new;
@@ -357,8 +357,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     if prot as u32 & PROT_WRITE != 0 && vmas.iter().any(read_only) {
         return Err(EACCES);
     }
-    mm.split(addr, end);
-    let range = overlapping(&mm.vmas, addr, end);
+    let range = mm.split(addr, end);
     for vma in &mut mm.vmas[range.clone()] {
         vma.prot = prot as u32;
         paging::protect_range(mm.pml4, vma.start, vma.end, &|frame| page_prot(vma, frame));
