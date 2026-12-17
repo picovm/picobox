@@ -100,11 +100,11 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 ### `Env` and `Snapshot`
 
 - `Env.open(name) -> Env`, `.name`: attaches to an existing environment by name.
-- `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a name, `"uid:gid"`, or an int uid) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
+- `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a string, as docker's `--user`: a name, a uid, or `uid:gid`) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
 - `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only and is listed under `unreachable` in `picobox.ps()`.
 - `Env.snapshot() -> Snapshot`, `Env.checkpoint(name) -> path`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit.
 - `Env.upload(local, path) -> int`, `Env.download(path, local)`, `Env.write(path, data) -> int`, `Env.read(path) -> bytes`: file transfers (see below); `upload` and `write` return the journal index after them, for `replay`'s `at`.
-- `Result`, `Env` and `Snapshot` have a `repr` (a `Result`'s shows its first 60 bytes of `stdout` and `stderr`); the package carries its types, `__init__.pyi` and `py.typed`.
+- `Result`, `Env` and `Snapshot` have a `repr` (a `Result`'s shows its first 60 bytes of `stdout` and `stderr`).
 - `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, and `.name`. `Snapshot` also supports `with ... as at:` to stop on exit.
 
 ### Timeouts and errors

@@ -46,7 +46,7 @@ assert (r.stdout, r.stderr) == (b"a" * 1500000, b"done\n")
 assert ran(["sh", "-c", 'echo "$A $B"'], env={"A": "1", "B": "two"}).stdout == b"1 two\n"
 r = ran(["sh", "-c", "id -u; id -g; echo $HOME"], user="1000:1000")
 assert r.stdout == b"1000\n1000\n/\n", r
-assert ran(["id", "-u"], user=1000, stdin=None).stdout == b"1000\n"
+assert ran(["id", "-u"], user="1000", stdin=None).stdout == b"1000\n"
 r = ran(["sh", "-c", "echo out; echo err >&2; exit 2"])
 assert repr(r) == f"picobox.Result(exit_code=2, index={r.index}, stdout=b'out\\n', stderr=b'err\\n')", repr(r)
 assert repr(env) == f"<picobox.Env {env.name}>", repr(env)
@@ -360,42 +360,6 @@ with picobox.run(sys.argv[1]) as env:
 print("ok")
 "#;
     let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
-}
-
-/// `__init__.pyi`, the module's types, names what the module has, and
-/// each function's and method's parameters as the module takes them.
-#[test]
-fn the_stub_matches_the_module() {
-    let script = r#"
-import ast, inspect, sys, picobox
-stub = ast.parse(open(sys.argv[1]).read())
-def params(f):
-    a = f.args
-    return [(p.arg, "positional") for p in a.posonlyargs + a.args if p.arg != "self"] + [
-        (p.arg, "keyword") for p in a.kwonlyargs]
-def runtime(o):
-    kinds = {inspect.Parameter.KEYWORD_ONLY: "keyword"}
-    ps = inspect.signature(o).parameters.values()
-    return [(p.name, kinds.get(p.kind, "positional")) for p in ps if p.name != "self"]
-def check(defs, where):
-    names = {d.name for d in defs if isinstance(d, (ast.FunctionDef, ast.ClassDef))}
-    names |= {d.target.id for d in defs if isinstance(d, ast.AnnAssign)}
-    has = {n for n in dir(where) if not n.startswith("_") or n in ("__enter__", "__exit__", "__version__")}
-    if where is picobox:
-        has &= set(picobox.__all__)
-    assert names == has, (where, names ^ has)
-    for d in defs:
-        if isinstance(d, ast.FunctionDef) and not any(getattr(x, "id", "") == "property" for x in d.decorator_list):
-            assert params(d) == runtime(getattr(where, d.name)), (where, d.name)
-        if isinstance(d, ast.ClassDef) and d.name in ("Env", "Snapshot", "Result"):
-            check(d.body, getattr(picobox, d.name))
-check(stub.body, picobox)
-print("ok")
-"#;
-    let stub = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-py/python/picobox/__init__.pyi");
-    let ran = python().args(["-c", script, stub]).output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }

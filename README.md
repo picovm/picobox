@@ -162,13 +162,12 @@ Install the Python bindings (Python 3.9+, `abi3`, glibc 2.39+) with
 `python3 -m venv .venv && .venv/bin/pip install picovm`:
 
 ```python
-import contextlib, picobox
+import picobox
 
-with picobox.run("python:3-slim") as env, contextlib.ExitStack() as stack:
+with picobox.run("python:3-slim") as env:
     env.exec(["pip", "install", "requests"])
     env.write("/app/main.py", b"import requests\nprint(requests.__version__)\n")
-    # 64 running branches of that state, each stopped as the block ends
-    branches = [stack.enter_context(b) for b in env.branches(64)]
+    branches = env.branches(64)              # 64 running branches of that state
     results = [b.exec(["python3", "/app/main.py"]) for b in branches]
 ```
 

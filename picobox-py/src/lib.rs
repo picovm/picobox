@@ -80,13 +80,6 @@ struct Ran {
     instructions: Option<u64>,
 }
 
-/// `exec`'s `user`: docker's `--user` (a name, a uid, `uid:gid`), or a uid.
-#[derive(FromPyObject)]
-enum User {
-    Named(String),
-    Id(u32),
-}
-
 /// The environments and snapshots there are (`pbox ps`), live and
 /// detached, this process's and others': each one's record
 /// (`picobox_runtime::env::Listing`), a dict (`started` in seconds since
@@ -192,15 +185,11 @@ impl Env {
         env: Option<BTreeMap<String, String>>,
         stdin: Option<Vec<u8>>,
         timeout: Option<f64>,
-        user: Option<User>,
+        user: Option<String>,
         stat: bool,
     ) -> PyResult<Ran> {
         let cwd = cwd.unwrap_or_default();
-        let user = match user {
-            Some(User::Named(name)) => name,
-            Some(User::Id(uid)) => uid.to_string(),
-            None => String::new(),
-        };
+        let user = user.unwrap_or_default();
         let stdin = stdin.unwrap_or_default();
         let vars: Vec<String> =
             env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect();
