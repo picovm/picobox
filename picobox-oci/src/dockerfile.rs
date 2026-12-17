@@ -410,11 +410,11 @@ impl Building<'_> {
         if let Some(layer) = self.cached(&cached, &journal)? {
             return self.push(layer);
         }
-        let hex = self.store_named()?;
+        self.store_named()?;
         let journal_arg = journal.to_str().ok_or("a data directory not UTF-8")?;
         let (mut server, env) = self.start(&self.stage_name()?, Some(journal_arg))?;
         let layer = match put(self, &env) {
-            Ok(at) => changes_then_stop(self.data, &env, &hex).map(|layer| (at, layer)),
+            Ok(at) => changes_then_stop(self.data, &env).map(|layer| (at, layer)),
             Err(e) => {
                 let _ = env.stop();
                 Err(e)
@@ -630,7 +630,7 @@ fn replay_step(
     let (mut branching, env) = pbox(data, &["branch", journal, "--at", &at, "--end-with", &owner])?;
     // Its exit: whether the replay's snapshot stopped.
     let branched = branching.wait()?;
-    let again = changes_then_stop(data, &env, &header.image);
+    let again = changes_then_stop(data, &env);
     // The branch's own journal, a branch of the build's.
     let _ = fs::remove_file(format!("{journal}.{}", env.name()));
     let again = again?;

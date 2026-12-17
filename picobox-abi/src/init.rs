@@ -91,6 +91,20 @@ pub const LINK: u8 = b'h';
 /// A device or a fifo: its path alone, which no reader copies (an image's
 /// /dev is ours).
 pub const OTHER: u8 = b'o';
+/// A name gone: its path alone, a whiteout in a layer; and /proc/diff's
+/// record of one.
+pub const DELETED: u8 = b'D';
+
+// /proc/diff: what a run changed in its image, records each a kind, an
+// absolute path and a NUL (a name may hold a newline, never a NUL), in no
+// order. The kinds are `docker diff`'s letters, but for one difference:
+// an `ADDED` record stands for all under it, which has no records of its
+// own. A name gone is `DELETED`.
+/// A name added (made, linked or renamed in): it and all under it.
+pub const ADDED: u8 = b'A';
+/// An image entry changed in place (its data, mode, owner or time, or a
+/// directory's names): it alone.
+pub const CHANGED: u8 = b'C';
 
 impl Head {
     pub fn bytes(&self) -> [u8; ENTRY] {

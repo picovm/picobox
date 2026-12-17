@@ -3,6 +3,4 @@
 #![no_std]
 #![no_main]
 
-guest::cases!(
-    files, writes, layerdirs, copyup, deepdirs, symlinkmax, fdloop, nodump, openat2, locks
-);
+guest::cases!(files, writes, layerdirs, copyup, deepdirs, symlinkmax, fdloop, diff, openat2, locks);

@@ -469,7 +469,9 @@ fn a_write_to_urandom_reseeds() {
 }
 
 /// A RUN's changes as a layer (`pbox build`): files made, written,
-/// chmodded, deleted, renamed and moved, links, and an empty directory.
+/// chmodded, deleted, renamed and moved, links, an empty directory, one
+/// moved away and made again empty, and a new name for an image file the
+/// image hard-links (/bin/sh, one file with busybox's other names).
 /// The built image shows each change, as the environment that ran the
 /// same command does, and `pbox cp` of each whole tree gives the same.
 #[test]
@@ -485,7 +487,8 @@ fn a_run_layer_matches_the_environment() {
         && chmod 600 /etc/passwd && rm /etc/shadow && rm -r /var/spool \
         && mv /etc/localtime /root/zone && mv /etc/network /network \
         && echo hook > /network/if-up.d/hook && ln -s ../etc/passwd /new/sym \
-        && ln /new/file /new/hard && mkdir /new/empty && seq 30000 > /new/big";
+        && ln /new/file /new/hard && mkdir /new/empty && seq 30000 > /new/big \
+        && mkdir /etc/network && ln /bin/sh /new/sh && touch -d @1000000000 /bin/sh";
     pbox(&["exec", &id, "sh", "-c", change]);
     let context = dir.join("context");
     fs::create_dir_all(&context).unwrap();
@@ -493,13 +496,14 @@ fn a_run_layer_matches_the_environment() {
     pbox(&["build", "-t", &image, context.to_str().unwrap()]);
 
     let check = "cat /new/file; tail -n 1 /etc/group; stat -c %a /etc/passwd; \
-        for p in /etc/shadow /var/spool /etc/localtime /etc/network; do \
+        for p in /etc/shadow /var/spool /etc/localtime; do \
         [ -e $p ] || echo no $p; done; head -c 4 /root/zone; echo; ls /network; \
         cat /network/if-up.d/hook; readlink /new/sym; [ /new/file -ef /new/hard ] && echo linked; \
-        ls -A /new/empty && echo empty; wc -c < /new/big";
+        ls -A /new/empty && echo empty; wc -c < /new/big; ls -A /etc/network && echo remade; \
+        [ /new/sh -ef /bin/ls ] && echo one file";
     let want = "made\nmore\n600\nno /etc/shadow\nno /var/spool\nno /etc/localtime\n\
-        no /etc/network\nTZif\nif-down.d\nif-post-down.d\nif-pre-up.d\nif-up.d\nhook\n\
-        ../etc/passwd\nlinked\nempty\n168894\n";
+        TZif\nif-down.d\nif-post-down.d\nif-pre-up.d\nif-up.d\nhook\n\
+        ../etc/passwd\nlinked\nempty\n168894\nremade\none file\n";
     assert_eq!(pbox(&["exec", &id, "sh", "-c", check]), want, "the environment");
     assert_eq!(pbox(&["run", &image, "sh", "-c", check]), want, "the new image");
 

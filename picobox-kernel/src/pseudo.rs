@@ -118,12 +118,14 @@ fn self_link() -> VnodeRef {
 }
 
 /// A name in /proc not in the metadata: self, meminfo, uptime, or the
-/// directory of the process it numbers.
+/// directory of the process it numbers; or diff, which /proc doesn't
+/// list (no program but init's dump reads it).
 pub fn lookup_proc(name: &[u8]) -> Result<VnodeRef> {
     match name {
         b"self" => Ok(self_link()),
         b"meminfo" => meminfo(),
         b"uptime" => uptime(),
+        b"diff" => text_file(&fs::diff()),
         _ => {
             // Any spelling of the number ("+1", "01"), where Linux takes only
             // its own.

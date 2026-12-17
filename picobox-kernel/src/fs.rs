@@ -35,6 +35,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
 use picobox_abi::image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
+use picobox_abi::init::{ADDED, CHANGED, DELETED};
 
 // ## The tree's types
 
@@ -389,11 +390,14 @@ impl Vnode {
         dir.list(None).next().is_none()
     }
 
-    /// Whether it is as the image has it: an image file's vnode that was
-    /// never pinned and still has a name (statx's NODUMP).
-    pub fn is_as_image(&self) -> bool {
-        let of_image = self.ino < FS.get().image.inodes.len() as u64;
-        of_image && self.stat.nlink > 0 && !self.pinned
+    /// Whether its data or names were copied from the image's to change
+    /// them.
+    fn is_copied(&self) -> bool {
+        match &self.body {
+            Body::File(Pages::Ram(frames)) => !frames.is_empty(),
+            Body::Dir(dir) => dir.delta.is_some(),
+            _ => false,
+        }
     }
 
     /// Where it points, if it is a symlink.
@@ -414,14 +418,9 @@ impl Drop for Vnode {
         if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
             // without pinning it (`pin_mut`, `copy_to_ram`) would be lost.
-            let copied = match &self.body {
-                Body::File(Pages::Ram(frames)) => !frames.is_empty(),
-                Body::Dir(dir) => dir.delta.is_some(),
-                _ => false,
-            };
             // One whose last name is gone is never found again.
             let remade = self.stat.nlink > 0 && !self.pinned;
-            let kept = self.stat == image_inode(self.ino as u32).stat && !copied;
+            let kept = self.stat == image_inode(self.ino as u32).stat && !self.is_copied();
             assert!(!remade || kept, "{} lost", self.ino);
             *slot = None;
         }
@@ -1306,6 +1305,37 @@ pub struct Program {
     pub file: VnodeRef,
     /// Where exec found it (none through /proc/self/fd).
     name: Option<ExecName>,
+}
+
+/// /proc/diff's records (picobox-abi's `CHANGED`, `DELETED`, `ADDED`), from
+/// the image's vnodes pinned with a name, as only they can differ from the
+/// image: one whose data, mode, owner or time does, or a directory whose
+/// names do (not its count of names alone: a name's change is its
+/// directory's record), and a directory's names gone and added.
+pub fn diff() -> Vec<u8> {
+    let mut out = Vec::new();
+    for &slot in FS.get().image_vnodes.iter().flatten() {
+        let vnode = slot_vnode(slot);
+        let n = vnode.borrow();
+        if !n.pinned || n.stat.nlink == 0 {
+            continue;
+        }
+        let path = path_of(&vnode);
+        let as_image = image_inode(n.ino as u32).stat;
+        let but_names = Stat { nlink: as_image.nlink, ..n.stat };
+        if n.is_copied() || but_names != as_image {
+            out.extend([&[CHANGED][..], &path, &[0]].concat());
+        }
+        let Body::Dir(Dir { image, delta: Some(delta), .. }) = &n.body else { continue };
+        let gone = image.iter().zip(&delta.gone).filter(|&(_, &gone)| gone);
+        let gone = gone.map(|(e, _)| (DELETED, FS.get().image.name(e)));
+        let added = delta.added.values().flatten().map(|(name, _)| (ADDED, &name[..]));
+        let dir = path.strip_suffix(b"/").unwrap_or(&path); // the root's ends in one
+        for (kind, name) in gone.chain(added) {
+            out.extend([&[kind][..], dir, b"/", name, &[0]].concat());
+        }
+    }
+    out
 }
 
 /// The absolute path of a vnode, from its parents: a loop up them, not a
