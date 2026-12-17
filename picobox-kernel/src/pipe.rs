@@ -1,12 +1,6 @@
 //! Pipes: byte streams inside the guest, for pipes and named pipes, and
 //! for sockets connected inside it (a socketpair, loopback, Unix), with
 //! what a Unix socket's write passes besides (files, credentials).
-//!
-//! Sections, in order:
-//! - A pipe: its bytes, its ends' counts, and its shape.
-//! - Opening and closing: `pipe2`, named pipes, an end's drop.
-//! - Reading and writing: an end's receive and send (`copy_front`), and its
-//!   readiness.
 
 use crate::fd::{self, install_backing};
 use crate::file::{Backing, OpenFileRef};
@@ -20,7 +14,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{MSG_PEEK, MSG_TRUNC, ucred};
 
-// ## A pipe
+// ## A pipe: its bytes, its ends' counts, and its shape
 
 /// What a pipe holds, as Linux's.
 pub const CAPACITY: usize = 64 << 10;
@@ -159,7 +153,7 @@ impl Pipe {
     }
 }
 
-// ## Opening and closing
+// ## Opening and closing: `pipe2`, named pipes, an end's drop
 
 /// A file's pipe ends in the guest (`rx`, `tx`): a pipe's end reads or
 /// writes its buffer; a connected socket's (a socketpair's, a loopback
@@ -218,7 +212,7 @@ impl Drop for PipeEnds {
     }
 }
 
-// ## Reading and writing
+// ## Reading and writing: an end's receive and send (`copy_front`), and its readiness
 
 /// A receive's bytes (`len`, in the buffer given), who sent them (a
 /// socket's peer), and what was passed with them: the files, and the

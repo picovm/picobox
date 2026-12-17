@@ -1,12 +1,6 @@
 //! Signals: their actions and masks, sending them (kill, a child's exit,
 //! a fault), and running a handler on the program's stack, or ending the
 //! process.
-//!
-//! Sections, in order:
-//! - Actions and masks: `rt_sigaction`, `rt_sigprocmask`, and waiting for
-//!   a signal.
-//! - Sending: `kill`, `tkill`, a child's exit, a broken pipe.
-//! - Running a handler: its frame on the program's stack, and the return.
 
 use crate::arch::{Context, Regs, XSTATE_BV};
 use crate::sched::reschedule;
@@ -19,7 +13,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::*;
 
-// ## Actions and masks
+// ## Actions and masks: `rt_sigaction`, `rt_sigprocmask`, and waiting for a signal
 
 /// The handlers that aren't functions.
 const SIG_DFL: u64 = 0;
@@ -116,8 +110,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
         };
         t.signals.mask = new & !UNBLOCKABLE;
     }
-    uaccess::write_unless_null(old, &mask)?;
-    Ok(0)
+    uaccess::write_unless_null(old, &mask).map(|_| 0)
 }
 
 /// Wait with `mask` until a signal comes; its handler runs, and then the
@@ -226,7 +219,7 @@ impl Thread {
     }
 }
 
-// ## Sending
+// ## Sending: `kill`, `tkill`, a child's exit, a broken pipe
 
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
 /// -pid; every process (-1) is logged as missing. Signal 0 only checks that
@@ -347,7 +340,7 @@ fn is_killed_by_default(pid: u32, sig: u32) -> bool {
     true
 }
 
-// ## Running a handler
+// ## Running a handler: its frame on the program's stack, and the return
 
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per field,
 /// as the program wrote them). There is none at first (SS_DISABLE).

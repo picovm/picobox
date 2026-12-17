@@ -5,11 +5,6 @@
 //! enters `_start` there) and paging.rs. The kernel boots our init, a file
 //! of our layer, as pid 1; the VMM's boot information (see picobox-abi)
 //! says what init runs.
-//!
-//! Sections, in order:
-//! - What every file shares: `Unchecked`, `Result`.
-//! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
-//! - Exceptions: `handle_exception`, which arch.rs's entry calls.
 
 #![no_std]
 #![feature(default_field_values)] // a state static's fields say their start
@@ -59,7 +54,7 @@ use arch::Regs;
 use mm::Fault;
 use picobox_abi::*;
 
-// ## What every file shares
+// ## What every file shares: `Unchecked`, `Result`
 
 /// One of the kernel's two kinds of static (the other is `Unchecked`): state
 /// read and written through `&` alone (`Cell`s, or a struct of them), so it
@@ -109,7 +104,7 @@ pub type Errno = u32;
 /// A syscall's result: a value or an errno.
 pub type Result<T> = core::result::Result<T, Errno>;
 
-// ## Boot and the syscalls
+// ## Boot and the syscalls: `kmain`, and the syscall table by subsystem
 
 extern "C" fn kmain() -> ! {
     arch::init();
@@ -298,7 +293,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_statx => file::statx(a0, a1, a2, a4),
         // There is one answer for every file system; the path or fd only
         // has to exist.
-        __NR_statfs => fs::lookup_at(CWD, uaccess::path(a0)?, true).and_then(|_| file::statfs(a1)),
+        __NR_statfs => fs::vnode_at(CWD, a0, 0).and_then(|_| file::statfs(a1)),
         __NR_fstatfs => fd::hold(a0).and_then(|_| file::statfs(a1)),
         __NR_faccessat2 => file::faccessat(a0, a1, a2, a3),
         __NR_faccessat => file::faccessat(a0, a1, a2, 0),
@@ -396,7 +391,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
     }
 }
 
-// ## Exceptions
+// ## Exceptions: `handle_exception`, which arch.rs's entry calls
 
 const DIVIDE_ERROR: u64 = 0;
 const DEBUG: u64 = 1;

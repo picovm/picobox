@@ -5,9 +5,6 @@
 //! time since boot (CLOCK_MONOTONIC), and when the guest booted on the wall
 //! clock; CLOCK_REALTIME is their sum. Real time comes in only through
 //! responses the journal records.
-//!
-//! Sections, in order: clocks; timeouts and deadlines; interval timers
-//! (each process's alarm, by pid, for which the scheduler sends SIGALRM).
 
 use crate::{OneCpu, Result, Unchecked, uaccess};
 use alloc::vec::Vec;
@@ -61,15 +58,13 @@ static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = now() + offset(clock as u32);
-    uaccess::write_struct(ts, &[ns / SEC, ns % SEC])?;
-    Ok(0)
+    uaccess::write_struct(ts, &[ns / SEC, ns % SEC]).map(|_| 0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = realtime_ns() as u64 / 1000;
-    uaccess::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
-    Ok(0)
+    uaccess::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000]).map(|_| 0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
@@ -83,8 +78,7 @@ pub fn time(t: u64) -> Result<u64> {
 /// within the resolution, so a wrong resolution fires every timeout at
 /// once.)
 pub fn clock_getres(res: u64) -> Result<u64> {
-    uaccess::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
-    Ok(0)
+    uaccess::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 }).map(|_| 0)
 }
 
 /// A response from outside came at `host_ns` (ns since 1970). If the wall
@@ -204,7 +198,7 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     (when < NEVER).then_some(when)
 }
 
-// ## Interval timers: a process's alarm
+// ## Interval timers: a process's alarm, by pid
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
 /// is logged as missing). The CPU-time timers are EINVAL, because CPU time
@@ -229,8 +223,7 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
         }
         set_alarm(pid, value);
     }
-    uaccess::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
-    Ok(0)
+    uaccess::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000]).map(|_| 0)
 }
 
 /// alarm: returns the seconds left on the previous timer, rounded up.

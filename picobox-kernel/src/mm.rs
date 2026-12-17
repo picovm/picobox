@@ -5,14 +5,6 @@
 //! position-independent one at PIE_BASE, with the brk heap after it; mmap
 //! grows down from below the stack. Syscalls reach the program's memory
 //! through uaccess.rs.
-//!
-//! Sections, in order:
-//! - Address spaces and VMAs: `Mm`, `Map`, fork, exec's new space, the VMA
-//!   list.
-//! - The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`,
-//!   `madvise`, `mincore`.
-//! - System V shared memory: `shmget`, `shmat`, `shmdt`, `shmctl`.
-//! - Page faults.
 
 use crate::frame;
 use crate::fs::{Body, VnodeRef, new_owned, new_vnode};
@@ -25,7 +17,7 @@ use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
 use picobox_abi::image::Perm;
 
-// ## Address spaces and VMAs
+// ## Address spaces and VMAs: `Mm`, `Map`, fork, exec's new space, the VMA list
 
 /// Where Linux puts it without address randomization.
 pub const PIE_BASE: u64 = 0x5555_5555_4000;
@@ -242,7 +234,7 @@ fn is_covered(addr: u64, len: u64, prot: u32) -> bool {
     true
 }
 
-// ## The mapping syscalls
+// ## The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`, `madvise`, `mincore`
 
 pub fn brk(addr: u64) -> u64 {
     let mm = mm();
@@ -443,7 +435,7 @@ fn page_prot(vma: &Vma, frame: u64) -> u32 {
     if read_only { vma.prot & !PROT_WRITE } else { vma.prot }
 }
 
-// ## System V shared memory
+// ## System V shared memory: `shmget`, `shmat`, `shmdt`, `shmctl`
 
 const IPC_PRIVATE: u64 = 0;
 const IPC_CREAT: u32 = 0o1000;
@@ -640,7 +632,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             let mut vnode = vnode.borrow_mut();
             let at = offset + page - vma.start;
             let index = at / PAGE_SIZE;
-            let held = vnode.page(index);
+            let held = vnode.pages()(index);
             let in_image = held.is_some_and(frame::is_in_image);
             // A read of an image page in a shared mapping maps it read-only;
             // a write then copies the file to RAM (I1), as a read past such a

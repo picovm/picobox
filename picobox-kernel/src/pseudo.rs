@@ -370,8 +370,7 @@ fn fd_link(file: &OpenFileRef) -> VnodeRef {
 const UNAME: &[u8; size_of::<new_utsname>()] = include_bytes!("../data/uname.bin");
 
 pub fn uname(buf: u64) -> Result<u64> {
-    uaccess::write_struct(buf, UNAME)?;
-    Ok(0)
+    uaccess::write_struct(buf, UNAME).map(|_| 0)
 }
 
 /// Uptime, total and free RAM (bytes), and one process: what programs size

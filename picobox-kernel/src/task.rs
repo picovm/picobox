@@ -5,13 +5,6 @@
 //! tid), parent, group, handlers, alarm timer, address space, and files,
 //! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, waiting, or exited.
-//!
-//! Sections, in order:
-//! - Processes and threads: `Process`, `Thread`, `TASKS`, and finding them.
-//! - Made, replaced, ended, waited for: clone, exec's part, exit, wait.
-//! - Ids and groups.
-//! - Limits, usage, and settings.
-//! - Whom a process acts as: its user and group ids.
 
 use crate::arch::{Context, Regs};
 use crate::pty::Pty;
@@ -27,7 +20,7 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
 use linux_raw_sys::prctl::*;
 
-// ## Processes and threads
+// ## Processes and threads: `Process`, `Thread`, `TASKS`, and finding them
 
 /// What a process's threads share (Linux's signal_struct and sighand, and
 /// the mm and files its threads point to).
@@ -163,7 +156,7 @@ pub fn files() -> &'static mut fd::Files {
     files
 }
 
-// ## Made, replaced, ended, waited for
+// ## Made, replaced, ended, waited for: clone, exec's part, exit, wait
 
 /// clone's flags: glibc's clone() takes an int, whose register's upper half
 /// the x86-64 ABI leaves undefined (Linux's lower_32_bits). clone3 takes
@@ -384,8 +377,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
         siginfo = child_info(child);
         uaccess::write_unless_null(usage, &NO_USAGE)?;
     }
-    uaccess::write_unless_null(info, &siginfo)?;
-    Ok(0)
+    uaccess::write_unless_null(info, &siginfo).map(|_| 0)
 }
 
 /// The process's part of execve, once the new program is loaded: its
@@ -574,15 +566,13 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     } else if new != 0 {
         missing!("prlimit64 setting resource {resource}");
     }
-    uaccess::write_unless_null(old, &[cur, max])?;
-    Ok(0)
+    uaccess::write_unless_null(old, &[cur, max]).map(|_| 0)
 }
 
 /// struct rusage: no usage counted (the host counts the guest's
 /// instructions instead).
 pub fn getrusage(usage: u64) -> Result<u64> {
-    uaccess::write_struct(usage, &NO_USAGE)?;
-    Ok(0)
+    uaccess::write_struct(usage, &NO_USAGE).map(|_| 0)
 }
 
 /// prctl: a thread's name is kept; other settings change nothing here (a
@@ -650,8 +640,7 @@ pub fn capget(header: u64, data: u64) -> Result<u64> {
         return if data == 0 { Ok(0) } else { Err(EINVAL) };
     }
     // Effective, permitted, inheritable: the low words, then the high.
-    uaccess::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
-    Ok(0)
+    uaccess::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0]).map(|_| 0)
 }
 
 /// Name the running thread `name`, cut to fit `comm`.
@@ -662,7 +651,7 @@ pub(crate) fn set_comm(name: &[u8]) {
     comm[..n].copy_from_slice(&name[..n]);
 }
 
-// ## Whom a process acts as
+// ## Whom a process acts as: its user and group ids
 //
 // Its user and group ids (real, effective, and saved), and the syscalls
 // that read and change them. Root at first; apt drops to its own user and

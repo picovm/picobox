@@ -4,19 +4,6 @@
 //! the program's changes to them (`Dir`). A file's data stays a layer's
 //! until its first change copies it into RAM (`Pages`). Deleting just
 //! removes the name, so the guest writes no whiteouts.
-//!
-//! Sections, in order:
-//! - The tree's types: `Vnode`, `Body`, `Dir` and its delta, `Pages`.
-//! - The tree and its vnodes: the image's metadata, the vnode table, made
-//!   and dropped vnodes, their permissions.
-//! - A file's data: its pages, read and written.
-//! - Lookup: one name in a directory.
-//! - Path walks: `WalkEnd`, and the paths a call names.
-//! - Changing names: create, remove, link, rename.
-//! - Names' syscalls: `readlinkat`, `mkdirat`, `mknodat`, `symlinkat`,
-//!   `linkat`, `unlinkat`, `renameat2`.
-//! - Changing metadata: `chmod`, `chown`, and the times.
-//! - Paths from vnodes: `path_of`, and a program's path.
 use crate::file::as_vnode;
 use crate::frame;
 use crate::pseudo::{self, ProcNode};
@@ -37,7 +24,7 @@ use picobox_abi::PAGE_SIZE;
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 use picobox_abi::image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
 
-// ## The tree's types
+// ## The tree's types: `Vnode`, `Body`, `Dir` and its delta, `Pages`
 
 pub type VnodeRef = Rc<RefCell<Vnode>>;
 
@@ -245,7 +232,7 @@ pub enum Pages {
     Ram(Vec<Option<NonZeroU64>>),
 }
 
-// ## The tree and its vnodes
+// ## The tree and its vnodes, made and dropped: the metadata, the vnode table, permissions
 
 /// The tree (`init`).
 struct Fs {
@@ -489,7 +476,7 @@ fn slot_vnode(p: core::ptr::NonNull<RefCell<Vnode>>) -> VnodeRef {
     Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) }))
 }
 
-// ## A file's data
+// ## A file's data: its pages, read and written
 
 /// A regular file's methods: each panics on any other vnode.
 impl Vnode {
@@ -505,7 +492,7 @@ impl Vnode {
 
     /// Copy what is at `off` into `out`, up to the end; how much.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        read_pages(self.stat.size, off, out, |index| self.page(index))
+        read_pages(self.stat.size, off, out, self.pages())
     }
 
     /// Its frames, with a file still the image's first copied to RAM: its
@@ -588,12 +575,8 @@ impl Vnode {
         Some((first, self.stat.size.div_ceil(PAGE_SIZE) as u32))
     }
 
-    /// Page `index`, if the file has it: in the image, or a frame.
-    pub fn page(&self, index: u64) -> Option<u64> {
-        self.pages()(index)
-    }
-
-    /// `page`, its kind checked once for many pages (a fault's around).
+    /// Each page `index`, if the file has it: in the image, or a frame, the
+    /// file's kind checked once for many pages (a fault's around).
     pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
         let (data, size) = (self.data(), self.stat.size);
         move |index| match *data {
@@ -613,7 +596,7 @@ impl Vnode {
 /// (`mm::page_fault`; in the closure, the borrow ends before the copy).
 pub fn read(vnode: &VnodeRef, off: u64, out: &mut [u8]) -> usize {
     let size = vnode.borrow().stat.size;
-    read_pages(size, off, out, |index| vnode.borrow().page(index))
+    read_pages(size, off, out, |index| vnode.borrow().pages()(index))
 }
 
 /// What is at `off` in a file of `size` bytes into `out`, from its pages as
@@ -667,7 +650,7 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
     })
 }
 
-// ## Lookup
+// ## Lookup: one name in a directory
 
 /// What `lookup_one` finds of a name in a directory. A spot is the name's
 /// place among the metadata's names, found by binary search there; none for
@@ -773,7 +756,7 @@ pub fn parent(vnode: &VnodeRef) -> VnodeRef {
     parent.clone()
 }
 
-// ## Path walks
+// ## Path walks: `WalkEnd`, and the paths a call names
 
 /// Where a walk ended: what every call that takes a path asks, whether
 /// it uses the vnode or changes the name.
@@ -980,7 +963,7 @@ fn last_name(path: &[u8]) -> &[u8] {
     path.rsplit(|&b| b == b'/').find(|name| !name.is_empty()).unwrap_or_default()
 }
 
-// ## Changing names
+// ## Changing names: create, remove, link, rename
 
 /// A new vnode at the walk's last name: EEXIST if something is there (as
 /// ".", "..", and "/" are).
@@ -1104,7 +1087,7 @@ fn is_under(dir: &VnodeRef, vnode: &VnodeRef) -> bool {
     true
 }
 
-// ## Names' syscalls
+// ## Names' syscalls: readlinkat, mkdirat, mknodat, symlinkat, linkat, unlinkat, renameat2
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = uaccess::path(path)?;
@@ -1202,7 +1185,7 @@ fn check_trailing_slash(w: &WalkEnd, slashed: bool) -> Result<()> {
     if other { Err(ENOTDIR) } else { Ok(()) }
 }
 
-// ## Changing metadata
+// ## Changing metadata: `chmod`, `chown`, and the times
 
 /// Sets a file's modification time (the only time kept; make and tar -x
 /// count on it): `times` is two timespecs, access then modification, or
@@ -1220,7 +1203,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let vnode = lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?;
+    let vnode = vnode_at(AT_FDCWD as u64, path, 0)?;
     set_mtime(&vnode, times, |t: timeval| (t.tv_sec, t.tv_usec.saturating_mul(1000)))
 }
 
@@ -1289,7 +1272,7 @@ pub fn vnode_of_fd(fd: u64) -> Result<VnodeRef> {
     Ok(as_vnode(fd::file(fd)?))
 }
 
-// ## Paths from vnodes
+// ## Paths from vnodes: `path_of`, and a program's path
 
 /// Where exec found a program: its directory and its name there, for
 /// /proc/self/exe, whose path is made only when read (Linux's `d_path` of

@@ -168,10 +168,15 @@ pub struct LogWriter;
 
 impl Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        // One SEND per request area's worth.
-        for bytes in s.as_bytes().chunks(MAX_SEND) {
-            let _ = call(&Hypercall::Send { channel: Channel::CONSOLE, to: None, bytes });
-        }
+        send_all(Channel::CONSOLE, s.as_bytes());
         Ok(())
+    }
+}
+
+/// Send `bytes` out on a VMM channel from boot, all of them taken, a SEND
+/// per request area's worth.
+pub fn send_all(channel: Channel, bytes: &[u8]) {
+    for chunk in bytes.chunks(MAX_SEND) {
+        let _ = call(&Hypercall::Send { channel, to: None, bytes: chunk });
     }
 }

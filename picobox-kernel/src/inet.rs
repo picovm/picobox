@@ -7,11 +7,6 @@
 //! and when no thread can run, `poll_host` asks the VMM to wait for what
 //! the blocked threads wait on, so only such channels make time pass for
 //! real; with none, time jumps as usual.
-//!
-//! Sections, in order:
-//! - Channels: those dialed, as the kernel knows them, and dialing one.
-//! - Connections: an internet socket's (`Inet`), in its phases.
-//! - Waiting: what blocked threads await, and the POLL that asks for it.
 
 use crate::pipe::{Received, copy_front};
 use crate::socket::is_own_addr;
@@ -27,7 +22,7 @@ use linux_raw_sys::net::*;
 use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
 use picobox_abi::{DialKind, FAMILY_LEN, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
 
-// ## Channels
+// ## Channels: those dialed, as the kernel knows them, and dialing one
 
 /// The channels dialed, and CONTROL, by number. They are dense: `dial`
 /// takes the lowest free number, and None marks a free one. A POLL lists
@@ -202,7 +197,7 @@ fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(HostChanne
     Ok((HostChannel { id: channel, error: Cell::default() }, opened))
 }
 
-// ## Connections
+// ## Connections: an internet socket's (`Inet`), in its phases
 
 /// An internet socket's connection, which the VMM holds, in its phases: a
 /// channel once a stream connects (or a datagram socket sends or
@@ -541,7 +536,7 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
     inet_addr(&to).map(Some).ok_or(EINVAL)
 }
 
-// ## Waiting
+// ## Waiting: what blocked threads await, and the POLL that asks for it
 
 /// A host channel and the POLL* events asked of it: by a poll's fd
 /// (`poll_ready`), or by a blocked thread, which waits for them.

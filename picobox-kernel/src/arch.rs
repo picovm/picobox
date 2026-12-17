@@ -5,15 +5,6 @@
 //! The VMM enters `_start` here in 64-bit mode, in the higher half (its
 //! side is picobox-vmm's `create_vcpu`); page tables are paging.rs's. We
 //! use Linux's segment selectors so that programs see the same cs and ss.
-//!
-//! Sections, in order:
-//! - Setup: the segment selectors, GDT, TSS, and IDT, and `init`.
-//! - Entering and leaving the kernel: `_start`, the syscall and exception
-//!   entries, `enter_user`.
-//! - The saved registers: `Regs`.
-//! - A thread's CPU state: `Context` (the xsave area, fs's and gs's bases).
-//! - The direct map: `phys`.
-//! - Copying and filling memory: `memcpy`, `memset`.
 
 use crate::BREAKPOINT;
 use core::arch::{asm, naked_asm};
@@ -21,7 +12,7 @@ use core::ffi::c_void;
 use core::mem::offset_of;
 use picobox_abi::*;
 
-// ## Setup
+// ## Setup: the segment selectors, GDT, TSS, IDT, and `init`
 
 /// A selector names a GDT entry (`GDT` maps them): it is the entry's index
 /// times 8, with the privilege it is used at (RPL: 0 for the kernel, 3 for
@@ -162,7 +153,7 @@ unsafe fn wrmsr(msr: u32, value: u64) {
     unsafe { asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32) };
 }
 
-// ## Entering and leaving the kernel
+// ## Entering and leaving the kernel: `_start`, the syscall and exception entries, `enter_user`
 
 /// The registers, in Regs's order: `saved!(push)` pushes them
 /// (r15 first, so rax ends lowest, at the frame's start) and `saved!(pop)`
@@ -315,7 +306,7 @@ pub fn enter_user(regs: &Regs) -> ! {
     unsafe { asm!("mov rsp, {}", "jmp {}", in(reg) regs, sym syscall_return, options(noreturn)) }
 }
 
-// ## The saved registers
+// ## The saved registers: `Regs`
 
 /// The program's registers, saved by `syscall_entry` or `exception_entry`
 /// in one layout, so that a signal works on the frame a fault or a syscall
@@ -435,7 +426,7 @@ fn canonical_or_zero(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 
-// ## A thread's CPU state
+// ## A thread's CPU state: `Context` (the xsave area, fs's and gs's bases)
 
 /// A thread's CPU state while it is off the CPU: its registers; the FPU,
 /// SSE, and AVX registers (as xsave saves them; see picobox-abi's XCR0);
@@ -520,7 +511,7 @@ impl Context {
     }
 }
 
-// ## The direct map
+// ## The direct map: `phys`
 
 /// The kernel's address for physical address `p`: the direct map, the
 /// kernel's half, which the boot page tables map.
@@ -528,7 +519,7 @@ pub const fn phys(p: u64) -> *mut u8 {
     (DIRECT_MAP + p) as *mut u8
 }
 
-// ## Copying and filling memory
+// ## Copying and filling memory: `memcpy`, `memset`
 
 // The kernel's memcpy and memset, each one `rep movsb` or `rep stosb`, as
 // Linux's are on a CPU with ERMS, which the guest's CPUID has.

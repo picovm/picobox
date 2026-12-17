@@ -158,8 +158,7 @@ pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
     let name = ifreq.split(|&b| b == 0).next().unwrap();
     let at = DEVICE_NAMES.iter().position(|&n| n == name).ok_or(ENODEV)?;
     ifreq[IFR_NAME_SIZE..][..answers[at].len()].copy_from_slice(answers[at]);
-    uaccess::write_struct(arg, &ifreq)?;
-    Ok(0)
+    uaccess::write_struct(arg, &ifreq).map(|_| 0)
 }
 
 /// SIOCGIFCONF: write as many of IFREQS as fit whole in the struct
@@ -173,8 +172,7 @@ fn ifconf(arg: u64) -> Result<u64> {
     if buf != 0 {
         uaccess::write_struct(buf, IFREQS[..listed].as_flattened())?;
     }
-    uaccess::write_struct(arg, &((listed * IFREQ_SIZE) as i32))?;
-    Ok(0)
+    uaccess::write_struct(arg, &((listed * IFREQ_SIZE) as i32)).map(|_| 0)
 }
 
 /// A struct sockaddr_in of `addr`, port 0.

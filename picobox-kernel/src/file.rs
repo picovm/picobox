@@ -6,17 +6,9 @@
 //! kind's code is with its type: pipe.rs, socket.rs, pty.rs, and poll.rs
 //! (eventfd, epoll, inotify). A tree file's then match on its vnode's
 //! `Body`: fs.rs for a regular file, pseudo.rs for a device.
-//!
-//! Sections, in order:
-//! - Open files: `OpenFile`, its `Backing`, and what each kind does.
-//! - Opening: `openat`.
-//! - Reading and writing: read, write, their vectored and positioned
-//!   forms, `lseek`, the truncates, `splice`.
-//! - Directory entries: `getdents64`.
-//! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
 
 use crate::fd;
-use crate::fs::{self, Body, VnodeRef, lookup_at};
+use crate::fs::{self, Body, VnodeRef, vnode_at};
 use crate::pipe::PipeEnds;
 use crate::poll::{Epoll, EventFd};
 use crate::pseudo::{self, ProcNode};
@@ -35,7 +27,7 @@ use linux_raw_sys::net::MSG_PEEK;
 use picobox_abi::PAGE_SIZE;
 use picobox_abi::image::{DEV_PTMX, DEV_TTY, MINOR_BITS, Perm, Stat};
 
-// ## Open files
+// ## Open files: `OpenFile`, its `Backing`, and what each kind does
 
 /// An open file: what it is of, with that kind's own state, and the flags
 /// every kind has.
@@ -330,7 +322,7 @@ pub fn is_borrowable(file: &OpenFileRef) -> bool {
     socket.try_borrow().is_ok()
 }
 
-// ## Opening
+// ## Opening: `openat`
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask,
 /// kept beneath `dirfd` if `beneath` (`fs::walk`).
@@ -458,7 +450,7 @@ pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
     }
 }
 
-// ## Reading and writing
+// ## Reading and writing: read, write (vectored, positioned), `lseek`, the truncates, `splice`
 
 /// read, or pread64 from `at` (the file's own position not moved).
 pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
@@ -530,7 +522,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 
 /// truncate(2): `ftruncate` of the file a path names, a symlink followed.
 pub fn truncate(path: u64, len: u64) -> Result<u64> {
-    let vnode = fs::lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?;
+    let vnode = fs::vnode_at(AT_FDCWD as u64, path, 0)?;
     let mut vnode = vnode.borrow_mut();
     match vnode.body {
         Body::File(_) => vnode.truncate(len).map(|_| 0),
@@ -660,7 +652,7 @@ pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> R
 }
 type Io = fn(u64, u64, u64, Option<u64>) -> Result<u64>;
 
-// ## Directory entries
+// ## Directory entries: `getdents64`
 
 /// Positions 0 and 1 are "." and "..", then the entries in order.
 const DOTS: u64 = 2;
@@ -734,16 +726,14 @@ fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
     rec[D_NAME..][..name.len()].copy_from_slice(name);
 }
 
-// ## Metadata
+// ## Metadata: `stat` and its kin, `statfs`, `faccessat`
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    uaccess::write_struct(buf, &stat_of(&as_vnode(&fd::hold(fd)?)))?;
-    Ok(0)
+    uaccess::write_struct(buf, &stat_of(&as_vnode(&fd::hold(fd)?))).map(|_| 0)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    uaccess::write_struct(buf, &stat_of(&fs::vnode_at(dirfd, path, flags)?))?;
-    Ok(0)
+    uaccess::write_struct(buf, &stat_of(&fs::vnode_at(dirfd, path, flags)?)).map(|_| 0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
@@ -770,8 +760,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     let rdev = st.st_rdev as u32;
     x.stx_rdev_major = rdev >> MINOR_BITS;
     x.stx_rdev_minor = rdev & ((1 << MINOR_BITS) - 1);
-    uaccess::write_struct(buf, &x)?;
-    Ok(0)
+    uaccess::write_struct(buf, &x).map(|_| 0)
 }
 
 /// File system statistics: a tmpfs-like answer, the same everywhere, as
@@ -780,8 +769,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
 const STATFS: &[u8; 120] = include_bytes!("../data/statfs.bin");
 
 pub fn statfs(buf: u64) -> Result<u64> {
-    uaccess::write_struct(buf, STATFS)?;
-    Ok(0)
+    uaccess::write_struct(buf, STATFS).map(|_| 0)
 }
 
 /// faccessat, and faccessat2 with `flags`. We run as root: only execute
@@ -791,7 +779,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
     if flags & !(AT_EACCESS as u64) != 0 {
         missing!("faccessat2's flags {flags:#x}");
     }
-    let m = lookup_at(dirfd, uaccess::path(path)?, true)?.borrow().mode();
+    let m = vnode_at(dirfd, path, 0)?.borrow().mode();
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & (S_IXUSR | S_IXGRP | S_IXOTH) == 0 {
         return Err(EACCES);
     }

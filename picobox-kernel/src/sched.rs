@@ -6,13 +6,6 @@
 //! syscall blocks, it yields, or a slice of virtual time (`SLICE`) is up. The
 //! scheduler drives virtual time (time.rs), advancing it when every thread
 //! waits.
-//!
-//! Sections, in order:
-//! - The scheduler's state and the run queue (`enqueue`). Where a
-//!   thread is in its wait (`Run`) is known only to wait.rs.
-//! - Scheduling: `after_syscall`, `reschedule`, idling, and switching.
-//! - Sleeps, and due alarms.
-//! - The one CPU.
 
 use crate::arch::Regs;
 use crate::task::{State, TASKS, Thread, current};
@@ -25,7 +18,7 @@ use core::cell::Cell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-// ## Where threads are
+// ## Where threads are: the scheduler's state and the run queue (`enqueue`)
 
 /// The scheduler's own state; the threads themselves live in
 /// `task::TASKS`. Each field is a `Cell` or its own `Unchecked`, so no
@@ -65,7 +58,7 @@ pub(crate) fn enqueue(i: usize) {
     }
 }
 
-// ## Scheduling
+// ## Scheduling: `after_syscall`, `reschedule`, idling, and switching
 
 /// A slice: once this much virtual time has passed since the last look at
 /// the host channels, whichever threads ran, a thread that never blocks
@@ -334,13 +327,11 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
 /// setting them changes nothing (ZeroMQ's threads read them and set them
 /// back, through pthread_{get,set}schedparam).
 pub fn sched_getparam(param: u64) -> Result<u64> {
-    uaccess::write_struct(param, &0i32)?;
-    Ok(0)
+    uaccess::write_struct(param, &0i32).map(|_| 0)
 }
 
 /// One CPU, on node 0.
 pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
     uaccess::write_unless_null(cpu, &0u32)?;
-    uaccess::write_unless_null(node, &0u32)?;
-    Ok(0)
+    uaccess::write_unless_null(node, &0u32).map(|_| 0)
 }

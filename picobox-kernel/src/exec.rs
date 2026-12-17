@@ -149,7 +149,7 @@ fn head(vnode: &VnodeRef) -> &'static [u8] {
     let vnode = vnode.borrow();
     let Body::File(_) = vnode.body else { return &[] };
     let len = vnode.stat.size.min(PAGE_SIZE) as usize;
-    vnode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
+    vnode.pages()(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
 
 // ## ELF files

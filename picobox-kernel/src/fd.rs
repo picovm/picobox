@@ -1,13 +1,6 @@
 //! A process's fd table and working directory, and `ioctl` and `fcntl`
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
-//!
-//! Sections, in order:
-//! - The fd table: open, close, and dup an fd.
-//! - The working directory, root, and umask.
-//! - fcntl and ioctl.
-//! - Record locks (fcntl's), let go at a close.
-//! - flock's locks, of the open file, let go at its last close.
 
 use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, VnodeRef};
@@ -22,7 +15,7 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
 use picobox_abi::*;
 
-// ## The fd table
+// ## The fd table: open, close, and dup an fd
 
 /// The most fds a process can have open: Docker's hard RLIMIT_NOFILE
 /// (wineserver holds one for every file its clients have open). The table
@@ -138,8 +131,7 @@ pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>
     let [first, second] = ends;
     let first = install(first)?;
     let second = install(second).inspect_err(|_| _ = close(first))?;
-    uaccess::write_struct(at, &[first as u32, second as u32])?;
-    Ok(0)
+    uaccess::write_struct(at, &[first as u32, second as u32]).map(|_| 0)
 }
 
 /// An fd for a new open file of `backing`, opened for `access`; `flags` may
@@ -198,7 +190,7 @@ pub fn umasked(mode: u32) -> u32 {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?)?;
+    files().cwd = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
     Ok(0)
 }
 
@@ -209,7 +201,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?)?;
+    files().root = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
     Ok(0)
 }
 
@@ -273,8 +265,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
             let n = f.borrow().unread()?;
-            uaccess::write_struct(arg, &(n as u32))?;
-            Ok(0)
+            uaccess::write_struct(arg, &(n as u32)).map(|_| 0)
         }
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
         // spawns no workers if it fails.
@@ -296,7 +287,7 @@ fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
     Ok(0)
 }
 
-// ## Record locks
+// ## Record locks (fcntl's), let go at a close
 
 /// A process's record lock (fcntl's) on bytes [start, end) of a file in the
 /// tree, named by its inode number. It is held until the process unlocks it
@@ -438,7 +429,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     }
 }
 
-// ## flock
+// ## flock: the open file's locks, let go at its last close
 
 /// A flock lock: all of file `ino`, held by an open file (`owner`, which
 /// keeps its address while it lives), shared or exclusive. An open file

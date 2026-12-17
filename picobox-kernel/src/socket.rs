@@ -2,14 +2,6 @@
 //! socket the VMM holds (`inet.rs`). A stream to a listener at the guest's
 //! own address stays inside it, as a container's localhost does, and so do
 //! Unix sockets and socketpairs: each such connection is a pair of pipes.
-//!
-//! Sections, in order:
-//! - Sockets: `Socket` and its `State`.
-//! - The socket syscalls.
-//! - Sockets as files: send, receive, readiness.
-//! - Connections inside the guest: loopback, Unix sockets, socketpairs.
-//! - Messages: `sendmsg`, `sendmmsg`, `recvmsg`, and control messages.
-//! - Addresses: socket addresses read and written back.
 use crate::file::{Backing, OpenFileRef};
 use crate::fs::{self, Body};
 use crate::inet::{self, HostChannel, Inet};
@@ -29,7 +21,7 @@ use linux_raw_sys::net::*;
 use linux_raw_sys::netlink::*;
 use picobox_abi::*;
 
-// ## Sockets
+// ## Sockets: `Socket` and its `State`
 
 pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
@@ -382,8 +374,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
     let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer().as_ref()));
-    uaccess::write_with_len(&name.bytes(), addr, addr_len)?;
-    Ok(0)
+    uaccess::write_with_len(&name.bytes(), addr, addr_len).map(|_| 0)
 }
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
@@ -394,8 +385,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         State::Host(Inet::Connecting(..)) => None,
         _ => s.peer(),
     };
-    uaccess::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len)?;
-    Ok(0)
+    uaccess::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len).map(|_| 0)
 }
 
 /// Options are kept for getsockopt to read back, and change nothing (the
@@ -457,8 +447,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
             0
         })),
     };
-    uaccess::write_with_len(&value, val, len)?;
-    Ok(0)
+    uaccess::write_with_len(&value, val, len).map(|_| 0)
 }
 
 /// An open file of the VMM's `channel` from boot, a Unix stream socket's
@@ -491,7 +480,7 @@ fn socket_of(fd: u64, flags: u32) -> Result<(SocketRef, bool)> {
     Ok((socket.clone(), nonblock))
 }
 
-// ## Sockets as files
+// ## Sockets as files: send, receive, readiness
 
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
 /// reader is gone, unless `flags` has MSG_NOSIGNAL.
@@ -533,19 +522,13 @@ pub fn send(
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(s.family, bytes, to, nonblock, s.ino),
-        State::Fixed(channel) => Ok(output(*channel, bytes)),
+        State::Fixed(channel) => {
+            crate::hypercall::send_all(*channel, bytes);
+            Ok(bytes.len() as u64)
+        }
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
-}
-
-/// Send bytes out on a VMM channel from boot, all of them taken, a SEND at
-/// a time.
-fn output(channel: Channel, bytes: &[u8]) -> u64 {
-    for chunk in bytes.chunks(MAX_SEND) {
-        let _ = crate::hypercall::call(&Hypercall::Send { channel, to: None, bytes: chunk });
-    }
-    bytes.len() as u64
 }
 
 /// A receive: the bytes, who sent them, and what came with them. A peek
@@ -651,7 +634,7 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
     }
 }
 
-// ## Connections inside the guest
+// ## Connections inside the guest: loopback, Unix sockets, socketpairs
 //
 // A listener bound to a loopback (or any) address takes stream connections
 // to its port at 127.0.0.1, ::1, or any address; a Unix stream socket is
@@ -874,7 +857,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     })
 }
 
-// ## Messages
+// ## Messages: `sendmsg`, `sendmmsg`, `recvmsg`, and control messages
 //
 // sendmsg, sendmmsg, and recvmsg: a struct msghdr gives the buffers, the
 // address, and control messages (SCM_RIGHTS, SCM_CREDENTIALS).
@@ -1069,7 +1052,7 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
     true
 }
 
-// ## Addresses
+// ## Addresses: socket addresses read and written back
 //
 // Socket addresses as programs give and get them: their family, any
 // address of one, an internet one's port and IP, a Unix one's path.
