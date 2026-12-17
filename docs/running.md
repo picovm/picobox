@@ -92,7 +92,7 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 - `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, detach=False, timeout=None) -> Env`: starts a detached environment (mirroring `pbox run -d`). `memory` accepts bytes or size strings like `"8g"`. `publish` defaults to an auto-assigned loopback address, accepts an explicit address, or `False` for `--no-publish`. Pass `entrypoint=""` to skip the image's default command. If startup exceeds `timeout` seconds (when `detach=False`), the spawned `pbox` process is killed and `picobox.Timeout` is raised.
 - `picobox.restore(path) -> Snapshot`: restores a checkpoint file (`pbox restore <file>`).
 - `picobox.replay(journal, at=index) -> Snapshot`: replays a journal to `index` (`pbox replay <journal> --at <index>`).
-- `picobox.list() -> list[dict]`: lists all environments and snapshots on the host, the records `pbox ps` lists ([environments.md](environments.md)).
+- `picobox.ps() -> list[dict]`: lists all environments and snapshots on the host, the records `pbox ps` lists ([environments.md](environments.md)).
 - `picobox.digest(image) -> str | None`: returns the stored manifest digest (`sha256:<hex>`) for `image`, or `None`.
 - `picobox.gc(image) -> int`: removes `image` and unreferenced files (`pbox gc <image>`), returning bytes reclaimed (raises `picobox.Error` if missing).
 - `picobox.__version__`: package version plus build commit as a PEP 440 local label (e.g., `0.1.0+g1a2b3c4`, with `.dirty` if uncommitted changes were present).
@@ -100,10 +100,11 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 ### `Env` and `Snapshot`
 
 - `Env.open(name) -> Env`, `.name`: attaches to an existing environment by name.
-- `Env.exec(argv, cwd=None, env=None, stdin=b"", timeout=None, user=None, stat=False) -> Result`: executes a command and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
-- `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only and is listed under `unreachable` in `picobox.list()`.
+- `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a name, `"uid:gid"`, or an int uid) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
+- `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only and is listed under `unreachable` in `picobox.ps()`.
 - `Env.snapshot() -> Snapshot`, `Env.checkpoint(name) -> path`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit.
-- `Env.upload(local, path)`, `Env.download(path, local)`, `Env.write(path, data)`, `Env.read(path) -> bytes`: file transfers (see below).
+- `Env.upload(local, path) -> int`, `Env.download(path, local)`, `Env.write(path, data) -> int`, `Env.read(path) -> bytes`: file transfers (see below); `upload` and `write` return the journal index after them, for `replay`'s `at`.
+- `Result`, `Env` and `Snapshot` have a `repr` (a `Result`'s shows its first 60 bytes of `stdout` and `stderr`); the package carries its types, `__init__.pyi` and `py.typed`.
 - `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, and `.name`. `Snapshot` also supports `with ... as at:` to stop on exit.
 
 ### Timeouts and errors

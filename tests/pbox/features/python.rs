@@ -23,6 +23,7 @@ import os, sys, time, picobox
 image, dir, forged, counter = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.run(image, journal=journal)
+open(os.path.join(dir, "uploaded"), "wb").close()
 at = []
 def ran(argv, **kw):
     r = env.exec(argv, **kw)
@@ -45,8 +46,19 @@ assert (r.stdout, r.stderr) == (b"a" * 1500000, b"done\n")
 assert ran(["sh", "-c", 'echo "$A $B"'], env={"A": "1", "B": "two"}).stdout == b"1 two\n"
 r = ran(["sh", "-c", "id -u; id -g; echo $HOME"], user="1000:1000")
 assert r.stdout == b"1000\n1000\n/\n", r
+assert ran(["id", "-u"], user=1000, stdin=None).stdout == b"1000\n"
+r = ran(["sh", "-c", "echo out; echo err >&2; exit 2"])
+assert repr(r) == f"picobox.Result(exit_code=2, index={r.index}, stdout=b'out\\n', stderr=b'err\\n')", repr(r)
+assert repr(env) == f"<picobox.Env {env.name}>", repr(env)
+try:
+    env.exec(["pwd"], "/bin")
+    raise AssertionError("cwd taken by position")
+except TypeError:
+    pass
 # The guest's execve refuses an argument of 128 KiB (E2BIG): exit code 126.
 assert env.exec(["echo", "x" * (128 << 10)]).exit_code == 126
+at.append(env.write("/written", b"w"))
+at.append(env.upload(os.path.join(dir, "uploaded"), "/uploaded"))
 assert at == sorted(set(at)), at
 
 copy = env.branch()
@@ -57,6 +69,7 @@ assert [c.exec(["test", "-f", "/made"]).exit_code for c in copies] == [0, 0]
 for c in copies:
     c.stop()
 snapshot = env.snapshot()
+assert repr(snapshot) == f"<picobox.Snapshot {snapshot.name}>", repr(snapshot)
 env.exec(["rm", "/made"])
 started = snapshot.branches(2)
 assert [s.exec(["test", "-f", "/made"]).exit_code for s in started] == [0, 0]
@@ -83,17 +96,22 @@ r = env.exec(["sh", "-c", forged])
 assert (r.stdout, r.exit_code) == (b"/pbox-init 0\n", 4), r
 env.stop()
 
-# Back to the end of `cat` (before /made) and of `touch`.
+# Back to the end of `cat` (before /made) and of `touch`; to before and
+# after the upload `write`'s index ends.
 for index, made in [(at[0], 1), (at[1], 0)]:
     snapshot = picobox.replay(journal, at=index)
     with snapshot.branch() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
     snapshot.stop()
+for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
+    with picobox.replay(journal, at=index) as back, back.branch() as copy:
+        assert copy.exec(["test", "-f", "/written"]).exit_code == 0
+        assert copy.exec(["test", "-f", "/uploaded"]).exit_code == uploaded, index
 
 # A snapshot as a context: stopped after its block, or already stopped in it.
 with picobox.replay(journal, at=at[0]) as snapshot, snapshot.branch() as back:
     assert back.exec(["test", "-f", "/made"]).exit_code == 1
-assert snapshot.name not in [status["name"] for status in picobox.list()]
+assert snapshot.name not in [status["name"] for status in picobox.ps()]
 with picobox.replay(journal, at=at[0]) as snapshot:
     snapshot.stop()
 
@@ -120,7 +138,7 @@ for memory in [256 << 20, "256m"]:
         assert env.exec(["true"]).exit_code == 0
 # publish: a free address by default, in the record; False for none (`--no-publish`).
 with picobox.run(image) as free, picobox.run(image, publish=False) as none:
-    listed = {r["name"]: r for r in picobox.list()}
+    listed = {r["name"]: r for r in picobox.ps()}
     assert listed[free.name]["addr"].startswith("127."), listed[free.name]
     assert listed[none.name]["addr"] is None, listed[none.name]
 try:
@@ -154,7 +172,7 @@ with started[0] as env:
 # snapshot, stop the old environment) with no `detach`.
 env = picobox.run(image)
 copy, snapshot = env.branch(), env.snapshot()
-listed = {status["name"]: status for status in picobox.list()}
+listed = {status["name"]: status for status in picobox.ps()}
 ours = listed[env.name]
 assert ours["parent"] is None and ours["memory"] > 0, ours
 assert 0 <= time.time() - ours["started"] < 600, ours
@@ -259,7 +277,7 @@ import gc, os, sys, picobox
 image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 def names():
-    return {status["name"] for status in picobox.list()}
+    return {status["name"] for status in picobox.ps()}
 env = picobox.run(image, journal=journal)
 at = env.exec(["true"]).index
 made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.replay(journal, at=at)]
@@ -342,6 +360,42 @@ with picobox.run(sys.argv[1]) as env:
 print("ok")
 "#;
     let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
+/// `__init__.pyi`, the module's types, names what the module has, and
+/// each function's and method's parameters as the module takes them.
+#[test]
+fn the_stub_matches_the_module() {
+    let script = r#"
+import ast, inspect, sys, picobox
+stub = ast.parse(open(sys.argv[1]).read())
+def params(f):
+    a = f.args
+    return [(p.arg, "positional") for p in a.posonlyargs + a.args if p.arg != "self"] + [
+        (p.arg, "keyword") for p in a.kwonlyargs]
+def runtime(o):
+    kinds = {inspect.Parameter.KEYWORD_ONLY: "keyword"}
+    ps = inspect.signature(o).parameters.values()
+    return [(p.name, kinds.get(p.kind, "positional")) for p in ps if p.name != "self"]
+def check(defs, where):
+    names = {d.name for d in defs if isinstance(d, (ast.FunctionDef, ast.ClassDef))}
+    names |= {d.target.id for d in defs if isinstance(d, ast.AnnAssign)}
+    has = {n for n in dir(where) if not n.startswith("_") or n in ("__enter__", "__exit__", "__version__")}
+    if where is picobox:
+        has &= set(picobox.__all__)
+    assert names == has, (where, names ^ has)
+    for d in defs:
+        if isinstance(d, ast.FunctionDef) and not any(getattr(x, "id", "") == "property" for x in d.decorator_list):
+            assert params(d) == runtime(getattr(where, d.name)), (where, d.name)
+        if isinstance(d, ast.ClassDef) and d.name in ("Env", "Snapshot", "Result"):
+            check(d.body, getattr(picobox, d.name))
+check(stub.body, picobox)
+print("ok")
+"#;
+    let stub = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-py/python/picobox/__init__.pyi");
+    let ran = python().args(["-c", script, stub]).output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
@@ -559,7 +613,7 @@ fn a_failed_stop_reaps_its_server() {
     let script = r#"
 import sys, time, picobox
 env = picobox.run(sys.argv[1])
-pid = next(s["pid"] for s in picobox.list() if s["name"] == env.name)
+pid = next(s["pid"] for s in picobox.ps() if s["name"] == env.name)
 picobox.Env.open(env.name).stop()
 try:
     env.stop()
@@ -592,7 +646,7 @@ fn a_failed_stop_at_a_with_s_end_reaps_its_server() {
 import os, signal, sys, picobox
 try:
     with picobox.run(sys.argv[1]) as env:
-        pid = next(s["pid"] for s in picobox.list() if s["name"] == env.name)
+        pid = next(s["pid"] for s in picobox.ps() if s["name"] == env.name)
         os.kill(pid, signal.SIGSTOP)
     raise AssertionError("a stop not taken succeeded")
 except picobox.Error:

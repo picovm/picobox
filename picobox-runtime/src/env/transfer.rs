@@ -118,8 +118,9 @@ impl Env {
 
     /// `data` as the file `path` in the environment, replacing what is
     /// there (written through a symlink, as `upload`), root's, 0644, its
-    /// mtime now: `upload` of bytes, no host file.
-    pub fn write(&self, path: &str, data: &[u8]) -> Result<(), Box<dyn Error>> {
+    /// mtime now: `upload` of bytes, no host file. The journal's index
+    /// after it.
+    pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
         let (_, name) = dir_and_name(path);
         if name.is_empty() {
             return Err(format!("{path}: names no file").into());
@@ -127,7 +128,7 @@ impl Env {
         let now = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
         let mut stream = Vec::new();
         put(&mut stream, FILE, 0o644, now, name.as_bytes(), data);
-        self.load(path, false, ended(stream)).map(drop)
+        self.load(path, false, ended(stream))
     }
 
     /// The bytes of the environment's file `path`, a symlink followed:

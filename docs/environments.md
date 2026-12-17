@@ -224,7 +224,7 @@ Each JSON record contains:
   ([network.md](network.md)); `pbox branch` prints these to stderr.
 - `memory`: `0` on disk; populated with `VmRSS` in bytes when listed.
 
-`picobox_runtime::env::list` (`pbox ps`, `pbox ls`, `picobox.list()`) reads
+`picobox_runtime::env::list` (`pbox ps`, `pbox ls`, `picobox.ps()`) reads
 `run/*.json` and `/proc` directly without ever connecting to an API socket.
 Connecting to a live socket would wake an idle guest and append events to its
 journal, shifting journal indexes. Records whose pid no longer matches

@@ -80,17 +80,45 @@ struct Ran {
     instructions: Option<u64>,
 }
 
+/// `exec`'s `user`: docker's `--user` (a name, a uid, `uid:gid`), or a uid.
+#[derive(FromPyObject)]
+enum User {
+    Named(String),
+    Id(u32),
+}
+
 /// The environments and snapshots there are (`pbox ps`), live and
 /// detached, this process's and others': each one's record
 /// (`picobox_runtime::env::Listing`), a dict (`started` in seconds since
 /// 1970, `parent` None or `{"name", "index"}`, `memory` its server's
 /// resident bytes).
 #[pyfunction]
-fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
+fn ps(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let loads = py.import("json")?.getattr("loads")?;
     let all = env::list(&picobox_runtime::store::data_dir())?;
     all.iter().map(|status| loads.call1((serde_json::to_string(status).unwrap(),))).collect()
 }
+
+#[pymethods]
+impl Ran {
+    /// Its code and index, and the start of its output and errors.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let start = |bytes: &Py<PyBytes>| -> PyResult<String> {
+            let bytes = bytes.as_bytes(py);
+            let shown = PyBytes::new(py, &bytes[..bytes.len().min(REPR_BYTES)]).repr()?;
+            let cut = if bytes.len() > REPR_BYTES { "..." } else { "" };
+            Ok(format!("{shown}{cut}"))
+        };
+        let (code, index) = (self.exit_code, self.index);
+        let (stdout, stderr) = (start(&self.stdout)?, start(&self.stderr)?);
+        Ok(format!(
+            "picobox.Result(exit_code={code}, index={index}, stdout={stdout}, stderr={stderr})"
+        ))
+    }
+}
+
+/// How many bytes of a command's output and errors its `repr` shows.
+const REPR_BYTES: usize = 60;
 
 /// `image`'s manifest digest (`sha256:<hex>`) in pbox's store, the one a
 /// start of it runs; None if it isn't there.
@@ -138,6 +166,10 @@ impl Env {
         self.env.name()
     }
 
+    fn __repr__(&self) -> String {
+        format!("<picobox.Env {}>", self.env.name())
+    }
+
     /// Run `argv` (in `cwd`, or the image's directory; as `user`, docker's
     /// `--user`, or the image's USER; with `env`'s variables added),
     /// `stdin` its input, as `pbox exec` does. Past `timeout` seconds the
@@ -150,7 +182,7 @@ impl Env {
     /// syscalls runs on). A command that didn't finish raises with its
     /// `stdout` and `stderr` as far as they came.
     /// With `stat`, its guest instructions are counted (`instructions`).
-    #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None, stat=false))]
+    #[pyo3(signature = (argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=false))]
     #[allow(clippy::too_many_arguments)] // Python's keywords, each its own
     fn exec(
         &self,
@@ -158,13 +190,18 @@ impl Env {
         argv: Vec<String>,
         cwd: Option<String>,
         env: Option<BTreeMap<String, String>>,
-        stdin: Vec<u8>,
+        stdin: Option<Vec<u8>>,
         timeout: Option<f64>,
-        user: Option<String>,
+        user: Option<User>,
         stat: bool,
     ) -> PyResult<Ran> {
         let cwd = cwd.unwrap_or_default();
-        let user = user.unwrap_or_default();
+        let user = match user {
+            Some(User::Named(name)) => name,
+            Some(User::Id(uid)) => uid.to_string(),
+            None => String::new(),
+        };
+        let stdin = stdin.unwrap_or_default();
         let vars: Vec<String> =
             env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect();
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
@@ -233,11 +270,12 @@ impl Env {
 
     /// The host's `local` copied into the environment at `path`, owned
     /// by root: a file as the file, a directory's contents into the
-    /// directory, made if missing. Errors as `read`'s.
-    fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<()> {
+    /// directory, made if missing: the journal index after it (`replay`'s
+    /// `at`). Errors as `read`'s.
+    fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<u64> {
         py.detach(|| {
             let packed = env::Packed::of(&local)?;
-            self.env.upload(packed, path).map(drop).map_err(transferred)
+            self.env.upload(packed, path).map_err(transferred)
         })
     }
 
@@ -249,9 +287,9 @@ impl Env {
     }
 
     /// `data` as the file `path` in the environment, replacing what is
-    /// there, owned by root, mode 0644: `upload` of bytes. Errors as
-    /// `read`'s.
-    fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
+    /// there, owned by root, mode 0644: `upload` of bytes, its journal
+    /// index returned. Errors as `read`'s.
+    fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<u64> {
         py.detach(|| self.env.write(path, data).map_err(transferred))
     }
 
@@ -421,6 +459,10 @@ impl Snapshot {
     #[getter]
     fn name(&self) -> &str {
         self.snapshot.name()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("<picobox.Snapshot {}>", self.snapshot.name())
     }
 
     /// A new environment in the snapshot's state.
@@ -703,9 +745,7 @@ fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{
-        Ended, Env, Error, Ran, Snapshot, Timeout, digest, gc, list, replay, restore, run,
-    };
+    use super::{Ended, Env, Error, Ran, Snapshot, Timeout, digest, gc, ps, replay, restore, run};
 
     use pyo3::prelude::*;
 
