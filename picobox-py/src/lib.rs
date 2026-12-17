@@ -49,13 +49,11 @@ create_exception!(
 #[pyclass(frozen, module = "picobox")]
 struct Env {
     env: env::Env,
-    /// The `pbox` serving it, if this process started it attached
-    /// (`run`'s `detach=False`): waited for once it is stopped.
+    /// The `pbox` serving it, if this process started it (`run`'s, not
+    /// a branch's): waited for once it is stopped.
     server: Mutex<Option<Child>>,
-    /// The pid of the process that made it, if it is that process's to
-    /// stop when dropped: `run`'s without `detach`, a branch; not
-    /// `Env.open`'s or `detach`'s.
-    owner: Option<u32>,
+    /// The pid of the process that made it, which stops it when dropped.
+    owner: u32,
 }
 
 /// A state held read-only in memory (an environment's, a checkpoint's, or
@@ -78,18 +76,6 @@ struct Ran {
     exit_code: i32,
     index: u64,
     instructions: Option<u64>,
-}
-
-/// The environments and snapshots there are (`pbox ps`), live and
-/// detached, this process's and others': each one's record
-/// (`picobox_runtime::env::Listing`), a dict (`started` in seconds since
-/// 1970, `parent` None or `{"name", "index"}`, `memory` its server's
-/// resident bytes).
-#[pyfunction]
-fn ps(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
-    let loads = py.import("json")?.getattr("loads")?;
-    let all = env::list(&picobox_runtime::store::data_dir())?;
-    all.iter().map(|status| loads.call1((serde_json::to_string(status).unwrap(),))).collect()
 }
 
 #[pymethods]
@@ -147,13 +133,6 @@ fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
 
 #[pymethods]
 impl Env {
-    /// The live environment `name`, started elsewhere (`pbox run -d`).
-    #[staticmethod]
-    fn open(name: &str) -> PyResult<Env> {
-        let env = env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?;
-        Ok(Env::opened(env))
-    }
-
     #[getter]
     fn name(&self) -> &str {
         self.env.name()
@@ -348,7 +327,7 @@ impl Env {
     /// nothing in a process forked from the one that made it, whose
     /// environment it is.
     fn end(&self, py: Python<'_>) -> io::Result<()> {
-        if self.owner.is_some_and(|owner| owner != process::id()) {
+        if self.owner != process::id() {
             return Ok(());
         }
         py.detach(|| self.end_detached())
@@ -364,15 +343,10 @@ impl Env {
         stopped
     }
 
-    /// One this process may use but doesn't stop when dropped.
-    fn opened(env: env::Env) -> Env {
-        Env { env, server: Mutex::new(None), owner: None }
-    }
-
     /// One this process stops when dropped, `server` the `pbox` serving
     /// it if this process started it.
     fn owned(env: env::Env, server: Option<Child>) -> Env {
-        Env { env, server: Mutex::new(server), owner: Some(process::id()) }
+        Env { env, server: Mutex::new(server), owner: process::id() }
     }
 
     /// The pid of the `pbox` this process started, if any (the lock let
@@ -403,7 +377,7 @@ impl Drop for Env {
     /// An owned environment stopped (if it is still there), in the process
     /// that made it alone: a forked child has a copy of the handle.
     fn drop(&mut self) {
-        if self.owner == Some(process::id()) {
+        if self.owner == process::id() {
             ended_on_drop(|| self.end_detached());
         }
     }
@@ -502,13 +476,12 @@ impl Snapshot {
 /// `entrypoint` of "" and no `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
 /// it: `8g`; `publish` False for `--no-publish`); it ends once dropped, and with
-/// this process, unless `detach`. Not up within `timeout` seconds, its `pbox` is killed and
-/// `Timeout` raised, saying what its threads were doing (not with
-/// `detach`, whose `pbox` forks the server, which a kill would miss).
+/// this process. Not up within `timeout` seconds, its `pbox` is killed and
+/// `Timeout` raised, saying what its threads were doing.
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, publish=true, journal=None,
-    name=None, entrypoint=None, console=false, detach=false, timeout=None,
+    name=None, entrypoint=None, console=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
 fn run(
@@ -521,12 +494,8 @@ fn run(
     name: Option<String>,
     entrypoint: Option<String>,
     console: bool,
-    detach: bool,
     timeout: Option<f64>,
 ) -> PyResult<Env> {
-    if detach && timeout.is_some() {
-        return Err(PyValueError::new_err("timeout: not with detach"));
-    }
     let memory = memory.map(|size| size.str()).transpose()?;
     let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
@@ -548,7 +517,7 @@ fn run(
         flags.push("--console".into());
     }
     let rest = [flags, vec![image], args].concat();
-    started(py, rest, detach, limit(timeout)?)
+    started(py, rest, limit(timeout)?)
 }
 
 /// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
@@ -584,17 +553,14 @@ fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
 }
 
 /// The environment `pbox run -d <rest>` starts, with `--end-with` this
-/// process unless `detach`: then `pbox` serves it itself, this process's
-/// child to its end, which it ends with. Past `limit`, the `pbox` is
+/// process: `pbox` serves it itself, this process's child to its end. Past `limit`, the `pbox` is
 /// killed and the error is `Timeout`.
 fn started(
     py: Python<'_>,
     rest: Vec<String>,
-    detach: bool,
     limit: Option<Duration>,
 ) -> PyResult<Env> {
-    let ends_with =
-        if detach { vec![] } else { vec!["--end-with".into(), process::id().to_string()] };
+    let ends_with = ["--end-with".into(), process::id().to_string()];
     let pbox = pbox(py)?;
     py.detach(|| {
         let mut command = Command::new(&pbox);
@@ -626,10 +592,6 @@ fn started(
             return Err(Error::new_err(why.trim().to_owned()));
         }
         let env = env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?;
-        if detach {
-            server.wait()?; // `pbox run -d` exits once the environment is up
-            return Ok(Env::opened(env));
-        }
         Ok(Env::owned(env, Some(server)))
     })
 }
@@ -727,7 +689,7 @@ fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{Ended, Env, Error, Ran, Snapshot, Timeout, digest, gc, ps, replay, restore, run};
+    use super::{Ended, Env, Error, Ran, Snapshot, Timeout, digest, gc, replay, restore, run};
 
     use pyo3::prelude::*;
 
