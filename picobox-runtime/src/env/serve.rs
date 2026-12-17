@@ -1,21 +1,22 @@
-//! The server of a live environment's API socket, and its forked
-//! children's: a copy's, a snapshot's, and a checkpoint's.
+//! The server of a live environment's API socket: its requests, each a
+//! command for init (EXEC, then its stdin and signals) or a pause the VM
+//! stops for, a copy then made in a forked child (`copy.rs`); its
+//! replies, the command's output and end.
 
-use super::list::{Parent, listen_with_record, remove_with_record};
+use super::address::Held;
+use super::copy::{branch_child, forked, snapshot_child};
+use super::is_readable;
+use super::list::remove_with_record;
 use super::protocol::{self, Ask, message, read_message, reply, request};
-use super::{is_readable, name_of, private_file, random_hex};
-use crate::checkpoint;
 use crate::counts::{self, Counts, TimedCounter};
 use crate::record::Recorder;
 use picobox_abi::Channel;
 use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, payload_len};
-use picobox_vmm::live::{HostIo, Input, Live, Net, epoll_of};
+use picobox_vmm::live::{HostIo, Input, Live, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::mem;
-use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -29,10 +30,10 @@ type Answer = fn(picobox_vmm::VmState, Served, UnixStream) -> Result<(), Box<dyn
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
 pub struct Server {
-    listener: UnixListener,
+    pub(super) listener: UnixListener,
     /// The API socket's path, removed when the environment is gone;
     /// none in a forked child until it owns one (`disown`, `own`).
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     /// The messages the guest is given, and how far it has read them: an
     /// offset, so a long message is copied out once, not moved up by each
     /// read.
@@ -46,89 +47,30 @@ pub struct Server {
     command: Command,
     asked: Option<Asked>,
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
-    console: Option<File>,
+    pub(super) console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
     pub(super) index: u64,
     /// With an owner (`Options::owner`), a pidfd of the process that
     /// started it (a copy inherits its original's): readable once the owner
     /// has ended, and then the server ends too.
-    owner: Option<OwnedFd>,
+    pub(super) owner: Option<OwnedFd>,
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
-    wait: OwnedFd,
+    pub(super) wait: OwnedFd,
     /// What a command's wait polls: one epoll, kept across commands,
     /// holding the running command's client alone (`watch`), so an exec
     /// opens no fd. Empty once its client is let go.
-    command_wait: OwnedFd,
+    pub(super) command_wait: OwnedFd,
     /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
-    image: String,
+    pub(super) image: String,
     /// What keeps its listeners' place on the host, beside its VM's
     /// address (`Net::listen_at`).
     pub held: Held,
     /// In a forked child until its name is sent: closed then, which the
     /// parent waits for before its VM runs again (`serve`).
-    named: Option<io::PipeWriter>,
-}
-
-/// Where the addresses environments are given start: past 127.0.0.0/24
-/// and the tests' (127.0.9.9).
-const FIRST_FREE: Ipv4Addr = Ipv4Addr::new(127, 0, 81, 1);
-
-/// The port of an address's that holds it (a guest's listeners are TCP).
-const HOLDING_PORT: u16 = 65535;
-
-/// Past the addresses environments are given, so a socket on the host
-/// holding port 65535 at every address fails a start soon.
-const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
-
-/// A free address from `FIRST_FREE` to `PAST_FREE` (in 127/8, not in
-/// 127.0.0.0/24: the host's services, a guest's gateway, and
-/// systemd-resolved's 127.0.0.53), held for one environment by a UDP socket
-/// bound at its `HOLDING_PORT` until the environment's process ends: the
-/// first that no live environment holds, tried from one this process's pid
-/// picks and around. Pids grow, so that
-/// one is after the last taken, and a start or a copy tries about one bind,
-/// not one for each environment listening.
-pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
-    let (first, past) = (u32::from(FIRST_FREE), u32::from(PAST_FREE));
-    let start = process::id() % (past - first);
-    for n in (start..past - first).chain(0..start) {
-        let address = Ipv4Addr::from(first + n);
-        match UdpSocket::bind((address, HOLDING_PORT)) {
-            Ok(held) => return Ok((address, held)),
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => {} // another's
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::other(format!("no free address from {FIRST_FREE} to {PAST_FREE}")))
-}
-
-/// What an environment keeps of its listeners' place on the host.
-#[derive(Default)]
-pub enum Held {
-    /// No address (`--no-publish`, or a copy that found none free): its
-    /// servers are its own.
-    #[default]
-    Nothing,
-    /// The socket holding its address, `Net::listen_at`, for it alone
-    /// (`free_address`). Whether it has an address is `listen_at`'s to
-    /// say: a test's VM has one with nothing holding it.
-    Address(UdpSocket),
-    /// No address yet: a snapshot's, or a copy's until it has one of its
-    /// own, where it listens again on each of these channels at its port,
-    /// as its original did (`listen_again`).
-    Pending(Vec<(u32, u16)>),
-}
-
-impl Held {
-    /// `address`, held by `socket`, where `net`'s listeners are: the one
-    /// place an environment's address and what holds it are set.
-    pub(super) fn at(net: &mut Net, (address, socket): (Ipv4Addr, UdpSocket)) -> Held {
-        net.listen_at = Some(address);
-        Held::Address(socket)
-    }
+    pub(super) named: Option<io::PipeWriter>,
 }
 
 impl Server {
@@ -160,7 +102,7 @@ impl Server {
     }
 
     /// Whether the owner (`Options::owner`) has ended.
-    fn is_orphaned(&self) -> bool {
+    pub(super) fn is_orphaned(&self) -> bool {
         self.owner.as_ref().is_some_and(|owner| is_readable(owner.as_raw_fd(), 0))
     }
 
@@ -371,7 +313,7 @@ const ASK_WITHIN: Duration = Duration::from_secs(10);
 /// The next client on `listener`, and its ask, read whole: an error for
 /// none taken (EMFILE), none for one gone, its ask cut short or late
 /// (`ASK_WITHIN`), or an ask no server takes.
-fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
+pub(super) fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
     let (mut client, _) = listener.accept()?;
     client.set_read_timeout(Some(ASK_WITHIN))?;
     let Ok((kind, payload)) = read_message(&mut client) else { return Ok(None) };
@@ -513,240 +455,23 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<Vm, Box<dyn Error>> {
     Ok(vm)
 }
 
-/// Fork `copies` children: true in each, to answer and exit, never into
-/// our code with our socket to remove; false in the parent, once they are
-/// or one fails (the client hears fewer names than it asked for).
-fn forked(copies: u32) -> bool {
-    for _ in 0..copies {
-        // SAFETY: the server is one thread, so the child has every lock
-        // and allocator state as it was.
-        match unsafe { libc::fork() } {
-            0 => return true,
-            -1 => break,
-            _ => {}
-        }
-    }
-    false
-}
-
 /// Exit once a server or a forked child is done: never returning into
 /// the caller's code.
 pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
     process::exit(if done.is_err() { 1 } else { 0 })
 }
 
-/// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
-/// pointing at `host`'s journal and its index there, written to a new file
-/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; `TAKEN` and
-/// its path to `client` once the file is made, `WRITTEN` once it is whole.
-/// Only a recorded environment has one, and a name is written once;
-/// refused or failed, `client` hears why (`STDERR`) and removes the file
-/// `TAKEN` named, as it does whenever no `WRITTEN` comes.
-fn write_checkpoint(
-    snapshot: &picobox_vmm::VmState,
-    host: &Served,
-    client: &mut UnixStream,
-    name: &[u8],
-) -> Result<(), Box<dyn Error>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let journal = host.journal.as_ref().ok_or("only a recorded environment has a checkpoint")?;
-    let name = std::str::from_utf8(name)?;
-    if name.is_empty() || name.contains('/') {
-        return Err(format!("{name:?}: a checkpoint's name is a file name").into());
-    }
-    let path = format!("{}.{name}.checkpoint", journal.name);
-    let new = File::options().write(true).create_new(true).mode(0o600).open(&path);
-    let exists = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
-    let mut out = new.map_err(exists)?;
-    client.write_all(&message(reply::TAKEN, path.as_bytes()))?;
-    checkpoint::write(&mut out, &host.header, journal, host.host.source.index, snapshot)?;
-    Ok(client.write_all(&message(reply::WRITTEN, &[]))?)
-}
-
-/// In a forked child, first: the parent's socket is not ours to remove
-/// (until `own` gives us one), nor its VM's sockets ours to use (closed: a
-/// call on a channel dialed before is ECONNRESET in the copy; listeners are
-/// kept to listen on again, `branch_child`). Returns a new API socket's
-/// path beside the parent's, `<name>.<kind>`, and the copy's source for its
-/// record (`write_record`): the parent's name and index.
-fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, Parent)> {
-    let live = &mut host.host;
-    let theirs = live.source.path.take().expect("the parent's socket");
-    let parent = Parent { name: name_of(&theirs).to_owned(), index: live.source.index };
-    // Its listeners if at an address (a snapshot's, at none, kept as
-    // they are), to listen on again at one of its own.
-    if live.net.listen_at.is_some() {
-        live.source.held = Held::Pending(live.net.listeners());
-    }
-    live.net = Net::default();
-    Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
-}
-
-/// A forked child's copy: `snapshot` a VM again, serving a new socket,
-/// `<name>.sock`, until it is stopped, its original's listeners the
-/// host's again at an address of its own (`listen_again`).
-fn branch_child(
-    snapshot: picobox_vmm::VmState,
-    mut host: Served,
-    client: UnixStream,
-) -> Result<(), Box<dyn Error>> {
-    let (path, parent) = disown(&mut host, "sock")?;
-    let live = &mut host.host;
-    let unreachable = listen_again(&mut live.net, &mut live.source.held);
-    let vm = snapshot.resume()?;
-    // Its own, not interleaved with the original's.
-    let console = path.with_extension("console");
-    own(&mut host, path, client, parent, &unreachable)?;
-    let server = &mut host.host.source;
-    if server.console.is_some() {
-        server.console = Some(File::create(console)?);
-    }
-    serve(vm, host).map(exit_before_teardown)
-}
-
-/// A copy's listeners (`Held::Pending`), if any, the host's again at an
-/// address of its own, each on its channel at its port, so the guest sees
-/// no change. One the host can't take there is the guest's alone
-/// (`network.md`), so a branch never fails for a port; returned, why each
-/// is (`Listing::unreachable`).
-fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
-    let Held::Pending(listeners) = mem::take(held) else { return Vec::new() };
-    let unreachable =
-        |port: u16, why: String| format!("port {port} isn't reachable in the copy: {why}");
-    let (address, socket) = match free_address() {
-        Ok((address, socket)) => (address, socket),
-        Err(e) => {
-            return listeners.iter().map(|&(_, port)| unreachable(port, e.to_string())).collect();
-        }
-    };
-    *held = Held::at(net, (address, socket));
-    let mut lost = Vec::new();
-    for (channel, port) in listeners {
-        if let Err(e) = net.listen(channel, port) {
-            let why = io::Error::from_raw_os_error(-e as i32);
-            lost.push(unreachable(port, format!("{address}: {why}")));
-        }
-    }
-    lost
-}
-
-/// In a new copy or snapshot (after `disown`): serve at `path`, a new
-/// socket, journaling (a copy of a recorded run) to `<journal>.<name>`, a
-/// branch of `host`'s journal as far as it is; then answer `client` with
-/// the name, `path`'s stem. Its record (`write_record`) names `parent` and
-/// its listeners `unreachable` on the host. The journal is written once
-/// the socket is ours, so a copy that fails before it serves leaves none.
-fn own(
-    host: &mut Served,
-    path: PathBuf,
-    mut client: UnixStream,
-    parent: Parent,
-    unreachable: &[String],
-) -> io::Result<()> {
-    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-    // A snapshot, `.snap`, runs nothing: its journal stays its original's.
-    let copy = path.extension() == Some("sock".as_ref());
-    let addr = host.host.net.listen_at;
-    let server = &mut host.host.source;
-    let source = Some(parent.clone());
-    server.listener = listen_with_record(&path, &server.image, source, addr, unreachable)?;
-    server.path = Some(path); // its socket's, which it removes from here on
-    server.wait = waits(&server.listener, server.owner.as_ref())?;
-    server.command_wait = epoll(&[], 0)?;
-    if copy && let Some(original) = &host.journal {
-        let journal = format!("{}.{name}", original.name);
-        host.branch(Box::new(private_file(&journal)?), journal)?;
-    }
-    // A line each: a batch's copies answer on the one connection.
-    let _ = client.write_all(format!("{name}\n").as_bytes());
-    host.host.source.named = None; // the parent's VM runs again
-    Ok(())
-}
-
-/// A snapshot of an environment (`pbox snapshot`), in its forked child:
-/// it serves `<name>.snap` beside the environment's API socket (`serve_snapshot`).
-fn snapshot_child(
-    snapshot: picobox_vmm::VmState,
-    mut host: Served,
-    client: UnixStream,
-) -> Result<(), Box<dyn Error>> {
-    let (path, parent) = disown(&mut host, "snap")?;
-    own(&mut host, path, client, parent, &[])?;
-    serve_snapshot(snapshot, host)
-}
-
-/// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
-/// shared copy-on-write with the environment, and no KVM VM) and serves
-/// its API socket: `b` makes a new environment from it, `c` writes its
-/// checkpoint, and `s` ends it, each but the last in a child, so the
-/// snapshot stays for the next. It has no journal of its own: each copy's
-/// is a branch of `host`'s (`own`), so a snapshot costs the same whatever
-/// the journal's size.
-pub(super) fn serve_snapshot(
-    snapshot: picobox_vmm::VmState,
-    host: Served,
-) -> Result<(), Box<dyn Error>> {
-    // As `serve`'s (a restore's or a replay's snapshot never ran it).
-    // SAFETY: SIG_IGN, no handler to run.
-    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-    loop {
-        let server = &host.host.source;
-        if !is_readable(server.wait.as_raw_fd(), -1) {
-            continue; // a signal cut the wait short
-        }
-        if server.is_orphaned() {
-            return Ok(()); // its socket removed with `host`, as a stop's
-        }
-        let Ok(next) = next_ask(&server.listener) else {
-            // Out of fds (EMFILE): the client waits, and the listener is
-            // still readable, so a pause before the next try, not a spin.
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            continue;
-        };
-        // A client gone: the snapshot stays for the next.
-        let Some((mut client, ask)) = next else { continue };
-        let copies = match ask {
-            Ask::Branch(copies) => copies,
-            Ask::Checkpoint(name) => {
-                if forked(1) {
-                    // `host` never dropped (`exit` runs no destructors):
-                    // its socket and journal are the snapshot's.
-                    let written = write_checkpoint(&snapshot, &host, &mut client, &name);
-                    if let Err(e) = &written {
-                        let why = e.to_string();
-                        let _ = client.write_all(&message(reply::STDERR, why.as_bytes()));
-                    }
-                    exit(written)
-                }
-                continue;
-            }
-            Ask::Stop => {
-                // Our memory freed and socket removed before `client` is
-                // told.
-                drop(snapshot);
-                drop(host);
-                let _ = client.write_all(&message(reply::STOPPED, &[]));
-                return Ok(());
-            }
-            Ask::Exec(_) | Ask::Snapshot => continue,
-        };
-        if forked(copies) {
-            exit(branch_child(snapshot, host, client))
-        }
-    }
-}
-
 /// An epoll of `listener` and, if any, the owner's pidfd: what a server's
 /// idle wait polls, as the VMM's wait polls a single `stdin_fd`. Each copy
 /// makes its own (a fork shares an epoll with its original).
-fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
+pub(super) fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
     epoll(&fds, libc::EPOLLIN as u32)
 }
 
 /// `epoll_of`, its -errno an `io::Error`.
-fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
+pub(super) fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
     epoll_of(fds, events).map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }
 
@@ -818,49 +543,12 @@ unsafe fn bare_syscall(number: libc::c_long, a: usize, b: usize, c: usize) -> is
 mod tests {
     use super::*;
     use std::fs;
-    use std::net::{Ipv4Addr, TcpListener, TcpStream};
-
-    /// A copy listens again on its original's listeners' ports at a free
-    /// address of its own; a port the host can't take there is the guest's
-    /// alone, why returned.
-    #[test]
-    fn a_copy_listens_again_at_its_own_address() {
-        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        let mut net = Net::default();
-        let mut held = Held::Pending(vec![(5, port)]);
-        assert!(listen_again(&mut net, &mut held).is_empty());
-        assert_eq!(net.listeners(), [(5, port)]);
-        let at = net.listen_at.expect("an address");
-        TcpStream::connect((at, port)).expect("listening there");
-        let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-        let port = taken.local_addr().unwrap().port();
-        let mut net = Net::default();
-        let mut held = Held::Pending(vec![(5, port)]);
-        let why = listen_again(&mut net, &mut held);
-        let said = format!("port {port} isn't reachable in the copy: 127.");
-        assert!(why.len() == 1 && why[0].starts_with(&said), "{why:?}");
-        assert!(net.listeners().is_empty(), "the guest's alone");
-        assert!(net.listen_at.is_some(), "its address kept");
-    }
-
-    /// A free address is tried from the one the pid picks, not from
-    /// `FIRST_FREE`: it is that one or soon after (others' taken).
-    #[test]
-    fn a_free_address_is_tried_from_the_pids() {
-        let (first, past) = (u32::from(FIRST_FREE), u32::from(PAST_FREE));
-        let picked = process::id() % (past - first);
-        let (address, _held) = free_address().unwrap();
-        let after = (u32::from(address) - first + (past - first) - picked) % (past - first);
-        assert!(after < 64, "{address}: {after} past the pid's");
-    }
 
     /// An exec asked with one fd left, the accept's, runs: its watch takes
     /// no fd (`command_wait`). In a process of its own, its fd limit 64.
     #[test]
     fn an_exec_with_one_fd_left_ends_no_environment() {
-        let test = "env::server::tests::an_exec_with_one_fd_left_ends_no_environment";
+        let test = "env::serve::tests::an_exec_with_one_fd_left_ends_no_environment";
         if !crate::tests::run_alone(test) {
             return;
         }

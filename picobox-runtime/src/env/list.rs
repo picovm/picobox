@@ -57,10 +57,10 @@ pub struct Listing {
     pub started: u64,
     /// A copy's source; none for one started, replayed, or restored.
     pub parent: Option<Parent>,
-    /// Where its servers are on the host (`server.rs`'s `free_address`), if
+    /// Where its servers are on the host (`address.rs`'s `free_address`), if
     /// anywhere.
     pub addr: Option<Ipv4Addr>,
-    /// A copy's listeners that aren't the host's (`server.rs`'s
+    /// A copy's listeners that aren't the host's (`copy.rs`'s
     /// `listen_again`), why each isn't: the guest's alone.
     pub unreachable: Vec<String>,
     /// Its server's resident memory (VmRSS) as it is listed, in bytes (0 in

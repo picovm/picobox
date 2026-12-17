@@ -2,11 +2,11 @@
 //! snapshot of one, replayed to a point of its journal or restored from
 //! a checkpoint.
 
+use super::address::{Held, free_address};
 use super::client::{Env, Snapshot};
+use super::copy::serve_snapshot;
 use super::list::{listed, listen_with_record, remove_with_record};
-use super::server::{
-    Held, Served, Server, exit, exit_before_teardown, free_address, serve, serve_snapshot,
-};
+use super::serve::{Served, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};

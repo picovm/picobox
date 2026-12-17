@@ -22,10 +22,12 @@
 //! replay's snapshot is the same server, started on its own (`start.rs`).
 //! A live environment's checkpoint is its snapshot's.
 
+mod address;
 mod client;
+mod copy;
 mod list;
 mod protocol;
-mod server;
+mod serve;
 mod start;
 pub(crate) mod transfer;
 
@@ -33,7 +35,7 @@ pub use client::{Env, Snapshot, Source, api_socket, branches, stop};
 pub(crate) use list::gone;
 pub use list::{Listing, list};
 pub use protocol::{COUNTED, Exited};
-pub use server::{Server, exit_before_teardown, serve};
+pub use serve::{Server, exit_before_teardown, serve};
 pub use start::{Options, journal, plan, replay, restore, start};
 pub use transfer::{Failed, Packed};
 
