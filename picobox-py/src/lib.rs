@@ -25,8 +25,16 @@ create_exception!(
     picobox,
     Error,
     PyRuntimeError,
-    "An environment that ended, a start that failed, or a journal that diverged; \
-     from `exec`, with the command's `stdout` and `stderr` as far as they came."
+    "A start that failed, a journal that diverged, or an environment's end, \
+     as `Ended`; from `exec`, with the command's `stdout` and `stderr` as far \
+     as they came."
+);
+create_exception!(
+    picobox,
+    Ended,
+    Error,
+    "An environment or snapshot not there: stopped, past a timeout, ended on \
+     its own, or never started; or one that ended mid-command."
 );
 create_exception!(
     picobox,
@@ -199,36 +207,34 @@ impl Env {
 
     /// The host's `local` copied into the environment at `path`, owned
     /// by root: a file as the file, a directory's contents into the
-    /// directory, made if missing.
+    /// directory, made if missing. Errors as `read`'s.
     fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<()> {
-        let copied = py.detach(|| {
-            env::Packed::of(&local)
-                .map_err(Box::from)
-                .and_then(|packed| self.env.upload(packed, path))
-                .map_err(|e| e.to_string())
-        });
-        copied.map(drop).map_err(Error::new_err)
+        py.detach(|| {
+            let packed = env::Packed::of(&local)?;
+            self.env.upload(packed, path).map(drop).map_err(transferred)
+        })
     }
 
     /// The environment's `path` copied out to the host's `local`: a file
     /// as the file, a directory's contents into the directory, made if
-    /// missing.
+    /// missing. Errors as `read`'s.
     fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<()> {
-        let copied = py.detach(|| self.env.download(path, &local).map_err(|e| e.to_string()));
-        copied.map_err(Error::new_err)
+        py.detach(|| self.env.download(path, &local).map_err(transferred))
     }
 
     /// `data` as the file `path` in the environment, replacing what is
-    /// there, owned by root, mode 0644: `upload` of bytes.
+    /// there, owned by root, mode 0644: `upload` of bytes. Errors as
+    /// `read`'s.
     fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
-        let written = py.detach(|| self.env.write(path, data).map_err(|e| e.to_string()));
-        written.map_err(Error::new_err)
+        py.detach(|| self.env.write(path, data).map_err(transferred))
     }
 
-    /// The bytes of the environment's file `path`, a symlink followed.
+    /// The bytes of the environment's file `path`, a symlink followed. An
+    /// errno in the guest raises as OSError (FileNotFoundError for a path
+    /// not there), the environment's end as `Ended`, anything else `Error`.
     fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
-        let read = py.detach(|| self.env.read(path).map_err(|e| e.to_string()));
-        Ok(PyBytes::new(py, &read.map_err(Error::new_err)?))
+        let read = py.detach(|| self.env.read(path).map_err(transferred))?;
+        Ok(PyBytes::new(py, &read))
     }
 
     /// A new environment in this one's state, live and independent: it
@@ -638,24 +644,42 @@ fn threads(pid: u32) -> String {
     said
 }
 
-/// An error of the API socket or its server: `Error` for an
-/// environment not there or ended (gone mid-command: the answer cut short,
-/// or the socket reset), else the OSError it is, with its errno.
+/// An error of the API socket or its server: `Ended` for an environment
+/// not there or ended (gone mid-command: the answer cut short, or the
+/// socket reset), `Error` for one that refused (a checkpoint's name
+/// taken, a stop not taken), else the OSError it is, with its errno.
 fn ended(e: io::Error) -> PyErr {
     use io::ErrorKind::{BrokenPipe, ConnectionReset, NotFound, Other, UnexpectedEof};
     match (e.kind(), e.raw_os_error()) {
-        (NotFound | Other | UnexpectedEof | BrokenPipe | ConnectionReset, _) => {
-            Error::new_err(e.to_string())
+        (NotFound | UnexpectedEof | BrokenPipe | ConnectionReset, _) => {
+            Ended::new_err(e.to_string())
         }
+        (Other, _) => Error::new_err(e.to_string()),
         (_, Some(errno)) => PyOSError::new_err((errno, e.to_string())),
         _ => e.into(),
+    }
+}
+
+/// A file call's error: `ended`'s for the socket's, OSError for an errno
+/// init's tool ended on in the guest, else `Error` (a fifo not copied, a
+/// path naming no file).
+fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
+    let e = match e.downcast::<io::Error>() {
+        Ok(e) => return ended(*e),
+        Err(e) => e,
+    };
+    match e.downcast_ref::<env::Failed>() {
+        Some(env::Failed { why, errno: Some(errno) }) => PyOSError::new_err((*errno, why.clone())),
+        _ => Error::new_err(e.to_string()),
     }
 }
 
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{Env, Error, Ran, Snapshot, Timeout, digest, gc, list, replay, restore, run};
+    use super::{
+        Ended, Env, Error, Ran, Snapshot, Timeout, digest, gc, list, replay, restore, run,
+    };
 
     use pyo3::prelude::*;
 

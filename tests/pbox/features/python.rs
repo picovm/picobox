@@ -69,7 +69,7 @@ try:
     env.checkpoint("kept")
     raise AssertionError("a checkpoint written over")
 except picobox.Error as e:
-    assert "exists" in str(e), e
+    assert "exists" in str(e) and not isinstance(e, picobox.Ended), e
 restored = picobox.restore(checkpoint)
 with restored.branch() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
@@ -106,8 +106,13 @@ with picobox.run(image) as env:
     try:
         env.exec(["true"])
         raise AssertionError("ran after its timeout")
-    except picobox.Error as e:
+    except picobox.Ended as e:
         assert "no such environment" in str(e), e
+try:
+    picobox.Env.open("nosuch")
+    raise AssertionError("opened an environment not there")
+except picobox.Ended:
+    pass
 
 # memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
@@ -328,7 +333,7 @@ with picobox.run(image) as env:
     try:
         env.download("/nosuch", os.path.join(dir, "x"))
         raise AssertionError("copied a path not there")
-    except picobox.Error:
+    except FileNotFoundError:
         pass
 context = os.path.join(dir, "context")
 os.mkdir(context)
@@ -415,8 +420,8 @@ print("ok")
 /// cat or tar: a tree uploaded (modes, mtimes, symlinks, root-owned as
 /// docker cp makes them, a fifo skipped and named in the error), a file
 /// uploaded, and the tree downloaded whole; bytes written and read back
-/// (`write`, `read`, a symlink followed, /proc's whole); errors are
-/// `picobox.Error`.
+/// (`write`, `read`, a symlink followed, /proc's whole); an errno in the
+/// guest or on the host raises as its OSError, the rest `picobox.Error`.
 #[test]
 fn files_in_and_out_without_the_image_s_tools() {
     let script = r#"
@@ -452,7 +457,7 @@ with picobox.run(image) as env:
     try:
         env.upload(one, "/up/a/x")
         raise AssertionError("a file in a file")
-    except picobox.Error as e:
+    except NotADirectoryError as e:
         assert "/pbox-init: /up/a: errno 20" in str(e), e
     data = bytes(range(256)) * 3
     env.write("/w/bytes", b"longer than what replaces it")
@@ -462,12 +467,22 @@ with picobox.run(image) as env:
     big = os.urandom(200 << 10)  # past init's 64 KiB a write
     env.write("/w/big", big)
     assert env.read("/w/big") == big
-    for path, why in [("/up", "not a file"), ("/nosuch", "errno 2"), ("/proc/meminfo", "the kernel's")]:
+    errors = [
+        ("/up", picobox.Error, "not a file"),
+        ("/nosuch", FileNotFoundError, "errno 2"),
+        ("/proc/meminfo", picobox.Error, "the kernel's"),
+    ]
+    for path, kind, why in errors:
         try:
             env.read(path)
             raise AssertionError(f"read {path}")
-        except picobox.Error as e:
+        except kind as e:
             assert why in str(e), e
+    try:
+        env.upload(os.path.join(dir, "nosuch"), "/x")
+        raise AssertionError("uploaded a host file not there")
+    except FileNotFoundError:
+        pass
     try:
         env.write("/w/", b"")
         raise AssertionError("wrote a directory")
@@ -515,7 +530,7 @@ picobox.Env.open(env.name).stop()
 try:
     env.stop()
     raise AssertionError("a stopped environment's stop succeeded")
-except picobox.Error:
+except picobox.Ended:
     pass
 def state():
     try:

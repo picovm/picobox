@@ -242,7 +242,8 @@ fn replies(
             }
             s.set_read_timeout(Some(left))?;
         }
-        let ended = || io::Error::other("the command ended unfinished");
+        // Of kind UnexpectedEof, as the environment's end is.
+        let ended = || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
         let (kind, payload) = read_message(s).map_err(|e| match e.kind() {
             io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
             _ => ended(),

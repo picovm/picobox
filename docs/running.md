@@ -108,9 +108,10 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 
 ### Timeouts and errors
 
-- `picobox.Error` (subclass of `RuntimeError`): raised for failed starts, missing or terminated environments (`"no such environment"`, `"the command ended unfinished"`), failed `gc`, and file transfer errors (`read`, `write`, `upload`, `download`).
+- `picobox.Error` (subclass of `RuntimeError`): raised for failed starts, a checkpoint name already taken, a stop the server didn't take, failed `gc`, and file transfer errors without an errno (a FIFO not uploaded, a path naming no file).
+- `picobox.Ended` (subclass of `picobox.Error`): the environment or snapshot is not there (`"no such environment"`: stopped, past a timeout, ended on its own, or never started) or ended mid-command (`"the command ended unfinished"`). One that ends during another call (a `branch`, a `snapshot`, a `download`) raises `picobox.Error`.
 - `picobox.Timeout` (subclass of `picobox.Error`): raised when startup or `exec` exceeds `timeout` seconds. On an `exec` timeout, the environment is stopped (individual commands cannot be killed in isolation). Timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
-- `OSError`: raised with the underlying errno for other socket or host file errors.
+- `OSError`: raised with the errno for the file calls' errors in the guest (`env.read` of a missing file raises `FileNotFoundError`, an upload into a path under a file `NotADirectoryError`), a host file `upload` can't read, and other socket errors; `download`'s host-side errors are `picobox.Error`.
 - Any `picobox.Error` (including `Timeout`) raised by `exec` carries `.stdout` and `.stderr` (`bytes`) with all output produced up to the failure.
 
 ### Lifecycle and installation

@@ -220,9 +220,29 @@ fn retarget(
     to.flush()
 }
 
+/// A tool of init's that failed: its name, exit code and what it said,
+/// and the guest's errno it ended on, if it said one (`<path>: errno
+/// <e>`, its last words), which the binding raises as Python's OSError.
+#[derive(Debug)]
+pub struct Failed {
+    pub why: String,
+    pub errno: Option<i32>,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl Error for Failed {}
+
 /// A tool's failure: its exit code and what it said.
-fn failed(tool: &str, code: i32, stderr: &[u8]) -> String {
-    format!("{tool} failed ({code}): {}", String::from_utf8_lossy(stderr).trim_end())
+fn failed(tool: &str, code: i32, stderr: &[u8]) -> Failed {
+    let said = String::from_utf8_lossy(stderr);
+    let said = said.trim_end();
+    let errno = said.rsplit_once(": errno ").and_then(|(_, errno)| errno.parse().ok());
+    Failed { why: format!("{tool} failed ({code}): {said}"), errno }
 }
 
 /// `path`'s directory (`/` for none) and its last name.
