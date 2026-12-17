@@ -2,10 +2,10 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
-use picobox_abi::init::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
+use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::Run;
 use picobox_runtime::checkpoint;
-use picobox_runtime::env::{Entry, Env, Server, Snapshot, read_entry};
+use picobox_runtime::env::{Env, Named, Server, Snapshot, read_entry};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use std::cell::RefCell;
@@ -1028,7 +1028,7 @@ fn out(s: &str, code: i32) -> (String, i32) {
 }
 
 /// `/pbox-init dump <path>`, run as a command, writes the file stream of
-/// the tree whole (`picobox_abi::init::Head`): modes, owners, times, hard
+/// the tree whole (`picobox_abi::transfer::Entry`): modes, owners, times, hard
 /// links, symlinks, a fifo, an empty directory, a file past the dump's
 /// buffer, and a name, link and uid past what a tar header holds.
 #[test]
@@ -1050,17 +1050,17 @@ fn dump_writes_the_stream() {
     // a link's target; a file's data and mtime kept apart.
     let mut stream = &stream[..];
     let (mut lines, mut data, mut mtimes) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
-    while let Some(Entry { head, path }) = read_entry(&mut stream).unwrap() {
-        let bytes = picobox_runtime::env::bytes(&mut stream, head.len).unwrap();
+    while let Some(Named { entry, path }) = read_entry(&mut stream).unwrap() {
+        let bytes = picobox_runtime::env::bytes(&mut stream, entry.len).unwrap();
         let path = path.display().to_string();
-        let (kind, mode, len) = (head.kind as char, head.mode, head.len);
-        let mut line = format!("{kind} {mode:o} {}/{} {len} {path}", head.uid, head.gid);
+        let (kind, mode, len) = (entry.kind as char, entry.mode, entry.len);
+        let mut line = format!("{kind} {mode:o} {}/{} {len} {path}", entry.uid, entry.gid);
         match kind {
             'f' => drop(data.insert(path.clone(), bytes)),
             _ if len > 0 => line += &format!(" -> {}", String::from_utf8(bytes).unwrap()),
             _ => {}
         }
-        mtimes.insert(path, head.mtime);
+        mtimes.insert(path, entry.mtime);
         lines.push(line);
     }
     assert!(stream.is_empty(), "bytes after the end");
@@ -1131,17 +1131,17 @@ fn dump_changed_writes_the_changes() {
     // apart.
     let mut stream = &stream[..];
     let (mut entries, mut bin, mut nw) = (Vec::new(), Vec::new(), Vec::new());
-    while let Some(Entry { head, path }) = read_entry(&mut stream).unwrap() {
-        let data = picobox_runtime::env::bytes(&mut stream, head.len).unwrap();
+    while let Some(Named { entry, path }) = read_entry(&mut stream).unwrap() {
+        let data = picobox_runtime::env::bytes(&mut stream, entry.len).unwrap();
         let path = path.display().to_string();
-        let entry = match head.kind as char {
+        let line = match entry.kind as char {
             'h' => format!("h {path} -> {}", String::from_utf8(data).unwrap()),
             kind => format!("{kind} {path}"),
         };
         match path.split('/').next() {
-            Some("bin") if path != "bin" => bin.push(entry),
-            Some("nw") if path != "nw" => nw.push(entry),
-            _ => entries.push(entry),
+            Some("bin") if path != "bin" => bin.push(line),
+            Some("nw") if path != "nw" => nw.push(line),
+            _ => entries.push(line),
         }
     }
     let want = [

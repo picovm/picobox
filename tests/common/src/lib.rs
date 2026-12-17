@@ -249,7 +249,7 @@ impl From<Piped> for Captured {
 /// `PATH` as an image's config gives it by default, as an environment
 /// variable.
 pub static PATH: LazyLock<String> =
-    LazyLock::new(|| format!("PATH={}", picobox_abi::init::DEFAULT_PATH));
+    LazyLock::new(|| format!("PATH={}", picobox_abi::control::DEFAULT_PATH));
 
 /// A VM for `run` on `image`, as a test makes one: the kernel's console
 /// on (tests read it).

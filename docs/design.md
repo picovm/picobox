@@ -220,7 +220,7 @@ Recommended workflow ([environments.md](environments.md) covers costs):
 | [images.md](images.md) | Pulling, layer conversion, image format | `picobox-abi/src/image.rs`, `picobox-runtime/src/store.rs`, `picobox-oci` |
 | [journals.md](journals.md) | Record and replay format and verification | `picobox-runtime/src/journal.rs`, `record.rs`, `replay.rs` |
 | [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox`, `picobox-runtime`, `picobox-oci`, `picobox-py` |
-| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/init.rs` |
+| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/control.rs`, `picobox-abi/src/transfer.rs` |
 
 ## Limits
 

@@ -133,12 +133,12 @@ pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
 fn header(bytes: &[u8]) -> Header {
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let (boot, control) = read_boot(&bytes[nul + 1..]);
-    let (&flags, payload) = control[init::HEAD..].split_first().unwrap();
+    let (&flags, payload) = control[control::HEAD..].split_first().unwrap();
     let run = Run {
         exec: Exec::parse(payload),
         boot_time_ns: boot.boot_time_ns,
         ram: boot.ram,
-        serve: flags & init::BACKGROUND != 0,
+        serve: flags & control::BACKGROUND != 0,
     };
     Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run }
 }

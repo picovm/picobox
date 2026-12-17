@@ -714,7 +714,7 @@ mod tests {
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "56c77e48a8398dba"));
-        assert_eq!((META, digest(&meta).as_str()), (41, "e716b94e4fc7412e"));
+        assert_eq!((META, digest(&meta).as_str()), (41, "997d87c815613acc"));
     }
 
     /// A file a pull or build at once renames away while a gc sweeps is

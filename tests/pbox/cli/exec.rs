@@ -382,7 +382,7 @@ fn a_hung_up_command_is_cancelled() {
 /// as it came: the dropped bytes don't overwrite it.
 #[test]
 fn a_dropped_message_leaves_waiting_stdin_whole() {
-    use picobox_abi::init::{HEAD, SIGNAL, STDIN, head, payload_len};
+    use picobox_abi::control::{HEAD, SIGNAL, STDIN, head, payload_len};
     use std::io::Read;
     let name = Stopping::run(&[&reference("busybox")]);
     let socket = tests_common::data().join(format!("run/{}.sock", name.0));

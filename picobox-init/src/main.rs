@@ -21,7 +21,7 @@ use core::arch::naked_asm;
 use core::mem::MaybeUninit;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::init::*;
+use picobox_abi::control::*;
 use serve::serve;
 use spawn::{DEFAULTS, DEFAULTS_ROOM, Spawn, Stdio, child, defaults, has_var, parse};
 use sys::*;

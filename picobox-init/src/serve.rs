@@ -8,7 +8,7 @@ use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCGPTN;
-use picobox_abi::init::*;
+use picobox_abi::control::*;
 
 /// The command running: its pid, its stdin's pipe while it is open (a
 /// TERMINAL's: its terminal's master, a dup of it), what of the STDIN

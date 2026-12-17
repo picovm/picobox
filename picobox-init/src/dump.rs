@@ -1,5 +1,5 @@
 //! `/pbox-init dump <path>` writes what is under the path to stdout as the
-//! file stream (`picobox_abi::init::Head`); `load` (load.rs) reads one. The
+//! file stream (`picobox_abi::transfer::Entry`); `load` (load.rs) reads one. The
 //! path itself, if a symlink, is what it leads to (a COPY --from's source,
 //! a download's); symlinks under it stay symlinks. /proc, /dev and /sys are
 //! skipped, and sockets left out. `dump --changed` writes what the run
@@ -14,7 +14,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::init::*;
+use picobox_abi::transfer::*;
 
 pub const PATH_MAX: usize = 4096;
 /// Room for the names of files with more than one (`Dump::links`); mapped
@@ -64,7 +64,7 @@ pub fn tool(args: &[*const u8]) -> ! {
         let end = dump.set_path(path);
         dump.entry(end);
     }
-    dump.out.put(&[END; ENTRY]);
+    dump.out.put(&[END; Entry::LEN]);
     dump.out.flush();
     exit(0)
 }
@@ -205,7 +205,7 @@ impl Dump {
     /// A `DELETED` entry: `path[..end]` is gone from the image.
     fn gone(&mut self, end: usize) {
         let path_len = (end - 1) as u32; // without its leading `/`
-        let head = Head { kind: DELETED, mode: 0, uid: 0, gid: 0, mtime: 0, path_len, len: 0 };
+        let head = Entry { kind: DELETED, mode: 0, uid: 0, gid: 0, mtime: 0, path_len, len: 0 };
         self.out.put(&head.bytes());
         self.out.put(&self.path[1..end]);
     }
@@ -267,7 +267,7 @@ impl Dump {
             _ => return x, // a socket
         };
         let len = if kind == FILE { x.stx_size } else { data.len() as u64 };
-        let head = Head {
+        let head = Entry {
             kind,
             mode: x.stx_mode as u32 & 0o7777,
             uid: x.stx_uid,

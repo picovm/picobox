@@ -83,6 +83,10 @@ pub const MSR_FS_BASE: u32 = 0xc000_0100;
 pub const MSR_GS_BASE: u32 = 0xc000_0101;
 pub const GUEST_MSRS: [u32; 3] = [MSR_LSTAR, MSR_FS_BASE, MSR_GS_BASE];
 
+/// Our init's name (picobox-init's binary), a file in the root of our
+/// layer over every image.
+pub const INIT_NAME: &str = "pbox-init";
+
 #[cfg(test)]
 mod tests {
     use super::*;

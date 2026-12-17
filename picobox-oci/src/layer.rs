@@ -2,8 +2,8 @@
 //! COPY's changes over its image, from what init's `dump --changed` writes.
 
 use crate::builder::{Kind, LayerBuilder, Node};
-use picobox_abi::init::{DELETED, DIR, FILE, LINK, SYMLINK};
-use picobox_runtime::env::{Entry, Env, bytes, read_entry};
+use picobox_abi::transfer::{DELETED, DIR, FILE, LINK, SYMLINK};
+use picobox_runtime::env::{Env, Named, bytes, read_entry};
 use picobox_runtime::oci::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
 };
@@ -28,20 +28,20 @@ const SEC: i64 = 1_000_000_000;
 fn changes(data: &Path, dump: impl Read) -> Result<(String, u64), Box<dyn Error>> {
     store_layer(data, |layer| {
         let mut dump = io::BufReader::new(dump);
-        while let Some(Entry { head, path }) = read_entry(&mut dump)? {
+        while let Some(Named { entry, path }) = read_entry(&mut dump)? {
             let path = path.into_os_string().into_string();
             let path = path.map_err(|p| format!("{p:?}: not UTF-8"))?;
-            let kind = match head.kind {
+            let kind = match entry.kind {
                 DELETED => {
                     layer.whiteout(&path);
                     continue;
                 }
-                FILE => layer.file((&mut dump).take(head.len))?,
+                FILE => layer.file((&mut dump).take(entry.len))?,
                 DIR => Kind::Dir { opaque: false, implied: false },
-                SYMLINK => Kind::Symlink(String::from_utf8(bytes(&mut dump, head.len)?)?),
+                SYMLINK => Kind::Symlink(String::from_utf8(bytes(&mut dump, entry.len)?)?),
                 LINK => {
                     // The same file as the dump's earlier entry it names.
-                    let first = String::from_utf8(bytes(&mut dump, head.len)?)?;
+                    let first = String::from_utf8(bytes(&mut dump, entry.len)?)?;
                     let node = layer
                         .get(&first)
                         .ok_or_else(|| format!("{path}: a link to {first}, not made"))?;
@@ -51,10 +51,10 @@ fn changes(data: &Path, dump: impl Read) -> Result<(String, u64), Box<dyn Error>
                 }
                 _ => continue, // a device or fifo: our layer has /dev's (`import::layer`)
             };
-            let secs = i64::try_from(head.mtime).ok();
+            let secs = i64::try_from(entry.mtime).ok();
             let ns = secs.and_then(|secs| secs.checked_mul(SEC));
             let mtime = ns.ok_or_else(|| format!("{path}: an mtime past 2262"))?;
-            let node = Node { kind, mode: head.mode, uid: head.uid, gid: head.gid, mtime };
+            let node = Node { kind, mode: entry.mode, uid: entry.uid, gid: entry.gid, mtime };
             layer.insert(&path, node);
         }
         Ok(())
@@ -206,7 +206,7 @@ mod tests {
     use crate::fixtures::{Mapped, TAR, file, plain_layer, put_image, store};
     use crate::sha256;
     use picobox_abi::image::ROOT;
-    use picobox_abi::init::{END, ENTRY, Head, OTHER};
+    use picobox_abi::transfer::{END, Entry, OTHER};
     use picobox_runtime::ImageFile;
     use picobox_runtime::env;
     use std::collections::BTreeSet;
@@ -302,7 +302,7 @@ mod tests {
         }
 
         fn end(mut self) -> Vec<u8> {
-            self.0.extend([END; ENTRY]);
+            self.0.extend([END; Entry::LEN]);
             self.0
         }
     }
@@ -376,7 +376,7 @@ mod tests {
         tar.entry(OTHER, "p", 0o644, b"");
         let (path_len, len) = (long.len() as u32, 1);
         let head =
-            Head { kind: FILE, mode: 0o600, uid: 3_000_000, gid: 7, mtime: 1000, path_len, len };
+            Entry { kind: FILE, mode: 0o600, uid: 3_000_000, gid: 7, mtime: 1000, path_len, len };
         tar.0.extend(head.bytes());
         tar.0.extend(long.as_bytes());
         tar.0.extend(b"x");
@@ -445,7 +445,7 @@ mod tests {
         let mut t = dump();
         t.file("ok", b"ok");
         let (mtime, path_len) = (u64::MAX, 5);
-        let head = Head { kind: FILE, mode: 0o644, uid: 0, gid: 0, mtime, path_len, len: 0 };
+        let head = Entry { kind: FILE, mode: 0o644, uid: 0, gid: 0, mtime, path_len, len: 0 };
         t.0.extend(head.bytes());
         t.0.extend(b"later");
         let error = changes(&store.data, &t.end()[..]).unwrap_err().to_string();
