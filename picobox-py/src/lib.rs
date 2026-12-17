@@ -43,6 +43,10 @@ struct Env {
     /// The `pbox` serving it, if this process started it attached
     /// (`run`'s `detach=False`): waited for once it is stopped.
     server: Mutex<Option<Child>>,
+    /// The pid of the process that made it, if it is that process's to
+    /// stop when dropped: `run`'s without `detach`, a branch; not
+    /// `Env.open`'s or `detach`'s.
+    owner: Option<u32>,
 }
 
 /// A state held read-only in memory (an environment's, a checkpoint's, or
@@ -50,6 +54,8 @@ struct Env {
 #[pyclass(frozen, module = "picobox")]
 struct Snapshot {
     snapshot: env::Snapshot,
+    /// The pid of the process that made it, which stops it when dropped.
+    owner: u32,
 }
 
 /// A command's output, errors, exit code, and the journal index after
@@ -114,7 +120,8 @@ impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
     #[staticmethod]
     fn open(name: &str) -> PyResult<Env> {
-        Ok(Env::of(env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?))
+        let env = env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?;
+        Ok(Env::opened(env))
     }
 
     #[getter]
@@ -225,22 +232,23 @@ impl Env {
     }
 
     /// A new environment in this one's state, live and independent: it
-    /// ends with this process, as this one does, unless detached.
+    /// ends once dropped, and with this process, as this one does, unless
+    /// detached.
     fn branch(&self, py: Python<'_>) -> PyResult<Env> {
-        Ok(Env::of(py.detach(|| self.env.branch()).map_err(ended)?))
+        Ok(Env::owned(py.detach(|| self.env.branch()).map_err(ended)?, None))
     }
 
     /// `copies` new environments in this one's state, made at one pause,
     /// each as `branch`'s.
     fn branches(&self, py: Python<'_>, copies: u32) -> PyResult<Vec<Env>> {
         let made = py.detach(|| self.env.branches(copies)).map_err(ended)?;
-        Ok(made.into_iter().map(Env::of).collect())
+        Ok(made.into_iter().map(|env| Env::owned(env, None)).collect())
     }
 
     /// A snapshot of this environment's state, which branches copies of it.
     fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
         let snapshot = py.detach(|| self.env.snapshot()).map_err(ended)?;
-        Ok(Snapshot { snapshot })
+        Ok(Snapshot::owned(snapshot))
     }
 
     /// The environment's checkpoint named `name` (a recorded
@@ -278,17 +286,28 @@ impl Env {
 impl Env {
     /// `stop`, the client's error kept for `__exit__` to tell one gone.
     fn end(&self, py: Python<'_>) -> io::Result<()> {
-        let stopped = py.detach(|| self.env.stop());
+        py.detach(|| self.end_detached())
+    }
+
+    /// `end` where the GIL isn't held, or Python is gone.
+    fn end_detached(&self) -> io::Result<()> {
+        let stopped = self.env.stop();
         if stopped.is_err() {
-            py.detach(|| self.kill());
+            self.kill();
         }
-        py.detach(|| self.reap());
+        self.reap();
         stopped
     }
 
-    /// One this process didn't start (`pbox` serving it).
-    fn of(env: env::Env) -> Env {
-        Env { env, server: Mutex::new(None) }
+    /// One this process may use but doesn't stop when dropped.
+    fn opened(env: env::Env) -> Env {
+        Env { env, server: Mutex::new(None), owner: None }
+    }
+
+    /// One this process stops when dropped, `server` the `pbox` serving
+    /// it if this process started it.
+    fn owned(env: env::Env, server: Option<Child>) -> Env {
+        Env { env, server: Mutex::new(server), owner: Some(process::id()) }
     }
 
     /// The pid of the `pbox` this process started, if any (the lock let
@@ -315,6 +334,41 @@ impl Env {
     }
 }
 
+impl Drop for Env {
+    /// An owned environment stopped (if it is still there), in the process
+    /// that made it alone: a forked child has a copy of the handle.
+    fn drop(&mut self) {
+        if self.owner == Some(process::id()) {
+            ended_on_drop(|| self.end_detached());
+        }
+    }
+}
+
+impl Snapshot {
+    fn owned(snapshot: env::Snapshot) -> Snapshot {
+        Snapshot { snapshot, owner: process::id() }
+    }
+}
+
+impl Drop for Snapshot {
+    /// Stopped (if it is still there), in the process that made it alone.
+    fn drop(&mut self) {
+        if self.owner == process::id() {
+            ended_on_drop(|| self.snapshot.stop());
+        }
+    }
+}
+
+/// `end` run as a handle is dropped, the GIL let go for it while Python
+/// is up (not as it shuts down), its error dropped: an object's end has
+/// no caller to raise to.
+fn ended_on_drop(end: impl Fn() -> io::Result<()> + Sync) {
+    let ended = Python::try_attach(|py| py.detach(&end));
+    if ended.is_none() {
+        let _ = end();
+    }
+}
+
 #[pymethods]
 impl Snapshot {
     #[getter]
@@ -324,14 +378,14 @@ impl Snapshot {
 
     /// A new environment in the snapshot's state.
     fn branch(&self, py: Python<'_>) -> PyResult<Env> {
-        Ok(Env::of(py.detach(|| self.snapshot.branch()).map_err(ended)?))
+        Ok(Env::owned(py.detach(|| self.snapshot.branch()).map_err(ended)?, None))
     }
 
     /// `copies` new environments in the snapshot's state, each as
     /// `branch`'s.
     fn branches(&self, py: Python<'_>, copies: u32) -> PyResult<Vec<Env>> {
         let made = py.detach(|| self.snapshot.branches(copies)).map_err(ended)?;
-        Ok(made.into_iter().map(Env::of).collect())
+        Ok(made.into_iter().map(|env| Env::owned(env, None)).collect())
     }
 
     /// The snapshot's checkpoint named `name` (a recorded environment's),
@@ -369,8 +423,8 @@ impl Snapshot {
 /// `entrypoint` of "" and no `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
 /// it: `8g`; `publish` an address as `--publish` takes it, False for
-/// none, and by default a free one); it ends with this process unless
-/// `detach`. Not up within `timeout` seconds, its `pbox` is killed and
+/// none, and by default a free one); it ends once dropped, and with
+/// this process, unless `detach`. Not up within `timeout` seconds, its `pbox` is killed and
 /// `Timeout` raised, saying what its threads were doing (not with
 /// `detach`, whose `pbox` forks the server, which a kill would miss).
 #[pyfunction]
@@ -426,8 +480,8 @@ fn run(
 }
 
 /// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
-/// restore <file>`; it stays until stopped (`stop`, or a `with` block's
-/// end), or this process ends.
+/// restore <file>`; it stays until stopped (`stop`, a `with` block's end,
+/// or dropped), or this process ends.
 #[pyfunction]
 fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
     kept(py, &["restore".into(), path.into_os_string()])
@@ -453,7 +507,7 @@ fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
         }
         let name = String::from_utf8_lossy(&made.stdout);
         let snapshot = env::Snapshot::open(&picobox_runtime::store::data_dir(), name.trim());
-        Ok(Snapshot { snapshot: snapshot.map_err(ended)? })
+        Ok(Snapshot::owned(snapshot.map_err(ended)?))
     })
 }
 
@@ -502,9 +556,9 @@ fn started(
         let env = env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?;
         if detach {
             server.wait()?; // `pbox run -d` exits once the environment is up
-            return Ok(Env::of(env));
+            return Ok(Env::opened(env));
         }
-        Ok(Env { env, server: Mutex::new(Some(server)) })
+        Ok(Env::owned(env, Some(server)))
     })
 }
 

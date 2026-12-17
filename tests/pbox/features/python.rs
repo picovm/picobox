@@ -244,6 +244,39 @@ time.sleep(600)
     }
 }
 
+/// A handle that made its environment or snapshot stops it once dropped
+/// (a harness's exception drops what it held), what `Env.open` and
+/// `detach` gave do not.
+#[test]
+fn a_dropped_handle_stops_what_it_made() {
+    let script = r#"
+import gc, os, sys, picobox
+image, dir = sys.argv[1:]
+journal = os.path.join(dir, "journal")
+def names():
+    return {status["name"] for status in picobox.list()}
+env = picobox.run(image, journal=journal)
+at = env.exec(["true"]).index
+made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.replay(journal, at=at)]
+made.append(made[-1].branch())
+gone = [m.name for m in made]
+detached = picobox.run(image, detach=True)
+kept = [detached.name]
+picobox.Env.open(detached.name)  # dropped at once
+del env, made, detached
+gc.collect()
+assert not names() & set(gone), names() & set(gone)
+assert set(kept) <= names(), kept
+picobox.Env.open(kept[0]).stop()
+print("ok")
+"#;
+    let dir = scratch("dropped");
+    let ran = python().args(["-c", script, &reference("busybox")]).arg(&dir).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
 /// What a harness asks the CLI for: the version (`pbox --version`'s
 /// commit, as a PEP 440 local label), files copied out (`download`, as
 /// `pbox cp`), and an image built and removed
