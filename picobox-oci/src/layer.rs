@@ -1,9 +1,8 @@
 //! `pbox build`'s layers, made into our format and stored: a RUN's or a
 //! COPY's changes over its image, from what init's `dump --changed` writes.
 
-use crate::builder::{Kind, LayerBuilder, Node};
-use picobox_abi::transfer::{DELETED, DIR, FILE, LINK, SYMLINK};
-use picobox_runtime::env::{Env, Named, bytes, read_entry};
+use crate::builder::LayerBuilder;
+use picobox_runtime::env::Env;
 use picobox_runtime::oci::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
 };
@@ -19,46 +18,12 @@ use std::path::Path;
 /// (`store_layer`), not a tar, as no registry's layer is.
 const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 
-/// A second in ns, the format's times' unit (the dump's are seconds).
-const SEC: i64 = 1_000_000_000;
-
-/// The layer of a run's changes, the stream init's `dump --changed`
-/// writes (each entry, and a whiteout for each name gone), stored
-/// (`store_layer`): its hex and size.
+/// The layer of a run's changes, the tar init's `dump --changed` writes
+/// (each entry, and a whiteout for each name gone), read as a pulled
+/// layer is (`import::entries`) and stored (`store_layer`): its hex and
+/// size.
 fn changes(data: &Path, dump: impl Read) -> Result<(String, u64), Box<dyn Error>> {
-    store_layer(data, |layer| {
-        let mut dump = io::BufReader::new(dump);
-        while let Some(Named { entry, path }) = read_entry(&mut dump)? {
-            let path = path.into_os_string().into_string();
-            let path = path.map_err(|p| format!("{p:?}: not UTF-8"))?;
-            let kind = match entry.kind {
-                DELETED => {
-                    layer.whiteout(&path);
-                    continue;
-                }
-                FILE => layer.file((&mut dump).take(entry.len))?,
-                DIR => Kind::Dir { opaque: false, implied: false },
-                SYMLINK => Kind::Symlink(String::from_utf8(bytes(&mut dump, entry.len)?)?),
-                LINK => {
-                    // The same file as the dump's earlier entry it names.
-                    let first = String::from_utf8(bytes(&mut dump, entry.len)?)?;
-                    let node = layer
-                        .get(&first)
-                        .ok_or_else(|| format!("{path}: a link to {first}, not made"))?;
-                    let node = node.clone();
-                    layer.insert(&path, node);
-                    continue;
-                }
-                _ => continue, // a device or fifo: our layer has /dev's (`import::layer`)
-            };
-            let secs = i64::try_from(entry.mtime).ok();
-            let ns = secs.and_then(|secs| secs.checked_mul(SEC));
-            let mtime = ns.ok_or_else(|| format!("{path}: an mtime past 2262"))?;
-            let node = Node { kind, mode: entry.mode, uid: entry.uid, gid: entry.gid, mtime };
-            layer.insert(&path, node);
-        }
-        Ok(())
-    })
+    store_layer(data, |layer| crate::import::entries(io::BufReader::new(dump), layer))
 }
 
 /// What `env`'s run changed (`Env::changed`), as a layer (`changes`), then
@@ -198,19 +163,18 @@ impl<W: Write> Write for Hashing<W> {
     }
 }
 
-/// Images of fixtures, a dump's stream as `dump --changed` writes it, over
-/// a base image of `BASE`, read back from the store.
+/// Images of fixtures, a tar as `dump --changed` writes it, over a base
+/// image of `BASE`, read back from the store.
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::{Mapped, TAR, file, plain_layer, put_image, store};
     use crate::sha256;
     use picobox_abi::image::ROOT;
-    use picobox_abi::transfer::{END, Entry, OTHER};
     use picobox_runtime::ImageFile;
-    use picobox_runtime::env;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
+    use tar::EntryType;
 
     /// The base image's one layer.
     const BASE: [(&str, &[u8]); 6] = [
@@ -281,34 +245,54 @@ mod tests {
         }
     }
 
-    /// A stream as `dump --changed` writes it: each entry root's, of mtime 1000.
-    struct Dump(Vec<u8>);
+    /// A tar as `dump --changed` writes it: each entry root's, of mtime
+    /// 1000.
+    struct Dump(tar::Builder<Vec<u8>>);
 
     impl Dump {
-        fn entry(&mut self, kind: u8, path: &str, mode: u32, data: &[u8]) {
-            env::put(&mut self.0, kind, mode, 1000, path.as_bytes(), data);
+        fn entry(&mut self, kind: EntryType, path: &str, mode: u32, data: &[u8]) {
+            self.entry_at(kind, path, mode, data, 1000);
+        }
+
+        fn entry_at(&mut self, kind: EntryType, path: &str, mode: u32, data: &[u8], mtime: u64) {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_mode(mode);
+            header.set_mtime(mtime);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_size(if kind == EntryType::Link { 0 } else { data.len() as u64 });
+            if kind == EntryType::Link {
+                let target = std::str::from_utf8(data).unwrap();
+                self.0.append_link(&mut header, path, target).unwrap();
+            } else {
+                self.0.append_data(&mut header, path, data).unwrap();
+            }
         }
 
         fn file(&mut self, path: &str, data: &[u8]) {
-            self.entry(FILE, path, 0o644, data);
+            self.entry(EntryType::Regular, path, 0o644, data);
         }
 
         fn dir(&mut self, path: &str) {
-            self.entry(DIR, path, 0o755, b"");
+            self.entry(EntryType::Directory, path, 0o755, b"");
         }
 
         fn gone(&mut self, path: &str) {
-            self.entry(DELETED, path, 0, b"");
+            let whiteout = match path.rsplit_once('/') {
+                Some((dir, name)) => format!("{dir}/.wh.{name}"),
+                None => format!(".wh.{path}"),
+            };
+            self.entry(EntryType::Regular, &whiteout, 0, b"");
         }
 
-        fn end(mut self) -> Vec<u8> {
-            self.0.extend([END; Entry::LEN]);
-            self.0
+        fn end(self) -> Vec<u8> {
+            self.0.into_inner().unwrap()
         }
     }
 
     fn dump() -> Dump {
-        Dump(Vec::new())
+        Dump(tar::Builder::new(Vec::new()))
     }
 
     fn some(data: &[u8]) -> Option<Vec<u8>> {
@@ -373,13 +357,14 @@ mod tests {
         let store = Store::new("kinds");
         let long = "l".repeat(120);
         let mut tar = dump();
-        tar.entry(OTHER, "p", 0o644, b"");
-        let (path_len, len) = (long.len() as u32, 1);
-        let head =
-            Entry { kind: FILE, mode: 0o600, uid: 3_000_000, gid: 7, mtime: 1000, path_len, len };
-        tar.0.extend(head.bytes());
-        tar.0.extend(long.as_bytes());
-        tar.0.extend(b"x");
+        tar.entry(EntryType::Fifo, "p", 0o644, b"");
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o600);
+        header.set_mtime(1000);
+        header.set_uid(3_000_000);
+        header.set_gid(7);
+        header.set_size(1);
+        tar.0.append_data(&mut header, &long, &b"x"[..]).unwrap();
         let image = store.image(tar);
         assert_eq!(image.read(&long), some(b"x"));
         let base = image.base();
@@ -396,7 +381,7 @@ mod tests {
         let store = Store::new("link");
         let mut tar = dump();
         tar.file("hl", b"hl");
-        tar.entry(LINK, "hl2", 0o644, b"hl");
+        tar.entry(EntryType::Link, "hl2", 0o644, b"hl");
         let image = store.image(tar);
         assert_eq!(image.read("hl2"), some(b"hl"));
         assert_eq!(image.ino("hl2"), image.ino("hl"));
@@ -444,10 +429,7 @@ mod tests {
         let before = files();
         let mut t = dump();
         t.file("ok", b"ok");
-        let (mtime, path_len) = (u64::MAX, 5);
-        let head = Entry { kind: FILE, mode: 0o644, uid: 0, gid: 0, mtime, path_len, len: 0 };
-        t.0.extend(head.bytes());
-        t.0.extend(b"later");
+        t.entry_at(EntryType::Regular, "later", 0o644, b"", u64::MAX >> 1);
         let error = changes(&store.data, &t.end()[..]).unwrap_err().to_string();
         assert!(error.contains("later: an mtime past 2262"), "{error}");
         assert_eq!(files(), before, "a refused layer left a file");

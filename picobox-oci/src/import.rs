@@ -6,7 +6,7 @@
 use crate::builder::{Changeset, Kind, LayerBuilder, Node};
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 /// A second in ns, the format's times' unit (tar's are seconds).
@@ -36,9 +36,21 @@ pub fn layer_from(
     let layer: Box<dyn Read + '_> =
         if gzip { Box::new(flate2::read::GzDecoder::new(stream)) } else { Box::new(stream) };
     let mut builder = LayerBuilder::new(BufWriter::new(out))?;
+    entries(layer, &mut builder)?;
+    Ok(builder.finish()?)
+}
+
+/// Each entry of the tar `layer` into `builder`: a pulled layer's, or a
+/// build step's (`crate::layer`).
+pub(crate) fn entries<W: Write>(
+    layer: impl Read,
+    builder: &mut LayerBuilder<W>,
+) -> Result<(), Box<dyn Error>> {
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
-        let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
+        let path = entry.path()?;
+        let path = path.to_str().ok_or_else(|| format!("{}: not UTF-8", path.display()))?;
+        let path = path.to_owned();
         if path.split('/').any(|c| c == "..") {
             return Err(format!("layer path with ..: {path}").into());
         }
@@ -68,7 +80,7 @@ pub fn layer_from(
         let header = entry.header();
         let (mode, uid, gid) = (header.mode()?, header.uid()?, header.gid()?);
         let ns = i64::try_from(header.mtime()?).ok().and_then(|secs| secs.checked_mul(SEC));
-        let mtime = ns.ok_or("an mtime past 2262")?;
+        let mtime = ns.ok_or_else(|| format!("{path}: an mtime past 2262"))?;
         let ty = header.entry_type();
         let link = entry.link_name_bytes().map_or_default(|t| t.into_owned());
         let link = String::from_utf8(link).map_err(|_| format!("non-UTF-8 link at {path}"))?;
@@ -94,7 +106,7 @@ pub fn layer_from(
         let node = Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime };
         builder.insert(&path, node);
     }
-    Ok(builder.finish()?)
+    Ok(())
 }
 
 /// Convert images built here, and read them back merged

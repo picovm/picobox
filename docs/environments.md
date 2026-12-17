@@ -117,7 +117,7 @@ Init starts with three VM channel sockets pre-opened:
 
 `CONTROL` carries **the exec protocol** (the third of
 [design.md](design.md)'s three interfaces) bidirectionally, framed as a type
-byte, a little-endian `u32` length, and a payload (`picobox-abi`'s `init`
+byte, a little-endian `u32` length, and a payload (`picobox-abi`'s `control`
 module, which init and the host both use).
 
 ### Startup

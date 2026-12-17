@@ -1,11 +1,14 @@
-//! `/pbox-init dump <path>` writes what is under the path to stdout as the
-//! file stream (`picobox_abi::transfer::Entry`); `load` (load.rs) reads one. The
-//! path itself, if a symlink, is what it leads to (a COPY --from's source,
-//! a download's); symlinks under it stay symlinks. /proc, /dev and /sys are
-//! skipped, and sockets left out. `dump --changed` writes what the run
-//! changed instead, from the kernel's /proc/diff, for a RUN's layer
-//! (docs/images.md, "Building layers"). An error ends the tool, its path
-//! and errno on stderr, exit code 1.
+//! `/pbox-init dump <path>` writes what is under the path to stdout as a
+//! tar (`picobox_abi::tar`); `load` (load.rs) reads one. The path itself, if a
+//! symlink, is what it leads to (a COPY --from's source, a download's);
+//! symlinks under it stay symlinks. A directory is named `.`, what is in
+//! it by its names under it, and its entry comes again after them, for
+//! the times what went in changed; a file is named by its own name. /proc, /dev and
+//! /sys are skipped, and sockets left out. `dump --changed` writes what
+//! the run changed instead, from the kernel's /proc/diff, as a layer: a
+//! name gone a whiteout (`.wh.<name>`), names from the root (docs/images.md,
+//! "Building layers"). An error ends the tool, its path and errno on
+//! stderr, exit code 1.
 
 use crate::sys::*;
 use core::cmp::Ordering;
@@ -14,7 +17,8 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::transfer::*;
+use picobox_abi::diff::{ADDED, CHANGED, DELETED};
+use picobox_abi::tar::{self, *};
 
 pub const PATH_MAX: usize = 4096;
 /// Room for the names of files with more than one (`Dump::links`); mapped
@@ -31,8 +35,11 @@ const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 const D_TYPE: usize = offset_of!(linux_dirent64, d_type);
 
 struct Dump {
-    /// The next statx is the path's own, which follows a symlink.
-    at_top: bool,
+    /// The end of `dump <path>`'s path in `path`, whose statx follows a
+    /// symlink; 0 for `dump --changed`.
+    top: usize,
+    /// Where an entry's name starts in `path`.
+    start: usize,
     /// The entry's path, NUL-ended.
     path: [u8; PATH_MAX + 1],
     out: Out,
@@ -52,7 +59,8 @@ pub fn tool(args: &[*const u8]) -> ! {
     }
     let (Some(path), None) = (args.next(), args.next()) else { usage() };
     let mut dump = Dump {
-        at_top: true,
+        top: 0,
+        start: 1,
         path: [0; PATH_MAX + 1],
         out: Out { bytes: [0; 1 << 16], used: 0 },
         links: mapped(LINKS, path),
@@ -62,9 +70,20 @@ pub fn tool(args: &[*const u8]) -> ! {
         dump.changed();
     } else {
         let end = dump.set_path(path);
+        dump.top = end;
+        // A directory's names start after its own `/`; a file's, after
+        // its directory's.
+        let is_dir = dump.statx(end).stx_mode as u32 & S_IFMT == S_IFDIR;
+        dump.start = if !is_dir {
+            path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1)
+        } else if path.ends_with(b"/") {
+            end
+        } else {
+            end + 1
+        };
         dump.entry(end);
     }
-    dump.out.put(&[END; Entry::LEN]);
+    zeros(2 * BLOCK, &mut |b| dump.out.put(b));
     dump.out.flush();
     exit(0)
 }
@@ -95,7 +114,6 @@ impl Dump {
     fn changed(&mut self) {
         const PATH: &CStr = c"/proc/diff";
         const CHANGES: &[u8] = PATH.to_bytes();
-        self.at_top = false;
         let records: &mut [u8] = mapped(RECORDS, CHANGES);
         let fd = check(CHANGES, syscall!(__NR_open, PATH.as_ptr(), O_RDONLY | O_CLOEXEC));
         let mut len = 0;
@@ -143,7 +161,8 @@ impl Dump {
         self.other_names();
     }
 
-    /// The entry at `path[..end]`, and what is under it.
+    /// The entry at `path[..end]`, and what is under it, then the entry
+    /// again for a directory (`load` sets its times after what is in it).
     fn entry(&mut self, end: usize) {
         // The kernel's own.
         if matches!(&self.path[..end], b"/proc" | b"/dev" | b"/sys") {
@@ -152,6 +171,7 @@ impl Dump {
         let x = self.write(end);
         if x.stx_mode as u32 & S_IFMT == S_IFDIR {
             self.each(end, |dump, child, _, _| dump.entry(child));
+            self.write(end);
         }
     }
 
@@ -202,12 +222,18 @@ impl Dump {
         self.path[end] = 0;
     }
 
-    /// A `DELETED` entry: `path[..end]` is gone from the image.
+    /// A whiteout: `path[..end]` is gone from the image.
     fn gone(&mut self, end: usize) {
-        let path_len = (end - 1) as u32; // without its leading `/`
-        let head = Entry { kind: DELETED, mode: 0, uid: 0, gid: 0, mtime: 0, path_len, len: 0 };
-        self.out.put(&head.bytes());
-        self.out.put(&self.path[1..end]);
+        if end + 4 > PATH_MAX {
+            fail(&self.path[..end], ENAMETOOLONG)
+        }
+        // `.wh.` before its last name, in place: the next record sets the
+        // path anew.
+        let cut = self.path[..end].iter().rposition(|&c| c == b'/').unwrap() + 1;
+        self.path.copy_within(cut..end, cut + 4);
+        self.path[cut..cut + 4].copy_from_slice(b".wh.");
+        let head = Head { kind: FILE, ..Head::default() };
+        tar::put(&head, &self.path[1..end + 4], b"", &mut |b| self.out.put(b));
     }
 
     /// The names not yet written of the files written with more than one
@@ -241,21 +267,26 @@ impl Dump {
         }
     }
 
-    /// The entry of the file at `path[..end]`: its head, its path, its
-    /// data; its statx.
+    /// The entry of the file at `path[..end]`: its header (and its name's
+    /// and link's entries, if long), its data; its statx.
     // Not inlined: its buffers stay off the walk's stack, a frame each level.
     #[inline(never)]
+    #[optimize(size)]
     fn write(&mut self, end: usize) -> statx {
         let x = self.statx(end);
         let kind = x.stx_mode as u32 & S_IFMT;
-        let start = self.path[..end].iter().take_while(|&&c| c == b'/').count();
-        if start == end {
-            return x; // the root: no entry
-        }
+        let start = self.start;
         let first =
             if kind == S_IFREG && x.stx_nlink > 1 { self.first_name(&x, start..end) } else { None };
+        let name: &[u8] = if end == self.top && kind == S_IFDIR {
+            b"."
+        } else if start == end {
+            return x; // a layer's root: no entry
+        } else {
+            &self.path[start..end]
+        };
         let mut target = [0u8; PATH_MAX];
-        let (kind, data): (u8, &[u8]) = match (kind, first) {
+        let (kind, link): (u8, &[u8]) = match (kind, first) {
             (_, Some(first)) => (LINK, &self.links[first]),
             (S_IFREG, _) => (FILE, &[]),
             (S_IFLNK, _) => {
@@ -263,24 +294,23 @@ impl Dump {
                 (SYMLINK, &target[..len as usize])
             }
             (S_IFDIR, _) => (DIR, &[]),
-            (S_IFCHR | S_IFBLK | S_IFIFO, _) => (OTHER, &[]),
+            (S_IFCHR, _) => (CHAR, &[]),
+            (S_IFBLK, _) => (BLOCK_DEVICE, &[]),
+            (S_IFIFO, _) => (FIFO, &[]),
             _ => return x, // a socket
         };
-        let len = if kind == FILE { x.stx_size } else { data.len() as u64 };
-        let head = Entry {
+        let head = Head {
             kind,
             mode: x.stx_mode as u32 & 0o7777,
             uid: x.stx_uid,
             gid: x.stx_gid,
             mtime: x.stx_mtime.tv_sec.max(0) as u64,
-            path_len: (end - start) as u32,
-            len,
+            size: if kind == FILE { x.stx_size } else { 0 },
         };
-        self.out.put(&head.bytes());
-        self.out.put(&self.path[start..end]);
-        self.out.put(data);
+        tar::put(&head, name, link, &mut |b| self.out.put(b));
         if kind == FILE {
-            self.copy(end, len);
+            self.copy(end, head.size);
+            zeros(padding(head.size), &mut |b| self.out.put(b));
         }
         x
     }
@@ -352,12 +382,11 @@ impl Dump {
         close(fd);
     }
 
-    fn statx(&mut self, end: usize) -> statx {
+    fn statx(&self, end: usize) -> statx {
         // SAFETY: a C struct of integers: all zeros is a value.
         let mut x: statx = unsafe { core::mem::zeroed() };
         let path = self.path.as_ptr();
-        let flags = if self.at_top { 0 } else { AT_SYMLINK_NOFOLLOW };
-        self.at_top = false;
+        let flags = if end == self.top { 0 } else { AT_SYMLINK_NOFOLLOW };
         let got = syscall!(__NR_statx, AT_FDCWD, path, flags, STATX_BASIC_STATS, &raw mut x);
         self.check(end, got);
         x

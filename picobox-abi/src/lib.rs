@@ -1,6 +1,7 @@
 //! The interface between the VMM and the guest kernel; in `control` the
-//! exec protocol between the host and our init, and in `transfer` what
-//! init's tools move. Each side depends on this
+//! exec protocol between the host and our init, in `diff` the kinds of the
+//! kernel's /proc/diff, which init reads, and in `tar` the tars init and
+//! the host move files in. Each side depends on this
 //! crate, so they can't disagree about it.
 //!
 //! The guest and the host exchange bytes on numbered channels by seven
@@ -32,11 +33,12 @@ pub use boot::*;
 pub use hypercall::*;
 pub use memory::*;
 
-// Init's protocol and its tools' stream, over a channel's bytes rather
-// than the call area: their own namespaces, as their short names (HEAD,
-// FILE, END) would read as the calls' here.
+// Init's protocol, over a channel's bytes rather than the call area,
+// /proc/diff's kinds, and the tar: their own namespaces, as their short
+// names (HEAD, ADDED, FILE) would read as the calls' here.
 pub mod control;
-pub mod transfer;
+pub mod diff;
+pub mod tar;
 
 // Our image format: what the host writes and the VMM maps, and the kernel
 // reads in place. Its own namespace too (ROOT, Meta, Inode).

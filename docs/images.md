@@ -214,13 +214,16 @@ run exits with code `125` and an error on stderr.
 `pbox build` ([running.md](running.md)) constructs images using the same
 content-addressed layer pipeline:
 
-- **`RUN` layers (`picobox-oci/src/layer.rs`):** The host makes, straight into
-  `LayerBuilder` with no tar between, a layer of what `pbox-init dump
-  --changed` writes: from the kernel's `/proc/diff` ([files.md](files.md)),
-  sorted by path, a whiteout for each image name gone, each entry changed in
-  place, and each name added with all under it (a renamed image tree read in
-  the guest, as the run left it). A name gone and added again is a whiteout
-  and then the entry, so a directory made again is opaque. A file written
+- **`RUN` layers (`picobox-oci/src/layer.rs`):** `pbox-init dump --changed`
+  writes the step's layer as a tar, which the host reads as it reads a
+  pulled layer's (`import::entries`): from the kernel's `/proc/diff`
+  ([files.md](files.md)),
+  sorted by path, a whiteout (`.wh.<name>`) for each image name gone, each
+  entry changed in place, and each name added with all under it (a renamed
+  image tree read in the guest, as the run left it; a directory's entry again
+  after what is in it). A name gone and added again is a whiteout and then
+  the entry, so a directory made again is opaque; a file the run named
+  `.wh.<name>` is a whiteout too, as in any layer. A file written
   with more than one name has all its names in the layer, as links to the
   first written: if any is not among what the list gives (a name the image
   has elsewhere), one walk of the tree finds the rest. An entry touched but
