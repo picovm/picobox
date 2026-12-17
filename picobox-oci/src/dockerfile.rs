@@ -190,10 +190,12 @@ fn is_through_ours(path: &str, ours: &[String]) -> bool {
     path.is_empty() || ours.iter().any(|ours| under(path, ours) || under(ours, path))
 }
 
-/// A stage ended: its name (`AS`, lowercased) and its image's manifest hex.
+/// A stage ended: its name (`AS`, lowercased), its image's manifest hex,
+/// and its ARGs, which a stage FROM it starts with.
 struct Stage {
     name: Option<String>,
     hex: String,
+    args: HashMap<String, String>,
 }
 
 /// A build after its FROM.
@@ -244,6 +246,7 @@ impl Building<'_> {
             return Err(format!("{}: a duplicate stage name", words[2]).into());
         }
         let earlier = self.stages.iter().find(|s| s.name == Some(reference.to_lowercase()));
+        self.args = earlier.map_or_default(|earlier| earlier.args.clone());
         self.image = match earlier {
             Some(earlier) => Manifest::read(self.data, &earlier.hex)?,
             None if reference == "scratch" => scratch(),
@@ -257,7 +260,6 @@ impl Building<'_> {
             }
         };
         self.stage = stage;
-        self.args.clear();
         self.workdirs.clear();
         Ok(())
     }
@@ -266,7 +268,8 @@ impl Building<'_> {
     /// named, for a later FROM or COPY --from.
     fn end(&mut self) -> Result<(), Box<dyn Error>> {
         let hex = self.store_named()?;
-        self.stages.push(Stage { name: self.stage.take(), hex });
+        let args = std::mem::take(&mut self.args);
+        self.stages.push(Stage { name: self.stage.take(), hex, args });
         Ok(())
     }
 
@@ -742,8 +745,8 @@ mod tests {
     /// A stage's ARGs, docker's scope: a global ARG (before the first
     /// FROM) is seen only once the stage declares it, given its value
     /// there, a default of its own over it; `--build-arg` over both. A
-    /// FROM begins a stage with none, nor its WORKDIRs; `scratch` has no
-    /// layers.
+    /// FROM begins a stage with none, nor its WORKDIRs, but a FROM of an
+    /// earlier stage, with that one's ARGs; `scratch` has no layers.
     #[test]
     fn a_stage_s_args() {
         let mut b = building(Path::new("/nowhere"));
@@ -756,6 +759,18 @@ mod tests {
         assert!(b.args.is_empty() && b.workdirs.is_empty());
         assert_eq!(b.image.manifest["layers"], json!([]));
         assert_eq!(b.image.config["rootfs"]["diff_ids"], json!([]));
+        // A stage FROM an earlier one keeps that one's ARGs, as BuildKit.
+        let data =
+            std::env::temp_dir().join(format!("pbox-build-stage-args-{}", std::process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        let hex = scratch().put(&data).unwrap();
+        let args = HashMap::from([("FLAVOR".into(), "debug".into())]);
+        b.stages.push(Stage { name: Some("base".into()), hex, args });
+        b.data = &data;
+        b.from("base").unwrap();
+        steps(&mut b, "ENV MODE=$FLAVOR\n").unwrap();
+        assert_eq!(b.image.config["config"]["Env"], json!(["MODE=debug"]));
+        fs::remove_dir_all(&data).unwrap();
     }
 
     /// COPY --from refuses our layer's paths, what is under them and the

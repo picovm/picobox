@@ -856,7 +856,8 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
     assert_eq!(again, first, "the image made again");
     drop(owned);
 }
-/// A multi-stage `pbox build`: global ARGs seen only where declared, and
+/// A multi-stage `pbox build`: global ARGs seen only where declared, a
+/// stage FROM a stage with its ARGs (`[hi]`, as docker buildx), and
 /// an image FROM scratch made of COPY --from by name, by number (owner,
 /// mode and symlinks kept), two sources, and an image. A second build is
 /// all hits; no stage's image keeps a name; a changed global ARG builds
@@ -897,7 +898,7 @@ fn a_multi_stage_build() {
     assert_eq!(cached, 0);
     let want = |greeting: &str| {
         format!(
-            "{greeting} {pid}\n{greeting} {pid}\n[]\n1000 1000 640\na\nb\nowned\nsym\n\
+            "{greeting} {pid}\n{greeting} {pid}\n[{greeting}]\n1000 1000 640\na\nb\nowned\nsym\n\
             linked\nsymbolic link\nbb\n"
         )
     };
