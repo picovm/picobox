@@ -312,6 +312,40 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
+/// Ctrl-C (SIGINT, here from a timer) during an `exec` raises
+/// KeyboardInterrupt at once, with a timeout or none, and the hang-up
+/// kills the command, the environment left running; a timeout still
+/// ends a command that never stops writing.
+#[test]
+fn a_signal_ends_a_command() {
+    let script = r#"
+import os, signal, sys, threading, time, picobox
+with picobox.run(sys.argv[1]) as env:
+    for kw in [{}, {"timeout": 60}]:
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+        start = time.monotonic()
+        try:
+            env.exec(["sleep", "60"], **kw)
+            raise AssertionError("not interrupted")
+        except KeyboardInterrupt:
+            pass
+        assert time.monotonic() - start < 10, time.monotonic() - start
+        deadline = time.monotonic() + 10
+        while env.exec(["pidof", "sleep"]).exit_code == 0:
+            assert time.monotonic() < deadline, "sleep left running"
+            time.sleep(0.05)
+    try:
+        env.exec(["yes"], timeout=0.5)
+        raise AssertionError("no timeout")
+    except picobox.Timeout as e:
+        assert e.stdout.startswith(b"y\n"), e.stdout[:10]
+print("ok")
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
 /// What a harness asks the CLI for: the version (`pbox --version`'s
 /// commit, as a PEP 440 local label), files copied out (`download`, as
 /// `pbox cp`), and an image built and removed

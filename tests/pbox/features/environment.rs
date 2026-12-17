@@ -28,9 +28,9 @@ static FORKING: Mutex<()> = Mutex::new(());
 /// the exit code.
 const NONCE: &str = "5eb7c0de";
 
-/// An exec's deadline ends a command that never stops writing (`yes`),
-/// as it does one that writes nothing: every read finding output must
-/// not hold the deadline off.
+/// An exec's check, here a deadline, ends a command that never stops
+/// writing (`yes`), as it does one that writes nothing: every read
+/// finding output must not hold the check off.
 #[test]
 fn a_deadline_ends_a_command_that_keeps_writing() {
     let served = Served::start("deadline-writing");
@@ -38,9 +38,13 @@ fn a_deadline_ends_a_command_that_keeps_writing() {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let argv = ["yes".to_owned()];
-        let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut check = || {
+            let is_past = std::time::Instant::now() >= deadline;
+            if is_past { Err(io::ErrorKind::TimedOut.into()) } else { Ok(()) }
+        };
         let (out, err) = (&mut io::sink(), &mut io::sink());
-        let ran = env.exec("", "", &argv, &[], 0, deadline, None, out, err);
+        let ran = env.exec("", "", &argv, &[], 0, Some(&mut check), None, out, err);
         let _ = done.send(ran.map(|_| ()).map_err(|e| e.kind()));
     });
     let ran = ended.recv_timeout(std::time::Duration::from_secs(30));

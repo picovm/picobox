@@ -4,7 +4,8 @@
 //! many threads could deadlock its child on a lock another thread held)
 //! and attaches to the new environment's API socket; everything else
 //! is a request on that socket, in this process, on the caller's thread
-//! (a command's timeout is the socket's: `Env::exec`'s deadline).
+//! (a command's timeout and Python's signals are checked by `Env::exec`
+//! as it waits).
 
 use picobox_runtime::env;
 use pyo3::create_exception;
@@ -142,8 +143,12 @@ impl Env {
     /// `stdin` its input, as `pbox exec` does. Past `timeout` seconds the
     /// whole environment is stopped, not the command alone, and `Timeout`
     /// raised: a hang-up can't end a command spinning without syscalls,
-    /// which runs until the host stops the environment. A command that
-    /// didn't finish raises with its `stdout` and `stderr` as far as they came.
+    /// which runs until the host stops the environment. A signal's
+    /// exception (Ctrl-C's KeyboardInterrupt), checked for every 100 ms
+    /// as it runs, is raised at once, the command left by a hang-up,
+    /// which kills it as it ends a command (one spinning without
+    /// syscalls runs on). A command that didn't finish raises with its
+    /// `stdout` and `stderr` as far as they came.
     /// With `stat`, its guest instructions are counted (`instructions`).
     #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None, stat=false))]
     #[allow(clippy::too_many_arguments)] // Python's keywords, each its own
@@ -168,9 +173,30 @@ impl Env {
         let ran = py.detach(|| {
             // None for no input: no thread to send it.
             let stdin = (!stdin.is_empty()).then(|| Box::new(io::Cursor::new(stdin)) as _);
-            let ran = self
-                .env
-                .exec(&cwd, &user, &argv, &vars, flags, deadline, stdin, &mut out, &mut err);
+            let mut signalled = None;
+            let mut check = || {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Python::attach(|py| py.check_signals()).map_err(|raised| {
+                    signalled = Some(raised);
+                    io::ErrorKind::Interrupted.into()
+                })
+            };
+            let ran = self.env.exec(
+                &cwd,
+                &user,
+                &argv,
+                &vars,
+                flags,
+                Some(&mut check),
+                stdin,
+                &mut out,
+                &mut err,
+            );
+            if let Some(raised) = signalled {
+                return Err(raised);
+            }
             match ran {
                 // Past its limit: what the server's threads were doing,
                 // then the environment stopped, which ends the command.

@@ -13,7 +13,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
@@ -53,8 +53,10 @@ impl Env {
     /// `err` as they come; returns its exit code, the journal index after
     /// it, and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
     /// counts. With `TERMINAL` (`pbox exec -t`), `stdin` is typed on a
-    /// terminal, and what it shows is `out`'s. Past `deadline`, it fails
-    /// `TimedOut`, hanging up, which kills the command.
+    /// terminal, and what it shows is `out`'s. `check`, if any, runs at
+    /// least every `CHECK_EVERY` while the command runs (a caller's
+    /// deadline, its signals); its error ends the exec, hanging up, which
+    /// kills the command.
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
@@ -63,7 +65,7 @@ impl Env {
         argv: &[String],
         env: &[String],
         flags: u8,
-        deadline: Option<Instant>,
+        check: Option<&mut dyn FnMut() -> io::Result<()>>,
         stdin: Option<Box<dyn Read + Send>>,
         out: &mut dyn Write,
         err: &mut dyn Write,
@@ -99,7 +101,7 @@ impl Env {
                 }
             });
         }
-        let ran = replies(&mut s, out, err, deadline);
+        let ran = replies(&mut s, out, err, check);
         let _ = s.shutdown(std::net::Shutdown::Both);
         ran
     }
@@ -223,31 +225,36 @@ pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
     Ok(made)
 }
 
+/// How often `Env::exec`'s `check` runs while a command runs.
+const CHECK_EVERY: Duration = Duration::from_millis(100);
+
 /// A command's replies on `s`, its output to `out` and its errors to `err`
 /// as they come, until its exit code, journal index, and count, if any;
-/// `TimedOut` past `deadline`.
+/// `check`'s error, if it fails.
 fn replies(
     s: &mut UnixStream,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    deadline: Option<Instant>,
+    mut check: Option<&mut dyn FnMut() -> io::Result<()>>,
 ) -> io::Result<Exited> {
+    let mut checked = Instant::now();
     loop {
-        if let Some(deadline) = deadline {
-            // Checked before each read, not only by its timeout: a command
-            // that never stops writing (`yes`) has a reply for every read.
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::ErrorKind::TimedOut.into());
+        // Waited for a whole message at a time, as the server writes one,
+        // and checked each `CHECK_EVERY`, replies or not: a command that
+        // never stops writing (`yes`) always has one to read.
+        if let Some(check) = check.as_deref_mut() {
+            loop {
+                let is_ready = is_readable(s.as_raw_fd(), CHECK_EVERY.as_millis() as i32);
+                if is_ready && checked.elapsed() < CHECK_EVERY {
+                    break;
+                }
+                check()?;
+                checked = Instant::now();
             }
-            s.set_read_timeout(Some(left))?;
         }
         // Of kind UnexpectedEof, as the environment's end is.
         let ended = || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
-        let (kind, payload) = read_message(s).map_err(|e| match e.kind() {
-            io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
-            _ => ended(),
-        })?;
+        let (kind, payload) = read_message(s).map_err(|_| ended())?;
         let to: &mut dyn Write = match kind {
             reply::EXITED => {
                 return protocol::read_exited(&payload).ok_or_else(ended);

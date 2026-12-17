@@ -56,9 +56,13 @@ fn stress() {
     let (mut rounds, mut failed, mut first) = (0, 0, None);
     let mut gone = None;
     while Instant::now() < end {
-        let deadline = Some(Instant::now() + ROUND);
+        let deadline = Instant::now() + ROUND;
+        let mut check = || {
+            let is_past = Instant::now() >= deadline;
+            if is_past { Err(io::ErrorKind::TimedOut.into()) } else { Ok(()) }
+        };
         let (sink, errors) = (&mut io::sink(), &mut io::sink());
-        match env.exec("/", "", &argv, &[], 0, deadline, None, sink, errors) {
+        match env.exec("/", "", &argv, &[], 0, Some(&mut check), None, sink, errors) {
             Ok((0, ..)) => {}
             Ok(_) => failed += 1,
             Err(error) => {
