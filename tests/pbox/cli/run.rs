@@ -139,21 +139,15 @@ fn an_unknown_option_is_no_image() {
     }
 }
 
-/// `--publish` and `--no-publish` say one fact, so both at once (either
-/// order), or either twice, are refused as a misuse, exit 2, before any pull.
+/// `--no-publish` twice is refused as a misuse, exit 2, before any pull.
 #[test]
-fn publish_and_no_publish_are_one_or_the_other() {
-    let both = &["--publish", "127.1.0.1", "--no-publish"][..];
-    let reversed = &["--no-publish", "--publish", "127.1.0.1"];
-    let twice = &["--no-publish", "--no-publish"];
-    for flags in [both, reversed, twice] {
-        let args = [&["run", "-d"][..], flags, &["true"]].concat();
-        let ran = pbox_command().args(&args).env("ALL_PROXY", "http://127.0.0.1:9").output();
-        let ran = ran.unwrap();
-        let err = String::from_utf8_lossy(&ran.stderr);
-        assert_eq!(ran.status.code(), Some(2), "{args:?}: {err}");
-        assert!(err.contains("one, once") && !err.contains("pulling"), "{args:?}: {err}");
-    }
+fn no_publish_twice_is_refused() {
+    let args = ["run", "-d", "--no-publish", "--no-publish", "true"];
+    let ran = pbox_command().args(args).env("ALL_PROXY", "http://127.0.0.1:9").output();
+    let ran = ran.unwrap();
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{args:?}: {err}");
+    assert!(err.contains("once") && !err.contains("pulling"), "{args:?}: {err}");
 }
 
 /// A VM's RAM below 64 MiB or above 63 GiB, or a command past the boot

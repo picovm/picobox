@@ -5,8 +5,7 @@
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::server::{
-    Held, Served, Server, exit, exit_before_teardown, free_address, hold_address, serve,
-    serve_snapshot,
+    Held, Served, Server, exit, exit_before_teardown, free_address, serve, serve_snapshot,
 };
 use super::{pidfd, private_file, random_hex};
 use crate::checkpoint;
@@ -28,27 +27,11 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
 
-/// Where an environment's servers are on the host (`Options::addr`).
-#[derive(Default, Clone, Copy)]
-pub enum Addr {
-    /// A free address from `FIRST_FREE` up (`free_address`), as a
-    /// branch's is.
-    #[default]
-    Free,
-    /// `--publish`'s (`hold_address`).
-    At(Ipv4Addr),
-    /// `--no-publish`: nowhere, its servers its own.
-    Nowhere,
-}
-
-/// Where `addr` says the environment's listeners are, if anywhere, and
-/// the socket holding that address (`Held::at`).
-fn listen_at(addr: Addr) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
-    match addr {
-        Addr::Free => free_address().map(Some),
-        Addr::At(address) => hold_address(address).map(Some),
-        Addr::Nowhere => Ok(None),
-    }
+/// Where the environment's listeners are, if anywhere: a free address
+/// (`free_address`), as a branch's is, or none with `--no-publish`; and the
+/// socket holding it (`Held::at`).
+fn listen_at(no_publish: bool) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
+    if no_publish { Ok(None) } else { free_address().map(Some) }
 }
 
 /// How an environment is started (`pbox run -d`'s flags but `-d`): its
@@ -58,8 +41,8 @@ pub struct Options<'a> {
     /// `--journal`: its journal.
     pub journal: Option<&'a str>,
     pub entrypoint: Option<&'a str>,
-    /// `--publish`, `--no-publish`: where the guest's servers are on the host.
-    pub addr: Addr,
+    /// `--no-publish`: the guest's servers its own, at no address on the host.
+    pub no_publish: bool,
     /// `--name`: its name (none: a random one).
     pub name: Option<&'a str>,
     pub workdir: Option<&'a str>,
@@ -144,7 +127,7 @@ pub fn start(
     }
     let journal = opts.journal.map(absolute).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
-    let place = listen_at(opts.addr)?;
+    let place = listen_at(opts.no_publish)?;
     let addr = place.as_ref().map(|&(address, _)| address);
     let owner = opts.owner.map(pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound here

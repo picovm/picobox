@@ -908,8 +908,8 @@ impl Served {
         Served::start_on(name, "busybox", &["true"], false)
     }
 
-    /// Of python, its listeners the host's too at `LISTEN_AT`, as `pbox
-    /// run -d --publish`'s are at its address.
+    /// Of python, its listeners the host's too at `LISTEN_AT`, as an
+    /// environment's are at its address.
     fn listening(name: &str) -> Served {
         Served::start_on(name, "python", &["true"], true)
     }

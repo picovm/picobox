@@ -393,8 +393,8 @@ pub fn record<H: HostIo + Into<Captured>>(
     (run_on(image, &header.run, console, record, finish), journal)
 }
 
-/// Where the tests' VMs' servers are on the host (as `pbox run -d --publish`
-/// gives an environment one).
+/// Where the tests' VMs' servers are on the host (as an environment's are at
+/// its own address).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
 /// A free port on the host's `LISTEN_AT`, for a guest to listen on: a

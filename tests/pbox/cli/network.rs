@@ -49,22 +49,19 @@ fn journals_and_checkpoints_are_private() {
 }
 
 /// An environment's servers are reached from the host only at its
-/// `--publish` address, and at none with `--no-publish`. Two on one port
-/// each reach only their own; a guest's connect never reaches another's,
-/// not even at docker0's address. An address outside 127/8, in
-/// 127.0.0.0/24, or in use is refused, and is free again after a stop.
+/// own address (its record's), and at none with `--no-publish`. Two on one
+/// port each reach only their own; a guest's connect never reaches
+/// another's, not even at docker0's address. An address is free again
+/// after a stop.
 #[test]
 fn inbound_only_at_an_environments_own_addr() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let pid = std::process::id();
-    // In 127.1/16: 127.0.81.1 and up are environments' without `--publish`.
-    let (a_at, b_at) =
-        (format!("127.1.{}.1", pid % 200 + 20), format!("127.1.{}.2", pid % 200 + 20));
-    let start = |name: &str, addr: Option<&str>| {
+    let start = |name: &str, publish: bool| {
         let id = format!("{name}-{pid}");
-        let addr = addr.map_or(vec!["--no-publish"], |a| vec!["--publish", a]);
+        let flags: &[&str] = if publish { &[] } else { &["--no-publish"] };
         let image = reference("python");
-        let args = [&["run", "-d", "--name", &id][..], &addr, &[&image]].concat();
+        let args = [&["run", "-d", "--name", &id][..], flags, &[&image]].concat();
         let out = pbox_command().args(args).output().unwrap();
         (id, out.status.success(), String::from_utf8(out.stderr).unwrap())
     };
@@ -83,15 +80,12 @@ fn inbound_only_at_an_environments_own_addr() {
             }
         }
     };
-    let (none, ..) = start("inbound-none", None);
-    let (a, a_ok, _) = start("inbound-a", Some(&a_at));
-    let (b, b_ok, _) = start("inbound-b", Some(&b_at));
+    let (none, ..) = start("inbound-none", false);
+    let (a, a_ok, _) = start("inbound-a", true);
+    let (b, b_ok, _) = start("inbound-b", true);
     let _envs = [&none, &a, &b].map(|id| Stopping(id.clone()));
-    let refused = [&a_at, "127.0.0.9", "10.0.0.1", "nonsense"].map(|addr| {
-        let (id, ok, why) = start("inbound-refused", Some(addr));
-        pbox(&["rm", "-f", &id]);
-        (ok, why.contains(addr))
-    });
+    assert!(a_ok && b_ok);
+    let [a_at, b_at] = [&a, &b].map(|id| record(id)["addr"].as_str().unwrap().to_owned());
     serve_in(&none, port, &none);
     serve_in(&b, port, &b);
     // The guest's own server answers inside; nothing of it on the host.
@@ -124,8 +118,6 @@ for at in ('127.0.0.1', '{b_at}', '{bridge}'):
     for id in [&none, &b] {
         pbox(&["rm", "-f", id]);
     }
-    assert!(a_ok && b_ok);
-    assert_eq!(refused, [(false, true); 4]);
     assert_eq!(inside.trim(), none);
     assert_eq!(at_localhost, "connection refused");
     assert_eq!(from_a, "ConnectionRefusedError\n".repeat(3));
@@ -148,7 +140,7 @@ while True:
     assert!(started.status.success(), "the server in {env} didn't start");
 }
 
-/// Without `--publish`, each environment gets an address of its own
+/// Each environment gets an address of its own
 /// (127.0.81.1 and up), in its record: a server in each, on one port,
 /// answers at its own.
 #[test]

@@ -11,7 +11,7 @@ use picobox_runtime::env::{self, Source};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes};
+use pyo3::types::PyBytes;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
@@ -501,14 +501,13 @@ impl Snapshot {
 /// A new environment of `image` (its command, or `args`; none for an
 /// `entrypoint` of "" and no `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
-/// it: `8g`; `publish` an address as `--publish` takes it, False for
-/// none, and by default a free one); it ends once dropped, and with
+/// it: `8g`; `publish` False for `--no-publish`); it ends once dropped, and with
 /// this process, unless `detach`. Not up within `timeout` seconds, its `pbox` is killed and
 /// `Timeout` raised, saying what its threads were doing (not with
 /// `detach`, whose `pbox` forks the server, which a kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
-    image, args=Vec::new(), *, memory=None, publish=None, journal=None,
+    image, args=Vec::new(), *, memory=None, publish=true, journal=None,
     name=None, entrypoint=None, console=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
@@ -517,7 +516,7 @@ fn run(
     image: String,
     args: Vec<String>,
     memory: Option<Bound<'_, PyAny>>,
-    publish: Option<Bound<'_, PyAny>>,
+    publish: bool,
     journal: Option<PathBuf>,
     name: Option<String>,
     entrypoint: Option<String>,
@@ -531,17 +530,11 @@ fn run(
     let memory = memory.map(|size| size.str()).transpose()?;
     let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
-    // `publish=False`: `--no-publish`; an address: `--publish`; none: a free one.
-    let addr = match publish {
-        Some(addr) if addr.is_instance_of::<PyBool>() && !addr.is_truthy()? => {
-            flags.push("--no-publish".into());
-            None
-        }
-        addr => addr.map(|addr| addr.extract::<String>()).transpose()?,
-    };
+    if !publish {
+        flags.push("--no-publish".into());
+    }
     let options = [
         ("-m", memory),
-        ("--publish", addr),
         ("--journal", journal.map(|path| path.to_string_lossy().into_owned())),
         ("--name", name),
         ("--entrypoint", entrypoint),

@@ -144,15 +144,13 @@ address):
 Each `pbox run -d` and each branch claims an unused address in
 `127.0.81.1`–`127.0.255.255` (`free_address`), trying first one its
 process's pid picks, so about one bind whatever the environments
-listening, or a specific address in `127/8`
-outside `127.0.0.0/24` via `--publish 127.x.y.z` (`hold_address`). The
+listening; `pbox ls` and the environment's record say which. The
 environment process reserves its address by holding a host UDP socket on port
 `65535`, which is released automatically on exit.
 
 Because published listeners bind to the host's loopback, any local user on the
 host can reach them. On shared machines, start environments with `--no-publish`
-(combining `--no-publish` and `--publish`, or repeating either, exits with
-status `2`) and reach the guest via `exec`.
+(repeating it exits with status `2`) and reach the guest via `exec`.
 
 When an environment branches, the copy claims its own host address and
 re-listens on every port the original was listening on before resuming. If a

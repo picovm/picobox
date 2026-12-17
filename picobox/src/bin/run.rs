@@ -6,7 +6,7 @@ use super::args::{memory, reference, usage, value};
 use super::{pbox_oci, pid, print_name, stat_form};
 use picobox_abi::*;
 use picobox_runtime::counts::{self, Stat};
-use picobox_runtime::env::{Addr, Source, exit_before_teardown, is_readable};
+use picobox_runtime::env::{Source, exit_before_teardown, is_readable};
 use picobox_runtime::journal;
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
@@ -36,18 +36,12 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
             Some("--journal") => opts.env.journal = Some(value(&mut args)),
             Some("--entrypoint") => opts.env.entrypoint = Some(value(&mut args)),
             Some("--name") => opts.env.name = Some(value(&mut args)),
-            Some(flag @ ("--publish" | "--no-publish")) => {
-                if !matches!(opts.env.addr, Addr::Free) {
-                    eprintln!("pbox: --publish and --no-publish: one, once");
+            Some("--no-publish") => {
+                if opts.env.no_publish {
+                    eprintln!("pbox: --no-publish: once");
                     process::exit(2);
                 }
-                opts.env.addr = if flag == "--no-publish" {
-                    Addr::Nowhere
-                } else {
-                    let a = value(&mut args);
-                    let at = a.parse().map_err(|_| format!("{a}: not an address"))?;
-                    Addr::At(at)
-                };
+                opts.env.no_publish = true;
             }
             Some("-w") => opts.env.workdir = Some(value(&mut args)),
             Some("-e") => opts.vars.push(value(&mut args)),
@@ -66,7 +60,7 @@ struct Options<'a> {
     detach: bool,
     /// `-e K=V`s, over the image's environment.
     vars: Vec<&'a str>,
-    /// The run's and the environment's (`--publish`, `--no-publish` with `-d` alone).
+    /// The run's and the environment's (`--no-publish` with `-d` alone).
     env: picobox_runtime::env::Options<'a>,
     /// Not with `-d`.
     observers: Observers,
@@ -144,8 +138,8 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
         let (name, value) = pair.ok_or(format!("-e {var}: not K=V"))?;
         picobox_runtime::set_var(&mut header.run.exec.env, name, value);
     }
-    if !matches!(opts.env.addr, Addr::Free) && !opts.detach {
-        return Err("--publish and --no-publish are for an environment (-d)".into());
+    if opts.env.no_publish && !opts.detach {
+        return Err("--no-publish is for an environment (-d)".into());
     }
     if opts.env.owner.is_some() && !opts.detach {
         return Err("--end-with is for an environment (-d)".into());
