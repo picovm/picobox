@@ -5,7 +5,7 @@ use super::list::{Listing, listed, remove_with_record};
 use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::{is_readable, name_of};
 use crate::Exec;
-use picobox_abi::init::{HEAD, MOST_STDIN, STDIN, head};
+use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, head};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};

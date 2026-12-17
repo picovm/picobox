@@ -158,6 +158,6 @@ fn layer(out: impl Write) -> io::Result<Changeset> {
     }
     let zeros = io::repeat(0).take((INIT_ROOM - INIT.len()) as u64);
     let kind = builder.file(INIT.chain(zeros))?;
-    builder.insert(picobox_abi::init::INIT_NAME, Node::new(kind, 0o555));
+    builder.insert(picobox_abi::INIT_NAME, Node::new(kind, 0o555));
     builder.finish()
 }

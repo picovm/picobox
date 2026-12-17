@@ -1,6 +1,6 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs): `dump <path>` writes the path's files to stdout as the file
-//! stream (`picobox_abi::init::Head`), for copies out (`Env::download`),
+//! stream (`picobox_abi::transfer::Entry`), for copies out (`Env::download`),
 //! and `dump --changed` what the run changed, for a RUN's layer
 //! (`Env::changed`); `cat <path>` writes one file's bytes (`Env::read`);
 //! `load <dir>` reads a stream on stdin, for copies in (`Env::upload`,
@@ -9,7 +9,7 @@
 //! it.
 
 use super::Env;
-use picobox_abi::init::*;
+use picobox_abi::transfer::*;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -21,7 +21,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// Init's tool `args`, as a command.
 fn tool(args: &[&str]) -> Vec<String> {
-    let init = format!("/{}", picobox_abi::init::INIT_NAME);
+    let init = format!("/{}", picobox_abi::INIT_NAME);
     [init].into_iter().chain(args.iter().map(|s| s.to_string())).collect()
 }
 
@@ -71,7 +71,7 @@ impl Env {
             // The dump's first entry is `path` itself: a directory's
             // contents go into `dest`, a file to or into it.
             let first = read_entry(&mut dumped);
-            let is_dir = matches!(&first, Ok(Some(top)) if top.head.kind == DIR);
+            let is_dir = matches!(&first, Ok(Some(top)) if top.entry.kind == DIR);
             let loading = s.spawn(move || {
                 other.load(dest, is_dir, Box::new(input)).map_err(|e| e.to_string())
             });
@@ -147,7 +147,7 @@ impl Env {
         }
         let mut dumped = &out[..];
         match read_entry(&mut dumped)? {
-            Some(Entry { head, .. }) if head.kind == FILE => Ok(bytes(&mut dumped, head.len)?),
+            Some(Named { entry, .. }) if entry.kind == FILE => Ok(bytes(&mut dumped, entry.len)?),
             _ => Err(format!("{path}: not a file").into()),
         }
     }
@@ -179,7 +179,7 @@ impl Env {
 
 /// `stream` with its end, as `load` reads it.
 fn ended(mut stream: Vec<u8>) -> Box<dyn Read + Send> {
-    stream.extend([END; ENTRY]);
+    stream.extend([END; Entry::LEN]);
     Box::new(io::Cursor::new(stream))
 }
 
@@ -189,7 +189,7 @@ fn ended(mut stream: Vec<u8>) -> Box<dyn Read + Send> {
 /// out); devices and fifos left out; each directory again last, for the
 /// mtime what went in changed; then the stream's end.
 fn retarget(
-    first: Option<Entry>,
+    first: Option<Named>,
     dumped: &mut impl Read,
     top: &[u8],
     to: &mut impl Write,
@@ -198,26 +198,26 @@ fn retarget(
     let under = |path: &[u8]| path[top.len() + 1..].to_vec();
     let mut dirs = Vec::new();
     let mut next = first;
-    while let Some(Entry { head, path }) = next {
-        let data = bytes(dumped, head.len)?;
+    while let Some(Named { entry, path }) = next {
+        let data = bytes(dumped, entry.len)?;
         next = read_entry(dumped)?;
         let path = path.as_os_str().as_bytes();
-        let name = match head.kind {
+        let name = match entry.kind {
             OTHER => continue,
             DIR if path == top => continue,
             _ if path == top => own.to_vec(),
             _ => under(path),
         };
-        let data = if head.kind == LINK { under(&data) } else { data };
-        let head = Head { path_len: name.len() as u32, len: data.len() as u64, ..head };
-        let entry = [&head.bytes()[..], &name, &data].concat();
-        if head.kind == DIR {
-            dirs.extend(&entry);
+        let data = if entry.kind == LINK { under(&data) } else { data };
+        let entry = Entry { path_len: name.len() as u32, len: data.len() as u64, ..entry };
+        let out = [&entry.bytes()[..], &name, &data].concat();
+        if entry.kind == DIR {
+            dirs.extend(&out);
         }
-        to.write_all(&entry)?;
+        to.write_all(&out)?;
     }
     to.write_all(&dirs)?;
-    to.write_all(&[END; ENTRY])?;
+    to.write_all(&[END; Entry::LEN])?;
     to.flush()
 }
 
@@ -255,22 +255,22 @@ fn dir_and_name(path: &str) -> (&str, &str) {
     }
 }
 
-/// An entry of the file stream: its head and its path; its data follows.
-pub struct Entry {
-    pub head: Head,
+/// An entry of the file stream and its path; its data follows.
+pub struct Named {
+    pub entry: Entry,
     pub path: PathBuf,
 }
 
 /// `stream`'s next entry, or None at its end.
-pub fn read_entry(stream: &mut impl Read) -> io::Result<Option<Entry>> {
-    let mut head = [0; ENTRY];
+pub fn read_entry(stream: &mut impl Read) -> io::Result<Option<Named>> {
+    let mut head = [0; Entry::LEN];
     stream.read_exact(&mut head)?;
-    let head = Head::of(&head);
-    if head.kind == END {
+    let entry = Entry::of(&head);
+    if entry.kind == END {
         return Ok(None);
     }
-    let path = bytes(stream, head.path_len.into())?;
-    Ok(Some(Entry { head, path: OsString::from_vec(path).into() }))
+    let path = bytes(stream, entry.path_len.into())?;
+    Ok(Some(Named { entry, path: OsString::from_vec(path).into() }))
 }
 
 /// `stream`'s next `len` bytes (read as they come: the guest says `len`).
@@ -312,12 +312,12 @@ impl Packed {
         let mut stream = [&[self.is_dir as u8][..], &self.stream].concat();
         let mut at = 1; // past the is_dir byte
         while at < stream.len() {
-            let entry = &mut stream[at..at + ENTRY];
-            let head_bytes: &[u8; ENTRY] = (&*entry).try_into().unwrap();
-            let mut head = Head::of(head_bytes);
+            let entry = &mut stream[at..at + Entry::LEN];
+            let head_bytes: &[u8; Entry::LEN] = (&*entry).try_into().unwrap();
+            let mut head = Entry::of(head_bytes);
             head.mtime = 0;
             entry.copy_from_slice(&head.bytes());
-            at += ENTRY + head.path_len as usize + head.len as usize;
+            at += Entry::LEN + head.path_len as usize + head.len as usize;
         }
         Ok(stream)
     }
@@ -326,7 +326,7 @@ impl Packed {
 /// An entry to `stream`, root's (load makes each its runner's).
 pub fn put(stream: &mut Vec<u8>, kind: u8, mode: u32, mtime: u64, path: &[u8], data: &[u8]) {
     let (path_len, len) = (path.len() as u32, data.len() as u64);
-    stream.extend(Head { kind, mode, uid: 0, gid: 0, mtime, path_len, len }.bytes());
+    stream.extend(Entry { kind, mode, uid: 0, gid: 0, mtime, path_len, len }.bytes());
     stream.extend(path);
     stream.extend(data);
 }
@@ -393,12 +393,12 @@ pub(crate) fn unpack(stream: impl Read, path: &str, dest: &Path) -> Result<(), B
     let mut stream = BufReader::new(stream);
     let mut dirs = Vec::new();
     let mut skipped = Vec::new();
-    while let Some(Entry { head, path }) = read_entry(&mut stream)? {
+    while let Some(Named { entry, path }) = read_entry(&mut stream)? {
         let target = place(dest, source, &path)?;
-        let mtime = UNIX_EPOCH.checked_add(Duration::from_secs(head.mtime));
+        let mtime = UNIX_EPOCH.checked_add(Duration::from_secs(entry.mtime));
         let mtime = mtime.ok_or("an mtime out of range")?;
-        let mode = fs::Permissions::from_mode(head.mode);
-        match head.kind {
+        let mode = fs::Permissions::from_mode(entry.mode);
+        match entry.kind {
             DIR => {
                 match fs::create_dir(&target) {
                     Ok(()) => {}
@@ -409,22 +409,22 @@ pub(crate) fn unpack(stream: impl Read, path: &str, dest: &Path) -> Result<(), B
             }
             FILE => {
                 let mut file = File::create(&target)?;
-                if io::copy(&mut (&mut stream).take(head.len), &mut file)? != head.len {
+                if io::copy(&mut (&mut stream).take(entry.len), &mut file)? != entry.len {
                     return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
                 }
                 file.set_permissions(mode)?;
                 file.set_modified(mtime)?;
             }
             SYMLINK => {
-                let to = OsString::from_vec(bytes(&mut stream, head.len)?);
+                let to = OsString::from_vec(bytes(&mut stream, entry.len)?);
                 std::os::unix::fs::symlink(to, &target)?;
             }
             LINK => {
-                let to = bytes(&mut stream, head.len)?;
+                let to = bytes(&mut stream, entry.len)?;
                 fs::hard_link(place(dest, source, Path::new(OsStr::from_bytes(&to)))?, &target)?;
             }
             _ => {
-                bytes(&mut stream, head.len)?;
+                bytes(&mut stream, entry.len)?;
                 skipped.push(path.display().to_string());
             }
         }
@@ -481,7 +481,7 @@ mod tests {
             let mode = if kind == DIR { 0o555 } else { 0o644 };
             put(&mut stream, kind, mode, 1000, path.as_bytes(), data.as_bytes());
         }
-        stream.extend([END; ENTRY]);
+        stream.extend([END; Entry::LEN]);
         stream
     }
 

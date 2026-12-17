@@ -84,7 +84,7 @@ impl Run {
     /// The boot block that starts this run, the kernel logging as `console`
     /// says.
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
-        let flags = if self.serve { init::BACKGROUND } else { 0 };
+        let flags = if self.serve { control::BACKGROUND } else { 0 };
         let entry = self.exec.message(flags);
         let head = Boot {
             boot_time_ns: self.boot_time_ns,
@@ -129,14 +129,14 @@ impl Exec {
             strings.push(0);
         }
         let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
-        let len = init::FLAGS + init::COUNTS + strings.len();
-        let head = init::head(init::EXEC, len);
+        let len = control::FLAGS + control::COUNTS + strings.len();
+        let head = control::head(control::EXEC, len);
         [&head[..], &[flags], counts.as_flattened(), &strings].concat()
     }
 
     /// An EXEC's payload (past its flags) back into its command.
     pub(crate) fn parse(payload: &[u8]) -> Exec {
-        let (argc, envc, strings) = init::command(payload);
+        let (argc, envc, strings) = control::command(payload);
         let mut strings =
             strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
         let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();

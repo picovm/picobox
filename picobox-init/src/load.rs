@@ -14,7 +14,7 @@ use crate::dump::{PATH_MAX, check, fail, usage, write_or_fail};
 use crate::sys::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::init::*;
+use picobox_abi::transfer::*;
 
 pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
     let (Some(dir), file_as, None) = (args.next(), args.next(), args.next()) else { usage() };
@@ -24,9 +24,9 @@ pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
     let mut path = [0u8; PATH_MAX + 1];
     let mut data = [0u8; 1 << 16];
     loop {
-        let mut head = [0u8; ENTRY];
+        let mut head = [0u8; Entry::LEN];
         read_exact(&mut head);
-        let head = Head::of(&head);
+        let head = Entry::of(&head);
         if head.kind == END {
             exit(0)
         }

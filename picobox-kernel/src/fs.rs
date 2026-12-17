@@ -35,7 +35,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
 use picobox_abi::image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
-use picobox_abi::init::{ADDED, CHANGED, DELETED};
+use picobox_abi::transfer::{ADDED, CHANGED, DELETED};
 
 // ## The tree's types
 

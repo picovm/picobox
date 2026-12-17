@@ -8,7 +8,7 @@ use crate::checkpoint;
 use crate::counts::{self, Counts, TimedCounter};
 use crate::record::Recorder;
 use picobox_abi::Channel;
-use picobox_abi::init::{HEAD, MOST_STDIN, SIGNAL, STDIN, payload_len};
+use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, payload_len};
 use picobox_vmm::live::{HostIo, Input, Live, Net, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
