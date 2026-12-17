@@ -180,6 +180,34 @@ pub fn read_to_end(fd: u64, buf: &mut [u8]) -> usize {
     }
 }
 
+/// File `path`'s bytes, read to its end or until `buf` is full, if it
+/// opens.
+pub fn read_file<'a>(path: &CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+    let fd = open(path, O_RDONLY);
+    if fd < 0 {
+        return None;
+    }
+    let len = read_to_end(fd as u64, buf);
+    close(fd as u64);
+    Some(&buf[..len])
+}
+
+/// Call `nr` on `path`, relative to the working directory, with `arg`.
+pub fn at(nr: u32, path: &CStr, arg: u64) -> i64 {
+    syscall3(nr, AT_FDCWD as u64, path.as_ptr() as u64, arg)
+}
+
+/// Call `nr` on two paths, each relative to the working directory.
+pub fn two(nr: u32, from: &CStr, to: &CStr) -> i64 {
+    let (from, to) = (from.as_ptr() as u64, to.as_ptr() as u64);
+    syscall6(nr, AT_FDCWD as u64, from, AT_FDCWD as u64, to, 0, 0)
+}
+
+/// rt_sigprocmask(`how`, `set`), the old mask not asked for.
+pub fn sigmask(how: u32, set: u64) {
+    syscall4(__NR_rt_sigprocmask, how as u64, &raw const set as u64, 0, 8);
+}
+
 /// A futex operation; `timeout` points to a timespec, or is 0 for none.
 pub fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
     syscall4(__NR_futex, addr as u64, op as u64, val as u64, timeout)

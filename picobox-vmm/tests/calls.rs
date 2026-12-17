@@ -5,7 +5,7 @@
 
 use picobox_abi::*;
 use picobox_vmm::live::{self, HostIo, Live};
-use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, hypercall};
+use picobox_vmm::{Exit, Memory, Ran, Responder, Then, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -50,7 +50,7 @@ fn ch(n: u32) -> Channel {
 
 /// A POLL's pair: `events` on `channel`.
 fn pair(channel: u32, events: i16) -> [[u8; 8]; 1] {
-    [(u64::from(events as u16) << 32 | u64::from(channel)).to_le_bytes()]
+    [picobox_abi::pair((channel, u32::from(events as u16)))]
 }
 
 /// A POLL for `events` on `channel`, for good (its pair kept for good too,
@@ -178,13 +178,7 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
 /// a request the kernel never makes, refused before the host allocates.
 #[test]
 fn the_largest_poll() {
-    let rw = libc::PROT_READ | libc::PROT_WRITE;
-    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-    let ram = 2 << 20;
-    let map = Mmap::new(RAM_START as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
-    // No image: a page reserved where it would be.
-    let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
-    let mut memory = Memory::from_map(map, ram as u64, no_image);
+    let mut memory = Memory::without_image(2 << 20).unwrap();
     let area = HYPERCALL_AREA.0 as usize;
     let mut host = Live::new(Input(vec![], 0));
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };

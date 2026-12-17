@@ -674,6 +674,16 @@ pub fn pids_with(args: &[&str]) -> Vec<u32> {
     pids.filter(holds).collect()
 }
 
+/// `pbox run -d <args>` ending with this process (`--end-with`), so a
+/// killed test run leaves none. Some cases start the default forked server
+/// instead, so it stays tested too.
+pub fn detached(args: &[&str]) -> Command {
+    let owner = std::process::id().to_string();
+    let mut run = command(pbox());
+    run.args(["run", "-d", "--end-with", &owner]).args(args);
+    run
+}
+
 /// The name `cmd`, a `pbox run -d --end-with` this process, prints once its
 /// environment is up. Its server is waited for by one thread for all
 /// (`reap`), so a stopped one leaves no zombie; it ends with the thread

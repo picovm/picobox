@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
-use tests_common::{reference, served};
+use tests_common::{detached, reference, served};
 
 mod binary;
 mod exec;
@@ -86,16 +86,6 @@ impl Stopping {
     fn run(args: &[&str]) -> Stopping {
         Stopping(served(&mut detached(args)))
     }
-}
-
-/// `pbox run -d <args>` ending with this process (`--end-with`), so a
-/// killed test run leaves none. Some cases start the default forked server
-/// instead, so it stays tested too.
-fn detached(args: &[&str]) -> Command {
-    let owner = std::process::id().to_string();
-    let mut run = pbox_command();
-    run.args(["run", "-d", "--end-with", &owner]).args(args);
-    run
 }
 
 /// What `pbox <args> --end-with <a process>` starts ends once that

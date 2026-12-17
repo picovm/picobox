@@ -5,23 +5,12 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4};
-
-fn at(nr: u32, path: &core::ffi::CStr, arg: u64) -> i64 {
-    syscall3(nr, AT_FDCWD as u64, path.as_ptr() as u64, arg)
-}
-
-fn read_all(path: &core::ffi::CStr) -> ([u8; 64], usize) {
-    let mut buf = [0u8; 64];
-    let fd = guest::open(path, O_RDONLY) as u64;
-    let n = guest::read(fd, &mut buf) as usize;
-    guest::close(fd);
-    (buf, n)
-}
+use guest::{at, println, syscall3, syscall4};
 
 fn show(path: &core::ffi::CStr) {
-    let (buf, n) = read_all(path);
-    println!("{path:?}: {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    let mut buf = [0u8; 64];
+    let bytes = guest::read_file(path, &mut buf).unwrap();
+    println!("{path:?}: {:?}", core::str::from_utf8(bytes).unwrap());
 }
 
 pub fn run() -> u64 {

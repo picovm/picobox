@@ -477,9 +477,8 @@ fn a_write_to_urandom_reseeds() {
 #[test]
 fn a_run_layer_matches_the_environment() {
     let image = format!("localhost/pbox-test-roundtrip:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-roundtrip-{}", std::process::id()));
-    remove(&dir);
-    let mut owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    let mut owned = Owned::scratch("roundtrip", &image);
+    let dir = owned.dir.clone();
     let busybox = reference("busybox");
     let id = started(&busybox);
     owned.envs.push(id.clone());
@@ -543,9 +542,8 @@ fn a_run_layer_matches_the_environment() {
 #[test]
 fn a_dockerfile_builds() {
     let image = format!("localhost/pbox-test-build:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-build-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    let owned = Owned::scratch("build", &image);
+    let dir = owned.dir.clone();
     fs::create_dir_all(dir.join("tree/sub")).unwrap();
     // Its own bytes, so no earlier run's COPY is a hit (a hit keeps its times).
     let hi = format!("hi {}", std::process::id());
@@ -620,10 +618,8 @@ fn journals_with(
 /// in it: an apt-get install of several GB runs out of 2 GiB).
 #[test]
 fn a_build_takes_its_runs_memory() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-memory-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-memory", "");
+    let dir = owned.dir.clone();
     // Its own command, so no earlier build's cached step is a hit.
     let check = "awk '/MemTotal/ { exit !($2 > 3 * 1024 * 1024) }' /proc/meminfo";
     let dockerfile =
@@ -638,11 +634,9 @@ fn a_build_takes_its_runs_memory() {
 /// callers) would keep one a step otherwise.
 #[test]
 fn a_builds_runs_leave_it_no_zombie() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-zombies-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    let owned = Owned::scratch("build-zombies", "");
+    let dir = owned.dir.clone();
     let _left = Left(dir.clone()); // a hung build, its servers: killed
-    fs::create_dir_all(&dir).unwrap();
     let steps = "RUN true\nRUN true\nRUN sleep 3\n";
     fs::write(dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox"))).unwrap();
     let mut build = tests_common::command(tests_common::pbox());
@@ -672,11 +666,9 @@ fn a_builds_runs_leave_it_no_zombie() {
 /// an idle VM forever.
 #[test]
 fn a_killed_build_leaves_no_environment() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-killed-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    let owned = Owned::scratch("build-killed", "");
+    let dir = owned.dir.clone();
     let left = Left(dir.clone());
-    fs::create_dir_all(&dir).unwrap();
     let dockerfile = format!("FROM {}\nRUN echo begun; sleep 30\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     let mut build = tests_common::command(tests_common::pbox());
@@ -730,10 +722,8 @@ impl Drop for Left {
 /// left the store is made again from its journal; `--no-cache` runs all.
 #[test]
 fn builds_share_their_steps() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-cache-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-cache", "");
+    let dir = owned.dir.clone();
     fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
     // The shared RUN's output is this test's alone, so its layer is too.
     let prefix = format!(
@@ -823,10 +813,8 @@ fn builds_share_their_steps() {
 /// gone too: the rebuild puts it back first.
 #[test]
 fn a_cached_run_puts_back_the_image_it_ran_on() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-ran-on-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-ran-on", "");
+    let dir = owned.dir.clone();
     let mark = format!("ran-on-{}", std::process::id()); // this test's alone
     let dockerfile = format!("FROM {}\nENV MARK={mark}\nRUN echo hi > /f\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
@@ -869,10 +857,8 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
 #[test]
 fn a_multi_stage_build() {
     let image = format!("localhost/pbox-test-stages:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-build-stages-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-stages", &image);
+    let dir = owned.dir.clone();
     let pid = std::process::id(); // so no earlier build's step is a hit
     let dockerfile = format!(
         "ARG GREETING=hi\nFROM {busybox} AS Build\nARG GREETING\n\
@@ -943,10 +929,8 @@ fn a_multi_stage_build() {
 #[test]
 fn a_copy_from_stays_in_its_source() {
     let tag = format!("localhost/pbox-test-links:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-build-links-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: tag.clone(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-links", &tag);
+    let dir = owned.dir.clone();
     let busybox = reference("busybox");
     let source = format!(
         "FROM {busybox} AS src\nRUN mkdir /out && ln -s /etc/passwd /out/pw && ln -s ../../.. /out/up # {}\n",
@@ -974,9 +958,8 @@ fn a_copy_from_stays_in_its_source() {
 /// a COPY --from of a source missing, or to a destination under a file.
 #[test]
 fn a_copy_s_names_are_checked() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-names-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    let owned = Owned::scratch("build-names", "");
+    let dir = owned.dir.clone();
     fs::create_dir_all(dir.join("odd")).unwrap();
     fs::write(dir.join("odd").join(std::ffi::OsStr::from_bytes(b"\xff")), b"").unwrap();
     let busybox = reference("busybox");
@@ -1005,10 +988,8 @@ fn a_copy_s_names_are_checked() {
 #[test]
 fn a_copy_through_a_symlink() {
     let image = format!("localhost/pbox-test-copy-link:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-build-copy-link-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-copy-link", &image);
+    let dir = owned.dir.clone();
     let pid = std::process::id(); // so no earlier build's COPY is a hit
     fs::write(dir.join("f"), format!("f {pid}\n")).unwrap();
     fs::create_dir_all(dir.join("d")).unwrap();
@@ -1033,10 +1014,8 @@ fn a_copy_through_a_symlink() {
 #[test]
 fn a_copy_s_destination_is_the_guest_s() {
     let image = format!("localhost/pbox-test-copy-dest:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-build-copy-dest-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-copy-dest", &image);
+    let dir = owned.dir.clone();
     let pid = std::process::id(); // so no earlier build's COPY is a hit
     fs::write(dir.join("f"), format!("f {pid}\n")).unwrap();
     let dockerfile = format!(
@@ -1055,10 +1034,8 @@ fn a_copy_s_destination_is_the_guest_s() {
 /// the RUN's journal, whose replay fails the same way.
 #[test]
 fn a_failing_run_keeps_its_journal() {
-    let dir = std::env::temp_dir().join(format!("pbox-build-failing-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
+    let owned = Owned::scratch("build-failing", "");
+    let dir = owned.dir.clone();
     let said = format!("failing-{}", std::process::id());
     let dockerfile = format!("FROM {}\nRUN echo {said} && exit 3\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
@@ -1084,12 +1061,10 @@ fn a_failing_run_keeps_its_journal() {
 /// forgotten when what owns it is dropped.
 fn built(test: &str, steps: &str) -> (String, Owned) {
     let image = format!("localhost/pbox-test-{test}:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("pbox-{test}-{}", std::process::id()));
-    remove(&dir);
-    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox"))).unwrap();
-    pbox(&["build", "-t", &image, dir.to_str().unwrap()]);
+    let owned = Owned::scratch(test, &image);
+    fs::write(owned.dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox")))
+        .unwrap();
+    pbox(&["build", "-t", &image, owned.dir.to_str().unwrap()]);
     (image, owned)
 }
 
@@ -1187,9 +1162,7 @@ fn pbox(args: &[&str]) -> String {
 /// The environment `pbox run -d` starts of `image`, ending with this
 /// process (`--end-with`), so a test run killed leaves none.
 fn started(image: &str) -> String {
-    let id = std::process::id().to_string();
-    let mut pbox = tests_common::command(tests_common::pbox());
-    served(pbox.args(["run", "-d", "--end-with", &id, image]))
+    served(&mut tests_common::detached(&[image]))
 }
 
 /// A command's large stdin leaves its server no bigger once it ends: the
@@ -1285,6 +1258,17 @@ struct Owned {
     envs: Vec<String>,
     image: String,
     dir: PathBuf,
+}
+
+impl Owned {
+    /// A scratch directory `pbox-<name>-<pid>`, made empty, and `image`
+    /// (or "", none) to forget.
+    fn scratch(name: &str, image: &str) -> Owned {
+        let dir = std::env::temp_dir().join(format!("pbox-{name}-{}", std::process::id()));
+        remove(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Owned { envs: Vec::new(), image: image.to_string(), dir }
+    }
 }
 
 impl Drop for Owned {

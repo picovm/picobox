@@ -4,7 +4,7 @@
 
 use core::ptr::null;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4, STACK};
+use guest::{sigmask, println, syscall3, syscall4, STACK};
 
 static mut STACK2: guest::Stack = [0; 2048];
 static mut GOT: u32 = 0;
@@ -16,10 +16,6 @@ extern "C" fn on_usr1(_: i32) {
     unsafe { GOT = 1 };
 }
 
-fn mask(how: u32, set: u64) {
-    syscall4(__NR_rt_sigprocmask, how as u64, &raw const set as u64, 0, 8);
-}
-
 fn got() -> u32 {
     unsafe { (&raw const GOT).read_volatile() }
 }
@@ -28,7 +24,7 @@ fn got() -> u32 {
 /// on its first thread.
 fn send_blocked() {
     guest::sigaction(SIGUSR1, on_usr1 as *const () as u64, 0);
-    mask(SIG_BLOCK, USR1);
+    sigmask(SIG_BLOCK, USR1);
     let pid = syscall3(__NR_getpid, 0, 0, 0) as u64;
     syscall3(__NR_kill, pid, SIGUSR1 as u64, 0);
 }

@@ -82,6 +82,14 @@ impl Memory {
         Memory { map, ram, image, mapped: Vec::new() }
     }
 
+    /// `ram` bytes of RAM and no kernel or image (a page reserved where
+    /// it would be): a test's or fuzz target's.
+    pub fn without_image(ram: u64) -> io::Result<Self> {
+        let map = reserve((RAM_START + ram) as usize, RW)?;
+        let no_image = reserve(PAGE_SIZE as usize, libc::PROT_NONE)?;
+        Ok(Memory::from_map(map, ram, no_image))
+    }
+
     /// The kernel's part and RAM, all the guest writes, to read.
     pub fn guest_bytes(&self) -> &[u8] {
         &self.map[..(RAM_START + self.ram) as usize]
@@ -244,11 +252,6 @@ impl Drop for Mmap {
 mod tests {
     use super::*;
 
-    /// A test's image: a page reserved, as a fuzz target's.
-    fn no_image() -> Mmap {
-        reserve(PAGE_SIZE as usize, libc::PROT_NONE).unwrap()
-    }
-
     /// No Memory has RAM past its mapping, which RAM's size alone would
     /// fit, as the kernel's part comes first: `give_back`'s madvise would
     /// reach beyond it.
@@ -257,37 +260,49 @@ mod tests {
     fn ram_past_the_mapping_is_refused() {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize, RW, flags, -1);
-        Memory::from_map(map.unwrap(), PAGE_SIZE, no_image());
+        let no_image = reserve(PAGE_SIZE as usize, libc::PROT_NONE).unwrap();
+        Memory::from_map(map.unwrap(), PAGE_SIZE, no_image);
     }
 
     /// `give_back` drops whole the 2 MiB pages of RAM counted free, and
     /// nothing else: not a page with a count, however large, nor the
-    /// kernel's part, whatever the list's links.
+    /// kernel's part, whatever the list's links; and then the top page's
+    /// freed frames, as a branch's and a checkpoint's needs: that page in
+    /// use, one frame on its list.
     #[test]
     fn give_back_takes_only_pages_counted_all_free() {
         const PAGES: usize = 6;
         let huge = HUGE_PAGE_SIZE as usize;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize + PAGES * huge, RW, flags, -1);
-        let mut memory = Memory::from_map(map.unwrap(), (PAGES * huge) as u64, no_image());
+        let mut memory = Memory::without_image((PAGES * huge) as u64).unwrap();
         memory.guest_bytes_mut()[..huge].fill(1);
         memory.guest_bytes_mut()[RAM_START as usize..].fill(1);
-        for (page, count) in [0, 1, 0, u16::MAX, 0, 0].into_iter().enumerate() {
+        for (page, count) in [0, 1, 0, u16::MAX, 0, 1].into_iter().enumerate() {
             let at = HUGE_PAGES.0 as usize + page * HUGE_PAGE_BYTES as usize;
-            // The list's fields all ones: the top page's head is then past
-            // its page, so its walk gives back nothing.
+            // The list's fields all ones.
             let record = &mut memory.guest_bytes_mut()[at..][..HUGE_PAGE_BYTES as usize];
             record.fill(u8::MAX);
             record[..2].copy_from_slice(&count.to_le_bytes());
         }
+        // The top page's list: its second frame (its place plus one), then
+        // its end.
+        let top = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize;
+        let head = top + mem::offset_of!(HugePage, head);
+        memory.guest_bytes_mut()[head..][..2].copy_from_slice(&2u16.to_le_bytes());
+        let second = (PAGES - 1) * HUGE_PAGE_FRAMES + 1;
+        let link = FRAMES.0 as usize + second * FRAME_BYTES as usize;
+        memory.guest_bytes_mut()[link..][..4].copy_from_slice(&0u32.to_le_bytes());
         memory.give_back(libc::MADV_DONTNEED);
 
         let page = |p: usize| &memory.guest_bytes()[RAM_START as usize + p * huge..][..huge];
         let all_are = |byte: u8, bytes: &[u8]| bytes.iter().all(|&b| b == byte);
         assert!(all_are(1, page(1)) && all_are(1, page(3)), "a page kept is changed");
         assert!(all_are(1, &memory.guest_bytes()[..huge]), "the kernel's part is changed");
-        let given = [0, 2, 4, 5].iter().all(|&p| all_are(0, page(p)));
+        let given = [0, 2, 4].iter().all(|&p| all_are(0, page(p)));
         assert!(given, "a page not given back whole");
+        let frame =
+            |index: usize| &page(PAGES - 1)[index * PAGE_SIZE as usize..][..PAGE_SIZE as usize];
+        assert!(all_are(0, frame(1)), "the freed frame kept");
+        assert!(all_are(1, frame(0)), "a frame in use given back");
     }
 
     /// A free page a restore mapped from its file, which the guest wrote,
@@ -298,9 +313,7 @@ mod tests {
         use std::io::Write;
         use std::os::fd::{AsRawFd, FromRawFd};
         let huge = HUGE_PAGE_SIZE as usize;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize + huge, RW, flags, -1);
-        let mut memory = Memory::from_map(map.unwrap(), huge as u64, no_image());
+        let mut memory = Memory::without_image(huge as u64).unwrap();
         // SAFETY: a new fd, owned by the File alone.
         let mut file =
             unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"page".as_ptr(), 0)) };
@@ -312,32 +325,6 @@ mod tests {
         assert!(page.iter().all(|&b| b == 2), "the guest's copy kept");
     }
 
-    /// `give_back` gives back the top page's freed frames as well, as a
-    /// branch's and a checkpoint's needs: that page in use, one frame on its
-    /// list.
-    #[test]
-    fn give_back_takes_the_top_page_s_freed_frames() {
-        let huge = HUGE_PAGE_SIZE as usize;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize + huge, RW, flags, -1);
-        let mut memory = Memory::from_map(map.unwrap(), huge as u64, no_image());
-        memory.guest_bytes_mut()[RAM_START as usize..].fill(1);
-        let allocated = HUGE_PAGES.0 as usize + mem::offset_of!(HugePage, allocated);
-        let head = HUGE_PAGES.0 as usize + mem::offset_of!(HugePage, head);
-        memory.guest_bytes_mut()[allocated..][..2].copy_from_slice(&1u16.to_le_bytes());
-        // The list: the second frame (its place plus one), then its end.
-        memory.guest_bytes_mut()[head..][..2].copy_from_slice(&2u16.to_le_bytes());
-        let link = FRAMES.0 as usize + FRAME_BYTES as usize;
-        memory.guest_bytes_mut()[link..][..4].copy_from_slice(&0u32.to_le_bytes());
-        memory.give_back(libc::MADV_DONTNEED);
-        let is_zero = |index: usize| {
-            let at = RAM_START as usize + index * PAGE_SIZE as usize;
-            memory.guest_bytes()[at..][..PAGE_SIZE as usize].iter().all(|&b| b == 0)
-        };
-        assert!(is_zero(1), "the freed frame kept");
-        assert!(!is_zero(0), "a frame in use given back");
-    }
-
     /// `give_back_top` gives back exactly the frames on the top page's free
     /// list: other pages untouched, a cycle walked no further than a page's
     /// frames, and nothing past a link outside the page.
@@ -345,10 +332,7 @@ mod tests {
     fn give_back_top_walks_its_page_s_list_within_bounds() {
         const PAGES: usize = 3;
         let top = (PAGES - 1) * HUGE_PAGE_FRAMES;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM_START as usize + PAGES * HUGE_PAGE_SIZE as usize, RW, flags, -1);
-        let mut memory =
-            Memory::from_map(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64, no_image());
+        let mut memory = Memory::without_image(PAGES as u64 * HUGE_PAGE_SIZE).unwrap();
         let top_record = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize;
         let head = top_record + mem::offset_of!(HugePage, head);
         // The top page's places given back by a list of `links` (place to

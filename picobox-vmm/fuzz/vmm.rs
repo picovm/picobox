@@ -8,8 +8,12 @@
 //! response is written as it gave it (the host is trusted).
 #![no_main]
 
+#[allow(dead_code)] // its `steps` is the `calls` target's
+mod harness;
+
+use harness::{take, word};
 use picobox_abi::*;
-use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, hypercall};
+use picobox_vmm::{Exit, Memory, Ran, Responder, Then, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -51,12 +55,7 @@ impl Responder for Fake<'_> {
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut bytes = bytes;
-    let rw = libc::PROT_READ | libc::PROT_WRITE;
-    let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-    let map = Mmap::new(RAM_START as usize + RAM_LEN, rw, private, -1).unwrap();
-    // No image: a page reserved where it would be.
-    let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
-    let mut memory = Memory::from_map(map, RAM_LEN as u64, no_image);
+    let mut memory = Memory::without_image(RAM_LEN as u64).unwrap();
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(CallArea, response);
     let response = response_start..area + size_of::<CallArea>();
@@ -98,17 +97,3 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     }
 });
 
-/// The next `n` of `bytes`, or as many as are left.
-fn take<'a>(bytes: &mut &'a [u8], n: usize) -> &'a [u8] {
-    let (taken, rest) = bytes.split_at(n.min(bytes.len()));
-    *bytes = rest;
-    taken
-}
-
-/// The next `N` of `bytes`, zeros past their end.
-fn word<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
-    let mut word = [0; N];
-    let taken = take(bytes, N);
-    word[..taken.len()].copy_from_slice(taken);
-    word
-}

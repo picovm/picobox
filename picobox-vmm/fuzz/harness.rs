@@ -2,7 +2,8 @@
 //! fuzz target `calls` beside it) and replaying what it found
 //! (picobox-vmm/tests/calls.rs's `found_by_fuzzing`): whatever the guest
 //! does, the VMM and a live host (`picobox_vmm::live`) respond or refuse it
-//! (`Exit::Violation`), never a panic or the host's error.
+//! (`Exit::Violation`), never a panic or the host's error. Its `take` and `word`
+//! read the fuzz target `vmm`'s bytes too.
 
 use picobox_abi::*;
 use picobox_vmm::live::{HostIo, Input, Live};
@@ -118,14 +119,14 @@ pub fn steps(mut bytes: &[u8]) {
 }
 
 /// The next `n` of `bytes`, or as many as are left.
-fn take<'a>(bytes: &mut &'a [u8], n: usize) -> &'a [u8] {
+pub fn take<'a>(bytes: &mut &'a [u8], n: usize) -> &'a [u8] {
     let (taken, rest) = bytes.split_at(n.min(bytes.len()));
     *bytes = rest;
     taken
 }
 
 /// The next `N` of `bytes`, zeros past their end.
-fn word<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
+pub fn word<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
     let mut word = [0; N];
     let taken = take(bytes, N);
     word[..taken.len()].copy_from_slice(taken);

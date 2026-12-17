@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use guest::linux::*;
-use guest::{println, sigaction, syscall3, syscall4};
+use guest::{sigmask, println, sigaction, syscall3, syscall4};
 
 static CAUGHT: AtomicU32 = AtomicU32::new(0);
 
@@ -14,14 +14,10 @@ extern "C" fn caught(_sig: i32) {
 
 const SIG_IGN: u64 = 1;
 
-fn mask(how: u32, set: u64) {
-    syscall4(__NR_rt_sigprocmask, how as u64, (&raw const set) as u64, 0, 8);
-}
-
 /// SIGUSR1, ignored, and SIGUSR2, handled, sent to itself while blocked.
 fn both_pending() -> u64 {
     let both = (1u64 << (SIGUSR1 - 1)) | (1 << (SIGUSR2 - 1));
-    mask(SIG_BLOCK, both);
+    sigmask(SIG_BLOCK, both);
     let pid = syscall3(__NR_getpid, 0, 0, 0) as u64;
     syscall3(__NR_kill, pid, SIGUSR1 as u64, 0);
     syscall3(__NR_kill, pid, SIGUSR2 as u64, 0);
@@ -32,7 +28,7 @@ pub fn run() -> u64 {
     sigaction(SIGUSR1, SIG_IGN, 0);
     sigaction(SIGUSR2, caught as *const () as u64, 0);
     let both = both_pending();
-    mask(SIG_UNBLOCK, both);
+    sigmask(SIG_UNBLOCK, both);
     // No syscall between: a handler run at a later return isn't counted.
     let unblocked = CAUGHT.load(Ordering::Relaxed);
     println!("handled as the mask let it in: {unblocked}");

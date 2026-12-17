@@ -4,7 +4,7 @@
 
 use guest::errno::EINTR;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4, syscall6, STACK, sleep_ms};
+use guest::{STACK, println, sigmask, sleep_ms, syscall3, syscall6};
 
 static mut STACK2: guest::Stack = [0; 2048];
 static NEVER: u32 = 0;
@@ -29,10 +29,6 @@ fn gettid() -> i64 {
     syscall3(__NR_gettid, 0, 0, 0)
 }
 
-fn mask(how: u32, set: u64) {
-    syscall4(__NR_rt_sigprocmask, how as u64, &raw const set as u64, 0, 8);
-}
-
 fn kill_self() {
     let pid = syscall3(__NR_getpid, 0, 0, 0) as u64;
     syscall3(__NR_kill, pid, SIGUSR1 as u64, 0);
@@ -53,7 +49,7 @@ fn wait_forever() -> ! {
 }
 
 extern "C" fn unblocks() {
-    mask(SIG_UNBLOCK, USR1);
+    sigmask(SIG_UNBLOCK, USR1);
     println!("a thread that unblocks it takes it: {}", handled_on() == gettid());
     syscall3(__NR_exit_group, 0, 0, 0);
 }
@@ -113,7 +109,7 @@ pub fn run() -> u64 {
     guest::sigaction(SIGUSR1, on_usr1 as *const () as u64, 0);
     if guest::fork() == 0 {
         bound();
-        mask(SIG_BLOCK, USR1);
+        sigmask(SIG_BLOCK, USR1);
         kill_self();
         guest::thread(&raw mut STACK, unblocks);
         wait_forever();
@@ -123,7 +119,7 @@ pub fn run() -> u64 {
         bound();
         unsafe { PIPE = guest::pipe(0) };
         guest::thread(&raw mut STACK, sleeps);
-        mask(SIG_BLOCK, USR1);
+        sigmask(SIG_BLOCK, USR1);
         guest::thread(&raw mut STACK2, sends);
         let pollfd = [unsafe { PIPE.0 } | (POLLIN as u64) << 32];
         let open = 0u64;

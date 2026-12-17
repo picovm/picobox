@@ -22,20 +22,18 @@ const KEYS: [&str; 9] = [
 /// How far MemFree may be from freeram: the host's moves under load.
 const NEAR: u64 = 64 << 20;
 
-static mut BUF: [u8; 1 << 14] = [0; 1 << 14];
+const SIZE: usize = 1 << 14;
+static mut BUF: [u8; SIZE] = [0; SIZE];
 
 /// The text of `path`, a file of /proc (one at a time: one buffer).
 fn text(path: &CStr) -> &'static str {
-    let fd = guest::open(path, O_RDONLY);
-    if fd < 0 {
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+    let Some(bytes) = guest::read_file(path, buf) else {
         println!("{path:?} doesn't open");
         guest::exit(1);
-    }
-    let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
-    let len = guest::read_to_end(fd as u64, buf);
-    guest::close(fd as u64);
-    assert!(len < buf.len(), "the file fills the buffer");
-    core::str::from_utf8(&buf[..len]).unwrap()
+    };
+    assert!(bytes.len() < SIZE, "the file fills the buffer");
+    core::str::from_utf8(bytes).unwrap()
 }
 
 /// Line `key`'s number of kB, if it is there in Linux's form.

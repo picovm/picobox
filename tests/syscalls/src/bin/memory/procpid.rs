@@ -6,13 +6,7 @@ use guest::{path, println, syscall3, syscall4};
 
 /// /proc/`pid`/`file`'s bytes, if it opens.
 fn read<'a>(pid: i64, file: &str, buf: &'a mut [u8; 512]) -> Option<&'a [u8]> {
-    let fd = guest::open(path!("/proc/{pid}/{file}").cstr(), O_RDONLY);
-    if fd < 0 {
-        return None;
-    }
-    let n = guest::read(fd as u64, buf);
-    guest::close(fd as u64);
-    Some(&buf[..n.max(0) as usize])
+    guest::read_file(path!("/proc/{pid}/{file}").cstr(), buf)
 }
 
 /// Whether /proc lists `name`.
@@ -51,22 +45,11 @@ fn has_entries(dir: &core::ffi::CStr, names: &[&str]) -> bool {
     names.iter().all(|name| has_entry(dir, name.as_bytes()))
 }
 
-/// File `path`'s bytes, as many as `buf` holds, if it opens.
-fn read_all<'a>(path: &core::ffi::CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
-    let fd = guest::open(path, O_RDONLY);
-    if fd < 0 {
-        return None;
-    }
-    let len = guest::read_to_end(fd as u64, buf);
-    guest::close(fd as u64);
-    Some(&buf[..len])
-}
-
 /// Whether files `a` and `b` read the same, both opening.
 fn is_same(a: &core::ffi::CStr, b: &core::ffi::CStr) -> bool {
     let (mut x, mut y) = ([0u8; 16384], [0u8; 16384]);
-    let a = read_all(a, &mut x);
-    a.is_some() && a == read_all(b, &mut y)
+    let a = guest::read_file(a, &mut x);
+    a.is_some() && a == guest::read_file(b, &mut y)
 }
 
 /// The names a process's directory lists, any process's.

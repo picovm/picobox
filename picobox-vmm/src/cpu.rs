@@ -341,10 +341,7 @@ mod tests {
     /// A VM over 2 MiB of RAM and no kernel or image: its vCPU `create_vcpu`'s,
     /// at the kernel's start, never run.
     fn bare_vm() -> Vm {
-        let huge = HUGE_PAGE_SIZE as usize;
-        let map = reserve(RAM_START as usize + huge, RW).unwrap();
-        let no_image = reserve(PAGE_SIZE as usize, libc::PROT_NONE).unwrap();
-        let memory = Memory::from_map(map, huge as u64, no_image);
+        let memory = Memory::without_image(HUGE_PAGE_SIZE).unwrap();
         let vcpu = create_vcpu(&kvm_vm(&memory).unwrap()).unwrap();
         Vm { vcpu, memory }
     }

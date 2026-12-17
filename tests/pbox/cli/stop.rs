@@ -194,23 +194,6 @@ fn a_stopped_name_is_free_at_once() {
     start(&["--name", &name, &reference("busybox")]).stop().unwrap();
 }
 
-/// A name holding '/' is refused before anything is made: its socket and
-/// record would be outside run/ (`../x`), or nowhere one can make (`/x`).
-#[test]
-fn a_name_with_a_slash_is_refused() {
-    let data = tests_common::data();
-    let outside = format!("../slashed-{}", std::process::id());
-    for name in [&*outside, "/slashed"] {
-        let run =
-            pbox_command().args(["run", "-d", "--name", name, &reference("busybox")]).output();
-        let run = run.unwrap();
-        let why = String::from_utf8_lossy(&run.stderr);
-        assert!(!run.status.success() && why.contains("'/'"), "{name}: {why}");
-    }
-    let made = data.join(format!("slashed-{}.json", std::process::id()));
-    assert!(!made.exists(), "a record outside run/: {}", made.display());
-}
-
 /// A start that fails once its journal is open leaves a FIFO journal, the
 /// caller's, where it was. Here the console's file is a directory.
 #[test]

@@ -7,7 +7,7 @@
 
 use core::ffi::CStr;
 use guest::linux::*;
-use guest::{println, syscall3};
+use guest::{at, println, syscall3, two};
 
 guest::entry!(main);
 
@@ -28,15 +28,6 @@ fn link<'a>(path: &CStr, buf: &'a mut [u8; 512]) -> &'a str {
 fn named(label: &str, fd: i64) {
     let mut buf = [0u8; 512];
     println!("{label}: {}", link(guest::path!("/proc/self/fd/{fd}").cstr(), &mut buf));
-}
-
-fn at(nr: u32, path: &CStr, arg: u64) -> i64 {
-    syscall3(nr, AT_FDCWD as u64, path.as_ptr() as u64, arg)
-}
-
-fn two(nr: u32, from: &CStr, to: &CStr) -> i64 {
-    let (from, to) = (from.as_ptr() as u64, to.as_ptr() as u64);
-    guest::syscall6(nr, AT_FDCWD as u64, from, AT_FDCWD as u64, to, 0, 0)
 }
 
 fn create(path: &CStr, mode: u64) -> u64 {

@@ -1,7 +1,6 @@
 //! /proc/stat and sysfs's CPU list in Linux's format, as libgtop and
 //! lscpu read them. VM only, with `fixed`: our layer's values.
 
-use guest::linux::*;
 use guest::println;
 
 /// The lines libgtop reads.
@@ -16,19 +15,15 @@ const CPU_LISTS: [&core::ffi::CStr; 3] = [
 ];
 
 /// A host's /proc/stat, its intr line one number an interrupt, fits.
-static mut BUF: [u8; 1 << 16] = [0; 1 << 16];
+const SIZE: usize = 1 << 16;
+static mut BUF: [u8; SIZE] = [0; SIZE];
 
 /// File `path`'s bytes, read to its end, or none if it doesn't open.
 fn read(path: &core::ffi::CStr) -> Option<&'static [u8]> {
-    let fd = guest::open(path, O_RDONLY);
-    if fd < 0 {
-        return None;
-    }
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
-    let len = guest::read_to_end(fd as u64, buf);
-    guest::close(fd as u64);
-    assert!(len < buf.len(), "the file fills the buffer");
-    Some(&buf[..len])
+    let bytes = guest::read_file(path, buf)?;
+    assert!(bytes.len() < SIZE, "the file fills the buffer");
+    Some(bytes)
 }
 
 /// The line of /proc/stat (`stat`) that `key` begins.

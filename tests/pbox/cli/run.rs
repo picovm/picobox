@@ -176,12 +176,15 @@ fn ram_and_command_must_fit() {
     assert!(why.contains("the command and its environment are too long"), "{why}");
 }
 
-/// A name is refused empty, with whitespace at either end, or with a '/'.
-/// One wrongly started ends with this process (`detached`).
+/// A name is refused empty, with whitespace at either end, or with a '/',
+/// before anything is made: with a '/' its socket and record would be
+/// outside run/ (`../x`), or nowhere one can make (`/x`). One wrongly
+/// started ends with this process (`detached`).
 #[test]
 fn a_name_is_refused_empty_spaced_or_with_a_slash() {
     let busybox = reference("busybox");
-    for name in ["", "a ", " a", "a\n", "a/b"] {
+    let outside = format!("../slashed-{}", std::process::id());
+    for name in ["", "a ", " a", "a\n", "a/b", &outside, "/slashed"] {
         let mut run = detached(&["--name", name, &busybox]);
         let mut run = run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut started = String::new();
@@ -195,6 +198,8 @@ fn a_name_is_refused_empty_spaced_or_with_a_slash() {
         assert_eq!(out.status.code(), Some(1), "{name:?}: {why}");
         assert!(why.contains("a name is not empty"), "{name:?}: {why}");
     }
+    let made = tests_common::data().join(format!("slashed-{}.json", std::process::id()));
+    assert!(!made.exists(), "a record outside run/: {}", made.display());
 }
 
 /// A command near the boot block's 512 KiB boots whole: the kernel reads

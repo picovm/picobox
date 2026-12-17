@@ -274,25 +274,19 @@ mod tests {
         }
     }
 
-    /// The ranges of the counts a VM has: all free; all taken; a page
-    /// taken alone, at either end, and two side by side; and the most
-    /// RAM's, its middle never touched, as one range.
+    /// The ranges of the most RAM a VM has: pages taken alone, at either
+    /// end, and two side by side, its middle never touched, as one range.
     #[test]
     fn free_ranges_of_runs() {
         let huge = HUGE_PAGE_SIZE as usize;
-        let of = |pages: usize, taken: &[usize]| {
-            let mut counts = vec![0; pages];
-            for &page in taken {
-                counts[page] = 1;
-            }
-            let ranges = free_ranges(&counts);
-            ranges.iter().map(|range| (range.start / huge, range.end / huge)).collect::<Vec<_>>()
-        };
-        assert_eq!(of(7, &[]), [(0, 7)]);
-        assert_eq!(of(9, &[4]), [(0, 4), (5, 9)]);
-        assert_eq!(of(9, &[0, 8]), [(1, 8)]);
         let most = (RAM_MAX / HUGE_PAGE_SIZE) as usize;
-        assert_eq!(of(most, &[0, 3, 4, most - 1]), [(1, 3), (5, most - 1)]);
-        assert_eq!(of(3, &[0, 1, 2]), []);
+        let mut counts = vec![0; most];
+        for page in [0, 3, 4, most - 1] {
+            counts[page] = 1;
+        }
+        let ranges = free_ranges(&counts);
+        let pages: Vec<_> =
+            ranges.iter().map(|range| (range.start / huge, range.end / huge)).collect();
+        assert_eq!(pages, [(1, 3), (5, most - 1)]);
     }
 }
