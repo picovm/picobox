@@ -125,8 +125,12 @@ pub fn start(
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
     let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
-    if name.contains('/') {
-        return Err(format!("{name}: a name holds no '/'").into());
+    // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
+    // and empty for a failed start (picobox-py's `started`).
+    let is_name = !name.is_empty() && name.trim() == name && !name.contains('/');
+    if !is_name {
+        let why = "a name is not empty, with no '/' and no whitespace at its ends";
+        return Err(format!("{name:?}: {why}").into());
     }
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;

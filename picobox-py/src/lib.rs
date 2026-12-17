@@ -473,14 +473,14 @@ fn started(
             return Err(Timeout::new_err(why));
         };
         let name = name?;
-        if name.trim().is_empty() {
+        let name = name.strip_suffix('\n').unwrap_or(&name);
+        if name.is_empty() {
             let mut why = String::new();
             server.stderr.take().unwrap().read_to_string(&mut why)?;
             server.wait()?;
             return Err(Error::new_err(why.trim().to_owned()));
         }
-        let env =
-            env::Env::open(&picobox_runtime::store::data_dir(), name.trim()).map_err(ended)?;
+        let env = env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?;
         if detach {
             server.wait()?; // `pbox run -d` exits once the environment is up
             return Ok(Env::of(env));

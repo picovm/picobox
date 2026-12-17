@@ -242,8 +242,9 @@ journal at an index (`pbox branch <journal> --at <index>`). The last two
 create a temporary snapshot, branch it, and stop the snapshot in one step.
 
 Names are random hex strings unless specified via `pbox run -d --name` (names
-containing `/` are rejected). Picobox does not restore environments in place;
-instead, stop the old environment and branch from a snapshot.
+empty, containing `/`, or with whitespace at either end are rejected). Picobox
+does not restore environments in place; instead, stop the old environment and
+branch from a snapshot.
 
 Branches from the same point share the same deterministic random stream
 ([time.md](time.md)). To diverge randomness across branches, seed each branch's

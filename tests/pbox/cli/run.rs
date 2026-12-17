@@ -2,6 +2,7 @@
 //! and what ends it (a misuse, too little RAM, memory running out).
 
 use super::*;
+use std::io::Read;
 
 /// `pbox run -i`'s guest waits for stdin in POLL, not in a RECV on
 /// CONTROL: while a reader waits, another process still runs and writes.
@@ -173,6 +174,27 @@ fn ram_and_command_must_fit() {
     let (code, why) = fails(&[&[&reference("busybox")[..], "true"][..], &[&long[..]; 5]].concat());
     assert_eq!(code, Some(1));
     assert!(why.contains("the command and its environment are too long"), "{why}");
+}
+
+/// A name is refused empty, with whitespace at either end, or with a '/'.
+/// One wrongly started ends with this process (`detached`).
+#[test]
+fn a_name_is_refused_empty_spaced_or_with_a_slash() {
+    let busybox = reference("busybox");
+    for name in ["", "a ", " a", "a\n", "a/b"] {
+        let mut run = detached(&["--name", name, &busybox]);
+        let mut run = run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut started = String::new();
+        run.stdout.take().unwrap().read_to_string(&mut started).unwrap();
+        if !started.is_empty() {
+            let _ = run.kill();
+            panic!("{name:?} started {started:?}");
+        }
+        let out = run.wait_with_output().unwrap();
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name:?}: {why}");
+        assert!(why.contains("a name is not empty"), "{name:?}: {why}");
+    }
 }
 
 /// A command near the boot block's 512 KiB boots whole: the kernel reads
