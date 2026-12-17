@@ -153,6 +153,17 @@ mod tests {
         t.append_link(&mut h, path, target).unwrap();
     }
 
+    /// A GNU sparse file, `s`, as GNU tar's `-S` writes one.
+    fn sparse(t: &mut tar::Builder<Vec<u8>>) {
+        let mut h = header(tar::EntryType::GNUSparse, 512, 0o644);
+        let gnu = h.as_gnu_mut().unwrap();
+        gnu.sparse[0].set_offset(0);
+        gnu.sparse[0].set_length(512);
+        gnu.set_real_size(512);
+        h.set_cksum();
+        t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
+    }
+
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
     /// as the store converts them (`crate::layers`), then ours (`crate::ours`:
     /// /dev, /proc, and docker's /etc files), and its metadata, checked
@@ -650,15 +661,7 @@ mod tests {
         });
         let err = build("pax-sparse", GZIP, &[pax]).err().unwrap();
         assert!(err.contains("sparse file at s"), "{err}");
-        let layer = tar_layer(|t| {
-            let mut h = header(tar::EntryType::GNUSparse, 512, 0o644);
-            let gnu = h.as_gnu_mut().unwrap();
-            gnu.sparse[0].set_offset(0);
-            gnu.sparse[0].set_length(512);
-            gnu.set_real_size(512);
-            h.set_cksum();
-            t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
-        });
+        let layer = tar_layer(sparse);
         let err = build("sparse", GZIP, &[layer]).err().unwrap();
         assert!(err.contains("sparse file at s"), "{err}");
     }
@@ -852,15 +855,7 @@ mod tests {
             t.append_data(&mut h, "a", &b"x"[..]).unwrap();
         });
         let long = plain_layer(|t| file(t, &"x".repeat(300), b""));
-        let sparse = plain_layer(|t| {
-            let mut h = header(tar::EntryType::GNUSparse, 512, 0o644);
-            let gnu = h.as_gnu_mut().unwrap();
-            gnu.sparse[0].set_offset(0);
-            gnu.sparse[0].set_length(512);
-            gnu.set_real_size(512);
-            h.set_cksum();
-            t.append_data(&mut h, "s", &[b'x'; 512][..]).unwrap();
-        });
+        let sparse = plain_layer(sparse);
         let loads = [
             ("empty", vec![0; 1024], None),
             ("old", old, None),

@@ -2,7 +2,7 @@
 //! them: once, on the host, when the image is imported; the metadata's
 //! tables made in memory and written out (`MetaBuilder`).
 
-use crate::builder::{Changeset, Kind, Node, parent};
+use crate::builder::{Changeset, Kind, Node, parent, remove_under};
 use picobox_abi::image::{
     Dirent, Inode, Meta, NAME_BITS, Perm, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, fits,
     key,
@@ -10,10 +10,9 @@ use picobox_abi::image::{
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
-use std::ops::Bound;
 
 /// Metadata being made: its tables in memory, names each stored once,
-/// written out whole (`write`).
+/// written out whole (`write_tables`).
 #[derive(Default)]
 struct MetaBuilder<'a> {
     dirents: Vec<Dirent>,
@@ -54,32 +53,6 @@ impl<'a> MetaBuilder<'a> {
             self.perms.push(perm);
             fits(self.perms.len() - 1)
         })
-    }
-
-    /// Add `inode`: where it is.
-    fn inode(&mut self, inode: Inode) -> u32 {
-        self.inodes.push(inode);
-        fits(self.inodes.len() - 1)
-    }
-
-    /// Them, read as mapped metadata is.
-    fn meta(&self) -> Meta<'_> {
-        Meta {
-            dirents: &self.dirents,
-            inodes: &self.inodes,
-            perms: &self.perms,
-            names: &self.names,
-        }
-    }
-
-    /// Them, as `Meta::new` reads them.
-    fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        let meta = self.meta();
-        out.write_all(&meta.superblock())?;
-        for table in meta.tables() {
-            out.write_all(table)?;
-        }
-        Ok(())
     }
 }
 
@@ -126,7 +99,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
             // Anything but a directory not opaque hides what was under its name.
             let hides = !matches!(node.kind, Kind::Dir { opaque: false, .. });
             if was_dir && hides {
-                hide_under(&mut image, path);
+                remove_under(&mut image, path);
             }
             match node.kind {
                 Kind::Whiteout => _ = image.remove(path),
@@ -180,7 +153,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
         let mode = ty | (node.mode & 0o7777);
         let perm_index = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
         let stat = Stat { perm_index, nlink, mtime: node.mtime, size };
-        t.inode(Inode { stat, off, pad: 0 });
+        t.inodes.push(Inode { stat, off, pad: 0 });
         t.dirent(name, ino);
     }
     write_tables(&t, out)
@@ -189,17 +162,6 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
 /// The last name of `path`.
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap()
-}
-
-/// Take every path under directory `dir` from `image`, not `dir` itself.
-fn hide_under(image: &mut BTreeMap<&str, Shown>, dir: &str) {
-    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-    let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
-    let paths = image.range::<str, _>(from).map(|(&path, _)| path);
-    let under: Vec<&str> = paths.take_while(|path| path.starts_with(&prefix)).collect();
-    for path in under.into_iter().filter(|path| !path.is_empty()) {
-        image.remove(path);
-    }
 }
 
 /// The metadata `t` to `out`, unless it has more inodes than the kernel's
@@ -211,7 +173,11 @@ fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
         let why = format!("{inodes} files: an image holds {most} at most");
         return Err(io::Error::new(io::ErrorKind::InvalidData, why));
     }
-    t.write(&mut out)?;
+    let meta = Meta { dirents: &t.dirents, inodes: &t.inodes, perms: &t.perms, names: &t.names };
+    out.write_all(&meta.superblock())?;
+    for table in meta.tables() {
+        out.write_all(table)?;
+    }
     out.flush()
 }
 
@@ -238,7 +204,7 @@ mod tests {
     /// place in them reaches (16 MiB) is refused, saying why, not a panic.
     #[test]
     fn an_image_past_16_mib_of_names_is_refused() {
-        let dir = || Node::new(Kind::Dir { opaque: false, implied: false }, 0o755);
+        let dir = || Node::dir(0o755);
         let mut changeset = Changeset::new();
         changeset.insert(String::new(), dir());
         for n in 0..(16 << 20) / 250 + 2 {

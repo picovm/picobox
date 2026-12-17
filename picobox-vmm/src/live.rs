@@ -270,10 +270,6 @@ impl Net {
             Hypercall::Poll { channels, timeout } => {
                 self.poll(timeout, channels, out, stdin, give_back)
             }
-            Hypercall::Hangup { channel, how: How::All } => {
-                self.channels.remove(&channel.number());
-                (0, 0)
-            }
             Hypercall::Send { channel, to, bytes } => {
                 self.host_socket(channel).map_or(reset, |(fd, _)| (send(fd, to, bytes), 0))
             }
@@ -290,13 +286,16 @@ impl Net {
                 None => reset,
             },
             Hypercall::Hangup { channel, how } => {
-                let Some((fd, _)) = self.host_socket(channel) else { return reset };
                 let how = match how {
                     How::Read => libc::SHUT_RD,
                     How::Write => libc::SHUT_WR,
                     How::Both => libc::SHUT_RDWR,
-                    How::All => unreachable!("the arm above"),
+                    How::All => {
+                        self.channels.remove(&channel.number());
+                        return (0, 0);
+                    }
                 };
+                let Some((fd, _)) = self.host_socket(channel) else { return reset };
                 // SAFETY: no memory involved.
                 (count_or_errno(unsafe { libc::shutdown(fd, how) } as _), 0)
             }

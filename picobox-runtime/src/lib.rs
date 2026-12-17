@@ -86,12 +86,7 @@ impl Run {
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
         let flags = if self.serve { control::BACKGROUND } else { 0 };
         let entry = self.exec.message(flags);
-        let head = Boot {
-            boot_time_ns: self.boot_time_ns,
-            control: entry.len() as u32,
-            console,
-            ram: self.ram,
-        };
+        let head = Boot { boot_time_ns: self.boot_time_ns, console, ram: self.ram };
         boot_block(head, &entry)
     }
 }

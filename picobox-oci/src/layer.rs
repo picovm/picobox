@@ -39,31 +39,22 @@ pub(crate) fn changes_then_stop(data: &Path, env: &Env) -> Result<(String, u64),
     Ok(made)
 }
 
-/// The layer `fill` makes, its blocks written to `out`: its digest (the
-/// sha256 of its blocks and then its changeset's JSON, as `store_layer`
-/// stores them) and that JSON.
-pub(crate) fn make_layer(
-    out: impl Write,
-    fill: impl FnOnce(&mut LayerBuilder<&mut dyn Write>) -> Result<(), Box<dyn Error>>,
-) -> Result<(String, Vec<u8>), Box<dyn Error>> {
-    let mut blocks = Hashing { hash: Context::new(&SHA256), out };
-    let mut layer = LayerBuilder::new(&mut blocks as &mut dyn Write)?;
-    fill(&mut layer)?;
-    let changeset = serde_json::to_vec(&layer.finish()?)?;
-    blocks.hash.update(&changeset);
-    Ok((super::hex(blocks.hash.finish()), changeset))
-}
-
-/// The layer `fill` makes (`make_layer`) stored by its digest, so the same
-/// layer stored twice is one: its hex and size (its blocks' and
-/// changeset's bytes). A `fill` that fails leaves no file.
+/// The layer `fill` makes, stored by its digest (the sha256 of its blocks
+/// and then its changeset's JSON), so the same layer stored twice is one:
+/// its hex and size (its blocks' and changeset's bytes). A `fill` that
+/// fails leaves no file.
 pub(crate) fn store_layer(
     data: &Path,
     fill: impl FnOnce(&mut LayerBuilder<&mut dyn Write>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(String, u64), Box<dyn Error>> {
     let aside = store::aside(&store::layer_path(data, "new"));
     let stored = File::create(&aside).map_err(Box::from).and_then(|f| {
-        let (hex, changeset) = make_layer(BufWriter::new(f), fill)?;
+        let mut hashed = Hashing { hash: Context::new(&SHA256), out: BufWriter::new(f) };
+        let mut layer = LayerBuilder::new(&mut hashed as &mut dyn Write)?;
+        fill(&mut layer)?;
+        let changeset = serde_json::to_vec(&layer.finish()?)?;
+        hashed.hash.update(&changeset);
+        let hex = super::hex(hashed.hash.finish());
         let blocks = store::layer_path(data, &hex);
         write_aside(&store::changeset(&blocks), |f| Ok(f.write_all(&changeset)?))?;
         let size = fs::metadata(&aside)?.len() + changeset.len() as u64;

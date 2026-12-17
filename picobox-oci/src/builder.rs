@@ -5,8 +5,10 @@
 
 use picobox_abi::PAGE_SIZE;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+use std::ops::Bound;
 
 /// A layer's changeset: each path's node (normalized: no leading or
 /// trailing slash, the root is ""), the directories a layer only implies
@@ -80,6 +82,18 @@ fn normalize(path: &str) -> String {
     parts.join("/")
 }
 
+/// Take every path under directory `dir` (normalized) from `map`, not
+/// `dir` itself: a layer's nodes or an image's paths (`merge`).
+pub(crate) fn remove_under<K: Borrow<str> + Ord, V>(map: &mut BTreeMap<K, V>, dir: &str) {
+    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
+    let paths = map.range::<str, _>(from).map(|(path, _)| path.borrow());
+    let under = paths.take_while(|path| path.starts_with(&prefix)).map(str::to_owned);
+    for path in under.filter(|path| !path.is_empty()).collect::<Vec<_>>() {
+        map.remove(path.as_str());
+    }
+}
+
 pub(crate) fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
@@ -133,7 +147,7 @@ impl<W: Write> LayerBuilder<W> {
             }
         }
         if !node.is_dir() {
-            self.clear_dir(&path);
+            remove_under(&mut self.nodes, &path);
         }
         self.nodes.insert(path, node);
     }
@@ -154,22 +168,6 @@ impl<W: Write> LayerBuilder<W> {
         match self.nodes.get_mut(&normalize(path)) {
             Some(Node { kind: Kind::Dir { opaque, .. }, .. }) => *opaque = true,
             _ => self.insert(path, Node::new(Kind::Dir { opaque: true, implied: true }, 0o755)),
-        }
-    }
-
-    /// Remove everything under `path` (normalized), keeping `path` itself.
-    fn clear_dir(&mut self, path: &str) {
-        let prefix = if path.is_empty() { String::new() } else { format!("{path}/") };
-        let under: Vec<String> = self
-            .nodes
-            .range(prefix.clone()..)
-            .map(|(k, _)| k)
-            .take_while(|k| k.starts_with(&prefix))
-            .filter(|k| !k.is_empty())
-            .cloned()
-            .collect();
-        for k in under {
-            self.nodes.remove(&k);
         }
     }
 

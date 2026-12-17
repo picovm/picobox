@@ -1,10 +1,10 @@
 //! The boot block, and the state the kernel starts in.
 //!
-//! Boot information: a `Boot`, then CONTROL's first message (`Boot::control`
-//! long), our init's first EXEC (`/pbox-init`, a file of our layer, which the
-//! kernel boots): what to run, its environment, its directory;
-//! `boot_block` writes it, `read_boot` reads it, at HYPERCALL_AREA's
-//! start, which the kernel reads before its first call.
+//! Boot information: a `Boot`, then CONTROL's first message (its length
+//! in the block), our init's first EXEC (`/pbox-init`, a file of our
+//! layer, which the kernel boots): what to run, its environment, its
+//! directory; `boot_block` writes it, `read_boot` reads it, at
+//! HYPERCALL_AREA's start, which the kernel reads before its first call.
 //!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
 //! rflags' bits, the extended state (XCR0), and the MSRs the guest may
@@ -15,12 +15,11 @@ use alloc::vec::Vec;
 /// The boot information's fixed part, at HYPERCALL_AREA's start: below
 /// 2 MiB with the kernel, so that a run touches few of the host's 2 MiB
 /// pages, each of which the host zeroes on first touch. In the block, its
-/// fields in order, little-endian, a bool a byte.
+/// fields in order, little-endian, a bool a byte, with the length of
+/// CONTROL's first message, which follows, after `boot_time_ns`.
 pub struct Boot {
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
-    /// The length of CONTROL's first message, after it.
-    pub control: u32,
     /// Whether the kernel writes its console on channel CONSOLE, so a run
     /// nobody watches spends nothing on it.
     pub console: bool,
@@ -28,9 +27,10 @@ pub struct Boot {
     pub ram: u64,
 }
 
-/// The boot block: `head`, then `control` (`head` gives its length).
+/// The boot block: `head`, then `control`.
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
-    let Boot { boot_time_ns, control: len, console, ram } = head;
+    let Boot { boot_time_ns, console, ram } = head;
+    let len = control.len() as u32;
     let fields =
         [&boot_time_ns.to_le_bytes()[..], &len.to_le_bytes(), &[console as u8], &ram.to_le_bytes()];
     [&fields.concat()[..], control].concat()
@@ -44,12 +44,11 @@ pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
     let (ram, rest) = rest.split_first_chunk().unwrap();
     let head = Boot {
         boot_time_ns: u64::from_le_bytes(*boot_time_ns),
-        control: u32::from_le_bytes(*len),
         console: *console != 0,
         ram: u64::from_le_bytes(*ram),
     };
-    let control = &rest[..head.control as usize];
-    (head, control)
+    let len = u32::from_le_bytes(*len) as usize;
+    (head, &rest[..len])
 }
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
@@ -95,12 +94,8 @@ mod tests {
     /// CONTROL's first message, and reads back as written.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot {
-            boot_time_ns: 0x0102_0304_0506_0708,
-            control: 2,
-            console: true,
-            ram: 0x1112_1314_1516_1718,
-        };
+        let head =
+            Boot { boot_time_ns: 0x0102_0304_0506_0708, console: true, ram: 0x1112_1314_1516_1718 };
         let block = boot_block(head, b"rx");
         let fields = [
             &0x0102_0304_0506_0708_u64.to_le_bytes()[..],
@@ -111,11 +106,8 @@ mod tests {
         ];
         assert_eq!(block, fields.concat());
         let (boot, control) = read_boot(&block);
-        let (time, len, console, ram) = (boot.boot_time_ns, boot.control, boot.console, boot.ram);
-        assert_eq!(
-            (time, len, console, ram),
-            (0x0102_0304_0506_0708, 2, true, 0x1112_1314_1516_1718)
-        );
+        let (time, console, ram) = (boot.boot_time_ns, boot.console, boot.ram);
+        assert_eq!((time, console, ram), (0x0102_0304_0506_0708, true, 0x1112_1314_1516_1718));
         assert_eq!(control, b"rx");
     }
 }

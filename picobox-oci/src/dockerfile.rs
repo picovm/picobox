@@ -346,11 +346,6 @@ impl Building<'_> {
         vars
     }
 
-    /// The entry of the step cached at `cached`: none if `--no-cache`.
-    fn entry(&self, cached: &Path) -> Option<String> {
-        fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache)
-    }
-
     /// The image with `layer` more (as `store_layer`
     /// gives it), its manifest and config stored and named as the stage's
     /// (`stage_name`), so that a `pbox gc` at once keeps them.
@@ -438,7 +433,8 @@ impl Building<'_> {
         cached: &Path,
         journal: &Path,
     ) -> Result<Option<(String, u64)>, Box<dyn Error>> {
-        let Some(entry) = self.entry(cached) else { return Ok(None) };
+        let entry = fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache);
+        let Some(entry) = entry else { return Ok(None) };
         let fields: Vec<&str> = entry.split(' ').collect();
         let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
         let at: u64 = at.parse()?;

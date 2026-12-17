@@ -22,7 +22,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::PAGE_SIZE;
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
-use picobox_abi::image::{Dirent, Inode, MAX_SYMLINKS, Meta, Perm, ROOT, Stat, key};
+use picobox_abi::image::{Dirent, Inode, Meta, Perm, ROOT, Stat, key};
 
 // ## The tree's types: `Vnode`, `Body`, `Dir` and its delta, `Pages`
 
@@ -773,6 +773,9 @@ pub struct WalkEnd<'a> {
     /// What it names, if anything.
     pub found: Option<VnodeRef>,
 }
+
+/// Symlinks one path may pass through (`walk`).
+const MAX_SYMLINKS: u32 = 40;
 
 /// Walk `path` from `start` (the root, for an absolute path), following
 /// the symlinks on the way, and one at the end too if `follow` (`links`

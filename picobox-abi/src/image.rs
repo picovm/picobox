@@ -74,10 +74,6 @@ pub const DEV_PTMX: u32 = device(5, 2);
 /// The root directory's inode.
 pub const ROOT: u32 = 1;
 
-/// Symlinks one path may pass through, as Linux: the kernel's walks
-/// (`fs::walk`) and the host's (`walk`, for `pbox build`'s COPY).
-pub const MAX_SYMLINKS: u32 = 40;
-
 /// At the metadata's start (a page boundary, so every part is aligned).
 #[repr(C)]
 struct Superblock {
