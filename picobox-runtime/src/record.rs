@@ -16,9 +16,8 @@ pub struct Recorder<H, W: Write> {
     /// checkpoint keeps.
     pub(crate) header: Header,
     /// The journal recorded, by name, and its length so far, as `read`
-    /// gives it: a branch of it starts there. A restore's or a replay's
-    /// snapshot has the one it points at. None for a run recorded to no
-    /// file.
+    /// gives it: a branch of it starts there. None for a run recorded to
+    /// no file.
     pub(crate) journal: Option<Prefix>,
 }
 

@@ -2,11 +2,11 @@
 //! snapshot of one, replayed to a point of its journal or restored from
 //! a checkpoint.
 
-use super::address::{Held, free_address};
+use super::address::{free_address, hold};
 use super::client::{Env, Snapshot};
-use super::copy::serve_snapshot;
+use super::copy::{self, serve_snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
-use super::serve::{Served, Server, exit, exit_before_teardown, serve};
+use super::serve::{Outside, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
@@ -28,7 +28,7 @@ use std::process;
 
 /// Where the environment's listeners are, if anywhere: a free address
 /// (`free_address`), as a branch's is, or none with `--no-publish`; and the
-/// socket holding it (`Held::at`).
+/// socket holding it (`hold`).
 fn listen_at(no_publish: bool) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
     if no_publish { Ok(None) } else { free_address().map(Some) }
 }
@@ -132,7 +132,7 @@ pub fn start(
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and
     // its recording begun.
-    let booted = |out| -> Result<(Vm, Served), Box<dyn Error>> {
+    let booted = |out| -> Result<(Vm, Outside), Box<dyn Error>> {
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
@@ -142,12 +142,12 @@ pub fn start(
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
         if let Some(place) = place {
-            env.source.held = Held::at(&mut env.net, place);
+            env.source.held = Some(hold(&mut env.net, place));
         }
         let vm = crate::boot(data, image, &header.run, opts.console)?;
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
-    let ready = || -> Result<(Vm, Served), Box<dyn Error>> {
+    let ready = || -> Result<(Vm, Outside), Box<dyn Error>> {
         close_inherited()?;
         // A journal this start opens it made (`journal` makes only new
         // files), so it goes with a start that fails; a FIFO, the caller's,
@@ -281,19 +281,15 @@ fn resume(
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.snap", random_hex(6)?));
-    let ready = || -> Result<(VmState, Served), Box<dyn Error>> {
+    let ready = || -> Result<(copy::Snapshot, Server), Box<dyn Error>> {
         close_inherited()?;
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
         let image_named = format!("sha256:{}", header.image);
         let owner = owner.map(pidfd).transpose()?;
         let listener = listen_with_record(&path, &image_named, None, None, &[])?;
-        let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
-        // Its branches listen at addresses of their own; the guest's
-        // listeners so far, never the host's here, are lost.
-        kept.source.held = Held::Pending(Vec::new());
-        kept.source.index = n; // its responses so far
-        let (snapshot, end) = match start {
+        let server = Server::new(listener, path.clone(), None, owner, image_named)?;
+        let (state, end) = match start {
             Start::At(state, end) => (state, end),
             Start::Boot(recorded) => {
                 let vm = crate::boot(data, &image, &header.run, false)?;
@@ -304,9 +300,12 @@ fn resume(
         // Its branches' recordings go on from what its VM was given.
         let journal = Some(Prefix { name: file.to_owned(), end });
         let header = header.clone();
-        Ok((snapshot, Recorder { host: kept, out: self::journal(None)?, header, journal }))
+        // Its branches listen at addresses of their own; the guest's
+        // listeners so far, never the host's here, are lost.
+        let listeners = Some(Vec::new());
+        Ok((copy::Snapshot { state, header, journal, index: n, listeners }, server))
     };
-    forked(ready, |(snapshot, host)| -> ! { exit(serve_snapshot(snapshot, host)) })?;
+    forked(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
     Ok(Snapshot { socket: path })
 }
 

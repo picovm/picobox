@@ -3,8 +3,7 @@
 //! stops for, a copy then made in a forked child (`copy.rs`); its
 //! replies, the command's output and end.
 
-use super::address::Held;
-use super::copy::{branch_child, forked, snapshot_child};
+use super::copy::{Snapshot, branch, forked, snapshot_child};
 use super::is_readable;
 use super::list::remove_with_record;
 use super::protocol::{self, Ask, message, read_message, reply, request};
@@ -17,6 +16,7 @@ use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::net::UdpSocket;
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -24,8 +24,9 @@ use std::process;
 use std::time::Duration;
 
 /// A forked child's answer to a client's ask of a paused VM: a copy's
-/// (`branch_child`) or a snapshot's (`snapshot_child`).
-type Answer = fn(picobox_vmm::VmState, Served, UnixStream) -> Result<(), Box<dyn Error>>;
+/// (`branch`) or a snapshot's (`snapshot_child`), given the snapshot and
+/// the server it is a copy of.
+type Answer = fn(Snapshot, Server, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
@@ -65,9 +66,11 @@ pub struct Server {
     /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
     pub(super) image: String,
-    /// What keeps its listeners' place on the host, beside its VM's
-    /// address (`Net::listen_at`).
-    pub held: Held,
+    /// The socket holding its address on the host, for it alone
+    /// (`free_address`); none at no address (`--no-publish`, or a copy
+    /// that found none free). Whether it has an address is
+    /// `Net::listen_at`'s to say: a test's VM has one with nothing holding it.
+    pub held: Option<UdpSocket>,
     /// In a forked child until its name is sent: closed then, which the
     /// parent waits for before its VM runs again (`serve`).
     pub(super) named: Option<io::PipeWriter>,
@@ -96,7 +99,7 @@ impl Server {
             asked: None,
             console,
             index: 0,
-            held: Held::Nothing,
+            held: None,
             named: None,
         })
     }
@@ -206,7 +209,7 @@ impl Server {
                     self.asked = Some(Asked::Stop(client));
                     return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
                 }
-                Ask::Branch(copies) => (branch_child, copies),
+                Ask::Branch(copies) => (branch, copies),
                 Ask::Snapshot => (snapshot_child, 1),
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
                 Ask::Checkpoint(_) => continue,
@@ -409,24 +412,26 @@ impl Drop for Server {
     }
 }
 
-pub(super) type Served = Recorder<Live<Server>, Box<dyn Write>>;
+/// Everything outside a live environment's VM that it answers to: its
+/// journal's writer, the host's sockets, and its server's clients.
+pub(super) type Outside = Recorder<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
-/// (`branch_child`) or keeping a snapshot of it (`snapshot_child`) when one
-/// asks, each in a new process with a new name and socket beside ours. A
-/// copy journals to a branch of `host`'s journal as far as it is. Returns
+/// (`branch`) or keeping a snapshot of it (`snapshot_child`) when one asks,
+/// each in a new process with a new name and socket beside ours. A copy
+/// journals to a branch of `outside`'s journal as far as it is. Returns
 /// the VM after answering the stop, for the caller to tear down: a
 /// server's process exits first (`exit_before_teardown`), so whoever
 /// waits for it (`pbox build`'s steps) waits no longer than for the answer.
-pub fn serve(mut vm: Vm, mut host: Served) -> Result<Vm, Box<dyn Error>> {
+pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     loop {
-        if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
+        if let Ran::Exited(_) = crate::run(&mut vm, &mut outside)? {
             break;
         }
-        let asked = host.host.source.asked.take();
+        let asked = outside.host.source.asked.take();
         let Some(Asked::Pause(answer, client, copies)) = asked else {
             unreachable!("a VM stops only for a pause")
         };
@@ -437,8 +442,9 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<Vm, Box<dyn Error>> {
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if forked(copies) {
-            host.host.source.named = Some(named);
-            exit(answer(vm.into_state(state), host, client))
+            let (snapshot, mut server) = Snapshot::of(vm.into_state(state), outside);
+            server.named = Some(named);
+            exit(answer(snapshot, server, client))
         }
         // The parent's client dropped: the children's respond, or none did.
         drop((client, named));
@@ -446,7 +452,7 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<Vm, Box<dyn Error>> {
         // its end of the pipe closed: on one core, the copies have it first.
         let _ = (&sent).read(&mut [0]);
     }
-    let mut env = host.finish()?;
+    let mut env = outside.finish()?;
     let asked = env.source.asked.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(Asked::Stop(mut stopper)) = asked {

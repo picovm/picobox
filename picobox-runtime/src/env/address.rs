@@ -39,30 +39,12 @@ pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
     Err(io::Error::other(format!("no free address from {FIRST_FREE} to {PAST_FREE}")))
 }
 
-/// What an environment keeps of its listeners' place on the host.
-#[derive(Default)]
-pub enum Held {
-    /// No address (`--no-publish`, or a copy that found none free): its
-    /// servers are its own.
-    #[default]
-    Nothing,
-    /// The socket holding its address, `Net::listen_at`, for it alone
-    /// (`free_address`). Whether it has an address is `listen_at`'s to
-    /// say: a test's VM has one with nothing holding it.
-    Address(UdpSocket),
-    /// No address yet: a snapshot's, or a copy's until it has one of its
-    /// own, where it listens again on each of these channels at its port,
-    /// as its original did (`listen_again`).
-    Pending(Vec<(u32, u16)>),
-}
-
-impl Held {
-    /// `address`, held by `socket`, where `net`'s listeners are: the one
-    /// place an environment's address and what holds it are set.
-    pub(super) fn at(net: &mut Net, (address, socket): (Ipv4Addr, UdpSocket)) -> Held {
-        net.listen_at = Some(address);
-        Held::Address(socket)
-    }
+/// `address`, held by `socket`, where `net`'s listeners are: the one
+/// place an environment's address and what holds it are set. Returns the
+/// socket, for its server to keep (`Server::held`).
+pub(super) fn hold(net: &mut Net, (address, socket): (Ipv4Addr, UdpSocket)) -> UdpSocket {
+    net.listen_at = Some(address);
+    socket
 }
 
 #[cfg(test)]
