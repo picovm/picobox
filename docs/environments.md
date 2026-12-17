@@ -268,6 +268,9 @@ pbox exec <branch> sh -c 'echo N >/dev/urandom'
 4. Because KVM VMs belong to the creating process, the child creates a fresh
    KVM VM and vCPU over its copy-on-write RAM and restores the saved CPU state
    (`VmState::resume`).
+5. The original's VM runs again only once every child has sent its name
+   (each closes its end of a pipe the server made before the fork), so on
+   one core the copies have the core first.
 
 State outside the VM is reconciled before the branch resumes:
 

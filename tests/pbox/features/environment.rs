@@ -534,14 +534,19 @@ fn a_batch_of_branches() {
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
     let none = env.branches(0).map(|_| ()).unwrap_err();
     assert_eq!(none.kind(), io::ErrorKind::InvalidInput, "{none}");
+    let argv = ["true".to_string()];
+    let ran = env.exec("", "", &argv, &[], 0, None, None, &mut io::sink(), &mut io::sink());
+    let before = ran.unwrap().1;
     let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
-    let index_after_true = |env: &Env| {
-        let argv = ["true".to_string()];
-        env.exec("", "", &argv, &[], 0, None, None, &mut io::sink(), &mut io::sink()).unwrap().1
-    };
-    let at = index_after_true(env);
+    // Every copy starts at the original's index at the one pause, past its
+    // last command. How many idle reads the original and each copy record
+    // around the pause, before their next command, is timing.
+    let branched_at =
+        |copy: &Branch| copy.status().and_then(|listing| listing.parent).unwrap().index;
+    let at = branched_at(&copies[0]);
+    assert!(at > before, "branched at {at}, before the original's last command ({before})");
     for (i, copy) in copies.iter().enumerate() {
-        assert_eq!(index_after_true(copy), at, "copy {i}");
+        assert_eq!(branched_at(copy), at, "copy {i}");
         assert_eq!(run(copy, "", &["cat", "/tmp/f"]), out("kept\n", 0));
         let write = format!("echo {i} > /tmp/f; cat /tmp/f");
         assert_eq!(run(copy, "", &["sh", "-c", &write]), out(&format!("{i}\n"), 0));

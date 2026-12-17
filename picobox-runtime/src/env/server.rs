@@ -67,6 +67,9 @@ pub struct Server {
     /// What keeps its listeners' place on the host, beside its VM's
     /// address (`Net::listen_at`).
     pub held: Held,
+    /// In a forked child until its name is sent: closed then, which the
+    /// parent waits for before its VM runs again (`serve`).
+    named: Option<io::PipeWriter>,
 }
 
 /// Where the addresses environments are given start: past 127.0.0.0/24
@@ -165,6 +168,7 @@ impl Server {
             console,
             index: 0,
             held: Held::Nothing,
+            named: None,
         })
     }
 
@@ -500,11 +504,18 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<Vm, Box<dyn Error>> {
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
         let Ok(state) = vm.save_cpu() else { continue };
+        let Ok((sent, named)) = io::pipe() else { continue };
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if forked(copies) {
+            host.host.source.named = Some(named);
             exit(answer(vm.into_state(state), host, client))
-        } // the parent's client dropped: the children's respond, or none did
+        }
+        // The parent's client dropped: the children's respond, or none did.
+        drop((client, named));
+        // The VM runs again once every copy has sent its name (or ended),
+        // its end of the pipe closed: on one core, the copies have it first.
+        let _ = (&sent).read(&mut [0]);
     }
     let mut env = host.finish()?;
     let asked = env.source.asked.take();
@@ -661,6 +672,7 @@ fn own(
     }
     // A line each: a batch's copies answer on the one connection.
     let _ = client.write_all(format!("{name}\n").as_bytes());
+    host.host.source.named = None; // the parent's VM runs again
     Ok(())
 }
 
