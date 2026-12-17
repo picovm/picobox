@@ -34,6 +34,8 @@ Run `pbox --help` for the full command list, and `pbox --version` for the build 
 
 Run commands in a live environment with `pbox exec <name> <command>...`. Stdout and stderr are streamed separately, and `pbox exec` exits with the command's exit code.
 
+`pbox run -d` refuses `--stat` and `--trace`: count one command with `pbox exec --stat`, or record a journal and replay it with either flag.
+
 Supported flags mirror `docker exec`:
 
 - `-w <dir>`: working directory for the command.
@@ -61,7 +63,7 @@ Commands that fail to start return Docker's standard exit codes ([environments.m
 
 Guest virtual time is not included because the host does not track it. Replays reproduce `instructions` to within ~1 ppm (a host interrupt during a `rep` string instruction can double-count it); replaying a branch's journal includes its parent prefix from boot.
 
-`pbox run -d` rejects `--stat`. Instead, use `pbox exec --stat[=json]`, which prints `instructions` and `branches` for the duration of that command. Counters are opened on the vCPU thread only when requested, and the `COUNTED` flag is stripped before reaching the guest so counted and uncounted commands produce identical journals. Counts cover everything the guest runs between command dispatch and exit (including init and any background processes).
+`pbox exec --stat[=json]` prints `instructions` and `branches` for the duration of one command. Counters are opened on the vCPU thread only when requested, and the `COUNTED` flag is stripped before reaching the guest so counted and uncounted commands produce identical journals. Counts cover everything the guest runs between command dispatch and exit (including init and any background processes).
 
 ## Syscall tracing (`--trace`)
 
@@ -81,7 +83,7 @@ Each line has the format:
 - **`result`**: return value in hex, negative decimal errno, or `wait` if the syscall blocked (each retry prints its own line).
 - **`ins`**: guest instructions executed between syscall entry and this line (or thread switch).
 
-Syscalls that never return (such as `exit_group`) emit no line, and blocking syscalls are printed when the scheduler switches away. `pbox run -d` rejects `--trace`; record a journal and replay it with `--trace` instead.
+Syscalls that never return (such as `exit_group`) emit no line, and blocking syscalls are printed when the scheduler switches away.
 
 ## Python (`picobox-py`)
 
@@ -190,7 +192,7 @@ Find the environment's address with `pbox ls` (for example, `127.0.81.1`), forwa
 ssh -L 5900:127.0.81.1:5900 <dev-machine>
 ```
 
-Because any local user on the host can reach the environment's loopback listeners, protect the VNC server with a password injected from the host via `pbox exec -i` before starting the server—never generate a password inside the guest, as guest randomness is deterministic ([design.md](design.md#determinism-by-construction)). Since injected input is stored in the journal, `pbox` creates journals and checkpoints with mode `0600` regardless of umask.
+Because any local user on the host can reach the environment's loopback listeners, protect the VNC server with a password injected from the host via `pbox exec -i` before starting the server—never generate a password inside the guest, as guest randomness is deterministic ([design.md](design.md#determinism-by-construction)). Injected input is stored in the journal, which only its owner can read ([journals.md](journals.md#durability-permissions-and-compatibility)).
 
 To capture a screenshot from the guest (using `netpbm` in the image):
 

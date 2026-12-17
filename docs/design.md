@@ -45,7 +45,7 @@ Because the kernel is our own, virtual time also makes runs faster: a `sleep` or
 
 ## How it differs
 
-| Feature | Containers (`runc`, `crun`) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
+| Feature | Containers (`runc`, `crun`) | gVisor (Modal, Prime Intellect) | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
 |---|---|---|---|---|---|
 | Kernel seen by program | Host Linux | Sentry (Go, userspace) | Full Linux guest | Host Linux (intercepted) | Picobox kernel in a VM |
 | Security boundary | Host kernel syscalls | Sentry + seccomp | VMM + virtio devices | None (debugger / test tool) | 7 synchronous hypercalls + halt |
@@ -55,11 +55,7 @@ Because the kernel is our own, virtual time also makes runs faster: a `sleep` or
 | Startup (`busybox true`) | Runtime setup | Sandbox + Go runtime | Linux boot | — | Milliseconds (no Linux boot) |
 | Overhead on real work | None (`pip`) | Moderate (`pip`) | Low | High (ptrace overhead on builds) | None (`pip`) |
 
-Each comparable system trades away something Picobox keeps:
-
-- **gVisor** (and sandboxes built on it, such as Modal and Prime Intellect) also reimplements Linux for isolation, but runs on real threads and real time—so it is neither deterministic nor branchable per step. Picobox uses a smaller, single-vCPU kernel targeting a focused class of workloads.
-- **Firecracker and Kata** boot a full Linux kernel and run arbitrary workloads, but inherit Linux's nondeterminism and rely on heavier snapshot/restore rather than millisecond CoW branching.
-- **rr, Hermit, and DetTrace** achieve determinism or replay via syscall interception (`ptrace`), which adds significant overhead and provides no sandbox. **Antithesis** makes a full Linux VM deterministic in a modified hypervisor—the same goal, but with a full Linux guest and a much larger hypervisor.
+**Antithesis** makes a full Linux VM deterministic in a modified hypervisor: the same goal, with a full Linux guest and a much larger hypervisor. The [README's FAQ](../README.md#faq) compares Picobox with Docker, gVisor, microVMs, unikernels, WebAssembly, and rr.
 
 The bet: agent workloads exercise a measurable slice of Linux (shells, Python, `pip`, `git`, compilers, test runners). A kernel implementing that slice—and nothing more—stays small enough to make determinism, replay, and branching straightforward while running unmodified OCI images.
 
@@ -184,28 +180,6 @@ Picobox shines when a workload needs several of these properties together. If yo
 | Sandbox for generated code | S | Small boundary, no host mounts; egress controlled by host firewall |
 | Audit trails | J | Reproducible execution rather than logs alone |
 
-### RL environments
-
-Agent RL resets an environment to a task's initial state, steps through policy commands, and computes a reward from tests. Tree search and rollouts branch mid-episode and run thousands of environments concurrently.
-
-| Need | Picobox | Docker (container per environment) |
-|---|---|---|
-| Reset to task start | `pbox run -d` or `pbox branch` from a warm template (milliseconds) | Cold `docker run` each time |
-| Execute a step | Request on the environment's API socket | `docker exec` (new process + runtime overhead) |
-| Branch between steps | `pbox branch` (full VM + processes, CoW) | `docker commit` + `run` (files only) or CRIU |
-| Undo a step | Branch prior snapshot and stop old environment, even if hung | `docker commit` + new container (files only) |
-| Reproducible reward | Offline episodes repeat byte-for-byte | Flaky tests, timing, random temp names |
-| Post-hoc debugging | Replay journal offline | Logs, if captured |
-| Density per host | Branches share read-only memory and pay only for dirty pages | Full container and runtime per episode |
-
-Recommended workflow ([environments.md](environments.md) covers costs):
-
-- **Drive via API:** use `picobox_runtime::env` (`Env`, `Snapshot`), the Python binding (`picobox-py`), or `pbox`. Driving the API socket directly avoids spawning a `pbox exec` process per step.
-- **Branch from warm templates:** run task setup once (installs, imports, `pytest --collect-only` to warm `__pycache__`), snapshot it, and branch that snapshot per episode.
-- **Snapshot before risky steps:** if a command breaks or hangs the environment, branch the prior snapshot and stop the old environment. Recorded runs can also resume at any step via `pbox branch <journal> --at <index>`.
-- **Train offline when possible:** without network input, episodes repeat identically, including dates ([time.md](time.md)).
-- **Keep journals (`--journal`)** for episodes you want to audit or debug later.
-
 ## The parts
 
 | Document | Scope | Key code |
@@ -227,7 +201,7 @@ Recommended workflow ([environments.md](environments.md) covers costs):
 ### In scope
 
 - **Local daemons** serving clients inside the environment over loopback or Unix sockets (mail servers, `sshd`, local web servers for tests).
-- **Host access to guest TCP listeners.** Each environment and branch gets its own host loopback address (auto-assigned or set with `--publish`). Guest TCP listeners bind the same port on that host address (e.g., noVNC, dev servers, Jupyter). Ports already bound on that host address remain guest-only; a VM allows at most 64 listeners (exceeding this returns `EMFILE`). Branches rebind their listeners on their own addresses, and incoming connections are journaled. Pass `--no-publish` to keep listeners strictly guest-internal.
+- **Host access to guest TCP listeners.** Each environment and branch has a host loopback address of its own, where its guest's TCP listeners (noVNC, dev servers, Jupyter) are reachable unless it runs with `--no-publish` ([network.md](network.md#loopback-and-host-publishing)).
 - **Background daemons between commands.** While the environment waits for the next command, daemon timers advance in real time alongside socket polls. With nothing running in the background, the VM sleeps in a single `POLL`.
 
 ### Out of scope

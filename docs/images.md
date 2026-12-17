@@ -30,19 +30,8 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 | `kernel/` | Cached guest kernel binaries (one ~360 KB file per `pbox` build) |
 | `run/` | Live environment sockets, JSON records, and console logs ([environments.md](environments.md)) |
 
-The implementation is split between two crates, so that `pbox`, which serves
-every VM, builds and links no TLS, HTTP, or archive code:
-
-- **`picobox-oci`** (the `pbox-oci` binary): registry pulls (`registry.rs`),
-  `docker save` loading and the conversion of streamed layers (`lib.rs`),
-  layer conversion (`import.rs`), writing layers (`builder.rs`), merging
-  metadata (`merge.rs`), the init layer (`ours.rs`), `pbox build`
-  (`dockerfile.rs`), and building new layers from environment changes
-  (`layer.rs`).
-- **`picobox-runtime`**: what `pbox` reads of the store: OCI names and blobs
-  (`oci.rs`), image config parsing (`oci/config.rs`), and in `store.rs` the
-  store's layout and paths, opening an image's files (`stored_files`), and
-  garbage collection (`gc`).
+Image commands run in `pbox-oci`, a binary apart from `pbox` ([running.md](running.md#binaries));
+`pbox` reads the store through `picobox-runtime` (`oci.rs`, `store.rs`).
 
 ### Streaming conversion and format versions
 
@@ -168,9 +157,10 @@ the VMM never parses it.
 Every image gets an extra top layer—the **init layer**—cached by the digest of
 `/pbox-init` (`picobox-oci/src/ours.rs`, kept where `store.rs` says). It overlays:
 
-- Opaque `/dev` and `/proc` directories, hiding any image entries there
-  ([files.md](files.md)).
-- Sysfs CPU topology lists.
+- Opaque `/dev` and `/proc` directories, hiding any image entries there: the devices (`/dev/null`, `/dev/zero`,
+  `/dev/random`, `/dev/urandom`, `/dev/ptmx`, `/dev/tty`, `/dev/pts`,
+  `/dev/shm`, and `/proc/self/fd` links) and constant `/proc` files.
+- Sysfs CPU topology lists (`/sys/devices/system/cpu/{possible,present,online}`).
 - Docker-style `/etc/hosts` and `/etc/resolv.conf` ([network.md](network.md)).
 - `/pbox-init` ([environments.md](environments.md)), zero-padded to 32 KiB
   (`INIT_ROOM`) so rebuilding init only updates the init layer's blocks without
@@ -241,8 +231,7 @@ must reproduce it. An error making it fails the build step immediately. Nothing
 exports a built image, so no tar of one is made. The new layer is appended to
 the manifest and to `rootfs.diff_ids` in the config (`layer::Manifest`: that
 same digest of ours, not a tar's), and
-merged metadata is generated before the image name is recorded. Build records
-and step caches are stored under `builds/`.
+merged metadata is generated before the image name is recorded.
 
 ## Garbage collection (`pbox gc`)
 

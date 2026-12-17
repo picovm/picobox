@@ -34,8 +34,6 @@ terminate immediately, even mid-command. `pbox replay <journal> --at`,
 `--end-with` as well; without it, a snapshot lives until explicitly stopped.
 
 With `--console`, kernel console output goes to `run/<name>.console`.
-`--trace` and `--stat` are refused with `-d`; record a journal and replay it
-with those flags instead ([running.md](running.md#syscall-tracing---trace)).
 
 ### Client API and command execution
 
@@ -246,13 +244,8 @@ empty, containing `/`, or with whitespace at either end are rejected). Picobox
 does not restore environments in place; instead, stop the old environment and
 branch from a snapshot.
 
-Branches from the same point share the same deterministic random stream
-([time.md](time.md)). To diverge randomness across branches, seed each branch's
-`/dev/urandom`:
-
-```sh
-pbox exec <branch> sh -c 'echo N >/dev/urandom'
-```
+Branches from the same point share one random stream until each is reseeded
+([time.md](time.md#reseeding-branches)).
 
 ### How branching works
 
@@ -304,6 +297,11 @@ rewind a step, branch multiple rollouts, or run tree search. It is the central
 hub of Picobox's state forms ([design.md](design.md)): checkpoints are written
 from and restored to snapshots, and journal replays stop as snapshots.
 
+For many episodes of one task, run its setup once (installs, imports,
+`pytest --collect-only` to warm `__pycache__`), snapshot it, and branch the
+snapshot per episode. Episodes without network input repeat exactly, dates
+included ([time.md](time.md)).
+
 Taking a snapshot pauses and forks the environment just like a branch, except
 the child drops its KVM VM (`Vm::into_state`) instead of resuming. It holds
 only the copy-on-write guest RAM, image mappings, and saved vCPU state, and
@@ -314,8 +312,9 @@ A snapshot handles three requests, forking a child for each branch or
 checkpoint so the snapshot itself remains untouched:
 
 - **Branch (`Snapshot::branch`, `pbox branch <snapshot>`):** Spawns a live
-  environment in the snapshot's state. Undoing a bad step means stopping the
-  broken environment and branching a replacement from an earlier snapshot.
+  environment in the snapshot's state. Undoing a bad step, even one that left
+  the environment hung, means stopping it and branching a replacement from an
+  earlier snapshot.
 - **Checkpoint (`Snapshot::checkpoint`, `pbox checkpoint <snapshot> <name>`):**
   Writes the snapshot to a file beside its journal (recorded environments
   only).
@@ -344,8 +343,8 @@ Key properties:
 
 - **Recorded environments only:** Unrecorded environments (and their snapshots)
   cannot be checkpointed. Checkpoints are always regular files, never piped.
-- **Immutable once written:** The writer creates the file with `O_EXCL` and
-  mode `0600` (existing or invalid names are refused). Because restores map the
+- **Immutable once written:** The writer creates the file with `O_EXCL`
+  (existing or invalid names are refused). Because restores map the
   file directly, checkpoints are never overwritten or truncated in place.
 - **Single-pass streaming:** The snapshot's child writes the format documented
   in `picobox-runtime/src/checkpoint.rs` directly from memory to disk (`t` with
@@ -385,10 +384,5 @@ branches to an owner process.
 
 ## Replay to an index (`picobox_runtime::env::replay`, `pbox replay <journal> --at <index>`)
 
-`pbox replay <journal> --at <index>` reconstructs a recorded environment as a
-snapshot at any event index in its journal, even after the original environment
-has exited, and prints the snapshot name
-([journals.md](journals.md#indexes-and-replaying-to-an-index)).
-
-Harnesses obtain the index after each command with `pbox exec --index`.
-`--end-with <pid>` works identically to Restore.
+Replaying a journal to an index starts a snapshot of the environment as it
+stood then ([journals.md](journals.md#indexes-and-replaying-to-an-index)).

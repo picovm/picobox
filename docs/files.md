@@ -32,15 +32,13 @@ Each `Vnode` holds:
 
 #### Copy-up and file storage
 
-Image files are read directly from `LAYERS` until their first mutation: a write,
-a truncate (which copies only the kept pages), or a write fault on a
-`MAP_SHARED` mapping. Opening a file `O_RDWR` without writing does not copy it.
+Image files are read directly from `LAYERS` until their first mutation (the
+copy-up trigger in [Vnodes](#vnodes)); opening a file `O_RDWR` without writing
+does not copy it.
 
 Mutable file data (`fs::Pages`) is a `Vec` of page frames indexed by page
 number (8 bytes of kernel heap per page up to the highest written offset; a
 sparse write whose slot table exceeds heap capacity fails with `ENOSPC`).
-Mappings created before copy-up retain the image pages they mapped (see
-invariant **I1** below).
 
 #### Directories, paths, and vnode lifetime
 
@@ -69,20 +67,12 @@ invariant **I1** below).
   Parent chains (`fs::Name`) are dropped iteratively so deeply nested
   directories cannot overflow the kernel stack.
 
-#### Init layer and devices
+#### Devices
 
-The synthetic layer overlaid on every image at import (picobox-oci's `ours`,
-[images.md](images.md)) provides:
-- `/dev` devices (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`,
-  `/dev/ptmx`, `/dev/tty`, `/dev/pts`, `/dev/shm`, and `/proc/self/fd` links).
-- Constant `/proc` files and `/sys/devices/system/cpu/{possible,present,online}`.
-- Picobox's init binary at `/pbox-init` ([environments.md](environments.md)),
-  padded to 32,768 bytes so image metadata stays stable.
-
-`/dev` and `/proc` are opaque in this layer, hiding any entries from the base
-image. Device reads dispatch by device number (`pseudo::dev_read`);
-`/dev/urandom` draws from the deterministic `getrandom` generator
-([time.md](time.md)).
+`/dev`'s devices, constant `/proc` files, and `/pbox-init` come from the init
+layer overlaid on every image ([images.md](images.md#the-init-layer)). Device
+reads dispatch by device number (`pseudo::dev_read`); `/dev/urandom` draws
+from the deterministic `getrandom` generator ([time.md](time.md)).
 
 ### Open files and fds
 
@@ -364,14 +354,14 @@ Three invariants govern image access, copy-up, and checkpointing:
   so `mmap` maps it in place with zero copies.
 - **I1. The image is never written**: The host maps the image read-only and a
   stray write terminates the VM ([vmm.md](vmm.md)). The guest copies a file
-  whole to RAM on its first mutation (not on `O_RDWR` open). A file's data is
-  either its image extent or its RAM pages, never a hybrid; mappings created
-  before copy-up keep their original image pages.
+  whole to RAM at the copy-up trigger above, so a file's data is either its
+  image extent or its RAM pages, never a hybrid; mappings created before
+  copy-up keep their original image pages.
 
 ### Three kinds of state
 
-| Layer | Contents | Saved in commit | Saved in checkpoint |
-|---|---|---|---|
-| **In the image** | Immutable inode numbers and file types, file extents, image symlink targets, initial parent pointers | No | No |
-| **In RAM** | Mutated filesystem content: pinned `Stat` records, copied-up file pages, directory deltas, newly created vnodes and their data | Yes | Yes |
-| **Runtime** | Ephemeral process state: vnode reference counts, open files and offsets, fd tables, mappings, `cwd`/`root`, deleted-but-open files, pipes, sockets, eventfds, epolls, PTYs, `/proc` and lookup caches (`fs::Fs.recent`, `image_vnodes`) | No | Yes |
+| Layer | Contents | Saved in checkpoint |
+|---|---|---|
+| **In the image** | Immutable inode numbers and file types, file extents, image symlink targets, initial parent pointers | No |
+| **In RAM** | Mutated filesystem content: pinned `Stat` records, copied-up file pages, directory deltas, newly created vnodes and their data | Yes |
+| **Runtime** | Ephemeral process state: vnode reference counts, open files and offsets, fd tables, mappings, `cwd`/`root`, deleted-but-open files, pipes, sockets, eventfds, epolls, PTYs, `/proc` and lookup caches (`fs::Fs.recent`, `image_vnodes`) | Yes |

@@ -136,7 +136,8 @@ only after a hypercall response ([vmm.md](vmm.md)), replay can stop at any
 event—even mid-command.
 
 `pbox replay <journal> --at <index>` (`picobox_runtime::env::replay`) produces a
-snapshot of the environment as it stood after `<index>` events:
+snapshot of the environment as it stood after `<index>` events, even long after
+the environment itself has stopped, and prints the snapshot's name:
 
 1. It scans beside the journal for checkpoints named
    `<journal>.<anything>.checkpoint` that point at this journal (ignoring
