@@ -126,11 +126,6 @@ with picobox.run(image) as env:
         raise AssertionError("ran after its timeout")
     except picobox.Ended as e:
         assert "no such environment" in str(e), e
-try:
-    picobox.Env.open("nosuch")
-    raise AssertionError("opened an environment not there")
-except picobox.Ended:
-    pass
 
 # memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
@@ -146,17 +141,6 @@ try:
     raise AssertionError("ran with memory='lots'")
 except picobox.Error as e:
     assert "not a size" in str(e), e
-try:
-    picobox.run(image, detach=True, timeout=1)  # a kill would miss its forked server
-    raise AssertionError("a detached start with a timeout")
-except ValueError:
-    pass
-
-# Not ending with this process: `with` stops it, a failed assert too.
-with picobox.run(image, detach=True) as detached:
-    same = picobox.Env.open(detached.name)
-    assert same.exec(["true"]).exit_code == 0
-    same.stop()
 
 # Started by a thread that ends (asyncio's pool's do): it runs on, as
 # its starter, this process, does.
@@ -169,16 +153,9 @@ with started[0] as env:
     assert env.exec(["true"]).exit_code == 0
 
 # Copies outlive what they were copied from: the step back (branch the
-# snapshot, stop the old environment) with no `detach`.
+# snapshot, stop the old environment).
 env = picobox.run(image)
 copy, snapshot = env.branch(), env.snapshot()
-listed = {status["name"]: status for status in picobox.ps()}
-ours = listed[env.name]
-assert ours["parent"] is None and ours["memory"] > 0, ours
-assert 0 <= time.time() - ours["started"] < 600, ours
-for status in [listed[copy.name], listed[snapshot.name]]:
-    assert status["parent"]["name"] == env.name and status["parent"]["index"] > 0, status
-    assert status["image"] == image and status["pid"] != ours["pid"], status
 env.stop()
 assert copy.exec(["true"]).exit_code == 0
 back = snapshot.branch()
@@ -268,8 +245,7 @@ time.sleep(600)
 }
 
 /// A handle that made its environment or snapshot stops it once dropped
-/// (a harness's exception drops what it held), what `Env.open` and
-/// `detach` gave do not.
+/// (a harness's exception drops what it held).
 #[test]
 fn a_dropped_handle_stops_what_it_made() {
     let script = r#"
@@ -283,14 +259,9 @@ at = env.exec(["true"]).index
 made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.replay(journal, at=at)]
 made.append(made[-1].branch())
 gone = [m.name for m in made]
-detached = picobox.run(image, detach=True)
-kept = [detached.name]
-picobox.Env.open(detached.name)  # dropped at once
-del env, made, detached
+del env, made
 gc.collect()
 assert not names() & set(gone), names() & set(gone)
-assert set(kept) <= names(), kept
-picobox.Env.open(kept[0]).stop()
 print("ok")
 "#;
     let dir = scratch("dropped");

@@ -23,7 +23,7 @@ from pathlib import Path
 from stat import S_ISDIR, S_ISLNK, S_ISREG
 
 __all__ = ["Ended", "Env", "Error", "Result", "Snapshot", "Timeout"]
-__all__ += ["__version__", "digest", "gc", "ps", "replay", "restore", "run"]
+__all__ += ["__version__", "digest", "gc", "replay", "restore", "run"]
 
 # Messages: a type byte, a u32 length, the payload (picobox-abi's control.rs).
 HEAD = struct.Struct("<BI")
@@ -137,7 +137,7 @@ def _branches(path, copies):
     if copies == 0:
         raise OSError(_errno.EINVAL, "a branch of no copies")
     names = _read_all(_ask(path, BRANCH, struct.pack("<I", copies))).decode().splitlines()
-    made = [Env(path.with_name(f"{name}.sock"), owner=os.getpid()) for name in names]
+    made = [Env(path.with_name(f"{name}.sock")) for name in names]
     if len(made) < copies:
         for env in made:
             env._end()
@@ -206,13 +206,9 @@ def _failed(tool, code, stderr):
 class Env:
     """A live environment: commands, copies, and its end."""
 
-    def __init__(self, path, server=None, owner=None):
-        # `owner`: the pid that stops it when dropped (none: `open`'s, `detach`'s).
-        self._path, self._server, self._owner = path, server, owner
-
-    @staticmethod
-    def open(name):
-        return Env(_socket(name, "sock"))
+    def __init__(self, path, server=None):
+        # The pid that made it, which alone stops it.
+        self._path, self._server, self._owner = path, server, os.getpid()
 
     @property
     def name(self):
@@ -349,7 +345,7 @@ class Env:
     def _end(self, quiet=False):
         """Stop it, its server killed if the stop fails, then reaped;
         nothing in a process forked from the one that made it."""
-        if self._owner not in (None, os.getpid()):
+        if self._owner != os.getpid():
             return
         try:
             _stop(self._path)
@@ -373,11 +369,10 @@ class Env:
         return False
 
     def __del__(self):
-        if self._owner == os.getpid():
-            try:
-                self._end(quiet=True)
-            except BaseException:
-                pass
+        try:
+            self._end(quiet=True)
+        except BaseException:
+            pass
 
 
 def _send_stdin(s, stdin):
@@ -553,10 +548,8 @@ def _spawn(argv):
 
 
 def run(image, args=(), *, memory=None, publish=True, journal=None, name=None,
-        entrypoint=None, console=False, detach=False, timeout=None):
-    if detach and timeout is not None:
-        raise ValueError("timeout: not with detach")
-    flags = [] if detach else ["--end-with", str(os.getpid())]
+        entrypoint=None, console=False, timeout=None):
+    flags = ["--end-with", str(os.getpid())]
     if not publish:
         flags.append("--no-publish")
     options = {"-m": memory, "--journal": journal,
@@ -588,10 +581,7 @@ def run(image, args=(), *, memory=None, publish=True, journal=None, name=None,
         why = server.stderr.read().decode(errors="replace").strip()
         server.wait()
         raise Error(why)
-    if detach:
-        server.wait()
-        return Env.open(name)
-    return Env(_socket(name, "sock"), server, os.getpid())
+    return Env(_socket(name, "sock"), server)
 
 
 def _kept(args):
@@ -608,35 +598,6 @@ def restore(path):
 
 def replay(journal, at):
     return _kept(["replay", os.fspath(journal), "--at", str(at)])
-
-
-def _listed(record):
-    """The record at `record`, if its server is there."""
-    try:
-        listing = json.loads(record.read_text())
-        stat = Path(f"/proc/{listing['pid']}/stat").read_text()
-        status = Path(f"/proc/{listing['pid']}/status").read_text()
-    except (OSError, ValueError):
-        return None
-    if int(stat.rsplit(") ", 1)[1].split(" ")[19]) != listing["pid_start"]:
-        return None
-    rss = [line for line in status.splitlines() if line.startswith("VmRSS:")]
-    if not rss:  # a zombie
-        return None
-    listing["memory"] = int(rss[0].split()[1]) << 10
-    return listing
-
-
-def ps():
-    run_dir, all = _data() / "run", []
-    for path in sorted(run_dir.iterdir()) if run_dir.exists() else []:
-        if path.suffix in (".sock", ".snap", ".json"):
-            listing = _listed(path.with_suffix(".json"))
-            if listing is None:
-                path.unlink(missing_ok=True)
-            elif path.suffix == ".json":
-                all.append(listing)
-    return all
 
 
 def _qualified(reference):
