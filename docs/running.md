@@ -104,7 +104,7 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 - `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only and is listed under `unreachable` in `picobox.list()`.
 - `Env.snapshot() -> Snapshot`, `Env.checkpoint(name) -> path`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit.
 - `Env.upload(local, path)`, `Env.download(path, local)`, `Env.write(path, data)`, `Env.read(path) -> bytes`: file transfers (see below).
-- `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, and `.name`.
+- `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, and `.name`. `Snapshot` also supports `with ... as at:` to stop on exit.
 
 ### Timeouts and errors
 

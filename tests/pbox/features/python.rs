@@ -90,6 +90,13 @@ for index, made in [(at[0], 1), (at[1], 0)]:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
     snapshot.stop()
 
+# A snapshot as a context: stopped after its block, or already stopped in it.
+with picobox.replay(journal, at=at[0]) as snapshot, snapshot.branch() as back:
+    assert back.exec(["test", "-f", "/made"]).exit_code == 1
+assert snapshot.name not in [status["name"] for status in picobox.list()]
+with picobox.replay(journal, at=at[0]) as snapshot:
+    snapshot.stop()
+
 with picobox.run(image) as env:
     try:
         env.exec(["sh", "-c", "echo out; echo err >&2; while :; do :; done"], timeout=1)

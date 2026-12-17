@@ -345,6 +345,24 @@ impl Snapshot {
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.snapshot.stop()).map_err(ended)
     }
+
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    /// The snapshot stopped, if it is still there.
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        _kind: Py<PyAny>,
+        _value: Py<PyAny>,
+        _traceback: Py<PyAny>,
+    ) -> PyResult<bool> {
+        match py.detach(|| self.snapshot.stop()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(ended(e)),
+            _ => Ok(false),
+        }
+    }
 }
 
 /// A new environment of `image` (its command, or `args`; none for an
@@ -408,7 +426,8 @@ fn run(
 }
 
 /// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
-/// restore <file>`; it stays until dropped.
+/// restore <file>`; it stays until stopped (`stop`, or a `with` block's
+/// end), or this process ends.
 #[pyfunction]
 fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
     kept(py, &["restore".into(), path.into_os_string()])
@@ -416,7 +435,7 @@ fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
 
 /// A snapshot of the recorded environment of `journal` as it was at index
 /// `at` (a command's `index`), as `pbox replay <journal> --at`; it stays
-/// until dropped.
+/// as `restore`'s does.
 #[pyfunction]
 fn replay(py: Python<'_>, journal: PathBuf, at: u64) -> PyResult<Snapshot> {
     kept(py, &["replay".into(), journal.into_os_string(), "--at".into(), at.to_string().into()])
