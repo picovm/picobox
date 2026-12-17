@@ -147,8 +147,10 @@ fn scratch() -> Manifest {
 
 /// ARG's `words` into `args`: each `K` or `K=default`, its value
 /// `--build-arg`'s (`given`), else its default, else for `K` alone the
-/// global ARG's (`globals`, those before the first FROM), else empty.
-/// BuildKit's platform ARGs are refused.
+/// global ARG's (`globals`, those before the first FROM) unless empty,
+/// else the value it has (declared before, here or in the stage this one
+/// is FROM, kept as BuildKit's), else empty. BuildKit's platform ARGs
+/// are refused.
 fn declare(
     args: &mut HashMap<String, String>,
     given: &HashMap<String, String>,
@@ -156,9 +158,11 @@ fn declare(
     words: &[String],
 ) -> Result<(), Box<dyn Error>> {
     for arg in words {
+        // A global ARG with no value is empty here, nil in BuildKit.
+        let global = globals.get(arg).filter(|global| !global.is_empty());
         let (name, default) = match arg.split_once('=') {
             Some((name, default)) => (name, Some(default)),
-            None => (arg.as_str(), globals.get(arg).map(String::as_str)),
+            None => (arg.as_str(), global.or(args.get(arg)).map(String::as_str)),
         };
         // BuildKit gives these the build's platform; here they would be empty.
         if PLATFORM_ARGS.contains(&name) {
@@ -191,11 +195,12 @@ fn is_through_ours(path: &str, ours: &[String]) -> bool {
 }
 
 /// A stage ended: its name (`AS`, lowercased), its image's manifest hex,
-/// and its ARGs, which a stage FROM it starts with.
+/// and its ARGs and WORKDIRs, which a stage FROM it starts with.
 struct Stage {
     name: Option<String>,
     hex: String,
     args: HashMap<String, String>,
+    workdirs: Vec<String>,
 }
 
 /// A build after its FROM.
@@ -214,9 +219,11 @@ struct Building<'a> {
     /// The ARGs declared before the first FROM, with their values: FROM's
     /// alone, and a stage's once it declares them.
     globals: HashMap<String, String>,
-    /// The ARGs the stage declared so far, with their values.
+    /// The ARGs the stage declared so far, or the stage it is FROM, with
+    /// their values.
     args: HashMap<String, String>,
-    /// The stage's WORKDIRs (layer paths), directories though no RUN made them.
+    /// The stage's WORKDIRs (layer paths), its own or the stage's it is
+    /// FROM: directories though no RUN made them.
     workdirs: Vec<String>,
     /// Where the RUNs' journals go until the image is made.
     record: &'a Path,
@@ -247,6 +254,7 @@ impl Building<'_> {
         }
         let earlier = self.stages.iter().find(|s| s.name == Some(reference.to_lowercase()));
         self.args = earlier.map_or_default(|earlier| earlier.args.clone());
+        self.workdirs = earlier.map_or_default(|earlier| earlier.workdirs.clone());
         self.image = match earlier {
             Some(earlier) => Manifest::read(self.data, &earlier.hex)?,
             None if reference == "scratch" => scratch(),
@@ -260,7 +268,6 @@ impl Building<'_> {
             }
         };
         self.stage = stage;
-        self.workdirs.clear();
         Ok(())
     }
 
@@ -269,7 +276,8 @@ impl Building<'_> {
     fn end(&mut self) -> Result<(), Box<dyn Error>> {
         let hex = self.store_named()?;
         let args = std::mem::take(&mut self.args);
-        self.stages.push(Stage { name: self.stage.take(), hex, args });
+        let workdirs = std::mem::take(&mut self.workdirs);
+        self.stages.push(Stage { name: self.stage.take(), hex, args, workdirs });
         Ok(())
     }
 
@@ -746,7 +754,8 @@ mod tests {
     /// FROM) is seen only once the stage declares it, given its value
     /// there, a default of its own over it; `--build-arg` over both. A
     /// FROM begins a stage with none, nor its WORKDIRs, but a FROM of an
-    /// earlier stage, with that one's ARGs; `scratch` has no layers.
+    /// earlier stage, with that one's, and an ARG declared again with no
+    /// default keeps its value; `scratch` has no layers.
     #[test]
     fn a_stage_s_args() {
         let mut b = building(Path::new("/nowhere"));
@@ -759,17 +768,25 @@ mod tests {
         assert!(b.args.is_empty() && b.workdirs.is_empty());
         assert_eq!(b.image.manifest["layers"], json!([]));
         assert_eq!(b.image.config["rootfs"]["diff_ids"], json!([]));
-        // A stage FROM an earlier one keeps that one's ARGs, as BuildKit.
+        // A stage FROM an earlier one keeps that one's ARGs and WORKDIRs,
+        // as BuildKit.
         let data =
             std::env::temp_dir().join(format!("pbox-build-stage-args-{}", std::process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         let hex = scratch().put(&data).unwrap();
-        let args = HashMap::from([("FLAVOR".into(), "debug".into())]);
-        b.stages.push(Stage { name: Some("base".into()), hex, args });
+        let args = ["FLAVOR", "G", "E"].map(|name| (name.into(), "debug".into()));
+        let args = HashMap::from(args);
+        let workdirs = vec!["app".into()];
+        b.stages.push(Stage { name: Some("base".into()), hex, args, workdirs });
         b.data = &data;
+        b.globals.insert("E".into(), String::new());
         b.from("base").unwrap();
-        steps(&mut b, "ENV MODE=$FLAVOR\n").unwrap();
-        assert_eq!(b.image.config["config"]["Env"], json!(["MODE=debug"]));
+        let text = "ENV MODE=$FLAVOR\nARG FLAVOR G E\nENV AGAIN=$FLAVOR G=$G E=$E\n";
+        steps(&mut b, text).unwrap();
+        // Declared again, its value kept, but a global's over it, as BuildKit's.
+        let env = json!(["MODE=debug", "AGAIN=debug", "G=global", "E=debug"]);
+        assert_eq!(b.image.config["config"]["Env"], env);
+        assert_eq!(b.target("/app").unwrap(), "/app/", "a COPY into the earlier WORKDIR");
         fs::remove_dir_all(&data).unwrap();
     }
 
