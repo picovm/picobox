@@ -3,7 +3,7 @@
 # fuzz-vmm, fuzz-kernel and stress, about 40 s after an edit to the kernel).
 # The times are the tiers' own, once built.
 #   lint             fmt and clippy, the guest's code too          10 s
-#   unit             the crates' own tests and the docs' links     5 s
+#   unit             the crates' own tests and the docs' links    15 s
 #   syscalls         test programs in the VM against native Linux  10 s
 #   images           commands and applications in real images      5 s
 #   features         pbox end to end                               20 s
@@ -25,7 +25,8 @@
 set -e
 cd "$(dirname "$0")"
 tier=${1:-unit}
-# A hung binary ends after 90 s (the slowest takes 15, or 40 on four cores),
+seconds=${2:-60}
+# A hung binary ends after 90 s (the slowest takes about 20, or 40 on four cores),
 # the harness having named the case at 60: "has been running for over". Not
 # so soon until the tier has passed on this host, as its first run pulls its
 # images. timeout ends the binary's children too, in a process group of its
@@ -33,7 +34,10 @@ tier=${1:-unit}
 passed="${XDG_DATA_HOME:-$HOME/.local/share}/picobox-test-store/passed"
 limit=90
 [ -e "$passed/$tier" ] || limit=600
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setpriv --pdeathsig TERM timeout $limit"
+runner() {
+	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setpriv --pdeathsig TERM timeout $1"
+}
+runner "$limit"
 case $tier in
 all | lint | unit | syscalls | images | features | cli) ;;
 kani)
@@ -47,20 +51,21 @@ fuzz-vmm)
 	# New inputs go to corpus/; found/ is only read.
 	for target in calls vmm; do
 		mkdir -p "corpus/$target"
-		cargo fuzz run "$target" "corpus/$target" found -- -max_total_time="${2:-60}"
+		cargo fuzz run "$target" "corpus/$target" found -- -max_total_time="$seconds"
 	done
 	exit
 	;;
 fuzz-kernel)
 	# As long as it's asked to run, and 15 minutes more for its image's
 	# first build.
-	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setpriv --pdeathsig TERM timeout $((${2:-60} + 900))"
-	export PBOX_TRINITY_SECONDS="${2:-60}" PBOX_TRINITY_SEED="${3:-1}"
+	runner "$((seconds + 900))"
+	export PBOX_TRINITY_SECONDS="$seconds" PBOX_TRINITY_SEED="${3:-1}"
 	exec cargo test --test fuzz_kernel -- --ignored --nocapture
 	;;
 stress)
 	# As long as it's asked to run, and 5 minutes more.
-	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setpriv --pdeathsig TERM timeout $((${2:-60} + 300))" PBOX_STRESS_SECONDS="${2:-60}"
+	runner "$((seconds + 300))"
+	export PBOX_STRESS_SECONDS="$seconds"
 	exec cargo test --release --test stress -- --ignored --nocapture
 	;;
 *)
@@ -74,62 +79,58 @@ logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 trap 'trap "" TERM; kill 0; exit 1' INT TERM # the jobs too
 jobs=
-# start NAME COMMAND...: the command as a job, its output in a log.
+# Report successes as they finish. The parent prints each failed log in full.
 start() {
 	job=$1
 	shift
 	(
 		began=$(date +%s)
-		code=0
-		"$@" >"$logs/$job" 2>&1 || code=$?
-		echo "$(($(date +%s) - began)) s" >"$logs/$job.took"
-		exit $code
+		"$@" >"$logs/$job" 2>&1
+		echo "ok      $job, $(($(date +%s) - began)) s"
 	) &
 	jobs="$jobs $job:$!"
 }
-# finish: every job's end, a line each, and the output of those that failed,
-# which end the script.
 finish() {
 	failed=
 	for job in $jobs; do
-		name=${job%:*}
-		if wait "${job#*:}"; then
-			echo "ok      $name, $(cat "$logs/$name.took")"
-		else
+		if ! wait "${job#*:}"; then
+			name=${job%:*}
 			failed="$failed $name"
+			echo "FAILED  $name"
 			cat "$logs/$name"
-			echo "FAILED  $name, $(cat "$logs/$name.took")"
 		fi
 	done
 	jobs=
 	[ -z "$failed" ] || { echo "failed:$failed" >&2 && exit 1; }
 }
 
-# The tests of the tiers asked for, by profile. Never with -p: cargo would
-# build the crates again with each package's own features.
-release=''
-debug=''
-on unit && release="$release --lib --bins --test docs --test calls" debug="$debug --lib"
-on syscalls && release="$release --test syscalls" debug="$debug --test syscalls"
-on images && release="$release --test images"
-on features && release="$release --test features --test environment --test branch --test resident"
-on cli && release="$release --test cli --test output --test teardown"
+# One build per profile. No -p: that would build the crates again with
+# each package's own features. Only libraries and syscalls run both ways.
+unit=
+tests=
+debug=
+on unit && unit="--lib --bins --test docs --test calls" debug="$debug --lib"
+on syscalls && tests="$tests syscalls" debug="$debug --test syscalls"
+on images && tests="$tests images"
+on features && tests="$tests features environment branch resident"
+on cli && tests="$tests cli output teardown"
 
-# What shares the debug profile's build directory, one after another. Each
-# with its own ||: `start` runs this where set -e does nothing.
+# These share the debug build directory. The first failure ends the job.
 debug_builds() {
-	[ -z "$debug" ] || cargo test --no-run $debug || return
+	[ -z "$debug" ] || cargo test --no-run $debug
 	if on lint; then
-		cargo clippy --all-targets -- -D warnings || return
-		cargo clippy -p picobox-kernel -p picobox-init -p tests-syscalls --features tests-syscalls/programs --target x86_64-unknown-none -- -D warnings || return
+		cargo clippy --all-targets -- -D warnings
+		cargo clippy -p picobox-kernel -p picobox-init -p tests-syscalls --features tests-syscalls/programs --target x86_64-unknown-none -- -D warnings
 	fi
 	if on unit; then
-		cargo check --manifest-path picobox-vmm/fuzz/Cargo.toml || return
+		cargo check --manifest-path picobox-vmm/fuzz/Cargo.toml
 	fi
 }
-if on lint; then
-	cargo fmt --all --check
-fi
+on lint && cargo fmt --all --check
+release=$unit
+for test in $tests; do
+	release="$release --test $test"
+done
 [ -z "$release" ] || start release-build cargo test --release --no-run $release
 if on lint || [ -n "$debug" ]; then
 	start debug-build-and-lint debug_builds
@@ -137,26 +138,14 @@ fi
 finish
 
 if on unit; then
-	start unit cargo test --release --lib --bins --test docs --test calls
+	start unit cargo test --release $unit
 	start unit-debug cargo test --lib
 fi
-if on syscalls; then
-	start syscalls cargo test --release --test syscalls
-	start syscalls-debug cargo test --test syscalls
-fi
-if on images; then
-	start images cargo test --release --test images
-fi
-if on features; then
-	for test in features environment branch; do
-		start $test cargo test --release --test $test
-	done
-fi
-if on cli; then
-	for test in cli output teardown; do
-		start $test cargo test --release --test $test
-	done
-fi
+on syscalls && start syscalls-debug cargo test --test syscalls
+for test in $tests; do
+	[ "$test" = resident ] && continue
+	start "$test" cargo test --release --test "$test"
+done
 finish
 if on features; then
 	# Alone, a case at a time: it measures the host's memory.
