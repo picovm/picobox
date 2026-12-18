@@ -187,7 +187,7 @@ unknown request types close with no reply.
 | `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and—if `COUNTED` (`--stat`) was set—instruction and branch counts (each tagged `0` + `u64`, `1` unavailable, or `2` multiplexed) |
 | `branch` | `b` with branch count (`u32`) | One line per branch name (`<name>.sock`) once all forks finish; fewer lines if a fork or setup failed |
 | `snapshot` | `n` | One line with the snapshot name (`<name>.snap`), or empty on failure |
-| `checkpoint` | `c` with checkpoint name (a filename) | `t` with the created path (`<journal>.<name>.checkpoint`), then `w` once written; or `r` with an error reason (client removes the file named by `t` if no `w` arrives) |
+| `checkpoint` | `c` with checkpoint name (a filename) | `w` with the path (`<journal>.<name>.checkpoint`) once it is there, whole; or `r` with an error reason |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
 
 ### Server records and listing
@@ -345,14 +345,18 @@ Key properties:
 
 - **Recorded environments only:** Unrecorded environments (and their snapshots)
   cannot be checkpointed. Checkpoints are always regular files, never piped.
-- **Immutable once written:** The writer creates the file with `O_EXCL`
-  (existing or invalid names are refused). Because restores map the
-  file directly, checkpoints are never overwritten or truncated in place.
+- **Whole or absent, and immutable once written:** The writer writes a file
+  with no name (`O_TMPFILE` in the journal's directory, so that filesystem
+  must support it) and links it to its name only once it is whole; the link
+  fails if the name exists (a name taken or invalid is refused before
+  writing, too). A writer that fails or is killed midway leaves nothing, so
+  `pbox replay --at` and restores never find a partial checkpoint. Because
+  restores map the file directly, checkpoints are never overwritten or
+  truncated in place.
 - **Single-pass streaming:** The snapshot's child writes the format documented
-  in `picobox-runtime/src/checkpoint.rs` directly from memory to disk (`t` with
-  path, then `w` on completion). If the write fails or is killed before `w`,
-  the client removes the partial file. A live environment continues running as
-  soon as its millisecond snapshot finishes.
+  in `picobox-runtime/src/checkpoint.rs` directly from memory to disk, then
+  replies `w` with the path. A live environment continues running as soon as
+  its millisecond snapshot finishes.
 - **External dependencies:** Neither the journal nor the image is embedded.
   Move the journal directory as a unit so the companion journal stays beside
   the checkpoint, and ensure the target host has the image digest pulled

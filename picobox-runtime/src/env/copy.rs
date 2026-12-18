@@ -13,12 +13,13 @@ use crate::record::Recorder;
 use picobox_vmm::VmState;
 use picobox_vmm::live::{Live, Net};
 use std::error::Error;
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A paused VM as a snapshot keeps it, a checkpoint file's contents in
 /// memory (`checkpoint.rs`), and what its branches listen at.
@@ -70,11 +71,12 @@ pub(super) fn forked(copies: u32) -> bool {
 
 /// A snapshot's forked child's answer to a checkpoint ask: `snapshot`,
 /// pointing at its journal and its index there, written to a new file
-/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; `TAKEN` and
-/// its path to `client` once the file is made, `WRITTEN` once it is whole.
-/// Only a recorded environment has one, and a name is written once;
-/// refused or failed, `client` hears why (`STDERR`) and removes the file
-/// `TAKEN` named, as it does whenever no `WRITTEN` comes.
+/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; `WRITTEN`
+/// and its path to `client` once it is there. Written with no name
+/// (O_TMPFILE) and named once whole, never over a file there: whoever
+/// dies midway, no reader (`pbox replay --at`, a restore mapping it) finds
+/// one cut short. Only a recorded environment has one; refused or failed,
+/// `client` hears why (`STDERR`).
 fn write_checkpoint(
     snapshot: &Snapshot,
     client: &mut UnixStream,
@@ -88,12 +90,27 @@ fn write_checkpoint(
         return Err(format!("{name:?}: a checkpoint's name is a file name").into());
     }
     let path = format!("{}.{name}.checkpoint", journal.name);
-    let new = File::options().write(true).create_new(true).mode(0o600).open(&path);
-    let exists = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
-    let mut out = new.map_err(exists)?;
-    client.write_all(&message(reply::TAKEN, path.as_bytes()))?;
+    let to = CString::new(path.as_str())?;
+    let taken = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
+    // A name taken is refused before the write, too, which may take long;
+    // the link refuses one taken meanwhile.
+    if Path::new(&path).symlink_metadata().is_ok() {
+        return Err(taken(io::ErrorKind::AlreadyExists.into()).into());
+    }
+    let dir = Path::new(&path).parent().expect("a journal's full path");
+    let nameless = File::options().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(dir);
+    let mut out = nameless.map_err(|e| format!("{}: {e}", dir.display()))?;
     checkpoint::write(&mut out, &snapshot.header, journal, snapshot.index, &snapshot.state)?;
-    Ok(client.write_all(&message(reply::WRITTEN, &[]))?)
+    // Its fd's link in /proc, followed, names the file itself.
+    let from = CString::new(format!("/proc/self/fd/{}", out.as_raw_fd()))?;
+    let here = libc::AT_FDCWD;
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    let linked =
+        unsafe { libc::linkat(here, from.as_ptr(), here, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) };
+    if linked != 0 {
+        return Err(taken(io::Error::last_os_error()).into());
+    }
+    Ok(client.write_all(&message(reply::WRITTEN, path.as_bytes()))?)
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove

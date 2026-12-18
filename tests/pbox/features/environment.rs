@@ -13,7 +13,6 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::ops::Deref;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -798,32 +797,25 @@ fn a_failed_branch_leaves_no_journal() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A checkpoint cut short (its writer failed, or was killed) fails, though
-/// bytes reached its file, which its writer named (`TAKEN`): no `WRITTEN`
-/// answered it; its file is removed. One no snapshot answers at all fails.
+/// A checkpoint its writer never finished (it failed, or was killed)
+/// fails: no `WRITTEN` answered it. One no snapshot answers at all fails.
+/// That it leaves no file is the writer's (`pbox replay`'s test).
 #[test]
 fn a_checkpoint_cut_short_fails() {
     let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
     fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("cut.snap");
     let listener = UnixListener::bind(&socket).unwrap();
-    let file = dir.join("journal.cut.checkpoint");
-    let named = file.clone();
     let writer = thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         let mut ask = Vec::new();
         client.read_to_end(&mut ask).unwrap();
         // The name, after the ask's type (a byte) and length (a u32).
         assert_eq!(&ask[1 + 4..], b"cut", "the name");
-        fs::write(&named, b"the start of a checkpoint").unwrap();
-        let path = named.as_os_str().as_bytes();
-        let taken = [&b"t"[..], &(path.len() as u32).to_le_bytes(), path].concat();
-        client.write_all(&taken).unwrap();
     });
     let snapshot = Snapshot { socket };
     let err = snapshot.checkpoint("cut").unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
-    assert!(!file.exists(), "a failed checkpoint left its file");
     writer.join().unwrap();
     // Its listener gone (the socket left, as a killed snapshot leaves it).
     assert!(snapshot.checkpoint("cut").is_err());

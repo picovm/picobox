@@ -128,8 +128,8 @@ impl Ask {
 /// The server's replies' types: a command's output as it comes, `STDOUT`
 /// or `STDERR`, then `EXITED` (`exited`); a stop's, `TAKEN` once the
 /// server has taken it, `STOPPED` once it has ended, its journal whole; a
-/// checkpoint's, `TAKEN` and the file's path once it is made, `WRITTEN`
-/// once it is whole. A branch's or a snapshot's reply is each copy's name,
+/// checkpoint's, `WRITTEN` and the file's path once it is there, whole.
+/// A branch's or a snapshot's reply is each copy's name,
 /// a line each. As a request's, a letter means one thing across the API
 /// and init's messages: `EXITED` is init's, its payload init's code and
 /// more.

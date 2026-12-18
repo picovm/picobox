@@ -7,7 +7,6 @@ use super::{is_readable, name_of};
 use crate::Exec;
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, head};
 use std::ffi::OsStr;
-use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -135,28 +134,23 @@ impl Snapshot {
 
     /// The snapshot as a checkpoint named `name`, a new file beside its
     /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
-    /// path returned. The snapshot's child says `TAKEN` and the path once
-    /// the file is made, `WRITTEN` once it is whole, or else why not
-    /// (`STDERR`). With no `WRITTEN` the file is removed. Made new (O_EXCL),
-    /// never into one there, which a restore may map. An error of kind
+    /// path returned. The snapshot's child says `WRITTEN` and the path
+    /// once the file is there, whole, or else why not (`STDERR`). Never
+    /// written into one there, which a restore may map. An error of kind
     /// Other, not AlreadyExists, which the binding would raise as
     /// FileExistsError, not picobox.Error.
     pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let mut reply = Vec::new();
         let asked = ask(&self.socket, request::CHECKPOINT, name.as_bytes());
         let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
-        let (mut path, mut why) = (None, "the checkpoint failed".to_owned());
+        let mut why = "the checkpoint failed".to_owned();
         let mut replies = &reply[..];
         while let Ok((kind, payload)) = read_message(&mut replies) {
             match kind {
-                reply::TAKEN => path = Some(PathBuf::from(OsStr::from_bytes(&payload))),
-                reply::WRITTEN => return path.ok_or(io::ErrorKind::InvalidData.into()),
+                reply::WRITTEN => return Ok(PathBuf::from(OsStr::from_bytes(&payload))),
                 reply::STDERR => why = String::from_utf8_lossy(&payload).into_owned(),
                 _ => {}
             }
-        }
-        if let Some(path) = path {
-            let _ = fs::remove_file(path);
         }
         answered?;
         Err(io::Error::other(why))

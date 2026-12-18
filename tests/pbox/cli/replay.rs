@@ -171,6 +171,41 @@ fn replay_at_a_checkpoint() {
     }
 }
 
+/// A checkpoint is there whole or not at all: one whose writer dies
+/// midway (a file size limit), its client gone too, leaves no file that
+/// `pbox replay --at` would take and fail to read.
+#[test]
+fn a_checkpoint_cut_short_is_never_there() {
+    use picobox_abi::control::head;
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let (id, journal) = recorded("cut");
+    let id: &str = &id;
+    pbox(&["exec", id, "true"]);
+    let at = index(&journal).to_string();
+    pbox(&["stop", id]);
+    // Far short of a checkpoint: past it, its writer gets SIGXFSZ.
+    let small = || {
+        let limit = libc::rlimit { rlim_cur: 64 << 10, rlim_max: 64 << 10 };
+        unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+        Ok(())
+    };
+    let mut replay = pbox_command();
+    replay.args(["replay", &journal, "--at", &at]);
+    unsafe { replay.pre_exec(small) };
+    let snapshot = String::from_utf8(replay.output().unwrap().stdout).unwrap();
+    let snapshot = Stopping(snapshot.trim().to_owned());
+    let socket = tests_common::data().join(format!("run/{}.snap", snapshot.0));
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    client.write_all(&[&head(b'c', 3)[..], b"cut"].concat()).unwrap();
+    // To its end, the writer's: as a client killed, nothing is removed.
+    client.read_to_end(&mut Vec::new()).unwrap();
+    let checkpoint = format!("{journal}.cut.checkpoint");
+    assert!(!std::path::Path::new(&checkpoint).exists(), "{checkpoint}");
+    Stopping::start(&["replay", &journal, "--at", &at]);
+    std::fs::remove_file(journal).unwrap();
+}
+
 /// `pbox replay --at` a checkpoint's own index reads no journal, so it
 /// works with the journal unreadable; one past the index reads it.
 #[test]
