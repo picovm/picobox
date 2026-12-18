@@ -292,16 +292,12 @@ pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn E
     }
     // Environments' and snapshots' files whose servers have gone.
     if images.is_empty() {
-        for path in crate::env::gone(data)? {
-            remove(&path)?;
-            gone.push((path, 0));
-        }
+        gone.extend(crate::env::sweep(data)?.into_iter().map(|path| (path, 0)));
     }
     Ok(gone)
 }
 
-/// Remove the file or directory `path`, if it is still there (a record or
-/// socket its server removed since, as it stopped).
+/// Remove the file or directory `path`, if it is still there.
 fn remove(path: &Path) -> io::Result<()> {
     let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
     match removed {

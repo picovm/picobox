@@ -5,7 +5,7 @@
 
 use super::branch::{Snapshot, branch, fork_copies, snapshot_child};
 use super::is_readable;
-use super::list::remove_with_record;
+use super::list::remove_own;
 use super::protocol::{self, Ask, message, read_message, reply, request};
 use crate::counts::{self, Counts, TimedCounter};
 use crate::record::Recorder;
@@ -408,7 +408,7 @@ impl HostIo for Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if let Some(path) = &self.path {
-            let _ = remove_with_record(path);
+            remove_own(path);
         }
     }
 }

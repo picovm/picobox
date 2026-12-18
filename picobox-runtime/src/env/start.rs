@@ -5,7 +5,7 @@
 use super::address::reserve_address;
 use super::branch::{self, serve_snapshot};
 use super::client::{Env, Snapshot};
-use super::list::{listed, listen_with_record, remove_with_record};
+use super::list::{listen_with_record, remove_gone};
 use super::serve::{Outside, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
 use crate::ImageFile;
@@ -110,9 +110,7 @@ pub fn run(
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{name}.sock"));
     let json = path.with_extension("json");
-    if json.exists() && listed(&json).is_none() {
-        let _ = remove_with_record(&path); // a gone server's, as `list` removes it
-    }
+    remove_gone(&path)?;
     if path.exists() || json.exists() {
         return Err(format!("{name} exists (pbox rm -f {name})").into());
     }

@@ -1,10 +1,10 @@
 //! The records of the environments and snapshots, `run/<name>.json` beside
-//! their API sockets, and what lists them (`pbox ps`) and finds a dead
-//! server's (`pbox gc`).
+//! their API sockets: made, listed (`pbox ps`), and removed, a dead
+//! server's too (`sweep`).
 
 use super::name_of;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixListener;
@@ -106,24 +106,65 @@ pub(super) fn listen_with_record(
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
 ) -> io::Result<UnixListener> {
+    let _lock = lock(path.parent().unwrap())?;
     write_record(path, image, parent, addr, unreachable)?;
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
-/// Remove the API socket `socket` and, first, its record (`write_record`).
-pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
+/// Held, until dropped, to make or remove a server's record and socket in
+/// `run`. Whether a server is gone is looked at under it, as its name may
+/// be another start's since.
+fn lock(run: &Path) -> io::Result<File> {
+    let lock = File::create(run.join("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Remove this server's own API socket `socket` and its record.
+pub(super) fn remove_own(socket: &Path) {
+    // Removed without the lock too, if it can't be opened (EMFILE).
+    let _lock = lock(socket.parent().unwrap());
+    remove_with_record(socket);
+}
+
+/// Remove the API socket `socket` and its record if their server has gone
+/// (`listed`).
+pub(super) fn remove_gone(socket: &Path) -> io::Result<()> {
+    let _lock = lock(socket.parent().unwrap())?;
+    if listed(&socket.with_extension("json")).is_none() {
+        remove_with_record(socket);
+    }
+    Ok(())
+}
+
+/// Remove the API socket `socket` and its record, if they are there, under
+/// the `lock`.
+fn remove_with_record(socket: &Path) {
     let _ = fs::remove_file(socket.with_extension("json"));
-    fs::remove_file(socket)
+    let _ = fs::remove_file(socket);
+}
+
+/// Remove the files of the servers gone (`gone`: a killed server can't
+/// remove its own) in the data directory `data`: those removed.
+pub(crate) fn sweep(data: &Path) -> io::Result<Vec<PathBuf>> {
+    // Looked at first without the lock, which starts take: mostly none has.
+    let mut files = gone(data)?;
+    if files.is_empty() {
+        return Ok(files);
+    }
+    let _lock = lock(&data.join("run"))?;
+    files.retain(|file| {
+        let is_gone = listed(&file.with_extension("json")).is_none();
+        is_gone && fs::remove_file(file).is_ok()
+    });
+    Ok(files)
 }
 
 /// The environments and snapshots in the data directory `data`, by their
 /// records (`run/<name>.json`), those whose servers are there (`listed`),
-/// once the files of those that have gone are removed (`gone`: a killed
-/// server can't remove its own).
+/// once the files of those that have gone are removed (`sweep`).
 pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
-    for path in gone(data)? {
-        let _ = fs::remove_file(path); // another sweep's already
-    }
+    sweep(data)?;
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
@@ -140,9 +181,8 @@ pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
 }
 
 /// The records in the data directory `data` whose servers have gone
-/// (`listed`), and the API sockets beside such a record or none: what `pbox
-/// gc` removes, as a killed server can't remove its own.
-pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
+/// (`listed`), and the API sockets beside such a record or none.
+fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
@@ -250,8 +290,69 @@ mod tests {
         let dead = data.join("run/dead.sock");
         drop(listen(&dead).unwrap()); // a socket with no record: its server killed
         assert_eq!(gone(&data).unwrap(), [dead]);
+        remove_gone(&live).unwrap();
+        assert!(live.exists() && live.with_extension("json").exists(), "a live server's removed");
         let accepted = listener.accept().map(|_| ()).map_err(|e| e.kind());
         assert_eq!(accepted, Err(io::ErrorKind::WouldBlock), "gc connected to a live server");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A name stopped and at once started again, beside sweeps, keeps the
+    /// started one's record and socket: neither a sweep nor the stopping
+    /// server removes them, which would leave it running with no way to it.
+    #[test]
+    fn a_name_started_again_keeps_its_files() {
+        let data = std::env::temp_dir().join(format!("pbox-again-{}", process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(data.join("run")).unwrap();
+        // Others to look at: a sweep's time between its look and its removal.
+        for other in 0..50 {
+            let other = data.join(format!("run/other{other}.sock"));
+            write_record(&other, "busybox", None, None, &[]).unwrap();
+        }
+        let again = data.join("run/again.sock");
+        let start = || listen_with_record(&again, "busybox", None, None, &[]);
+        let lost = std::thread::scope(|scope| {
+            let restarts = scope.spawn(|| {
+                let mut _listener = start().unwrap();
+                (0..500).find(|_| {
+                    let stopping = scope.spawn(|| remove_own(&again));
+                    // Refused until the stopping one's files have gone.
+                    _listener = std::iter::repeat_with(start).find_map(Result::ok).unwrap();
+                    stopping.join().unwrap();
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    !(again.exists() && again.with_extension("json").exists())
+                })
+            });
+            while !restarts.is_finished() {
+                list(&data).unwrap();
+            }
+            restarts.join().unwrap()
+        });
+        assert_eq!(lost, None, "the start whose record or socket was removed");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A stopping server removes its files under the lock: between its two,
+    /// a sweep could take the socket left, and a start the name, whose new
+    /// socket it would then remove.
+    #[test]
+    fn a_server_removes_its_files_under_the_lock() {
+        let data = std::env::temp_dir().join(format!("pbox-own-{}", process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(data.join("run")).unwrap();
+        let socket = data.join("run/own.sock");
+        let _listener = listen_with_record(&socket, "busybox", None, None, &[]).unwrap();
+        let held = lock(&data.join("run")).unwrap();
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| remove_own(&socket));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let is_whole = socket.exists() && socket.with_extension("json").exists();
+            drop(held);
+            stopping.join().unwrap();
+            assert!(is_whole, "removed while another held the lock");
+        });
+        assert!(!socket.exists() && !socket.with_extension("json").exists());
         fs::remove_dir_all(&data).unwrap();
     }
 }

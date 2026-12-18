@@ -28,7 +28,7 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 | `meta/<c>.<t>/` | Merged image metadata for `CHANGESET` `<c>` and `META` `<t>` |
 | `builds/` | Build records and per-build step caches (`builds/cache/`) |
 | `kernel/` | Cached guest kernel binaries (one ~360 KB file per `pbox` build) |
-| `run/` | Live environment sockets, JSON records, and console logs ([environments.md](environments.md)) |
+| `run/` | Live environment sockets and JSON records, the lock for changing them (`lock`), and console logs ([environments.md](environments.md)) |
 
 Image commands run in `pbox-oci`, a binary apart from `pbox` ([running.md](running.md#binaries));
 `pbox` reads the store through `picobox-runtime` (`image.rs`, `store.rs`).

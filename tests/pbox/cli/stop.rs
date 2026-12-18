@@ -194,6 +194,17 @@ fn a_stopped_name_is_free_at_once() {
     start(&["--name", &name, &reference("busybox")]).stop().unwrap();
 }
 
+/// A name with only a socket left, its server dead and its record gone,
+/// is free to start.
+#[test]
+fn a_dead_socket_leaves_its_name_free() {
+    let name = format!("dead-socket-{}", std::process::id());
+    let run = tests_common::data().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(run.join(format!("{name}.sock"))).unwrap());
+    start(&["--name", &name, &reference("busybox")]).stop().unwrap();
+}
+
 /// A start that fails once its journal is open leaves a FIFO journal, the
 /// caller's, where it was. Here the console's file is a directory.
 #[test]

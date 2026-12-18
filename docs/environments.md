@@ -243,6 +243,10 @@ journal, shifting journal indexes. Records whose pid no longer matches
 `pid_start` (or is a zombie), as well as orphaned sockets, are swept
 automatically.
 
+A server makes and removes its record and socket under a lock (`run/lock`),
+and whatever removes a gone server's files checks again under it that the
+server is gone: the name may have been started again since.
+
 `pbox ps` prints environments oldest first (`name`, `image`, `memory`, `addr`,
 and `from <source> at <index>` for copies).
 

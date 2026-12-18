@@ -1,7 +1,7 @@
 //! The client: requests on an environment's or a snapshot's API
 //! socket.
 
-use super::list::{Listing, listed, remove_with_record};
+use super::list::{Listing, listed, remove_gone};
 use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::{is_readable, name_of};
 use crate::Exec;
@@ -186,9 +186,9 @@ pub trait Source {
                 kill(&server);
                 // A pidfd reads as ready once its process has exited.
                 is_readable(server.as_raw_fd(), -1);
-                // Gone already if a sweep (`list`, another start's) met the
-                // dead server first; the stop fails either way.
-                let _ = remove_with_record(self.socket());
+                // Its files stay for a sweep if the lock can't be taken; the
+                // stop fails either way.
+                let _ = remove_gone(self.socket());
                 let why = format!(
                     "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
                     TAKEN_WITHIN.as_secs()
@@ -341,7 +341,7 @@ fn connect(socket: &Path) -> io::Result<UnixStream> {
             io::ErrorKind::NotFound => {} // stopped since it was opened
             // No server listens on it: its server was killed (SIGKILL,
             // as `end_with`'s), so it couldn't remove the socket.
-            io::ErrorKind::ConnectionRefused => _ = remove_with_record(socket),
+            io::ErrorKind::ConnectionRefused => _ = remove_gone(socket),
             _ => return e,
         }
         let missing = format!("no such environment: {}", name_of(socket));
