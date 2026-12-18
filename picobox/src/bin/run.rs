@@ -120,7 +120,7 @@ impl HostIo for Terminal {
 }
 
 /// As `docker run` (`picobox_runtime::env::plan`), or `docker run -d`
-/// (`picobox_runtime::env::start`, printing its name).
+/// (`picobox_runtime::env::run`, printing its name).
 fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let image = match store::local(data, reference)? {
@@ -153,7 +153,7 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
             return Err("--stat counts a run, not an environment (-d)".into());
         }
         return print_name(
-            picobox_runtime::env::start(data, reference, &image, header, &opts.env)?.name(),
+            picobox_runtime::env::run(data, reference, &image, header, &opts.env)?.name(),
         );
     }
     let vm = picobox_runtime::boot(data, &image, &header.run, opts.env.console)?;

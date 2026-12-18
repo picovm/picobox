@@ -34,7 +34,7 @@ fn listen_at(no_publish: bool) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
 }
 
 /// How an environment is started (`pbox run -d`'s flags but `-d`): its
-/// run's (`header`) and its server's (`start`).
+/// run's (`header`) and its server's (`run`).
 #[derive(Default)]
 pub struct Options<'a> {
     /// `--journal`: its journal.
@@ -98,7 +98,7 @@ pub fn plan(
 /// asked of it served by its kernel (`Run::serve`), its VM served by a
 /// process of its own until it is stopped. As `replay` and
 /// `restore`, it forks: the caller must have one thread.
-pub fn start(
+pub fn run(
     data: &Path,
     reference: &str,
     image: &[ImageFile],

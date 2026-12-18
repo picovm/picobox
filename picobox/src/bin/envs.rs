@@ -1,5 +1,4 @@
-//! `pbox`'s commands of environments and snapshots but `run`, `exec`, and `stop`:
-//! checkpoint, ps, and cp (both ways), and what `branch`, `restore`, and
+//! `pbox ps` and `pbox cp` (both ways), and what `branch`, `restore`, and
 //! `replay --at` share (`pbox.rs` makes each in its arm).
 
 use super::args::usage;
@@ -24,17 +23,6 @@ pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Erro
     let into = dest.is_dir() && !path.ends_with("/.");
     let dest = if into { dest.join(file_name) } else { dest.to_owned() };
     Env::open(data, env)?.download(path, &dest)
-}
-
-/// `pbox checkpoint <name> <checkpoint>`: the snapshot's or the
-/// environment's (`Snapshot::checkpoint`), its file's path printed.
-pub(super) fn checkpoint(data: &Path, name: &str, checkpoint: &str) -> Result<(), Box<dyn Error>> {
-    let file = match Env::open(data, name) {
-        Ok(env) => env.checkpoint(checkpoint)?,
-        Err(_) => Snapshot::open(data, name)?.checkpoint(checkpoint)?,
-    };
-    println!("{}", file.display());
-    Ok(())
 }
 
 /// `pbox ps` (or `ls`): the environments and snapshots there are

@@ -31,12 +31,12 @@ mod serve;
 mod start;
 pub(crate) mod transfer;
 
-pub use client::{Env, ExecOptions, Snapshot, Source, api_socket, branches, stop};
+pub use client::{Env, ExecOptions, Snapshot, Source, open};
 pub(crate) use list::gone;
 pub use list::{Listing, list};
 pub use protocol::{COUNTED, Exited};
 pub use serve::{Server, exit_before_teardown, serve};
-pub use start::{Options, journal, plan, replay, restore, start};
+pub use start::{Options, journal, plan, replay, restore, run};
 pub use transfer::{Failed, Packed};
 
 use std::fs::File;

@@ -188,7 +188,7 @@ fn a_malformed_exec_fails_alone() {
     let unended = [&head(EXEC, payload.len())[..], payload].concat();
     let short = [&head(EXEC, 3)[..], &[0, 0, 0]].concat();
     for ask in [counted, unended, short] {
-        let socket = served.dir.join("env.sock");
+        let socket = served.dir.join("run/env.sock");
         let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
         s.write_all(&ask).unwrap();
         s.shutdown(std::net::Shutdown::Write).unwrap();
@@ -263,7 +263,7 @@ fn stdin_streams_as_it_comes() {
 
 /// A connection to `served`'s API socket.
 fn connected(served: &Served) -> std::os::unix::net::UnixStream {
-    std::os::unix::net::UnixStream::connect(served.dir.join("env.sock")).unwrap()
+    std::os::unix::net::UnixStream::connect(served.dir.join("run/env.sock")).unwrap()
 }
 
 /// A STDIN message of `bytes`.
@@ -502,15 +502,15 @@ fn branches() {
     let (dir, record) = (served.dir.clone(), served.record.clone());
     served.stop();
 
-    let entries = fs::read_dir(&dir).unwrap();
+    let entries = fs::read_dir(&dir).unwrap().chain(fs::read_dir(dir.join("run")).unwrap());
     for name in entries.map(|e| e.unwrap().file_name().into_string().unwrap()) {
         let env_journal = [&id, &id2].iter().any(|i| name.ends_with(i.as_str()));
         assert!(!name.starts_with("journal.") || env_journal, "{name}");
         assert!(name.matches('.').count() <= 2, "{name}");
     }
-    let copy_console = fs::read_to_string(dir.join(format!("{id}.console"))).unwrap();
+    let copy_console = fs::read_to_string(dir.join(format!("run/{id}.console"))).unwrap();
     assert!(copy_console.contains("missing /proc/in-the-copy"), "{copy_console}");
-    let log = fs::read_to_string(dir.join("env.console")).unwrap();
+    let log = fs::read_to_string(dir.join("run/env.console")).unwrap();
     assert!(!log.contains("in-the-copy"), "{log}");
 
     // Each journal replays its own branch, from the start (a copy of the
@@ -674,7 +674,7 @@ while True:
     let copy = branch(env);
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/who"]), out("", 0));
     let address = |env: &Env| -> std::net::Ipv4Addr {
-        let record = fs::read(served.dir.join(format!("{}.json", env.name()))).unwrap();
+        let record = fs::read(served.dir.join(format!("run/{}.json", env.name()))).unwrap();
         let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
         record["addr"].as_str().expect("an address").parse().unwrap()
     };
@@ -778,10 +778,10 @@ fn checkpoints() {
 /// leaves no journal, and the original goes on.
 #[test]
 fn a_failed_branch_leaves_no_journal() {
-    // `<dir>/env.sock` 100 bytes, so `<dir>/<name>.sock` is 109: past the 107
-    // a socket's path may have.
+    // `<dir>/run/env.sock` 100 bytes, so `<dir>/run/<name>.sock` is 109:
+    // past the 107 a socket's path may have.
     let prefix = format!("/tmp/pbox-env-{}-", process::id());
-    let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
+    let served = Served::start(&"x".repeat(100 - "/run/env.sock".len() - prefix.len()));
     let env = &served.env;
     assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
     let Err(err) = env.branch() else { panic!("the copy served") };
@@ -803,9 +803,8 @@ fn a_failed_branch_leaves_no_journal() {
 #[test]
 fn a_checkpoint_cut_short_fails() {
     let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let socket = dir.join("cut.snap");
-    let listener = UnixListener::bind(&socket).unwrap();
+    fs::create_dir_all(dir.join("run")).unwrap();
+    let listener = UnixListener::bind(dir.join("run/cut.snap")).unwrap();
     let writer = thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         let mut ask = Vec::new();
@@ -813,7 +812,7 @@ fn a_checkpoint_cut_short_fails() {
         // The name, after the ask's type (a byte) and length (a u32).
         assert_eq!(&ask[1 + 4..], b"cut", "the name");
     });
-    let snapshot = Snapshot { socket };
+    let snapshot = Snapshot::open(&dir, "cut").unwrap();
     let err = snapshot.checkpoint("cut").unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
     writer.join().unwrap();
@@ -913,7 +912,7 @@ impl Served {
         // Short: a socket's path has at most 107 bytes.
         let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(dir.join("run")).unwrap();
         let header = Header {
             image: reference(image),
             run: Run { serve: true, ..test_run(cmd, &[&PATH], "/") },
@@ -940,7 +939,7 @@ impl Served {
         snapshot: Option<picobox_runtime::VmState>,
         listening: bool,
     ) -> Served {
-        let socket = dir.join(format!("{name}.sock"));
+        let socket = dir.join(format!("run/{name}.sock"));
         let record =
             dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });
         let record = record.to_str().unwrap().to_owned();
@@ -970,7 +969,13 @@ impl Served {
                 }
             }
         });
-        Served { env: Env { socket }, dir: dir.to_owned(), record, serving, _one: None }
+        Served {
+            env: Env::open(dir, name).unwrap(),
+            dir: dir.to_owned(),
+            record,
+            serving,
+            _one: None,
+        }
     }
 
     fn stop(self) {

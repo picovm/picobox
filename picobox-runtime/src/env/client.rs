@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// socket, `<name>.sock`.
 #[derive(Clone)]
 pub struct Env {
-    pub socket: PathBuf,
+    pub(super) socket: PathBuf,
 }
 
 /// A state held read-only in memory, copy-on-write: a live environment's
@@ -27,7 +27,7 @@ pub struct Env {
 /// (`replay`). It runs nothing, and makes environments (`branch`) and
 /// checkpoints until it is stopped. Its API socket is `<name>.snap`.
 pub struct Snapshot {
-    pub socket: PathBuf,
+    pub(super) socket: PathBuf,
 }
 
 /// How `Env::exec` runs a command.
@@ -113,11 +113,107 @@ impl Env {
             name => Ok(Snapshot { socket: self.socket.with_file_name(format!("{name}.snap")) }),
         }
     }
+}
 
-    /// The environment's state, between commands, as a checkpoint named
-    /// `name`: its snapshot's (`Snapshot::checkpoint`), the snapshot then
-    /// stopped.
-    pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
+impl Snapshot {
+    /// The snapshot `name`, in the data directory `data`.
+    pub fn open(data: &Path, name: &str) -> io::Result<Snapshot> {
+        Ok(Snapshot { socket: socket(data, name, "snap")? })
+    }
+}
+
+/// What a live environment and a snapshot share: a name, the environments
+/// and checkpoints made of them, and their end.
+pub trait Source {
+    /// Its API socket's path, for this trait's own methods: no caller needs it.
+    #[doc(hidden)]
+    fn socket(&self) -> &Path;
+
+    /// Its state as a checkpoint named `name`, a new file beside its
+    /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
+    /// path returned.
+    fn checkpoint(&self, name: &str) -> io::Result<PathBuf>;
+
+    fn name(&self) -> &str {
+        name_of(self.socket())
+    }
+
+    /// A new environment in its state, an environment's between commands.
+    fn branch(&self) -> io::Result<Env> {
+        Ok(self.branches(1)?.remove(0))
+    }
+
+    /// `copies` new environments in its state, forked at one pause, once
+    /// each has answered with its name, a line. If fewer answer, those that
+    /// did are stopped, and the branch fails. None asked for is refused
+    /// before the server pauses.
+    fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
+        if copies == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
+        }
+        let mut s = ask(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
+        let mut names = String::new();
+        s.read_to_string(&mut names)?;
+        let copy =
+            |name: &str| Env { socket: self.socket().with_file_name(format!("{name}.sock")) };
+        let made: Vec<Env> = names.lines().map(copy).collect();
+        if made.len() < copies as usize {
+            for env in &made {
+                let _ = env.stop();
+            }
+            let why = format!("the branch failed: {} of {copies} copies made", made.len());
+            return Err(io::Error::other(why));
+        }
+        Ok(made)
+    }
+
+    /// End it, returning once its journal is whole and its socket gone, or
+    /// the snapshot's memory freed. One that doesn't take the request
+    /// within `TAKEN_WITHIN` (busy with a command that never ends) is
+    /// killed, and the stop fails: its journal may be cut short. One that
+    /// took it is waited for however long it takes, and fails if it ends
+    /// without `STOPPED`.
+    fn stop(&self) -> io::Result<()> {
+        let mut s = ask(self.socket(), request::STOP, &[])?;
+        let server = peer(&s)?;
+        s.set_read_timeout(Some(TAKEN_WITHIN))?;
+        let name = self.name();
+        match read_message(&mut s) {
+            Ok(_) => {
+                s.set_read_timeout(None)?;
+                let stopped = read_message(&mut s).map(|(kind, _)| kind);
+                if stopped.ok() != Some(reply::STOPPED) {
+                    let why =
+                        format!("{name} failed as it stopped: its journal, if any, is cut short");
+                    return Err(io::Error::other(why));
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                kill(&server);
+                // A pidfd reads as ready once its process has exited.
+                is_readable(server.as_raw_fd(), -1);
+                // Gone already if a sweep (`list`, another start's) met the
+                // dead server first; the stop fails either way.
+                let _ = remove_with_record(self.socket());
+                let why = format!(
+                    "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
+                    TAKEN_WITHIN.as_secs()
+                );
+                Err(io::Error::other(why))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl Source for Env {
+    fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Its snapshot's, the snapshot then stopped.
+    fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let snapshot = self.snapshot()?;
         let written = snapshot.checkpoint(name);
         let stopped = snapshot.stop();
@@ -126,20 +222,17 @@ impl Env {
     }
 }
 
-impl Snapshot {
-    /// The snapshot `name`, in the data directory `data`.
-    pub fn open(data: &Path, name: &str) -> io::Result<Snapshot> {
-        Ok(Snapshot { socket: socket(data, name, "snap")? })
+impl Source for Snapshot {
+    fn socket(&self) -> &Path {
+        &self.socket
     }
 
-    /// The snapshot as a checkpoint named `name`, a new file beside its
-    /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
-    /// path returned. The snapshot's child says `WRITTEN` and the path
-    /// once the file is there, whole, or else why not (`STDERR`). Never
-    /// written into one there, which a restore may map. An error of kind
-    /// Other, not AlreadyExists, which the binding would raise as
-    /// FileExistsError, not picobox.Error.
-    pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
+    /// The snapshot's child says `WRITTEN` and the path once the file is
+    /// there, whole, or else why not (`STDERR`). Never written into one
+    /// there, which a restore may map. An error of kind Other, not
+    /// AlreadyExists, which the binding would raise as FileExistsError, not
+    /// picobox.Error.
+    fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let mut reply = Vec::new();
         let asked = ask(&self.socket, request::CHECKPOINT, name.as_bytes());
         let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
@@ -155,66 +248,6 @@ impl Snapshot {
         answered?;
         Err(io::Error::other(why))
     }
-}
-
-/// What a live environment and a snapshot share, by their API socket: a
-/// name, the environments copied from it, and its end.
-pub trait Source {
-    fn socket(&self) -> &Path;
-
-    fn name(&self) -> &str {
-        name_of(self.socket())
-    }
-
-    /// A new environment in its state, an environment's between commands.
-    fn branch(&self) -> io::Result<Env> {
-        Ok(self.branches(1)?.remove(0))
-    }
-
-    /// `copies` new environments in its state, all at one pause (`branches`).
-    fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
-        branches(self.socket(), copies)
-    }
-
-    /// End it, freeing its memory (`stop`).
-    fn stop(&self) -> io::Result<()> {
-        stop(self.socket())
-    }
-}
-
-impl Source for Env {
-    fn socket(&self) -> &Path {
-        &self.socket
-    }
-}
-
-impl Source for Snapshot {
-    fn socket(&self) -> &Path {
-        &self.socket
-    }
-}
-
-/// `copies` new environments from the environment or snapshot at
-/// `socket`, forked at one point, once each has answered with its name, a
-/// line. If fewer answer, those that did are stopped, and the branch
-/// fails. None asked for is refused before the server pauses.
-pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
-    if copies == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
-    }
-    let mut s = ask(socket, request::BRANCH, &copies.to_le_bytes())?;
-    let mut names = String::new();
-    s.read_to_string(&mut names)?;
-    let copy = |name: &str| Env { socket: socket.with_file_name(format!("{name}.sock")) };
-    let made: Vec<Env> = names.lines().map(copy).collect();
-    if made.len() < copies as usize {
-        for env in &made {
-            let _ = env.stop();
-        }
-        let why = format!("the branch failed: {} of {copies} copies made", made.len());
-        return Err(io::Error::other(why));
-    }
-    Ok(made)
 }
 
 /// How often `Env::exec`'s `check` runs while a command runs.
@@ -259,57 +292,18 @@ fn replies(
     }
 }
 
-/// How long `stop` waits for `TAKEN` before it kills the server: a
+/// How long `Source::stop` waits for `TAKEN` before it kills the server: a
 /// healthy one on a loaded host can take seconds, and a kill may cut its
 /// journal short.
-const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+const TAKEN_WITHIN: Duration = Duration::from_secs(10);
 
-/// End the environment or snapshot at `socket` (`Env::stop`,
-/// `Snapshot::stop`), returning once its journal is whole and its socket
-/// gone, or the snapshot's memory freed. One that doesn't take the request
-/// within `TAKEN_WITHIN` (busy with a command that never ends) is killed,
-/// and the stop fails: its journal may be cut short. One that took it is
-/// waited for however long it takes, and fails if it ends without
-/// `STOPPED`.
-pub fn stop(socket: &Path) -> io::Result<()> {
-    let mut s = ask(socket, request::STOP, &[])?;
-    let server = peer(&s)?;
-    s.set_read_timeout(Some(TAKEN_WITHIN))?;
-    match read_message(&mut s) {
-        Ok(_) => {
-            s.set_read_timeout(None)?;
-            let stopped = read_message(&mut s).map(|(kind, _)| kind);
-            if stopped.ok() != Some(reply::STOPPED) {
-                let why = format!(
-                    "{} failed as it stopped: its journal, if any, is cut short",
-                    name_of(socket)
-                );
-                return Err(io::Error::other(why));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-            kill(&server);
-            // A pidfd reads as ready once its process has exited.
-            is_readable(server.as_raw_fd(), -1);
-            // Gone already if a sweep (`list`, another start's) met the
-            // dead server first; the stop fails either way.
-            let _ = remove_with_record(socket);
-            let name = name_of(socket);
-            let why = format!(
-                "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
-                TAKEN_WITHIN.as_secs()
-            );
-            Err(io::Error::other(why))
-        }
-        Err(e) => Err(e),
+/// The environment or the snapshot `name`, whichever it is: what `pbox
+/// branch`, `pbox checkpoint` and `pbox stop` take.
+pub fn open(data: &Path, name: &str) -> io::Result<Box<dyn Source>> {
+    match Env::open(data, name) {
+        Ok(env) => Ok(Box::new(env)),
+        Err(_) => Ok(Box::new(Snapshot::open(data, name)?)),
     }
-}
-
-/// The API socket of the environment or the snapshot `name`, whichever
-/// it is: what `pbox branch` and `pbox stop` take of either.
-pub fn api_socket(data: &Path, name: &str) -> io::Result<PathBuf> {
-    socket(data, name, "sock").or_else(|_| socket(data, name, "snap"))
 }
 
 /// The API socket of `name` in the data directory `data`, `<name>.<kind>`.

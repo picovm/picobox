@@ -14,10 +14,10 @@ mod exec;
 mod run;
 
 use picobox_runtime::counts;
-use picobox_runtime::env::{Env, Source, api_socket, branches, replay, restore, stop};
+use picobox_runtime::env::{self, Env, Source, replay, restore};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
-use std::{env, io, process};
+use std::{io, process};
 
 fn main() {
     raise_fd_limit();
@@ -40,7 +40,7 @@ fn raise_fd_limit() {
 }
 
 fn pbox() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
@@ -55,13 +55,13 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         // Environments
         ["run", rest @ ..] => run::run_command(data, rest),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
-        ["stop", name] | ["rm", "-f", name] => Ok(stop(&api_socket(data, name)?)?),
+        ["stop", name] | ["rm", "-f", name] => Ok(env::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps" | "ls"] => envs::ps(data),
         // Snapshots and branches
         ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.name()),
-        ["branch", name] if let Ok(socket) = api_socket(data, name) => {
-            envs::print_copy(&branches(&socket, 1)?[0])
+        ["branch", name] if let Ok(source) = env::open(data, name) => {
+            envs::print_copy(&source.branch()?)
         }
         ["branch", journal, "--at", n, owner @ ..] => {
             let end_with = envs::end_with(owner)?;
@@ -70,7 +70,10 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["branch", file, owner @ ..] => {
             envs::branched(&restore(data, file, envs::end_with(owner)?, false)?)
         }
-        ["checkpoint", name, checkpoint] => envs::checkpoint(data, name, checkpoint),
+        ["checkpoint", name, checkpoint] => {
+            println!("{}", env::open(data, name)?.checkpoint(checkpoint)?.display());
+            Ok(())
+        }
         ["restore", file, owner @ ..] => {
             print_name(restore(data, file, envs::end_with(owner)?, true)?.name())
         }
@@ -89,13 +92,13 @@ fn pbox() -> Result<(), Box<dyn Error>> {
 /// `pbox-oci`, so `pbox` links none of their code (running.md).
 fn images() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;
-    let e = pbox_oci()?.args(env::args_os().skip(1)).exec();
+    let e = pbox_oci()?.args(std::env::args_os().skip(1)).exec();
     Err(format!("pbox-oci: {e}").into())
 }
 
 /// `pbox-oci`, the binary beside this one (one build: running.md).
 fn pbox_oci() -> io::Result<process::Command> {
-    Ok(process::Command::new(env::current_exe()?.with_file_name("pbox-oci")))
+    Ok(process::Command::new(std::env::current_exe()?.with_file_name("pbox-oci")))
 }
 
 /// The stat a flag asks for, if it is `--stat` or `--stat=json`.

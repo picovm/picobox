@@ -177,8 +177,9 @@ that may hang in a branch, `b.exec(argv, timeout=60)`, so a timeout loses only
 the branch.
 
 Full API in [docs/running.md](docs/running.md#python-picobox-py); from Rust,
-use `picobox_runtime::env`'s `Env` and `Snapshot` (and `Source`, their name,
-branches, and stop).
+use `picobox_runtime::env`, with Python's names: `run`, `restore`, `replay`,
+`Env`, and `Snapshot` (what the last two share is the trait `Source`). A command
+is a `picobox_runtime::Exec`.
 
 ## How it works
 

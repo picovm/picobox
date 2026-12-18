@@ -39,12 +39,15 @@ With `--console`, kernel console output goes to `run/<name>.console`.
 
 The client side lives in `picobox_runtime::env`:
 
-- `Env` (`Env::open`, `run/<name>.sock`) runs commands (`exec`), creates
-  copies (`branch` returning an `Env`, `snapshot` returning a `Snapshot`),
-  checkpoints (via a temporary snapshot), and stops the environment.
-- `Snapshot` (`Snapshot::open`, `run/<name>.snap`) branches, checkpoints, and
-  stops. It is not an `Env`, so `pbox exec` on a snapshot name reports no such
-  environment.
+- `run` (`pbox run -d`) starts an `Env`; `restore` and `replay` start a
+  `Snapshot`.
+- `Env` (`Env::open`, `run/<name>.sock`) runs commands (`exec`) and takes
+  snapshots (`snapshot`).
+- `Snapshot` (`Snapshot::open`, `run/<name>.snap`) runs no command, so `pbox
+  exec` on a snapshot name reports no such environment.
+- `Source` is the trait of both: `name`, `branch` and `branches` (returning
+  `Env`s), `checkpoint` (an `Env`'s via a temporary snapshot), and `stop`.
+  `open` finds either by its name.
 
 `pbox exec`, `pbox branch`, `pbox checkpoint`, and `pbox stop` are CLI
 wrappers around these requests (`branch`, `checkpoint`, and `stop` accept
