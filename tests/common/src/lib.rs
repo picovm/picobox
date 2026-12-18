@@ -419,13 +419,14 @@ pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, S
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
     let mut vm = picobox_runtime::boot(data(), image, &header.run, console).unwrap();
     let ran = picobox_runtime::run(&mut vm, &mut replay);
-    let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
+    let ran =
+        ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", save_failed_journal(journal)));
     let exit = exited(ran);
     outcome(&replay.finish().unwrap(), exit)
 }
 
 /// `journal` written to `target`'s tmp/failed-journals: its path.
-fn kept(journal: &[u8]) -> String {
+fn save_failed_journal(journal: &[u8]) -> String {
     let dir = target().join("tmp/failed-journals");
     fs::create_dir_all(&dir).unwrap();
     let name = format!("{}-{:?}.journal", std::process::id(), std::thread::current().id());

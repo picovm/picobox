@@ -14,13 +14,13 @@ use std::path::Path;
 use std::{env, process};
 
 fn main() {
-    if let Err(e) = images() {
+    if let Err(e) = dispatch() {
         eprintln!("pbox: {e}");
         process::exit(1);
     }
 }
 
-fn images() -> Result<(), Box<dyn Error>> {
+fn dispatch() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();

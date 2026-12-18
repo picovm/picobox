@@ -2,14 +2,14 @@
 //! snapshot of one, replayed to a point of its journal or restored from
 //! a checkpoint.
 
-use super::address::free_address;
+use super::address::reserve_address;
 use super::branch::{self, serve_snapshot};
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::serve::{Outside, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
 use crate::ImageFile;
-use crate::checkpoint::Checkpoint;
+use crate::checkpoint::{Checkpoint, RestoreMode};
 use crate::journal::{self, Header, Prefix};
 use crate::record::Recorder;
 use crate::replay::Replay;
@@ -118,7 +118,7 @@ pub fn run(
     }
     let journal = opts.journal.map(absolute).transpose()?;
     // Held here, so with none free it fails before the fork; the child keeps it.
-    let place = if opts.no_publish { None } else { Some(free_address()?) };
+    let place = if opts.no_publish { None } else { Some(reserve_address()?) };
     let addr = place.as_ref().map(|&(address, _)| address);
     let owner = opts.owner.map(pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound here
@@ -160,7 +160,7 @@ pub fn run(
         }
         served(ready)
     }
-    forked(ready, served)?;
+    start_server(ready, served)?;
     Ok(Env { socket: path })
 }
 
@@ -169,13 +169,13 @@ pub fn run(
 /// doing (`resume`): from the nearest checkpoint at or before there
 /// (`<journal>.<anything>.checkpoint` pointing at this journal), or a
 /// boot, the journal replayed on to there. With an `owner` (`--end-with`),
-/// it and its branches end when that process does; `kept`, as `resume`'s.
+/// it and its branches end when that process does. `mode` selects how to load checkpoint pages.
 pub fn replay(
     data: &Path,
     file: &str,
     n: usize,
     owner: Option<u32>,
-    kept: bool,
+    mode: RestoreMode,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let n = n as u64; // an index, as a checkpoint's
     let file = absolute(file)?;
@@ -199,7 +199,7 @@ pub fn replay(
             nearest = Some(checkpoint);
         }
     }
-    resume(data, &file, nearest, n, owner, kept)
+    resume(data, &file, nearest, n, owner, mode)
 }
 
 /// `path` in full: an environment's journal is named so, as its
@@ -211,19 +211,19 @@ fn absolute(path: &str) -> io::Result<String> {
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
 /// (`resume`), in the image it names (which must be in the store), at the
 /// end of the journal it points at, which must be beside it (its branches'
-/// journals point at it) but isn't read. With `owner` and `kept`, as
+/// journals point at it) but isn't read. With `owner` and `mode`, as
 /// `replay`'s.
 pub fn restore(
     data: &Path,
     file: &str,
     owner: Option<u32>,
-    kept: bool,
+    mode: RestoreMode,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let checkpoint = Checkpoint::open(File::open(file).map_err(|e| format!("{file}: {e}"))?)?;
     let journal = Path::new(file).with_file_name(&checkpoint.journal.name);
     let journal = absolute(&journal.to_string_lossy())?;
     let index = checkpoint.index;
-    resume(data, &journal, Some(checkpoint), index, owner, kept)
+    resume(data, &journal, Some(checkpoint), index, owner, mode)
 }
 
 /// A snapshot of the recorded environment whose journal is `file` (its
@@ -231,16 +231,14 @@ pub fn restore(
 /// that keeps it (`serve_snapshot`): from `checkpoint`'s state, at or
 /// before `n`, or a boot, the journal replayed on to `n`. Each branch of it
 /// journals to `<file>.<name>`; it opens none itself. `owner` as
-/// `Server::owner`. `kept`: the snapshot outlives its caller, held for
-/// branching, so a checkpoint's pages are mapped, not read
-/// (`Checkpoint::read`).
+/// `Server::owner`. The mode only matters when loading a checkpoint.
 fn resume(
     data: &Path,
     file: &str,
     checkpoint: Option<Checkpoint>,
     n: u64,
     owner: Option<u32>,
-    kept: bool,
+    mode: RestoreMode,
 ) -> Result<Snapshot, Box<dyn Error>> {
     // There, read or not: its branches' journals point at it.
     fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
@@ -260,7 +258,7 @@ fn resume(
         Some(mut checkpoint) => {
             let index = checkpoint.index;
             let image = live_image(&checkpoint.header)?;
-            let state = checkpoint.read(data, &image, kept)?;
+            let state = checkpoint.read(data, &image, mode)?;
             let start = if index < n {
                 Start::Before(state, index, journal::read(file.as_ref())?)
             } else {
@@ -296,7 +294,7 @@ fn resume(
         let listeners = Some(Vec::new());
         Ok((branch::Snapshot { state, header, journal, index: n, listeners }, server))
     };
-    forked(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
+    start_server(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
     Ok(Snapshot { socket: path })
 }
 
@@ -334,7 +332,7 @@ fn replay_to(
 /// In a grandchild process, `ready`, then once it is, `serve` what it made,
 /// never returning, after letting go of our stdio; Ok once it is up, else
 /// why not. The caller must have one thread.
-fn forked<T>(
+fn start_server<T>(
     ready: impl FnOnce() -> Result<T, Box<dyn Error>>,
     serve: impl FnOnce(T) -> !,
 ) -> Result<(), Box<dyn Error>> {

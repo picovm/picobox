@@ -253,9 +253,11 @@ The handler begins with a clean FPU state (all exceptions masked).
 `rt_sigreturn` restores the full register and FPU state from the frame (an
 invalid `xrstor` area kills the process with `SIGSEGV`).
 
-`rt_sigsuspend`, `ppoll`, `pselect6`, and `epoll_pwait` install a temporary
-signal mask while waiting (`poll::found_or_wait`) and restore the original mask
-after handler delivery or call completion (`poll::unmasked`). `rt_sigtimedwait`
+`rt_sigsuspend` installs a temporary signal mask. `ppoll`, `pselect6`, and
+`epoll_pwait` use it when they block with a mask. A signal handler returns
+through `rt_sigreturn` with the saved mask. On normal completion
+`poll::found_or_wait` restores the mask. `poll::finish` restores it on
+errors other than `BLOCK` and `EINTR`. `rt_sigtimedwait`
 synchronously dequeues a matching pending signal or waits until its deadline
 (`EAGAIN`).
 

@@ -116,7 +116,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
 /// old mask is back (busybox sh's `wait` waits for SIGCHLD this way). The
 /// mask is the thread's while it waits, so a signal it blocks doesn't end
 /// the wait; a poll's wait that ends some other way puts the old mask back
-/// (`unmask`).
+/// (`restore_mask`).
 pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
     let t = current();
     let mask = mask & !UNBLOCKABLE;
@@ -148,7 +148,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
 }
 
 /// The thread's own mask back after a wait with a mask (`rt_sigsuspend`).
-pub fn unmask() {
+pub fn restore_mask() {
     let t = current();
     t.signals.mask = t.take_mask_to_save();
 }
@@ -508,7 +508,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
         // goes on. With none left, a wait's mask is dropped, and a futex wait
         // runs again (`futex`).
         if t.deliverable_signals() == 0 {
-            unmask();
+            restore_mask();
         }
         return Acted::LookAgain;
     }

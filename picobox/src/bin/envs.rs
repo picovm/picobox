@@ -46,7 +46,7 @@ pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
 /// `pbox branch` of a checkpoint or `--at`: a new environment from the
 /// restored or replayed `snapshot`, which is then stopped (its name
 /// printed even if the stop fails, so it can be stopped).
-pub(super) fn branched(snapshot: &Snapshot) -> Result<(), Box<dyn Error>> {
+pub(super) fn branch_and_stop(snapshot: Snapshot) -> Result<(), Box<dyn Error>> {
     let branched = snapshot.branch();
     let stopped = snapshot.stop();
     print_copy(&branched?)?;

@@ -3,7 +3,7 @@
 //! stops for, a copy then made in a forked child (`branch.rs`); its
 //! replies, the command's output and end.
 
-use super::branch::{Snapshot, branch, forked, snapshot_child};
+use super::branch::{Snapshot, branch, fork_copies, snapshot_child};
 use super::is_readable;
 use super::list::remove_with_record;
 use super::protocol::{self, Ask, message, read_message, reply, request};
@@ -67,7 +67,7 @@ pub struct Server {
     /// name too.
     pub(super) image: String,
     /// The socket holding its address on the host, for it alone
-    /// (`free_address`); none at no address (`--no-publish`, or a copy
+    /// (`reserve_address`); none at no address (`--no-publish`, or a copy
     /// that found none free). Whether it has an address is
     /// `Net::listen_at`'s to say: a test's VM has one with nothing holding it.
     pub(super) held: Option<UdpSocket>,
@@ -442,7 +442,7 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         let Ok((sent, named)) = io::pipe() else { continue };
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
-        if forked(copies) {
+        if fork_copies(copies) {
             let (snapshot, mut server) = Snapshot::of(vm.into_state(state), outside);
             server.named = Some(named);
             exit(child(snapshot, server, client))

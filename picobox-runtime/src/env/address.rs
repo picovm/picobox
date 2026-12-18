@@ -24,7 +24,7 @@ const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
 /// picks and around. Pids grow, so that
 /// one is after the last taken, and a start or a copy tries about one bind,
 /// not one for each environment listening.
-pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
+pub(super) fn reserve_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
     let (first, past) = (u32::from(FIRST_FREE), u32::from(PAST_FREE));
     let start = process::id() % (past - first);
     for n in (start..past - first).chain(0..start) {
@@ -47,7 +47,7 @@ mod tests {
     fn a_free_address_is_tried_from_the_pids() {
         let (first, past) = (u32::from(FIRST_FREE), u32::from(PAST_FREE));
         let picked = process::id() % (past - first);
-        let (address, _held) = free_address().unwrap();
+        let (address, _held) = reserve_address().unwrap();
         let after = (u32::from(address) - first + (past - first) - picked) % (past - first);
         assert!(after < 64, "{address}: {after} past the pid's");
     }

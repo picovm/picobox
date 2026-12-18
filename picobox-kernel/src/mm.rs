@@ -94,7 +94,7 @@ impl Drop for Mm {
 
 /// A fresh space for exec, of the program file `exe`. The old one is
 /// freed, unless another process still uses it (a vfork parent).
-pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
+pub fn replace_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let stack = Vma { start: MMAP_TOP, end: STACK_TOP, prot: RW, map: Map::Anon };
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };

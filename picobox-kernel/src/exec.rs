@@ -92,7 +92,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
     let argv = Rc::new(argv);
     // From the old space, before it goes (`path` is in it).
     task::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
-    mm::new_space(Rc::new(program), argv.clone());
+    mm::replace_space(Rc::new(program), argv.clone());
     exec_ids(&elf.vnode.borrow());
     let (entry, phdr) = load_elf(&elf, base);
     mm::set_brk(end);

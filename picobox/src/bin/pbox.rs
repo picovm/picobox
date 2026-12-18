@@ -13,6 +13,7 @@ mod envs;
 mod exec;
 mod run;
 
+use picobox_runtime::checkpoint::RestoreMode::{Reusable, SingleBranch};
 use picobox_runtime::counts;
 use picobox_runtime::env::{self, Env, Source, replay, restore};
 use picobox_runtime::{COMMIT, store};
@@ -65,32 +66,32 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         }
         ["branch", journal, "--at", n, owner @ ..] => {
             let end_with = envs::end_with(owner)?;
-            envs::branched(&replay(data, journal, envs::at(n)?, end_with, false)?)
+            envs::branch_and_stop(replay(data, journal, envs::at(n)?, end_with, SingleBranch)?)
         }
         ["branch", file, owner @ ..] => {
-            envs::branched(&restore(data, file, envs::end_with(owner)?, false)?)
+            envs::branch_and_stop(restore(data, file, envs::end_with(owner)?, SingleBranch)?)
         }
         ["checkpoint", name, checkpoint] => {
             println!("{}", env::open(data, name)?.checkpoint(checkpoint)?.display());
             Ok(())
         }
         ["restore", file, owner @ ..] => {
-            print_name(restore(data, file, envs::end_with(owner)?, true)?.name())
+            print_name(restore(data, file, envs::end_with(owner)?, Reusable)?.name())
         }
         // Journals
         ["replay", journal, "--at", n, owner @ ..] => {
             let end_with = envs::end_with(owner)?;
-            print_name(replay(data, journal, envs::at(n)?, end_with, true)?.name())
+            print_name(replay(data, journal, envs::at(n)?, end_with, Reusable)?.name())
         }
         ["replay", flags @ .., file] => run::replay(data, flags, file),
         ["journal", file] => run::journal(file),
-        _ => images(),
+        _ => exec_pbox_oci(),
     }
 }
 
 /// The commands of images (pull, load, build, local, and gc): exec
 /// `pbox-oci`, so `pbox` links none of their code (running.md).
-fn images() -> Result<(), Box<dyn Error>> {
+fn exec_pbox_oci() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;
     let e = pbox_oci()?.args(std::env::args_os().skip(1)).exec();
     Err(format!("pbox-oci: {e}").into())

@@ -215,7 +215,7 @@ impl Env {
                         format!("Command timed out after {} seconds{threads}", timeout.unwrap());
                     Err(Timeout::new_err(why))
                 }
-                ran => ran.map_err(ended),
+                ran => ran.map_err(client_error),
             }
         });
         let failed = match ran {
@@ -274,19 +274,19 @@ impl Env {
     /// A new environment in this one's state, live and independent: it
     /// ends once dropped, and with this process, as this one does.
     fn branch(&self, py: Python<'_>) -> PyResult<Env> {
-        Ok(Env::new(py.detach(|| self.env.branch()).map_err(ended)?, None))
+        Ok(Env::new(py.detach(|| self.env.branch()).map_err(client_error)?, None))
     }
 
     /// `copies` new environments in this one's state, made at one pause,
     /// each as `branch`'s.
     fn branches(&self, py: Python<'_>, copies: u32) -> PyResult<Vec<Env>> {
-        let made = py.detach(|| self.env.branches(copies)).map_err(ended)?;
+        let made = py.detach(|| self.env.branches(copies)).map_err(client_error)?;
         Ok(made.into_iter().map(|env| Env::new(env, None)).collect())
     }
 
     /// A snapshot of this environment's state, which branches copies of it.
     fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
-        let snapshot = py.detach(|| self.env.snapshot()).map_err(ended)?;
+        let snapshot = py.detach(|| self.env.snapshot()).map_err(client_error)?;
         Ok(Snapshot::new(snapshot))
     }
 
@@ -294,14 +294,14 @@ impl Env {
     /// environment's), a new file beside its journal, which `restore`
     /// starts from: its path.
     fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
-        py.detach(|| self.env.checkpoint(name)).map_err(ended)
+        py.detach(|| self.env.checkpoint(name)).map_err(client_error)
     }
 
     /// End the environment, its command with it. A stop that fails still
     /// ends and reaps the server this process started, killed first. In
     /// a process forked from the one that made it, nothing.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        self.end(py).map_err(ended)
+        self.end(py).map_err(client_error)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -317,7 +317,7 @@ impl Env {
         _traceback: Py<PyAny>,
     ) -> PyResult<bool> {
         match self.end(py) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(ended(e)),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(client_error(e)),
             _ => Ok(false),
         }
     }
@@ -429,13 +429,13 @@ impl Snapshot {
 
     /// A new environment in the snapshot's state.
     fn branch(&self, py: Python<'_>) -> PyResult<Env> {
-        Ok(Env::new(py.detach(|| self.snapshot.branch()).map_err(ended)?, None))
+        Ok(Env::new(py.detach(|| self.snapshot.branch()).map_err(client_error)?, None))
     }
 
     /// `copies` new environments in the snapshot's state, each as
     /// `branch`'s.
     fn branches(&self, py: Python<'_>, copies: u32) -> PyResult<Vec<Env>> {
-        let made = py.detach(|| self.snapshot.branches(copies)).map_err(ended)?;
+        let made = py.detach(|| self.snapshot.branches(copies)).map_err(client_error)?;
         Ok(made.into_iter().map(|env| Env::new(env, None)).collect())
     }
 
@@ -443,13 +443,13 @@ impl Snapshot {
     /// a new file beside its journal, which `restore` makes a snapshot of
     /// again: its path.
     fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
-        py.detach(|| self.snapshot.checkpoint(name)).map_err(ended)
+        py.detach(|| self.snapshot.checkpoint(name)).map_err(client_error)
     }
 
     /// End the snapshot, freeing its memory; in a process forked from the
     /// one that made it, nothing.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        self.end(py).map_err(ended)
+        self.end(py).map_err(client_error)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -465,7 +465,7 @@ impl Snapshot {
         _traceback: Py<PyAny>,
     ) -> PyResult<bool> {
         match self.end(py) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(ended(e)),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(client_error(e)),
             _ => Ok(false),
         }
     }
@@ -516,7 +516,7 @@ fn run(
         flags.push("--console".into());
     }
     let rest = [flags, vec![image], args].concat();
-    started(py, rest, limit(timeout)?)
+    start_env(py, rest, limit(timeout)?)
 }
 
 /// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
@@ -524,7 +524,7 @@ fn run(
 /// or dropped), or this process ends.
 #[pyfunction]
 fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
-    kept(py, &["restore".into(), path.into_os_string()])
+    start_snapshot(py, &["restore".into(), path.into_os_string()])
 }
 
 /// A snapshot of the recorded environment of `journal` as it was at index
@@ -532,29 +532,32 @@ fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
 /// as `restore`'s does.
 #[pyfunction]
 fn replay(py: Python<'_>, journal: PathBuf, at: u64) -> PyResult<Snapshot> {
-    kept(py, &["replay".into(), journal.into_os_string(), "--at".into(), at.to_string().into()])
+    start_snapshot(
+        py,
+        &["replay".into(), journal.into_os_string(), "--at".into(), at.to_string().into()],
+    )
 }
 
 /// The snapshot `pbox <args>` makes, its name printed once it is up; it
 /// and its branches end with this process (`--end-with`, a pidfd of it).
-fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
+fn start_snapshot(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
     let pbox = pbox(py)?;
     let owner = ["--end-with".to_string(), process::id().to_string()];
     py.detach(|| {
-        let made = Command::new(&pbox).args(args).args(owner).stdin(Stdio::null()).output()?;
-        if !made.status.success() {
-            return Err(Error::new_err(String::from_utf8_lossy(&made.stderr).trim().to_owned()));
+        let output = Command::new(&pbox).args(args).args(owner).stdin(Stdio::null()).output()?;
+        if !output.status.success() {
+            return Err(Error::new_err(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
-        let name = String::from_utf8_lossy(&made.stdout);
+        let name = String::from_utf8_lossy(&output.stdout);
         let snapshot = env::Snapshot::open(&picobox_runtime::store::data_dir(), name.trim());
-        Ok(Snapshot::new(snapshot.map_err(ended)?))
+        Ok(Snapshot::new(snapshot.map_err(client_error)?))
     })
 }
 
 /// The environment `pbox run -d <rest>` starts, with `--end-with` this
 /// process: `pbox` serves it itself, this process's child to its end.
 /// Past `limit`, the `pbox` is killed and the error is `Timeout`.
-fn started(py: Python<'_>, rest: Vec<String>, limit: Option<Duration>) -> PyResult<Env> {
+fn start_env(py: Python<'_>, rest: Vec<String>, limit: Option<Duration>) -> PyResult<Env> {
     let ends_with = ["--end-with".into(), process::id().to_string()];
     let pbox = pbox(py)?;
     py.detach(|| {
@@ -566,12 +569,12 @@ fn started(py: Python<'_>, rest: Vec<String>, limit: Option<Duration>) -> PyResu
         // stdout then /dev/null), or nothing; read by a thread of its own,
         // for a start stuck past `limit` (Duration::MAX: none).
         let mut stdout = server.stdout.take().unwrap();
-        let (read, said) = mpsc::channel();
+        let (name_tx, name_rx) = mpsc::channel();
         thread::spawn(move || {
             let mut name = String::new();
-            let _ = read.send(stdout.read_to_string(&mut name).map(|_| name));
+            let _ = name_tx.send(stdout.read_to_string(&mut name).map(|_| name));
         });
-        let Ok(name) = said.recv_timeout(limit.unwrap_or(Duration::MAX)) else {
+        let Ok(name) = name_rx.recv_timeout(limit.unwrap_or(Duration::MAX)) else {
             let seconds = limit.unwrap().as_secs_f64();
             let why = format!("pbox run passed {seconds} s{}", threads(server.id()));
             let _ = server.kill();
@@ -586,7 +589,8 @@ fn started(py: Python<'_>, rest: Vec<String>, limit: Option<Duration>) -> PyResu
             server.wait()?;
             return Err(Error::new_err(why.trim().to_owned()));
         }
-        let env = env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(ended)?;
+        let env =
+            env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(client_error)?;
         Ok(Env::new(env, Some(server)))
     })
 }
@@ -600,20 +604,20 @@ fn spawn(command: Command) -> io::Result<Child> {
     type Spawner = Sender<(Command, Sender<io::Result<Child>>)>;
     static SPAWNER: Mutex<Option<(u32, Spawner)>> = Mutex::new(None);
     let mut spawner = SPAWNER.lock().unwrap_or_else(PoisonError::into_inner);
-    let ours = matches!(&*spawner, Some((pid, _)) if *pid == process::id());
-    if !ours {
-        let (to, from) = mpsc::channel::<(Command, Sender<io::Result<Child>>)>();
+    let same_process = matches!(&*spawner, Some((pid, _)) if *pid == process::id());
+    if !same_process {
+        let (request_tx, request_rx) = mpsc::channel::<(Command, Sender<io::Result<Child>>)>();
         thread::spawn(move || {
-            for (mut command, answer) in from {
-                let _ = answer.send(command.spawn());
+            for (mut command, reply_tx) in request_rx {
+                let _ = reply_tx.send(command.spawn());
             }
         });
-        *spawner = Some((process::id(), to));
+        *spawner = Some((process::id(), request_tx));
     }
-    let (answer, spawned) = mpsc::channel();
-    spawner.as_ref().unwrap().1.send((command, answer)).unwrap();
+    let (reply_tx, reply_rx) = mpsc::channel();
+    spawner.as_ref().unwrap().1.send((command, reply_tx)).unwrap();
     drop(spawner);
-    spawned.recv().unwrap()
+    reply_rx.recv().unwrap()
 }
 
 /// The `pbox` to spawn: the one beside this module (a wheel's), else the
@@ -655,7 +659,7 @@ fn threads(pid: u32) -> String {
 /// not there or ended (gone mid-command: the answer cut short, or the
 /// socket reset), `Error` for one that refused (a checkpoint's name
 /// taken, a stop not taken), else the OSError it is, with its errno.
-fn ended(e: io::Error) -> PyErr {
+fn client_error(e: io::Error) -> PyErr {
     use io::ErrorKind::{BrokenPipe, ConnectionReset, NotFound, Other, UnexpectedEof};
     match (e.kind(), e.raw_os_error()) {
         (NotFound | UnexpectedEof | BrokenPipe | ConnectionReset, _) => {
@@ -667,12 +671,12 @@ fn ended(e: io::Error) -> PyErr {
     }
 }
 
-/// A file call's error: `ended`'s for the socket's, OSError for an errno
+/// A file call's error: `client_error`'s for the socket's, OSError for an errno
 /// init's tool ended on in the guest, else `Error` (a fifo not copied, a
 /// path naming no file).
 fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
     let e = match e.downcast::<io::Error>() {
-        Ok(e) => return ended(*e),
+        Ok(e) => return client_error(*e),
         Err(e) => e,
     };
     match e.downcast_ref::<env::Failed>() {

@@ -120,7 +120,7 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
     let started = Instant::now();
     let image = match store::local(data, reference)? {
         Some(image) => image,
-        None => made_local(data, reference)?,
+        None => ensure_local_image(data, reference)?,
     };
     let (image, mut header) = picobox_runtime::env::plan(data, image, args, &opts.env)?;
     // An environment (-d) with none runs none; a run needs one.
@@ -156,13 +156,13 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
     let out = picobox_runtime::env::journal(opts.env.journal)?;
     let record =
         Recorder::new(Live::new(terminal), out, &header, opts.env.journal.map(Into::into))?;
-    looked(vm, record, opts.observers, started, |record| record.finish().map(drop))
+    run_to_exit(vm, record, opts.observers, started, |record| record.finish().map(drop))
 }
 
 /// The image `reference` (`store::local`'s), made local first by
 /// `pbox-oci local`, a process of its own: pulled if not named here,
 /// else our files of it written again (a format's bump, a new init).
-fn made_local(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Error>> {
+fn ensure_local_image(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Error>> {
     let status = pbox_oci()?.args(["local", reference]).status()?;
     if !status.success() {
         process::exit(status.code().unwrap_or(1)); // it said why
@@ -173,7 +173,7 @@ fn made_local(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Err
 /// Run `vm`, served by `host`, looked at as `observers` say, then exit as
 /// it did: `finish` ends the responder (the stat's wall time is from
 /// `started`).
-fn looked<H: picobox_vmm::Responder>(
+fn run_to_exit<H: picobox_vmm::Responder>(
     mut vm: Vm,
     mut host: H,
     observers: Observers,
@@ -211,7 +211,7 @@ pub(super) fn replay(data: &Path, flags: &[&str], file: &str) -> Result<(), Box<
     let image = store::local_layers(data, &header.image)?;
     let vm = picobox_runtime::boot(data, &image, &header.run, console)?;
     let host = Replay::new(Terminal { console, stdin: false }, &journal)?;
-    looked(vm, host, observers, started, |host| host.finish().map(drop))
+    run_to_exit(vm, host, observers, started, |host| host.finish().map(drop))
 }
 
 /// `pbox journal <file>`: the journal's events, a line each.

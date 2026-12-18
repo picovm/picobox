@@ -400,9 +400,9 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             // deadline, as Linux keeps its timeout. The wait is marked over
             // first, so that if it ends here (the word changed), a wake
             // doesn't take the thread for a waiter.
-            let first = t.deadline();
+            let saved_deadline = t.deadline();
             t.run = Run::Ready;
-            if first.is_some_and(|when| when <= time::now()) {
+            if saved_deadline.is_some_and(|when| when <= time::now()) {
                 return Err(ETIMEDOUT); // its retry, past its deadline
             }
             let word = uaccess::read_struct::<u32>(addr)?;
@@ -415,7 +415,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             // The timeout is read once, at the first try.
-            let deadline = match first {
+            let deadline = match saved_deadline {
                 Some(when) => Some(when),
                 None => time::deadline(time::timeout(utime)?, cmd != FUTEX_WAIT, clock),
             };

@@ -65,6 +65,15 @@ pub(crate) fn write(
     out.flush()
 }
 
+/// How the caller will use the restored state.
+#[derive(Clone, Copy)]
+pub enum RestoreMode {
+    /// Keep the snapshot for branching, sharing clean pages in the file cache.
+    Reusable,
+    /// The caller stops the snapshot after one branch, leaving it the huge pages.
+    SingleBranch,
+}
+
 /// A checkpoint's file, read as far as its index (`open`). The rest is
 /// read once: the snapshot, when its image is mapped (`read`), or its
 /// pages alone (`pages`).
@@ -92,7 +101,7 @@ impl Checkpoint {
     }
 
     /// The snapshot, in fresh memory over `image`, of the size its header
-    /// gives. One `kept` for branching has its extents mapped copy-on-write
+    /// gives. A reusable snapshot has its extents mapped copy-on-write
     /// from the file, its branches sharing them in the page cache. One that
     /// becomes one environment has them read into its own 2 MiB pages. The
     /// kernel's file is the data directory `data`'s.
@@ -100,7 +109,7 @@ impl Checkpoint {
         &mut self,
         data: &Path,
         image: &[crate::ImageFile],
-        kept: bool,
+        mode: RestoreMode,
     ) -> io::Result<VmState> {
         crate::host_has_kernel_features().map_err(io::Error::other)?;
         let input = &mut self.input;
@@ -112,10 +121,13 @@ impl Checkpoint {
         input.seek(io::SeekFrom::Start(offset))?;
         for (at, pages) in extents {
             let len = pages * PAGE;
-            if kept {
-                memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
-            } else {
-                input.read_exact(&mut memory.guest_bytes_mut()[at..][..len])?;
+            match mode {
+                RestoreMode::Reusable => {
+                    memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
+                }
+                RestoreMode::SingleBranch => {
+                    input.read_exact(&mut memory.guest_bytes_mut()[at..][..len])?;
+                }
             }
             offset += len as u64;
         }

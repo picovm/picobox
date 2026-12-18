@@ -2,7 +2,7 @@
 //! server, which serves a VM of its own (`branch`). A snapshot is a branch
 //! kept paused rather than run, to branch and checkpoint (`serve_snapshot`).
 
-use super::address::free_address;
+use super::address::reserve_address;
 use super::list::{Parent, listen_with_record};
 use super::protocol::{Ask, message, reply};
 use super::serve::{Outside, Server, epoll, exit, exit_before_teardown, next_ask, serve, waits};
@@ -57,7 +57,7 @@ impl Snapshot {
 /// Fork `copies` children: true in each, to answer and exit, never into
 /// our code with our socket to remove; false in the parent, once they are
 /// or one fails (the client hears fewer names than it asked for).
-pub(super) fn forked(copies: u32) -> bool {
+pub(super) fn fork_copies(copies: u32) -> bool {
     for _ in 0..copies {
         // SAFETY: the server is one thread, so the child has every lock
         // and allocator state as it was.
@@ -176,7 +176,7 @@ fn listen_again(
     let Some(listeners) = listeners else { return (None, Vec::new()) };
     let unreachable =
         |port: u16, why: String| format!("port {port} isn't reachable in the copy: {why}");
-    let (address, socket) = match free_address() {
+    let (address, socket) = match reserve_address() {
         Ok((address, socket)) => (address, socket),
         Err(e) => {
             let why = listeners.iter().map(|&(_, port)| unreachable(port, e.to_string()));
@@ -268,7 +268,7 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), B
         let copies = match ask {
             Ask::Branch(copies) => copies,
             Ask::Checkpoint(name) => {
-                if forked(1) {
+                if fork_copies(1) {
                     // `server` never dropped (`exit` runs no destructors):
                     // its socket is the snapshot's.
                     let written = write_checkpoint(&snapshot, &name);
@@ -287,7 +287,7 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), B
             }
             Ask::Exec(_) | Ask::Snapshot => continue,
         };
-        if forked(copies) {
+        if fork_copies(copies) {
             exit(branch(snapshot, server, client))
         }
     }
