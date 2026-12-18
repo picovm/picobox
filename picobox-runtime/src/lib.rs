@@ -324,8 +324,8 @@ pub fn run_with(
 mod tests {
     use super::*;
 
-    /// Runs `test` (its path) in a process of its own, for a limit the
-    /// other tests mustn't share, and asserts it passed; true in that
+    /// Runs `test` (its path) in a process of its own, for a limit or fds
+    /// the other tests mustn't share, and asserts it passed; true in that
     /// process, where the test goes on.
     pub(crate) fn run_alone(test: &str) -> bool {
         const ALONE: &str = "PBOX_TEST_ALONE";

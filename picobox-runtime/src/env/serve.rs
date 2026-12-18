@@ -342,7 +342,9 @@ enum Command {
         feeding: bool,
         counter: Option<Option<TimedCounter>>,
     },
-    /// Its client gone: SIGKILL is the guest's next read.
+    /// Its client gone: SIGKILL is the guest's next read, once it has read
+    /// all it was given. Not queued behind that: a RECV's end could cut it
+    /// in two, and `exited` drop the second part.
     Gone,
     /// SIGKILL given, its end awaited (`command_wait` empty, never readable).
     Cancelled,
@@ -548,6 +550,7 @@ unsafe fn bare_syscall(number: libc::c_long, a: usize, b: usize, c: usize) -> is
 #[cfg(test)]
 mod tests {
     use super::*;
+    use picobox_abi::control::EXITED;
     use std::fs;
 
     /// An exec asked with one fd left, the accept's, runs: its watch takes
@@ -598,6 +601,51 @@ mod tests {
         let within = ASK_WITHIN + Duration::from_secs(5);
         assert_eq!(asked.recv_timeout(within), Ok(true), "the server held by a silent client");
         drop(stalled);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A command whose output finds its client gone: SIGKILL is the
+    /// guest's as soon as it has read what it was given before, with no
+    /// wait in a POLL between (`stdin_fd` none), given once; then the
+    /// guest waits for the command's end. In a process of its own: one
+    /// another test forks meanwhile would hold the client open.
+    #[test]
+    fn a_failed_send_kills_at_the_next_read() {
+        let test = "env::serve::tests::a_failed_send_kills_at_the_next_read";
+        if !crate::tests::run_alone(test) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pbox-failed-send-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("env.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
+        let exec = crate::Exec { argv: vec!["yes".into()], ..Default::default() }.message(0);
+        let kill = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+        // The client goes with all of its EXEC read, or part of it.
+        for read_before in [exec.len(), HEAD] {
+            let mut client = UnixStream::connect(&path).unwrap();
+            client.write_all(&exec).unwrap();
+            let mut given = vec![0; read_before];
+            let first = server.stdin(&mut given).unwrap();
+            assert!(matches!(first, Input::Read(n) if n == read_before));
+            drop(client);
+            server.output(Channel::STDOUT, b"y").unwrap();
+            while given.len() < exec.len() + kill.len() {
+                assert_eq!(server.stdin_fd(), None, "a wait before the SIGKILL");
+                let mut buf = [0; 64];
+                let Input::Read(n) = server.stdin(&mut buf).unwrap() else { panic!("none yet") };
+                given.extend(&buf[..n]);
+            }
+            assert_eq!(given, [&exec[..], &kill].concat());
+            server.output(Channel::STDOUT, b"y").unwrap(); // dropped, with no second SIGKILL
+            assert!(matches!(server.stdin(&mut [0; 64]), Ok(Input::NoneYet)));
+            let waits_on = server.stdin_fd().expect("the command's end awaited");
+            assert!(!is_readable(waits_on, 0));
+            let exited = [&[EXITED; HEAD][..], &137i32.to_le_bytes()].concat();
+            server.output(Channel::CONTROL, &exited).unwrap();
+        }
+        drop(server);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
