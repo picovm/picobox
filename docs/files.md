@@ -78,7 +78,9 @@ from the deterministic `getrandom` generator ([time.md](time.md)).
 
 Each process owns a file descriptor table (`fd.rs`), shared by its threads and
 copied on `fork`, along with its working directory, root (`/` until `chroot`),
-and `umask`. The soft `RLIMIT_NOFILE` starts at `1,024` and can be raised via
+and `umask`. Before copying, the parent trims empty slots above its last
+open fd and keeps its table capacity for reuse.
+The soft `RLIMIT_NOFILE` starts at `1,024` and can be raised via
 `prlimit64` up to `524,288` (exceeding it returns `EMFILE`, or `EBADF` for
 `dup2` out of range).
 

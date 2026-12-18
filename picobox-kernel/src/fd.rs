@@ -42,6 +42,16 @@ pub struct Files {
     pub nofile: usize,
 }
 
+impl Files {
+    pub fn fork(&mut self) -> Self {
+        // A closed high fd can leave a long empty tail. Keep the parent's capacity.
+        while let Some(None) = self.fds.last() {
+            self.fds.pop();
+        }
+        self.clone()
+    }
+}
+
 /// The files of pid 1, our init: the VMM's channels as sockets
 /// (`socket::boot_channel`), with fd 0 CONTROL (close-on-exec), and fds 1
 /// and 2 stdout and stderr.

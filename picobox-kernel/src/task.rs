@@ -253,13 +253,13 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         me.process.clone()
     } else {
         let p = me.process.get();
-        let State::Live { mm, files } = &p.state else { unreachable!() };
+        let State::Live { mm, files } = &mut p.state else { unreachable!() };
         let child = Process {
             pid: tid,
             ppid: if has(CLONE_PARENT) { p.ppid } else { p.pid },
             pgid: p.pgid,
             signals: signal::for_new_process(&p.signals, clear),
-            state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
+            state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.fork() },
             cred: p.cred,
             tty: p.tty.clone(),
         };

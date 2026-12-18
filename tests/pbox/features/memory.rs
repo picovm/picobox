@@ -19,6 +19,27 @@ const FREE: &str = "def free():
     return int(m['MemFree:']) - int(m['Slab:'])
 ";
 
+/// A closed high fd must not add a MiB of empty slots to every child.
+#[test]
+fn fork_skips_trailing_closed_fds() {
+    let script = "import os, resource
+resource.setrlimit(resource.RLIMIT_NOFILE, (65536, 65536))
+os.dup2(1, 1024)
+os.dup2(1, 65535)
+os.close(65535)
+before = free()
+pid = os.fork()
+if not pid:
+    os.write(1024, b'inherited')
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+print(before - free())";
+    let out = python(&format!("{FREE}{script}"));
+    assert_eq!(out.exit, Exit::Code(0));
+    let used: i64 = out.output.strip_prefix("inherited").unwrap().trim().parse().unwrap();
+    assert!(used < 512, "fork took {used} KiB");
+}
+
 /// The kernel heap reuses what it frees: a thousand files and directories
 /// made and removed, again and again. Also prints what the first round
 /// took, which shows the measure sees it.
