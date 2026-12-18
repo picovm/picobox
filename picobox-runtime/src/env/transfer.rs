@@ -342,22 +342,20 @@ fn is_dir_itself(path: &Path) -> bool {
 fn place(base: &Path, name: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let outside = || format!("{}: not under {}", name.display(), base.display());
     let mut target = base.to_owned();
-    for part in name.components() {
-        // `base` too: an entry for the directory itself may be a symlink.
-        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) {
+    let mut parts = name.components();
+    loop {
+        // `base` too, as an entry for the directory itself may be a symlink;
+        // and the entry's own, as a file written there would follow it.
+        if target.is_symlink() {
             return Err(outside().into());
         }
-        match part {
-            Component::Normal(name) => target.push(name),
-            Component::CurDir => {}
-            _ => return Err(outside().into()),
+        match parts.next() {
+            Some(Component::Normal(name)) => target.push(name),
+            Some(Component::CurDir) => {}
+            Some(_) => return Err(outside().into()),
+            None => return Ok(target),
         }
     }
-    // Nor the entry's own: a file written there would follow it.
-    if fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) {
-        return Err(outside().into());
-    }
-    Ok(target)
 }
 
 /// `unpack` of fixtures, tars as `dump <path>` writes them.

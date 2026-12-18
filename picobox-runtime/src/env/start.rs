@@ -2,7 +2,7 @@
 //! snapshot of one, replayed to a point of its journal or restored from
 //! a checkpoint.
 
-use super::address::{free_address, hold};
+use super::address::free_address;
 use super::branch::{self, serve_snapshot};
 use super::client::{Env, Snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
@@ -20,18 +20,10 @@ use picobox_vmm::{Ran, Vm, VmState};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
-
-/// Where the environment's listeners are, if anywhere: a free address
-/// (`free_address`), as a branch's is, or none with `--no-publish`; and the
-/// socket holding it (`hold`).
-fn listen_at(no_publish: bool) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
-    if no_publish { Ok(None) } else { free_address().map(Some) }
-}
 
 /// How an environment is started (`pbox run -d`'s flags but `-d`): its
 /// run's (`header`) and its server's (`run`).
@@ -125,8 +117,8 @@ pub fn run(
         return Err(format!("{name} exists (pbox rm -f {name})").into());
     }
     let journal = opts.journal.map(absolute).transpose()?;
-    // Held here, so a taken address fails before the fork; the child keeps it.
-    let place = listen_at(opts.no_publish)?;
+    // Held here, so with none free it fails before the fork; the child keeps it.
+    let place = if opts.no_publish { None } else { Some(free_address()?) };
     let addr = place.as_ref().map(|&(address, _)| address);
     let owner = opts.owner.map(pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound here
@@ -141,8 +133,9 @@ pub fn run(
             opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
-        if let Some(place) = place {
-            env.source.held = Some(hold(&mut env.net, place));
+        if let Some((address, socket)) = place {
+            env.net.listen_at = Some(address);
+            env.source.held = Some(socket);
         }
         let vm = crate::boot(data, image, &header.run, opts.console)?;
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
@@ -266,12 +259,12 @@ fn resume(
         }
         Some(mut checkpoint) => {
             let index = checkpoint.index;
-            let recorded = if index < n { Some(journal::read(file.as_ref())?) } else { None };
             let image = live_image(&checkpoint.header)?;
             let state = checkpoint.read(data, &image, kept)?;
-            let start = match recorded {
-                Some(recorded) => Start::Before(state, index, recorded),
-                None => Start::At(state, checkpoint.journal.end),
+            let start = if index < n {
+                Start::Before(state, index, journal::read(file.as_ref())?)
+            } else {
+                Start::At(state, checkpoint.journal.end)
             };
             (checkpoint.header, image, start)
         }

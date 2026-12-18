@@ -526,6 +526,29 @@ fn branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A NUL in any of a command's strings, which execve can't pass, is
+/// refused before the server hears of it.
+#[test]
+fn a_nul_in_a_command_is_refused() {
+    let served = Served::start("nul");
+    let nul = || "a\0b".to_string();
+    let commands = [
+        Exec { cwd: nul(), ..exec(&["true"]) },
+        Exec { user: nul(), ..exec(&["true"]) },
+        Exec { env: vec![nul()], ..exec(&["true"]) },
+        exec(&["echo", "a\0b"]),
+    ];
+    for command in commands {
+        let options = ExecOptions::default();
+        let ran = served.env.exec(&command, options, &mut io::sink(), &mut io::sink());
+        assert_eq!(ran.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{command:?}");
+    }
+    assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A batch's copies (`branches`) are each the original's state at the one
 /// point, its files and its journal index, each going on apart; each
 /// journal replays its own copy.

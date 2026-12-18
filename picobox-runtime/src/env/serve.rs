@@ -70,7 +70,7 @@ pub struct Server {
     /// (`free_address`); none at no address (`--no-publish`, or a copy
     /// that found none free). Whether it has an address is
     /// `Net::listen_at`'s to say: a test's VM has one with nothing holding it.
-    pub held: Option<UdpSocket>,
+    pub(super) held: Option<UdpSocket>,
     /// In a forked child until its name is sent: closed then, which the
     /// parent waits for before its VM runs again (`serve`).
     pub(super) named: Option<io::PipeWriter>,
@@ -146,9 +146,12 @@ impl Server {
         // Buffers a large stdin or EXEC grew go back to the host, not only
         // to the heap; a small command's stay, as a trim each is costly.
         let grown = self.from_client.capacity().max(self.request.capacity()) > MOST_STDIN;
+        self.request.clear();
+        self.given = 0;
+        self.from_client.clear();
         if grown {
-            self.request = Vec::new();
-            self.from_client = Vec::new();
+            self.request.shrink_to_fit();
+            self.from_client.shrink_to_fit();
             // glibc keeps freed large blocks in its heap until trimmed;
             // musl's malloc (the release's) unmaps them as they are freed.
             #[cfg(target_env = "gnu")]
@@ -156,11 +159,7 @@ impl Server {
                 // SAFETY: glibc's trim of its own free memory; nothing of ours is freed.
                 unsafe { libc::malloc_trim(0) };
             }
-        } else {
-            self.request.clear();
-            self.from_client.clear();
         }
-        self.given = 0;
         let command = std::mem::replace(&mut self.command, Command::Idle);
         let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
         if let Command::For { mut client, counter, .. } = command {

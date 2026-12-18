@@ -122,7 +122,12 @@ pub struct Exec {
 }
 
 impl Exec {
-    /// Its EXEC: `flags`, the counts, then the strings, each NUL-ended.
+    /// Its EXEC: `flags` (an entrypoint's `BACKGROUND`, a command's
+    /// `TERMINAL` and `env::COUNTED`, or 0), the counts, then the strings,
+    /// each NUL-ended. A client's ask on the API socket too, which the
+    /// server puts through to init, `COUNTED` taken off, as it does the
+    /// STDIN messages after it (at most `MOST_STDIN` bytes each, an empty
+    /// one last).
     pub fn message(&self, flags: u8) -> Vec<u8> {
         let Exec { cwd, user, argv, env } = self;
         let mut strings = Vec::new();

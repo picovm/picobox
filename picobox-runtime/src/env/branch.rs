@@ -2,7 +2,7 @@
 //! server, which serves a VM of its own (`branch`). A snapshot is a branch
 //! kept paused rather than run, to branch and checkpoint (`serve_snapshot`).
 
-use super::address::{free_address, hold};
+use super::address::free_address;
 use super::list::{Parent, listen_with_record};
 use super::protocol::{Ask, message, reply};
 use super::serve::{Outside, Server, epoll, exit, exit_before_teardown, next_ask, serve, waits};
@@ -183,7 +183,7 @@ fn listen_again(
             return (None, why.collect());
         }
     };
-    let held = Some(hold(net, (address, socket)));
+    net.listen_at = Some(address);
     let mut lost = Vec::new();
     for (channel, port) in listeners {
         if let Err(e) = net.listen(channel, port) {
@@ -191,13 +191,12 @@ fn listen_again(
             lost.push(unreachable(port, format!("{address}: {why}")));
         }
     }
-    (held, lost)
+    (Some(socket), lost)
 }
 
 /// In a new copy or snapshot (after `disown`): `server` serves at `path`,
 /// a new socket, its record (`write_record`) naming `parent`, its address
-/// `addr`, and its listeners `unreachable` on the host. Returns its name,
-/// `path`'s stem.
+/// `addr`, and its listeners `unreachable` on the host. Returns its name.
 fn own(
     server: &mut Server,
     path: PathBuf,
@@ -205,7 +204,7 @@ fn own(
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
 ) -> io::Result<String> {
-    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let name = name_of(&path).to_owned();
     let source = Some(parent);
     server.listener = listen_with_record(&path, &server.image, source, addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on

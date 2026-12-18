@@ -2,25 +2,9 @@
 //! are (picobox-abi's `init`: a type byte, a u32 length, then the payload,
 //! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
-use crate::Exec;
 use crate::counts::Counts;
 use picobox_abi::control::{HEAD, head, payload_len};
 use std::io::{self, Read};
-
-/// A command's ask: init's EXEC message (the directory and the user spec,
-/// each empty for the environment's; the arguments; the variables to add),
-/// which the server puts through to init as it is, as it does the STDIN
-/// messages after it (at most `MOST_STDIN` bytes each, an empty one last);
-/// `flags`, `TERMINAL` and `COUNTED`, or 0. A NUL in a string is EINVAL,
-/// as execve has no way to pass one.
-pub(super) fn exec(exec: &Exec, flags: u8) -> io::Result<Vec<u8>> {
-    let Exec { cwd, user, argv, env } = exec;
-    let mut strings = [cwd, user].into_iter().chain(argv).chain(env);
-    if strings.any(|s| s.contains('\0')) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    Ok(exec.message(flags))
-}
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
 /// command's guest instructions and branches, counted until it exits,
@@ -106,7 +90,7 @@ pub(super) mod request {
 
 /// A client's ask, read whole.
 pub(super) enum Ask {
-    /// Run a command (`exec`): its EXEC's payload.
+    /// Run a command: its EXEC's payload (`Exec::message`).
     Exec(Vec<u8>),
     /// Copies of the environment or snapshot, so many (the payload's u32).
     Branch(u32),
@@ -152,6 +136,7 @@ pub(super) mod reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Exec;
     use crate::counts::Count;
 
     /// An `EXITED` reads back as written, each count or none; one cut
@@ -182,8 +167,8 @@ mod tests {
     #[test]
     fn a_counted_exec_reaches_init_as_an_uncounted_one() {
         let command = Exec { cwd: "/".into(), argv: vec!["true".into()], ..Exec::default() };
-        let mut counted = exec(&command, COUNTED).unwrap();
-        let plain = exec(&command, 0).unwrap();
+        let mut counted = command.message(COUNTED);
+        let plain = command.message(0);
         assert!(uncounted(&mut counted[HEAD..]));
         assert_eq!(counted, plain);
         assert!(!uncounted(&mut counted[HEAD..]));

@@ -1,7 +1,6 @@
 //! Environments' addresses on the host, each held by a socket of its
 //! own, where their guests' listeners are (`Net::listen_at`).
 
-use picobox_vmm::live::Net;
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::process;
@@ -37,14 +36,6 @@ pub(super) fn free_address() -> io::Result<(Ipv4Addr, UdpSocket)> {
         }
     }
     Err(io::Error::other(format!("no free address from {FIRST_FREE} to {PAST_FREE}")))
-}
-
-/// `address`, held by `socket`, where `net`'s listeners are: the one
-/// place an environment's address and what holds it are set. Returns the
-/// socket, for its server to keep (`Server::held`).
-pub(super) fn hold(net: &mut Net, (address, socket): (Ipv4Addr, UdpSocket)) -> UdpSocket {
-    net.listen_at = Some(address);
-    socket
 }
 
 #[cfg(test)]

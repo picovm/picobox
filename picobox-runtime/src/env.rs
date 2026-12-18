@@ -12,15 +12,10 @@
 //! Beside the socket is the server's record, `run/<name>.json`
 //! (`write_record`), which `list` (`pbox ps`) reads.
 //!
-//! A branch stops the VM between commands (`Ran::Stopped`), readies it
-//! (`Vm::prepare_fork`), and forks; the child resumes the VM in a KVM VM of its
-//! own (`VmState::resume`) and serves its own API socket (`serve`). A
-//! snapshot's child instead keeps it as a `VmState` and serves
-//! `<name>.snap` (`snapshot_child`, `serve_snapshot`): `b` branches a new
-//! environment from it, `c` writes its checkpoint to a new file, and `s`
-//! ends it (any other ask is dropped). A restore's or a replay's snapshot
-//! is the same server, started on its own (`start.rs`). A live
-//! environment's checkpoint is its snapshot's.
+//! A branch or a snapshot is made with the VM stopped between commands, in
+//! a forked child that serves an API socket of its own (`branch.rs`), a
+//! snapshot's `<name>.snap`. A restore's or a replay's snapshot is the same
+//! server, started on its own (`start.rs`).
 
 mod address;
 mod branch;
