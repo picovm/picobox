@@ -288,6 +288,10 @@ files live in the init layer:
 | Host socket | Per VMM `POLL` ([network.md](network.md)) | Per VMM `POLL` | `POLLERR` / `POLLHUP` from host |
 | Regular files, devices, etc. | Always | Always | — |
 
+A pipe, PTY or connected socket checks write space once per readiness
+query. The same check registers interest in available space and detects
+a broken write side.
+
 As on Linux, `poll` and `epoll` always report `POLLERR` and `POLLHUP` regardless
 of requested mask, and `select` counts both as readable.
 

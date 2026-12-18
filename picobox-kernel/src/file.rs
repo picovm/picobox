@@ -243,14 +243,13 @@ impl OpenFile {
     /// no reader left: how asyncio, watching for EPOLLIN alone, learns that
     /// a child's stdin closed (python-chess).
     fn ends_ready(&self, ends: &PipeEnds) -> u32 {
-        let broken = self.is_writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
         // while bytes are left, as on Linux: subprocess and asyncio
         // read a child's output to it.
         let ended = ends.has_ended() && self.is_readable();
-        let error = if broken { POLLERR } else { 0 };
+        let error = if self.is_writable() { POLLERR } else { 0 };
         let hangup = if ended { POLLHUP } else { 0 };
-        ends.ready() | error | hangup
+        ends.ready(error) | hangup
     }
 
     /// The events that ever came to it (bytes, room, a connection, a

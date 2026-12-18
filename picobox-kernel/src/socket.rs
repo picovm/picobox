@@ -587,14 +587,14 @@ pub fn ready(socket: &SocketRef) -> u32 {
     match &mut s.state {
         // Writable always, sending into others' pipes (not as Linux's,
         // which asks the connected peer's).
-        State::Datagram { ends, .. } => (ends.ready() & POLLIN) | POLLOUT,
+        State::Datagram { ends, .. } => (ends.ready(0) & POLLIN) | POLLOUT,
         // Once its peer's writing is shut, it reads to the end: POLLIN and
         // POLLRDHUP; shut both ways, POLLHUP too, as on Linux.
         State::Connected { ends, .. } => {
             let ended = ends.has_ended();
             let rdhup = if ended { POLLIN | POLLRDHUP } else { 0 };
-            let hup = if ended && ends.room() == Err(EPIPE) { POLLHUP } else { 0 };
-            ends.ready() | rdhup | hup
+            let hup = if ended { POLLHUP } else { 0 };
+            ends.ready(hup) | rdhup
         }
         State::Listening { queue, host, .. } => {
             wait::wait_on(wait::Key::Ino(s.ino)); // a connect wakes it
