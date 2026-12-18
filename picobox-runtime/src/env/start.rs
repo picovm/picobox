@@ -9,7 +9,7 @@ use super::list::{listen_with_record, remove_gone};
 use super::serve::{Outside, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
 use crate::ImageFile;
-use crate::checkpoint::{Checkpoint, RestoreMode};
+use crate::checkpoint::Checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::record::Recorder;
 use crate::replay::Replay;
@@ -167,13 +167,12 @@ pub fn run(
 /// doing (`resume`): from the nearest checkpoint at or before there
 /// (`<journal>.<anything>.checkpoint` pointing at this journal), or a
 /// boot, the journal replayed on to there. With an `owner` (`--end-with`),
-/// it and its branches end when that process does. `mode` selects how to load checkpoint pages.
+/// it and its branches end when that process does.
 pub fn replay(
     data: &Path,
     file: &str,
     n: usize,
     owner: Option<u32>,
-    mode: RestoreMode,
 ) -> Result<Snapshot, Box<dyn Error>> {
     let n = n as u64; // an index, as a checkpoint's
     let file = absolute(file)?;
@@ -197,7 +196,7 @@ pub fn replay(
             nearest = Some(checkpoint);
         }
     }
-    resume(data, &file, nearest, n, owner, mode)
+    resume(data, &file, nearest, n, owner)
 }
 
 /// `path` in full: an environment's journal is named so, as its
@@ -209,19 +208,13 @@ fn absolute(path: &str) -> io::Result<String> {
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
 /// (`resume`), in the image it names (which must be in the store), at the
 /// end of the journal it points at, which must be beside it (its branches'
-/// journals point at it) but isn't read. With `owner` and `mode`, as
-/// `replay`'s.
-pub fn restore(
-    data: &Path,
-    file: &str,
-    owner: Option<u32>,
-    mode: RestoreMode,
-) -> Result<Snapshot, Box<dyn Error>> {
+/// journals point at it) but isn't read. With `owner` as in `replay`.
+pub fn restore(data: &Path, file: &str, owner: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
     let checkpoint = Checkpoint::open(File::open(file).map_err(|e| format!("{file}: {e}"))?)?;
     let journal = Path::new(file).with_file_name(&checkpoint.journal.name);
     let journal = absolute(&journal.to_string_lossy())?;
     let index = checkpoint.index;
-    resume(data, &journal, Some(checkpoint), index, owner, mode)
+    resume(data, &journal, Some(checkpoint), index, owner)
 }
 
 /// A snapshot of the recorded environment whose journal is `file` (its
@@ -229,14 +222,13 @@ pub fn restore(
 /// that keeps it (`serve_snapshot`): from `checkpoint`'s state, at or
 /// before `n`, or a boot, the journal replayed on to `n`. Each branch of it
 /// journals to `<file>.<name>`; it opens none itself. `owner` as
-/// `Server::owner`. The mode only matters when loading a checkpoint.
+/// `Server::owner`.
 fn resume(
     data: &Path,
     file: &str,
     checkpoint: Option<Checkpoint>,
     n: u64,
     owner: Option<u32>,
-    mode: RestoreMode,
 ) -> Result<Snapshot, Box<dyn Error>> {
     // There, read or not: its branches' journals point at it.
     fs::metadata(file).map_err(|e| format!("{file}: {e}"))?;
@@ -256,7 +248,7 @@ fn resume(
         Some(mut checkpoint) => {
             let index = checkpoint.index;
             let image = live_image(&checkpoint.header)?;
-            let state = checkpoint.read(data, &image, mode)?;
+            let state = checkpoint.read(data, &image)?;
             let start = if index < n {
                 Start::Before(state, index, journal::read(file.as_ref())?)
             } else {

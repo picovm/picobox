@@ -151,6 +151,7 @@ fn replay_at_a_checkpoint() {
     pbox(&["stop", at]);
     let replayed = pbox(&["replay", &format!("{journal}.{at}")]);
     assert!(replayed.contains("one\n") && !replayed.contains("three"), "{replayed}");
+    drop(at_two);
     // A checkpoint cut short fails `--at` past it, so it was read; at 0,
     // before it, the branch boots.
     let bytes = std::fs::read(&checkpoint).unwrap();

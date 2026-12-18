@@ -75,7 +75,7 @@ Because `give_back` runs only while the vCPU is stopped in `POLL` (holding `&mut
 
 Before forking a VM for a branch or snapshot, `Vm::prepare_fork` drops every free 2 MiB page and every free frame in the top 2 MiB with `MADV_DONTNEED`. Otherwise, `fork` would share `MADV_FREE` pages across processes, causing subsequent writes to copy them 4 KiB at a time and split host huge pages (`thp_split_pmd`).
 
-Pages still in use remain shared copy-on-write after `fork`; writing to a shared 2 MiB page splits it in the writing copy. Once a branch is the sole owner of its pages (for example, `pbox branch <checkpoint>` after its snapshot exits; [environments.md](environments.md)), writes keep 2 MiB pages intact.
+Pages still in use remain shared copy-on-write after `fork`; writing to a shared 2 MiB page splits it in the writing copy. Once a branch owns an anonymous huge page exclusively, writes keep it intact. [Restored pages](environments.md) use private file mappings even for a single branch.
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
 

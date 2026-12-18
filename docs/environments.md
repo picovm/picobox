@@ -389,15 +389,11 @@ Writing takes milliseconds to ~0.1 s; mapped restores take milliseconds.
 ## Restore (`picobox_runtime::env::restore`, `pbox restore <file>`)
 
 `pbox restore <file>` loads a checkpoint into a snapshot (requiring the image
-to be present in the local store) and prints its name. The Rust caller uses
-`RestoreMode` to describe how it will use the snapshot.
-
-- **Mapped for branching (`RestoreMode::Reusable`, `pbox restore`, `pbox replay --at`):** Maps the
-  checkpoint file copy-on-write without reading pages upfront, so multiple
-  restores of the same checkpoint share clean pages in the host page cache.
-- **Read for a single branch (`RestoreMode::SingleBranch`, `pbox branch <checkpoint>`, `pbox branch <journal> --at`):**
-  Reads the pages directly into the branch's memory since the intermediate
-  snapshot is stopped immediately ([memory.md](memory.md)).
+to be present in the local store) and prints its name. Every restore, including a direct
+`pbox branch <file>` or a replay starting at a checkpoint, maps the saved
+pages copy-on-write. Clean pages can be shared through the host page cache.
+Removing or replacing the file name leaves existing mappings intact. Keep
+the underlying file unchanged while any snapshot or branch uses it.
 
 Restore verifies that the companion journal file exists beside the checkpoint
 without reading it; the checkpoint already stores the journal index and byte

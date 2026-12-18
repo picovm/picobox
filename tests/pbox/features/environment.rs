@@ -3,7 +3,7 @@
 //! (`FORKING`): a branch forks the process.
 
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
-use picobox_runtime::checkpoint::{Checkpoint, RestoreMode};
+use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::{Env, ExecOptions, Exited, Packed, Server, Snapshot, Source};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
@@ -956,13 +956,11 @@ impl Served {
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
 
-    /// An environment from the checkpoint `file`, `name` in `dir`, its
-    /// pages mapped (`RestoreMode::Reusable`), so the checkpoints of it here go through a
-    /// mapped restore.
+    /// An environment from the checkpoint `file`, `name` in `dir`.
     fn restore(dir: &Path, name: &str, file: &Path) -> Served {
         let mut checkpoint = Checkpoint::open(File::open(file).unwrap()).unwrap();
         let image = image(&checkpoint.header.image);
-        let snapshot = checkpoint.read(data(), image, RestoreMode::Reusable).unwrap();
+        let snapshot = checkpoint.read(data(), image).unwrap();
         Served::serve(dir, name, checkpoint.header, Some(snapshot), false)
     }
 

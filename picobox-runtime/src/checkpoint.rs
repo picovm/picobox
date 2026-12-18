@@ -10,7 +10,7 @@
 //!   (`Cpu`'s bytes), and the count of extents of guest memory (a u64),
 //!   each its guest physical address and page count (u64s);
 //! - zeros to the next 4 KiB, then the extents' pages, page-aligned so a
-//!   restore kept for branching maps them (`Checkpoint::read`).
+//!   restore maps them (`Checkpoint::read`).
 //!
 //! The extents are the present pages of the kernel's first GiB and RAM,
 //! and those a restore mapped (`Memory::mapped`), but those all zeros
@@ -65,15 +65,6 @@ pub(crate) fn write(
     out.flush()
 }
 
-/// How the caller will use the restored state.
-#[derive(Clone, Copy)]
-pub enum RestoreMode {
-    /// Keep the snapshot for branching, sharing clean pages in the file cache.
-    Reusable,
-    /// The caller stops the snapshot after one branch, leaving it the huge pages.
-    SingleBranch,
-}
-
 /// A checkpoint's file, read as far as its index (`open`). The rest is
 /// read once: the snapshot, when its image is mapped (`read`), or its
 /// pages alone (`pages`).
@@ -100,17 +91,9 @@ impl Checkpoint {
         Ok(Checkpoint { input, header, journal, index })
     }
 
-    /// The snapshot, in fresh memory over `image`, of the size its header
-    /// gives. A reusable snapshot has its extents mapped copy-on-write
-    /// from the file, its branches sharing them in the page cache. One that
-    /// becomes one environment has them read into its own 2 MiB pages. The
-    /// kernel's file is the data directory `data`'s.
-    pub fn read(
-        &mut self,
-        data: &Path,
-        image: &[crate::ImageFile],
-        mode: RestoreMode,
-    ) -> io::Result<VmState> {
+    /// Map the saved pages privately over fresh guest memory. A branch
+    /// can keep using its mapping after the checkpoint name is removed.
+    pub fn read(&mut self, data: &Path, image: &[crate::ImageFile]) -> io::Result<VmState> {
         crate::host_has_kernel_features().map_err(io::Error::other)?;
         let input = &mut self.input;
         let mut cpu = [0; size_of::<Cpu>()];
@@ -118,17 +101,9 @@ impl Checkpoint {
         let cpu = Cpu::from_bytes(&cpu);
         let mut memory = Memory::new(self.header.run.ram, &crate::image(data, image)?)?;
         let (extents, mut offset) = table(input)?;
-        input.seek(io::SeekFrom::Start(offset))?;
         for (at, pages) in extents {
             let len = pages * PAGE;
-            match mode {
-                RestoreMode::Reusable => {
-                    memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
-                }
-                RestoreMode::SingleBranch => {
-                    input.read_exact(&mut memory.guest_bytes_mut()[at..][..len])?;
-                }
-            }
+            memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
             offset += len as u64;
         }
         // Pages past a file cut short would fault the VM's process when touched.

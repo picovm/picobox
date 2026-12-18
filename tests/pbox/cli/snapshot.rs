@@ -334,8 +334,7 @@ fn a_copys_checkpoint_is_of_its_journal() {
 /// it writes the same pages, and after a write each page once. A file cut
 /// short fails its restore; a checkpoint is always a new file, never
 /// written through a link or over a removed one a restore still maps; and
-/// a one-step `pbox branch <checkpoint>` reads its pages in, needing the
-/// file no more.
+/// removing a checkpoint name leaves the mapping in a one-step branch intact.
 #[test]
 fn a_restores_checkpoint_is_the_one_it_restored() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -376,10 +375,9 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     assert_eq!(pbox(&["checkpoint", name, "mapped"]).trim(), file);
     let branch = Stopping::start(&["branch", &restored]);
     assert!(pbox(&["exec", &branch, "md5sum", "-c", "/sum"]).ends_with(": OK\n"));
-    // One step, its snapshot gone: read in, so the file emptied after
-    // takes nothing from it (a mapped page would end it, SIGBUS).
+    // A one-step branch holds its own mapping after its snapshot exits.
     let changed = Stopping::start(&["branch", &file]);
-    std::fs::write(&file, b"").unwrap();
+    std::fs::remove_file(&file).unwrap();
     assert_eq!(pbox(&["exec", &changed, "cat", "/f"]), "changed\n");
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
@@ -459,11 +457,10 @@ fn a_snapshots_checkpoint_is_its_environments() {
     std::fs::remove_file(journal).unwrap();
 }
 
-/// `pbox restore` maps its checkpoint; a one-step `pbox branch
-/// <checkpoint>` reads it in and maps none of it.
+/// Both a reusable snapshot and a direct branch map the checkpoint.
 #[test]
-fn only_a_kept_restore_maps_its_checkpoint() {
-    let (name, journal) = recorded("only-kept");
+fn restore_and_branch_map_the_checkpoint() {
+    let (name, journal) = recorded("mapped-restore");
     pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
     let file = pbox(&["checkpoint", &name, "kept"]).trim().to_owned();
     let path = std::fs::canonicalize(&file).unwrap().to_string_lossy().into_owned();
@@ -474,7 +471,10 @@ fn only_a_kept_restore_maps_its_checkpoint() {
     let kept = Stopping::start(&["restore", &file]);
     assert!(maps(&kept).contains(&path), "a kept restore doesn't map its checkpoint");
     let one = Stopping::start(&["branch", &file]);
-    assert!(!maps(&one).contains(&path), "a one-step branch maps its checkpoint");
+    assert!(maps(&one).contains(&path), "a direct branch did not map its checkpoint");
+    let index = checkpoint(&file).index.to_string();
+    let at = Stopping::start(&["branch", &journal, "--at", &index]);
+    assert!(maps(&at).contains(&path), "branch --at did not map its checkpoint");
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
