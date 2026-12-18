@@ -84,15 +84,12 @@ The soft `RLIMIT_NOFILE` starts at `1,024` and can be raised via
 `prlimit64` up to `524,288` (exceeding it returns `EMFILE`, or `EBADF` for
 `dup2` out of range).
 
-The shared open file fits a 64-byte allocation including its reference
-counts and borrow flag. PTY ends are boxed. A directory allocates a
-reusable name buffer only when it needs to resume a listing.
-
 An open file pairs status flags (`F_GETFL`) with a `Backing`:
 - `Backing::File`: a tree `Vnode` and byte offset.
-- `Backing::Dir`: a directory `Vnode`, cursor position, and last listed name.
-- Anonymous files (no tree `Vnode` or path): pipe ends, sockets, PTY ends,
-  eventfds, epolls, and inotify fds.
+- `Backing::Dir`: a directory `Vnode`, cursor position, and last listed name,
+  allocated once a listing gives one.
+- Anonymous files (no tree `Vnode` or path): pipe ends, sockets, PTY ends
+  (boxed), eventfds, epolls, and inotify fds.
 
 #### Anonymous file `fstat` and metadata
 

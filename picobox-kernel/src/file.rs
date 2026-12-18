@@ -36,8 +36,9 @@ pub struct OpenFile {
     pub flags: u32,
 }
 
-// Leave room for the Rc and RefCell in the 64-byte heap class.
-const _: () = assert!(size_of::<OpenFile>() <= 40);
+// An open file is made per open, so it is kept small: a directory's fills
+// the 48 bytes, its `last_name` a pointer and a length.
+const _: () = assert!(size_of::<OpenFile>() <= 48);
 
 /// What an open file is of: a file of the tree, or an anon file no path
 /// names, which has no vnode, no image inode, and no inode number. Whether
@@ -55,8 +56,7 @@ pub enum Backing {
     Dir {
         vnode: VnodeRef,
         pos: u64,
-        #[expect(clippy::box_collection, reason = "one word until getdents saves a name")]
-        last_name: Option<Box<Vec<u8>>>,
+        last_name: Option<Box<[u8]>>,
     },
     /// A pipe's end (pipe2's, or a named pipe's opened).
     Pipe(PipeEnds),
@@ -684,7 +684,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
-    let mut rest = names.list(last.as_deref().map(Vec::as_slice)).skip(skip);
+    let mut rest = names.list(last.as_deref()).skip(skip);
     let mut used = 0;
     let mut given = None;
     let full = loop {
@@ -709,9 +709,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         }
     };
     if let Some(name) = given {
-        let saved = last.get_or_insert_default();
-        saved.clear();
-        saved.extend_from_slice(name);
+        last = Some(name.into());
     }
     *last_name = last;
     if full && used == 0 { Err(EINVAL) } else { Ok(used as u64) }
