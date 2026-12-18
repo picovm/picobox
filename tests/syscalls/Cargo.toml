@@ -97,6 +97,7 @@ linux-raw-sys = { version = "0.12.1", default-features = false, features = ["aux
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 tests-common = { path = "../common" }
 picobox-runtime.workspace = true
+picobox-vmm.workspace = true
 picobox-abi.workspace = true
 libc = "0.2"
 

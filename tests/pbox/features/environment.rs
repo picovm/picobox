@@ -936,7 +936,7 @@ impl Served {
         dir: &Path,
         name: &str,
         header: Header,
-        snapshot: Option<picobox_runtime::VmState>,
+        snapshot: Option<picobox_vmm::VmState>,
         listening: bool,
     ) -> Served {
         let socket = dir.join(format!("run/{name}.sock"));
@@ -951,7 +951,7 @@ impl Served {
             move || {
                 let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
-                let mut env = picobox_runtime::Live::new(
+                let mut env = picobox_vmm::live::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 if listening {

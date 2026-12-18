@@ -11,7 +11,8 @@ use picobox_runtime::journal;
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
 use picobox_runtime::store;
-use picobox_runtime::{Exit, HostIo, Input, Live, Ran, Vm};
+use picobox_vmm::live::{HostIo, Input, Live};
+use picobox_vmm::{Exit, Ran, Vm};
 use std::error::Error;
 use std::io::{self, Read, Write};
 use std::os::fd::RawFd;
@@ -178,7 +179,7 @@ fn made_local(data: &Path, reference: &str) -> Result<store::Stored, Box<dyn Err
 /// Run `vm`, served by `host`, looked at as `observers` say, then exit as
 /// it did: `finish` ends the responder (the stat's wall time is from
 /// `started`).
-fn looked<H: picobox_runtime::Responder>(
+fn looked<H: picobox_vmm::Responder>(
     mut vm: Vm,
     mut host: H,
     observers: Observers,

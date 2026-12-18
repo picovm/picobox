@@ -5,9 +5,11 @@
 //! FIXTURE under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
+use picobox_runtime::ImageFile;
 use picobox_runtime::journal::Header;
 use picobox_runtime::record::Recorder;
-use picobox_runtime::{Exit, ImageFile, Live};
+use picobox_vmm::Exit;
+use picobox_vmm::live::Live;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
@@ -300,7 +302,7 @@ fn signals_traced() {
         } else {
             picobox_runtime::run(&mut vm, &mut record)
         };
-        let picobox_runtime::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
+        let picobox_vmm::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
         let output = record.finish().unwrap().source.output;
         (journal, output, exit, String::from_utf8(trace).unwrap())
     };
@@ -329,7 +331,7 @@ fn syscallregs_probed() {
     let mut host = Live::new(Captured::default());
     let at = picobox_runtime::trace::HANDLE_SYSCALL;
     let ran = vm.run(&mut host).unwrap();
-    assert!(matches!(ran, picobox_runtime::Ran::Debug { pc, .. } if pc == at), "{ran:?}");
+    assert!(matches!(ran, picobox_vmm::Ran::Debug { pc, .. } if pc == at), "{ran:?}");
     let report = picobox_runtime::trace::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in picobox_kernel::handle_syscall\n");

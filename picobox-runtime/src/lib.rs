@@ -1,8 +1,15 @@
-//! The host's side, but for the VMM: the store of images (as picobox-oci
-//! pulls and converts them into the data directory), journals, live
-//! environments and their checkpoints, and the kernel a VM boots. The
-//! `pbox` command (picobox/src/bin/pbox.rs) runs them. What users need of
-//! the VMM, we re-export.
+//! The host's side, but for the VMM, in two layers over the store of
+//! images (`store`, `image`: the data directory, as picobox-oci pulls and
+//! converts them into it):
+//! - `env`, the environments and snapshots that `pbox`'s commands, the
+//!   Python binding and any other caller start, open, list, and ask over
+//!   their API sockets; and the server behind each socket, a process that
+//!   runs on the engine.
+//! - the engine: a VM with our kernel, booted (`boot`) and run (`run`) with
+//!   what answers its calls, a `picobox_vmm::Responder`: a live host,
+//!   recorded (`record`) to a journal (`journal`), or a journal's
+//!   (`replay`); checkpoints, counts and traces of it. `pbox`'s foreground
+//!   run and replay use it too. The VM's own types are `picobox_vmm`'s.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
@@ -20,9 +27,7 @@ pub mod trace;
 
 use counts::{Calls, Counting};
 use picobox_abi::*;
-pub use picobox_vmm::live::{HostIo, Input, Live, Net};
-pub use picobox_vmm::{Answer, Exit, Ran, Responder, Vm, VmState};
-use picobox_vmm::{Image, Mmap};
+use picobox_vmm::{Exit, Image, Mmap, Ran, Responder, Vm};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};

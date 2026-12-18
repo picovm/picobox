@@ -8,9 +8,9 @@
 //! (build.rs). And where a failed run's guest was (`report`).
 //! docs/running.md has the line, docs/vmm.md the report.
 
-use crate::Vm;
 use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug};
 use picobox_abi::*;
+use picobox_vmm::Vm;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};

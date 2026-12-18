@@ -8,8 +8,8 @@
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use picobox_runtime::Exit;
 use picobox_runtime::env::{Options, plan};
+use picobox_vmm::Exit;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};

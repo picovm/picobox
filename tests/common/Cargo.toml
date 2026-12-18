@@ -19,6 +19,7 @@ serde_json = "1.0.154"
 # `pbox-oci`, which `pbox` execs, built as released: for musl, static.
 picobox = { path = "../../picobox", artifact = ["bin:pbox", "bin:pbox-oci"], target = "x86_64-unknown-linux-musl" }
 picobox-runtime.workspace = true
+picobox-vmm.workspace = true
 picobox-oci.workspace = true
 picobox-abi.workspace = true
 libc = "0.2"

@@ -4,7 +4,8 @@
 //! Dockerfile (`pbox build`), and an image's USER.
 
 use picobox_abi::image::{Meta, ROOT};
-use picobox_runtime::{Exit, ImageFile};
+use picobox_runtime::ImageFile;
+use picobox_vmm::Exit;
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;

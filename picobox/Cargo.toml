@@ -31,6 +31,7 @@ test = false
 libc = "0.2"
 picobox-abi.workspace = true
 picobox-runtime.workspace = true
+picobox-vmm.workspace = true
 picobox-oci.workspace = true
 
 # `cargo binstall picobox`: a release's static binaries in place of a

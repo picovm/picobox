@@ -5,7 +5,8 @@
 //! A leak case repeats its work after a first round and checks the free
 //! memory (MemFree less Slab) stays where it was, printing the KiB lost.
 
-use picobox_runtime::{Exit, Ran, Run, Vm};
+use picobox_runtime::Run;
+use picobox_vmm::{Exit, Ran, Vm};
 use tests_common::{
     Captured, Outcome, PATH, boot, data, image, place, python, record, reference, replay, smaps,
     test_run, vm_header,
@@ -734,7 +735,7 @@ fn ended(code: &[u8]) -> Exit {
     let mut image = picobox_runtime::image(data(), image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    match picobox_runtime::run(&mut vm, &mut picobox_runtime::Live::new(Captured::default()))
+    match picobox_runtime::run(&mut vm, &mut picobox_vmm::live::Live::new(Captured::default()))
         .unwrap()
     {
         Ran::Exited(exit) => exit,

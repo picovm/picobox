@@ -4,7 +4,7 @@
 
 The VMM is the security boundary. Whatever the guest does, it can reach the host only through those seven hypercalls and `hlt`. Of the three interfaces in [design.md](design.md), this document covers **the hypercalls** between the kernel and the VMM; the VM API and exec protocol above it are in [running.md](running.md) and [environments.md](environments.md).
 
-Only `picobox-runtime` uses `picobox-vmm`. Its crate root re-exports the entire host-facing interface (`Vm`, `Responder`, `Exit`, `Ran`, `Answer`, `VmState`, and from `live.rs`: `Live`, `Net`, `HostIo`, `Input`).
+`picobox-runtime` boots and serves VMs with `picobox-vmm`; a caller that runs one itself (`pbox run` in the foreground, the tests) names its types too.
 
 | File / Crate | Responsibility |
 |---|---|

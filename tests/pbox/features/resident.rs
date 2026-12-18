@@ -4,10 +4,12 @@
 //! while smaps is read, as two VMs' mappings may merge (docs/memory.md).
 
 use picobox_abi::{Channel, Hypercall, Response};
+use picobox_runtime::Run;
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
-use picobox_runtime::{Answer, Exit, Live, Ran, Responder, Run, Vm};
+use picobox_vmm::live::Live;
+use picobox_vmm::{Answer, Exit, Ran, Responder, Vm};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};

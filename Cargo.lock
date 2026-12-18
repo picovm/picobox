@@ -171,6 +171,7 @@ dependencies = [
  "picobox-abi",
  "picobox-oci",
  "picobox-runtime",
+ "picobox-vmm",
 ]
 
 [[package]]
@@ -469,6 +470,7 @@ dependencies = [
  "picobox-abi",
  "picobox-oci",
  "picobox-runtime",
+ "picobox-vmm",
  "serde_json",
  "tests-syscalls",
 ]
@@ -478,6 +480,7 @@ name = "tests-images"
 version = "0.1.1"
 dependencies = [
  "picobox-runtime",
+ "picobox-vmm",
  "serde_json",
  "tests-common",
 ]
@@ -491,6 +494,7 @@ dependencies = [
  "picobox-oci",
  "picobox-py",
  "picobox-runtime",
+ "picobox-vmm",
  "serde_json",
  "tar",
  "tests-common",
@@ -504,6 +508,7 @@ dependencies = [
  "linux-raw-sys",
  "picobox-abi",
  "picobox-runtime",
+ "picobox-vmm",
  "tests-common",
 ]
 
