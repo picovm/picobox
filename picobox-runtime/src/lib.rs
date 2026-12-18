@@ -136,7 +136,7 @@ impl Exec {
     }
 
     /// Its EXEC: `flags` (an entrypoint's `BACKGROUND`, a command's
-    /// `TERMINAL` and `env::COUNTED`, or 0), the counts, then the strings,
+    /// `TERMINAL` and `COUNTED`, or 0), the counts, then the strings,
     /// each NUL-ended. A client's ask on the API socket too, which the
     /// server puts through to init, `COUNTED` taken off, as it does the
     /// STDIN messages after it (at most `MOST_STDIN` bytes each, an empty

@@ -29,7 +29,7 @@ pub(crate) mod transfer;
 pub use client::{Env, ExecOptions, Snapshot, Source, open};
 pub(crate) use list::gone;
 pub use list::{Listing, list};
-pub use protocol::{COUNTED, Exited};
+pub use protocol::Exited;
 pub use serve::{Server, exit_before_teardown, serve};
 pub use start::{Options, journal, plan, replay, restore, run};
 pub use transfer::{Failed, Packed};

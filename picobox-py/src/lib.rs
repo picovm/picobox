@@ -185,7 +185,6 @@ impl Env {
             env: env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect(),
         };
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
-        let flags = if stat { env::COUNTED } else { 0 };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let ran = py.detach(|| {
             // None for no input: no thread to send it.
@@ -200,7 +199,8 @@ impl Env {
                     io::ErrorKind::Interrupted.into()
                 })
             };
-            let options = env::ExecOptions { flags, stdin, check: Some(&mut check) };
+            let options =
+                env::ExecOptions { terminal: false, stat, stdin, check: Some(&mut check) };
             let ran = self.env.exec(&command, options, &mut out, &mut err);
             if let Some(raised) = signalled {
                 return Err(raised);

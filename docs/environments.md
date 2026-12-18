@@ -193,6 +193,9 @@ unknown request types close with no reply.
 | `checkpoint` | `c` with checkpoint name (a filename) | `m` with the path (`<journal>.<name>.checkpoint`) once it is there, whole, or `r` with why it failed; none if the fork failed |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
 
+Rust callers set `ExecOptions.terminal` and `ExecOptions.stat`. The runtime
+encodes the corresponding `TERMINAL` and `COUNTED` bits for the API socket.
+
 Init sends only the four-byte exit code. The server strips `COUNTED`
 before forwarding `EXEC` to init and appends the journal index and any
 counts to the reply. All fixed-width integers are little-endian.

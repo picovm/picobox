@@ -5,7 +5,7 @@ use super::list::{Listing, listed, remove_with_record};
 use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::{is_readable, name_of};
 use crate::Exec;
-use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, head};
+use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -31,10 +31,10 @@ pub struct Snapshot {
 /// How `Env::exec` runs a command.
 #[derive(Default)]
 pub struct ExecOptions<'a> {
-    /// `TERMINAL` (`pbox exec -t`): `stdin` is typed on a terminal, and what
-    /// it shows is the output. `COUNTED` (`pbox exec --stat`): its guest
-    /// counts are in its `Exited`.
-    pub flags: u8,
+    /// Use a pseudo-terminal for the command (`pbox exec -t`).
+    pub terminal: bool,
+    /// Return guest counters in `Exited` (`pbox exec --stat`).
+    pub stat: bool,
     /// Its input, sent as it is read.
     pub stdin: Option<Box<dyn Read + Send>>,
     /// Run at least every `CHECK_EVERY` while the command runs (a caller's
@@ -63,10 +63,12 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
-        let ExecOptions { flags, stdin, check } = options;
+        let ExecOptions { terminal, stat, stdin, check } = options;
         let mut s = connect(&self.socket)?;
         command.validate()?;
-        let mut request = command.message(flags);
+        let tty = if terminal { TERMINAL } else { 0 };
+        let counts = if stat { protocol::COUNTED } else { 0 };
+        let mut request = command.message(tty | counts);
         // No input: its end, an empty STDIN, goes with the request, and the
         // command runs on this thread alone, as a thread is costly.
         if stdin.is_none() {

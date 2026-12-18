@@ -9,7 +9,7 @@ use std::io::{self, Read};
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
 /// command's guest instructions and branches, counted until it exits,
 /// follow its `EXITED`.
-pub const COUNTED: u8 = 1 << 7;
+pub(super) const COUNTED: u8 = 1 << 7;
 
 /// Whether the EXEC whose payload is `payload` is counted, `COUNTED`
 /// then taken off, so a counted command's journal is an uncounted one's.
