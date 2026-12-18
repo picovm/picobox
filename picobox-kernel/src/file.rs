@@ -36,8 +36,8 @@ pub struct OpenFile {
     pub flags: u32,
 }
 
-// An open file is made per open, and fits in 48 bytes (`last_name` boxed).
-const _: () = assert!(size_of::<OpenFile>() <= 48);
+// Leave room for the Rc and RefCell in the 64-byte heap class.
+const _: () = assert!(size_of::<OpenFile>() <= 40);
 
 /// What an open file is of: a file of the tree, or an anon file no path
 /// names, which has no vnode, no image inode, and no inode number. Whether
@@ -55,14 +55,15 @@ pub enum Backing {
     Dir {
         vnode: VnodeRef,
         pos: u64,
-        last_name: Option<Box<[u8]>>,
+        #[expect(clippy::box_collection, reason = "one word until getdents saves a name")]
+        last_name: Option<Box<Vec<u8>>>,
     },
     /// A pipe's end (pipe2's, or a named pipe's opened).
     Pipe(PipeEnds),
     /// An internet socket, or a Unix one (a socketpair's end too).
     Socket(socket::SocketRef),
     /// A pseudo-terminal's end: its master, or its terminal.
-    Pty(PtyEnd),
+    Pty(Box<PtyEnd>),
     EventFd(EventFd),
     Epoll(Epoll),
     /// An inotify fd, which has no watches (main.rs's table refuses them),
@@ -225,7 +226,8 @@ impl OpenFile {
     /// socket's readiness comes from its poll's `inet::poll_ready`.
     pub fn ready(&self) -> u32 {
         let ready = match &self.backing {
-            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
+            Backing::Pipe(ends) => self.ends_ready(ends),
+            Backing::Pty(end) => self.ends_ready(&end.pipes),
             Backing::Socket(socket) => socket::ready(socket),
             Backing::EventFd(eventfd) => eventfd.ready(),
             Backing::Epoll(epoll) => epoll.ready(0),
@@ -256,7 +258,8 @@ impl OpenFile {
     /// entry reports when moved; none for a file always ready.
     pub fn events(&self) -> u64 {
         match &self.backing {
-            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => ends.events(),
+            Backing::Pipe(ends) => ends.events(),
+            Backing::Pty(end) => end.pipes.events(),
             Backing::Socket(socket) => socket::events(socket),
             Backing::EventFd(eventfd) => eventfd.writes.get(),
             _ => 0,
@@ -275,7 +278,8 @@ impl OpenFile {
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
         match &self.backing {
-            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.unread()),
+            Backing::Pipe(ends) => Ok(ends.unread()),
+            Backing::Pty(end) => Ok(end.pipes.unread()),
             Backing::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -287,7 +291,7 @@ impl OpenFile {
         match &self.backing {
             Backing::Pipe(ends) => ends.room(),
             // No reader left, no limit: the write fails, EIO.
-            Backing::Pty(PtyEnd { pipes, .. }) => Ok(pipes.room().unwrap_or(usize::MAX)),
+            Backing::Pty(end) => Ok(end.pipes.room().unwrap_or(usize::MAX)),
             Backing::Socket(socket) => socket::room(socket),
             _ => Ok(usize::MAX),
         }
@@ -366,7 +370,7 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
     // /dev/tty (pty.rs). /dev/ptmx opens with no borrow of it held: its walk
     // to the new /dev/pts/N may lead back to it.
     if matches!(vnode.borrow().body, Body::Dev(DEV_PTMX)) {
-        return Ok(Backing::Pty(crate::pty::open_master()?));
+        return Ok(Backing::Pty(Box::new(crate::pty::open_master()?)));
     }
     let writable = flags & O_ACCMODE != O_RDONLY;
     let dir = fs::is_dir(vnode);
@@ -374,8 +378,8 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
     Ok(match &mut n.body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
         Body::Fifo(pipe) => Backing::Pipe(crate::pipe::open_fifo(pipe, flags)),
-        Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
-        Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
+        Body::Dev(DEV_TTY) => Backing::Pty(Box::new(crate::pty::open_tty()?)),
+        Body::Terminal(pty) => Backing::Pty(Box::new(crate::pty::open_terminal(pty)?)),
         // /proc/self/fd/N of an anon file: stdout's socket (/dev/stdout) opens
         // it again (`socket::is_reopenable`); a pipe's end opens a new end of
         // its pipe as the open asks (a write end's to read too, as on Linux);
@@ -384,7 +388,7 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
         // socket's on Linux (the rest EACCES there).
         Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
-            Backing::Pty(end) => Backing::Pty(end.reopen()?),
+            Backing::Pty(end) => Backing::Pty(Box::new(end.reopen()?)),
             Backing::Socket(socket) if socket::is_reopenable(socket) => {
                 Backing::Socket(socket.clone())
             }
@@ -681,7 +685,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
-    let mut rest = names.list(last.as_deref()).skip(skip);
+    let mut rest = names.list(last.as_deref().map(Vec::as_slice)).skip(skip);
     let mut used = 0;
     let mut given = None;
     let full = loop {
@@ -706,7 +710,9 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         }
     };
     if let Some(name) = given {
-        last = Some(name.into());
+        let saved = last.get_or_insert_default();
+        saved.clear();
+        saved.extend_from_slice(name);
     }
     *last_name = last;
     if full && used == 0 { Err(EINVAL) } else { Ok(used as u64) }
