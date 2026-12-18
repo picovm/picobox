@@ -1,6 +1,7 @@
 //! `pbox build`'s layers, made into our format and stored: a RUN's or a
 //! COPY's changes over its image, from what init's `dump --changed` writes.
 
+use crate::Hashed;
 use crate::builder::LayerBuilder;
 use picobox_runtime::env::{Env, Source};
 use picobox_runtime::image::{
@@ -49,7 +50,7 @@ pub(crate) fn store_layer(
 ) -> Result<(String, u64), Box<dyn Error>> {
     let aside = store::aside(&store::layer_path(data, "new"));
     let stored = File::create(&aside).map_err(Box::from).and_then(|f| {
-        let mut hashed = Hashing { hash: Context::new(&SHA256), out: BufWriter::new(f) };
+        let mut hashed = Hashed { inner: BufWriter::new(f), hash: Context::new(&SHA256) };
         let mut layer = LayerBuilder::new(&mut hashed as &mut dyn Write)?;
         fill(&mut layer)?;
         let changeset = serde_json::to_vec(&layer.finish()?)?;
@@ -134,24 +135,6 @@ pub(crate) fn name_stored(data: &Path, reference: &str, hex: &str) -> Result<(),
 fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     let bytes = serde_json::to_vec(value)?;
     write_aside(&blob(data, &super::sha256(&bytes)), |f| Ok(f.write_all(&bytes)?))
-}
-
-/// A writer that hashes what it is given, sha256, and passes it on to `out`.
-struct Hashing<W> {
-    hash: Context,
-    out: W,
-}
-
-impl<W: Write> Write for Hashing<W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.out.write(bytes)?;
-        self.hash.update(&bytes[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
-    }
 }
 
 /// A run's layers, tars as `dump --changed` writes them, over a base

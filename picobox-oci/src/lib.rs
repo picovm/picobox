@@ -136,7 +136,7 @@ pub(crate) fn store_blob(
     (&mut body).take(512).read_to_end(&mut head)?;
     let gzip = head.starts_with(&[0x1f, 0x8b]);
     let tar = head.get(257..262) == Some(b"ustar");
-    let mut read = Hashed { body: io::Cursor::new(head).chain(body), hash: Context::new(&SHA256) };
+    let mut read = Hashed { inner: io::Cursor::new(head).chain(body), hash: Context::new(&SHA256) };
     if !gzip && !tar {
         return write_aside(&blob(data, hex), |f| {
             io::copy(&mut read, f)?;
@@ -153,9 +153,9 @@ pub(crate) fn store_blob(
     })
 }
 
-/// What a blob's reader reads, hashed as it passes.
-struct Hashed<R> {
-    body: R,
+/// What is read from `inner`, or written to it, hashed (sha256) as it passes.
+struct Hashed<T> {
+    inner: T,
     hash: Context,
 }
 
@@ -173,9 +173,21 @@ impl<R: Read> Hashed<R> {
 
 impl<R: Read> Read for Hashed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.body.read(buf)?;
+        let n = self.inner.read(buf)?;
         self.hash.update(&buf[..n]);
         Ok(n)
+    }
+}
+
+impl<W: Write> Write for Hashed<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }
 

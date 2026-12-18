@@ -31,30 +31,26 @@ impl Registry {
     fn new(reference: &Reference) -> Result<Registry, Box<dyn Error>> {
         let agent = Agent::new_with_defaults();
         let (repository, registry) = (&reference.repository, &reference.registry);
-        let base = format!("https://{registry}/v2/{repository}");
-        let scope = format!("repository:{repository}:pull");
-        if registry == GITHUB {
-            let mut response = agent.get("https://ghcr.io/token").query("scope", &scope).call()?;
-            let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
-            let token = answer["token"].as_str().ok_or("GitHub gave no token")?.to_owned();
-            return Ok(Registry { agent, base, token: Some(token) });
-        }
-        if registry != DOCKER_HUB {
-            return Ok(Registry { agent, base, token: None });
-        }
-        let mut request = (agent.get("https://auth.docker.io/token"))
-            .query("service", "registry.docker.io")
-            .query("scope", &scope);
-        // A login lifts the limit on anonymous pulls (429s when pulling many images).
-        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-        if let Some(login) = docker_hub_login(&home.join(".docker/config.json")) {
-            request = request.header("Authorization", format!("Basic {login}"));
+        let mut base = format!("https://{registry}/v2/{repository}");
+        let tokens = match registry.as_str() {
+            GITHUB => "https://ghcr.io/token",
+            DOCKER_HUB => "https://auth.docker.io/token",
+            _ => return Ok(Registry { agent, base, token: None }),
+        };
+        let mut request = agent.get(tokens).query("scope", format!("repository:{repository}:pull"));
+        if registry == DOCKER_HUB {
+            base = format!("https://registry-1.docker.io/v2/{repository}");
+            request = request.query("service", "registry.docker.io");
+            // A login lifts the limit on anonymous pulls (429s when pulling many images).
+            let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            if let Some(login) = docker_hub_login(&home.join(".docker/config.json")) {
+                request = request.header("Authorization", format!("Basic {login}"));
+            }
         }
         let mut response = request.call()?;
         let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
-        let token = answer["token"].as_str().ok_or("Docker Hub gave no token")?.to_owned();
-        let base = format!("https://registry-1.docker.io/v2/{repository}");
-        Ok(Registry { agent, base, token: Some(token) })
+        let token = answer["token"].as_str().ok_or_else(|| format!("{registry} gave no token"))?;
+        Ok(Registry { agent, base, token: Some(token.to_owned()) })
     }
 
     /// GET `path` (`manifests/<version>`, `blobs/<digest>`) as `accept`.

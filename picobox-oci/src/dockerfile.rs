@@ -48,9 +48,8 @@ pub struct Ask<'a> {
 /// `store::data_dir()`: `data` is that.
 pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
     let tag = ask.tag.map(qualified).transpose()?;
-    let dockerfile = ask.dockerfile;
-    let text =
-        fs::read_to_string(dockerfile).map_err(|e| format!("{}: {e}", dockerfile.display()))?;
+    let text = fs::read_to_string(ask.dockerfile)
+        .map_err(|e| format!("{}: {e}", ask.dockerfile.display()))?;
     let all = instructions(&text)?;
     if ask.context.join(".dockerignore").exists() {
         return Err(".dockerignore is not supported".into());
@@ -439,7 +438,7 @@ impl Building<'_> {
         let Some(entry) = entry else { return Ok(None) };
         let fields: Vec<&str> = entry.split(' ').collect();
         let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
-        let at: u64 = at.parse()?;
+        let at: usize = at.parse()?;
         fs::hard_link(cached.join("journal"), journal)?;
         if is_here(self.data, hex) {
             eprintln!("pbox build: cached, sha256:{hex}");
@@ -447,7 +446,7 @@ impl Building<'_> {
         }
         eprintln!("pbox build: cached, its layer made again from its journal");
         self.image.put(self.data)?; // the image it ran on, which a `pbox gc` may have taken
-        Ok(Some(replay_step(self.data, journal, at as usize, hex)?))
+        Ok(Some(replay_step(self.data, journal, at, hex)?))
     }
 
     /// A new environment of `image` (the stage's so far by its name, as
