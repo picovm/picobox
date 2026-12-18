@@ -437,7 +437,7 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         };
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
-        let Ok(state) = vm.save_cpu() else { continue };
+        let Ok(state) = vm.prepare_fork() else { continue };
         let Ok((sent, named)) = io::pipe() else { continue };
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.

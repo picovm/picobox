@@ -240,10 +240,10 @@ fn a_page_the_top_reached_in_part_goes_back() {
     // few (files'): 151 MiB down from RAM's top of 256.
     let reached = *ram_pages_held(&vm).iter().find(|&&page| page > 8).unwrap();
     assert!(reached < 64, "the program reached down to page {reached}");
-    // A branch's give-back (`save_cpu`): at once, so a page given back is no
+    // A branch's give-back (`prepare_fork`): at once, so a page given back is no
     // longer held (an idle one's MADV_FREE leaves it mapped until the
     // host reclaims it).
-    vm.save_cpu().unwrap();
+    vm.prepare_fork().unwrap();
     let held = ram_pages_held(&vm);
     assert!(!held.contains(&reached), "page {reached} kept: {held:?}");
 }
@@ -371,7 +371,7 @@ fn files_removed_keep_none_of_their_memory() {
 fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Option<usize>) {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    let cpu = vm.save_cpu().unwrap();
+    let cpu = vm.prepare_fork().unwrap();
     if unsafe { libc::fork() } == 0 {
         let live = Captured::lines(&[command]);
         let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };

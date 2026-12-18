@@ -334,7 +334,7 @@ fn replay_to(
             Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
         }
     }
-    let cpu = vm.save_cpu()?;
+    let cpu = vm.prepare_fork()?;
     Ok((vm.into_state(cpu), replay.end()))
 }
 

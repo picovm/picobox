@@ -255,9 +255,10 @@ Branches from the same point share one random stream until each is reseeded
    returns `-EAGAIN` and stops the VM loop, recording that response in the
    journal. If a busy background job is running, the request wakes init on the
    next 10 ms virtual-time poll slice.
-2. One extra `KVM_RUN` with `immediate_exit` completes the pending hypercall
-   output, and `Vm::save_cpu` captures vCPU state (general, segment, and
-   control registers, `xsave`, `XCR0`, and syscall MSRs).
+2. `Vm::prepare_fork` gives the guest's free memory back to the host,
+   completes the pending hypercall output with one extra `KVM_RUN`
+   (`immediate_exit`), and captures vCPU state (general, segment, and control
+   registers, `xsave`, `XCR0`, and syscall MSRs).
 3. The server calls `fork()`. Guest RAM is shared copy-on-write by the host
    kernel—nothing is copied upfront.
 4. Because KVM VMs belong to the creating process, the child creates a fresh

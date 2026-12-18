@@ -1,4 +1,4 @@
-//! Branching a VM (`Vm::save_cpu`, then `VmState::resume` in a forked
+//! Branching a VM (`Vm::prepare_fork`, then `VmState::resume` in a forked
 //! child): a copy in a new process, its guest memory copy-on-write. Its
 //! own binary, its tests one at a time (`FORKING`), as the process forks.
 
@@ -31,7 +31,7 @@ fn branch(
     input: &str,
 ) -> (Vm, libc::pid_t, UnixStream) {
     let (from_copy, mut to_original) = UnixStream::pair().unwrap();
-    let state = vm.save_cpu().unwrap();
+    let state = vm.prepare_fork().unwrap();
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         let mut vm = vm.into_state(state).resume().unwrap();

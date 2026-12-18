@@ -16,14 +16,14 @@ pub struct VmState {
 }
 
 impl Vm {
-    /// The state of this stopped VM's vCPU, read out of KVM in the process
-    /// that made the VM. A fork follows, so first the guest's free memory
-    /// is dropped with MADV_DONTNEED (after the fork, a copy's write would
-    /// copy it, and MADV_FREE skips a page another process maps). And the
-    /// port write is finished: KVM leaves rip on the `out` until the next
+    /// This stopped VM made ready for a fork: the state of its vCPU, read
+    /// out of KVM in the process that made the VM. First the guest's free
+    /// memory is dropped with MADV_DONTNEED (after the fork, a copy's write
+    /// would copy it, and MADV_FREE skips a page another process maps). And
+    /// the port write is finished: KVM leaves rip on the `out` until the next
     /// KVM_RUN, so the vCPU runs once with `immediate_exit`; else a copy
     /// would execute the `out` again.
-    pub fn save_cpu(&mut self) -> Result<Cpu, Box<dyn Error>> {
+    pub fn prepare_fork(&mut self) -> Result<Cpu, Box<dyn Error>> {
         self.memory.give_back(libc::MADV_DONTNEED);
         let vcpu = &mut self.vcpu;
         vcpu.set_kvm_immediate_exit(1);
@@ -42,7 +42,7 @@ impl Vm {
         })
     }
 
-    /// This VM with `cpu` (`save_cpu`'s), its KVM VM let go, to `resume` in
+    /// This VM with `cpu` (`prepare_fork`'s), its KVM VM let go, to `resume` in
     /// a forked process (KVM keeps a VM to the process that made it) or
     /// keep as a snapshot.
     pub fn into_state(self, cpu: Cpu) -> VmState {
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn a_restore_of_an_msr_kvm_refuses_is_an_error() {
         let mut vm = bare_vm();
-        let mut cpu = vm.save_cpu().unwrap();
+        let mut cpu = vm.prepare_fork().unwrap();
         cpu.msrs[KERNEL_MSRS.len() - 1].index = 0x1234_5678; // no MSR
         let error = vm.into_state(cpu).resume().err().unwrap().to_string();
         assert!(error.contains(&format!("of {} MSRs", KERNEL_MSRS.len())), "{error}");

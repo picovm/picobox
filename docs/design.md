@@ -132,7 +132,7 @@ The **snapshot** is the hub: every other form converts to or from a snapshot, an
 
 | Pair | Save | Use | Host (`picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
-| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save_cpu`, `Vm::into_state` → `VmState`; fork, then `VmState::resume` |
+| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; fork, then `VmState::resume` |
 | Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | Serializes and deserializes `VmState` |
 | Record & replay | Automatic (`--journal` keeps it) | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `start::replay` → `Snapshot` | None |
 
