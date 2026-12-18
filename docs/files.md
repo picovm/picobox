@@ -88,8 +88,8 @@ An open file pairs status flags (`F_GETFL`) with a `Backing`:
 - `Backing::File`: a tree `Vnode` and byte offset.
 - `Backing::Dir`: a directory `Vnode`, cursor position, and last listed name,
   allocated once a listing gives one.
-- Anonymous files (no tree `Vnode` or path): pipe ends, sockets, PTY ends
-  (boxed), eventfds, epolls, and inotify fds.
+- Anonymous files (no tree `Vnode` or path): pipe ends, sockets, PTY ends,
+  eventfds, epolls, and inotify fds.
 
 #### Anonymous file `fstat` and metadata
 

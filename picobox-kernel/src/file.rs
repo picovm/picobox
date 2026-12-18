@@ -63,7 +63,7 @@ pub enum Backing {
     /// An internet socket, or a Unix one (a socketpair's end too).
     Socket(socket::SocketRef),
     /// A pseudo-terminal's end: its master, or its terminal.
-    Pty(Box<PtyEnd>),
+    Pty(PtyEnd),
     EventFd(EventFd),
     Epoll(Epoll),
     /// An inotify fd, which has no watches (main.rs's table refuses them),
@@ -226,8 +226,7 @@ impl OpenFile {
     /// socket's readiness comes from its poll's `inet::poll_ready`.
     pub fn ready(&self) -> u32 {
         let ready = match &self.backing {
-            Backing::Pipe(ends) => self.ends_ready(ends),
-            Backing::Pty(end) => self.ends_ready(&end.pipes),
+            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
             Backing::Socket(socket) => socket::ready(socket),
             Backing::EventFd(eventfd) => eventfd.ready(),
             Backing::Epoll(epoll) => epoll.ready(0),
@@ -257,8 +256,7 @@ impl OpenFile {
     /// entry reports when moved; none for a file always ready.
     pub fn events(&self) -> u64 {
         match &self.backing {
-            Backing::Pipe(ends) => ends.events(),
-            Backing::Pty(end) => end.pipes.events(),
+            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => ends.events(),
             Backing::Socket(socket) => socket::events(socket),
             Backing::EventFd(eventfd) => eventfd.writes.get(),
             _ => 0,
@@ -277,8 +275,7 @@ impl OpenFile {
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
         match &self.backing {
-            Backing::Pipe(ends) => Ok(ends.unread()),
-            Backing::Pty(end) => Ok(end.pipes.unread()),
+            Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.unread()),
             Backing::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -290,7 +287,7 @@ impl OpenFile {
         match &self.backing {
             Backing::Pipe(ends) => ends.room(),
             // No reader left, no limit: the write fails, EIO.
-            Backing::Pty(end) => Ok(end.pipes.room().unwrap_or(usize::MAX)),
+            Backing::Pty(PtyEnd { pipes, .. }) => Ok(pipes.room().unwrap_or(usize::MAX)),
             Backing::Socket(socket) => socket::room(socket),
             _ => Ok(usize::MAX),
         }
@@ -369,7 +366,7 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
     // /dev/tty (pty.rs). /dev/ptmx opens with no borrow of it held: its walk
     // to the new /dev/pts/N may lead back to it.
     if matches!(vnode.borrow().body, Body::Dev(DEV_PTMX)) {
-        return Ok(Backing::Pty(Box::new(crate::pty::open_master()?)));
+        return Ok(Backing::Pty(crate::pty::open_master()?));
     }
     let writable = flags & O_ACCMODE != O_RDONLY;
     let dir = fs::is_dir(vnode);
@@ -377,8 +374,8 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
     Ok(match &mut n.body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
         Body::Fifo(pipe) => Backing::Pipe(crate::pipe::open_fifo(pipe, flags)),
-        Body::Dev(DEV_TTY) => Backing::Pty(Box::new(crate::pty::open_tty()?)),
-        Body::Terminal(pty) => Backing::Pty(Box::new(crate::pty::open_terminal(pty)?)),
+        Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
+        Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
         // /proc/self/fd/N of an anon file: stdout's socket (/dev/stdout) opens
         // it again (`socket::is_reopenable`); a pipe's end opens a new end of
         // its pipe as the open asks (a write end's to read too, as on Linux);
@@ -387,7 +384,7 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
         // socket's on Linux (the rest EACCES there).
         Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
-            Backing::Pty(end) => Backing::Pty(Box::new(end.reopen()?)),
+            Backing::Pty(end) => Backing::Pty(end.reopen()?),
             Backing::Socket(socket) if socket::is_reopenable(socket) => {
                 Backing::Socket(socket.clone())
             }
