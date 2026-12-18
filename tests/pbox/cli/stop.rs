@@ -168,14 +168,11 @@ fn a_killed_stop_fails_its_socket_swept() {
     (&pipe).write_all(&vec![0; size]).unwrap();
     let stop = pbox_command().args(["stop", &name]).stderr(Stdio::piped()).spawn().unwrap();
     let fds = format!("/proc/{}/fd", stop.id());
-    let holds_a_pidfd = || {
+    tests_common::wait_for("the stop to hold its server's pidfd", || {
         let fds = std::fs::read_dir(&fds).into_iter().flatten().flatten();
         let mut links = fds.filter_map(|fd| std::fs::read_link(fd.path()).ok());
-        links.any(|link| link == std::path::Path::new("anon_inode:[pidfd]"))
-    };
-    while !holds_a_pidfd() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        links.find(|link| link == std::path::Path::new("anon_inode:[pidfd]"))
+    });
     let socket = tests_common::data().join(format!("run/{}.sock", &*name));
     std::fs::remove_file(socket.with_extension("json")).unwrap();
     std::fs::remove_file(&socket).unwrap();
@@ -273,10 +270,10 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
             empty_reads >= reads_before_the_wait
         })
     };
-    while !waiting(&journal) {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    tests_common::wait_for("the journal to reach the first wait for a command", || {
         read(&mut journal);
-    }
+        waiting(&journal).then_some(())
+    });
     journal
 }
 

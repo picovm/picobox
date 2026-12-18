@@ -33,8 +33,9 @@ impl HostIo for Stdin {
 
 /// A TCP listener and a UDP socket on one loopback port: where every
 /// sockaddr the guest gives goes, so nothing dials out. Another port if
-/// another process's UDP socket has the listener's.
-fn peers() -> &'static (TcpListener, UdpSocket, u16) {
+/// another process's UDP socket has the listener's. The first call raises
+/// the process's fd limit, so a test that lowers the limit calls this first.
+pub fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     static PEERS: OnceLock<(TcpListener, UdpSocket, u16)> = OnceLock::new();
     PEERS.get_or_init(|| {
         // The soft fd limit at the hard one, as `pbox` raises it: a POLL's

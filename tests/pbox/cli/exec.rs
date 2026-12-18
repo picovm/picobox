@@ -131,11 +131,17 @@ fn exec_options() {
     let name = format!("exec-{}", std::process::id());
     let _env = Stopping::run(&["--name", &name, &reference("busybox")]);
     let script = "pwd; echo \"$A,$B\"";
-    let options = ["exec", "-w", "/tmp", "-e", "A=1", "-e", "B=two words", &name, "sh", "-c"];
-    let set = pbox(&[&options[..], &[script]].concat());
-    let unset = pbox(&["exec", &name, "sh", "-c", script]);
-    let mut cat = pbox_command()
-        .args(["exec", "-i", &name, "cat"])
+    // Ended after 20 s: a command whose output is lost never answers.
+    let exec = |args: &[&str]| {
+        let mut timeout = tests_common::command("timeout");
+        timeout.args(["20", pbox_exe(), "exec"]).args(args);
+        timeout
+    };
+    let shown = |args: &[&str]| String::from_utf8(exec(args).output().unwrap().stdout).unwrap();
+    let options = ["-w", "/tmp", "-e", "A=1", "-e", "B=two words", &name, "sh", "-c", script];
+    let set = shown(&options);
+    let unset = shown(&[&name, "sh", "-c", script]);
+    let mut cat = exec(&["-i", &name, "cat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -267,17 +273,24 @@ struct Terminal {
 
 impl Terminal {
     fn new(args: &[&str], [rows, cols]: [u16; 2]) -> Terminal {
-        use std::os::fd::FromRawFd;
-        let (mut master, mut terminal) = (0, 0);
+        use std::os::fd::{AsRawFd, FromRawFd};
         let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
-        let (no_name, no_termios) = (std::ptr::null_mut(), std::ptr::null());
-        // SAFETY: openpty writes the two fds, and reads `size` alone.
-        let opened =
-            unsafe { libc::openpty(&mut master, &mut terminal, no_name, no_termios, &size) };
-        assert_eq!(opened, 0);
-        // SAFETY: two new fds, owned by nothing else.
-        let [master, terminal] =
-            [master, terminal].map(|fd| unsafe { std::fs::File::from_raw_fd(fd) });
+        // Not openpty, whose fds another case's child would inherit, and the
+        // terminal then stay open until that child ends.
+        let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+        let owned = |fd: i32| {
+            assert!(fd >= 0, "{}", io::Error::last_os_error());
+            // SAFETY: a new fd, owned by nothing else.
+            unsafe { std::fs::File::from_raw_fd(fd) }
+        };
+        // SAFETY: these take no pointers but `size`, which is read.
+        let (master, terminal) = unsafe {
+            let master = owned(libc::posix_openpt(flags));
+            assert_eq!(libc::unlockpt(master.as_raw_fd()), 0);
+            let terminal = owned(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTPEER, flags));
+            assert_eq!(libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size), 0);
+            (master, terminal)
+        };
         let before = modes(&terminal);
         let stdio = || Stdio::from(terminal.try_clone().unwrap());
         let mut pbox = pbox_command();

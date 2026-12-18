@@ -403,12 +403,42 @@ pub fn record<H: HostIo + Into<Captured>>(
 /// its own address).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
-/// A free port on the host's `LISTEN_AT`, for a guest to listen on: a
-/// bound socket's, never listening, since a child another test spawns
-/// meanwhile keeps the fd until its exec, and a listener's copy would
-/// take a `connect_to_guest` meant for the guest.
+/// A port on the host's `LISTEN_AT`, for a guest to listen on: held, by a
+/// socket bound and never listening, until the process ends, so no other
+/// case or process is given it and takes a `connect_to_guest` meant for
+/// the guest. SO_REUSEADDR, as the VMM's listener has it, lets the guest
+/// listen there all the same, and any other guest: so one below those a
+/// guest picks itself (a bind to port 0, from 32768 up).
 pub fn free_port() -> u16 {
-    bound_port(LISTEN_AT).1
+    let (socket, port) = (20000..32768).find_map(|port| bound_to(LISTEN_AT, port)).unwrap();
+    let on: libc::c_int = 1;
+    let len = size_of_val(&on) as libc::socklen_t;
+    // SAFETY: the kernel reads `on`.
+    let set = unsafe {
+        let (level, name) = (libc::SOL_SOCKET, libc::SO_REUSEADDR);
+        libc::setsockopt(socket.as_raw_fd(), level, name, (&raw const on).cast(), len)
+    };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    std::mem::forget(socket);
+    port
+}
+
+/// What `ready` gives once it gives something, looked at each 10 ms: None
+/// after 30 s.
+pub fn within_30_s<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if let Some(got) = ready() {
+            return Some(got);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
+}
+
+/// `within_30_s`, the case failing with `what` it waited for.
+pub fn wait_for<T>(what: &str, ready: impl FnMut() -> Option<T>) -> T {
+    within_30_s(ready).unwrap_or_else(|| panic!("waited 30 s for {what}"))
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's console. A
@@ -640,23 +670,28 @@ fn docker_bridge() -> Option<std::net::Ipv4Addr> {
 /// the socket returned is held: bound, never listening. (One whose
 /// listener was dropped is anyone's to take next.)
 pub fn refusing_port() -> (std::os::fd::OwnedFd, u16) {
-    bound_port(host_address())
+    bound_to(host_address(), 0).unwrap()
 }
 
-/// A port of `ip`'s, the socket returned bound to it, never listening.
-fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
+/// A socket bound to `ip`'s `port` (0: any) and never listening, and the
+/// port; None if it is taken.
+fn bound_to(ip: std::net::Ipv4Addr, port: u16) -> Option<(std::os::fd::OwnedFd, u16)> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     assert!(fd >= 0, "{}", io::Error::last_os_error());
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut at: libc::sockaddr_in = unsafe { std::mem::zeroed() };
     at.sin_family = libc::AF_INET as u16;
+    at.sin_port = port.to_be();
     at.sin_addr.s_addr = u32::from(ip).to_be();
     let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     let addr = (&raw mut at).cast();
-    assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), addr, len) }, 0);
+    if unsafe { libc::bind(socket.as_raw_fd(), addr, len) } != 0 {
+        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::AddrInUse);
+        return None;
+    }
     assert_eq!(unsafe { libc::getsockname(socket.as_raw_fd(), addr, &mut len) }, 0);
-    (socket, u16::from_be(at.sin_port))
+    Some((socket, u16::from_be(at.sin_port)))
 }
 
 /// `/proc/<pid>/stat`'s fields after the name's ")", the state (field 3)

@@ -179,6 +179,7 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
 /// a request the kernel never makes, refused before the host allocates.
 #[test]
 fn the_largest_poll() {
+    harness::peers(); // raises the limit now, not as another test first calls it
     let mut memory = Memory::without_image(2 << 20).unwrap();
     let area = HYPERCALL_AREA.0 as usize;
     let mut host = Live::new(Input(vec![], 0));
@@ -362,7 +363,10 @@ fn can_ping() -> bool {
 /// again connects it elsewhere, whose replies it then takes.
 #[test]
 fn a_connected_udp_socket_is_connected_on_the_host() {
-    let closed = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    // Connected to itself, so it refuses others', its port not another's.
+    let refusing = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let closed = refusing.local_addr().unwrap();
+    refusing.connect(closed).unwrap();
     let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);

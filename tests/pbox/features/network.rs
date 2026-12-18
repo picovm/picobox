@@ -40,8 +40,11 @@ print(time.time_ns())",
 #[test]
 fn a_host_service_on_loopback_alone_is_out_of_reach() {
     let host = host_address();
-    let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = loopback.local_addr().unwrap().port();
+    // One port on both: held at `host`, where another case's server, given
+    // it, would answer the connect that is to be refused.
+    let (_refusing, port, loopback) = std::iter::repeat_with(tests_common::refusing_port)
+        .find_map(|(held, port)| Some((held, port, TcpListener::bind(("127.0.0.1", port)).ok()?)))
+        .unwrap();
     // A port of its own: the TCP listener's, taken for UDP too, may be
     // another socket's UDP port already (AddrInUse).
     let datagrams = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -203,12 +206,16 @@ print(any(ep.poll(0) for _ in range(1000)))
 s.send(b'x')
 p = select.poll(); p.register(ep.fileno(), select.POLLIN); p.register(s, select.POLLOUT)
 print(p.poll(0) == [(s.fileno(), select.POLLOUT)])
-print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
+s.send(b'y')
+print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
         server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || {
         let (mut s, _) = server.accept().unwrap();
-        thread::sleep(Duration::from_millis(500));
+        // Its byte only once the guest has polled for it and found nothing.
+        s.read_exact(&mut [0; 2]).unwrap();
+        // And once it waits in its last select, most likely.
+        thread::sleep(std::time::Duration::from_millis(100));
         s.write_all(b"x").unwrap();
         s
     });
@@ -1064,14 +1071,17 @@ fn close_with_reset(conn: TcpStream) {
 }
 
 /// A connection to the guest's listener on `port`, once it listens on
-/// the host's `LISTEN_AT` (refused till then; never, test.sh's timeout).
+/// the host's `LISTEN_AT` (refused till then).
 fn connect_to_guest(port: u16) -> TcpStream {
-    loop {
-        match TcpStream::connect((LISTEN_AT, port)) {
-            Ok(conn) => return conn,
-            Err(_) => thread::sleep(Duration::from_millis(50)),
-        }
-    }
+    image(&reference("python")); // pulled first: the guest's
+    tests_common::within_30_s(|| TcpStream::connect((LISTEN_AT, port)).ok()).unwrap_or_else(|| {
+        // The whole process: a panic would end this thread alone, and the
+        // case hang in the VM, which waits for the connection. Not
+        // eprintln, which the harness keeps for a case's end.
+        let why = format!("waited 30 s for the guest to listen on {LISTEN_AT}:{port}\n");
+        let _ = std::io::stderr().write_all(why.as_bytes());
+        std::process::exit(101)
+    })
 }
 
 /// An HTTP/1.0 GET of `/` on `conn` (sent first) and its status line.
