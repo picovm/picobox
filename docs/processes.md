@@ -49,9 +49,10 @@ A non-last thread's exit wakes only its `CLONE_CHILD_CLEARTID` futex joiner.
 ### Deadlines and idle time
 
 Timed waits run on virtual time and keep their original deadline across retries.
-The scheduler tracks the earliest waiting deadline (`Sched.soonest`) and only
-scans waiting threads when virtual time reaches it, moving expired waiters onto
-the run queue.
+When virtual time reaches `Sched.soonest`, `next_runnable` queues expired
+waiters in slot order and finds the next deadline in one pass. The cached
+time is a lower bound for off-CPU deadlines. Before idling, the scheduler
+checks all deadlines, including the current thread's.
 
 When no thread is runnable:
 - If any blocked thread awaits a host socket or stdin, the VMM waits for host

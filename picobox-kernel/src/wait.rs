@@ -6,7 +6,7 @@
 use crate::task::{TASKS, Thread, current, process};
 use crate::time::{self, GOLDEN};
 use crate::{Errno, OneCpu, Result, Unchecked, inet, mm, sched, uaccess};
-use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::cell::Cell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -17,8 +17,8 @@ struct Waiters {
     /// (`bucket`), each list in the order its threads began to wait, so a
     /// wake looks only at its own list, not every thread. A list keeps its
     /// capacity, so waiting allocates nothing once warm.
-    waiters: Unchecked<[VecDeque<Waiter>; BUCKETS]> =
-        Unchecked::new([const { VecDeque::new() }; BUCKETS]),
+    waiters: Unchecked<[Vec<Waiter>; BUCKETS]> =
+        Unchecked::new([const { Vec::new() }; BUCKETS]),
     /// The last wait's number (`Thread.wait_id`).
     last_wait: Cell<u32> = Cell::new(0),
 }
@@ -106,11 +106,11 @@ pub(crate) struct Waits {
     /// which, while it waits, are what it waits on (`inet::poll_host`). It is
     /// cleared (`reset_waits`) as the thread goes back to the program, so it
     /// keeps its capacity.
-    pub(crate) channels: alloc::vec::Vec<inet::Await> = alloc::vec::Vec::new(),
+    pub(crate) channels: Vec<inet::Await> = Vec::new(),
     /// What its syscall's try looked at (`wait_on`) other than host
     /// channels, whose keys `channels` gives; it is cleared with `channels`.
     /// While the thread waits, this is what else it waits on.
-    pub(crate) keys: alloc::vec::Vec<Key> = alloc::vec::Vec::new(),
+    pub(crate) keys: Vec<Key> = Vec::new(),
 }
 
 /// A thread's entry in a list of `Waiters.waiters`. It is live while the
@@ -146,11 +146,11 @@ impl Thread {
         // signal::act_on then ends the syscall with EINTR or restarts it. A
         // wait past its deadline runs again to notice that (a futex's
         // ETIMEDOUT, a poll's report of what is ready by now).
-        let signal = self.pending() & !self.signals.mask != 0;
         match self.run {
             Run::Ready => true,
             Run::Waiting { kind, woke } => {
-                let interrupted = signal && !matches!(kind, Wait::Vfork(_));
+                let interrupted =
+                    !matches!(kind, Wait::Vfork(_)) && self.deliverable_signals() != 0;
                 let past = self.deadline().is_some_and(|w| w <= time::now());
                 !matches!(woke, Woke::No) || interrupted || past
             }
@@ -251,8 +251,8 @@ pub fn wake(key: Key) {
 pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
     let mut count = 0;
     WAIT.waiters.get()[bucket(key)].retain(|w| {
-        let threads = &mut TASKS.get().threads;
-        let live = is_live(threads, w);
+        let tasks = TASKS.get();
+        let live = is_live(&tasks.threads, w);
         if !live || w.on != key || count == n {
             return live;
         }
@@ -260,13 +260,13 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
         // only a thread waiting on `key` now counts as its waiter (otherwise
         // a futex's wake would be lost on another thread, or a vfork parent
         // made to clone again).
-        let t = &mut threads[w.slot];
+        let t = &mut tasks.threads[w.slot];
         if t.is_waiting_on(key)
             && let Run::Waiting { woke: woke @ Woke::No, .. } = &mut t.run
         {
             *woke = Woke::Woken;
             count += 1;
-            sched::enqueue(w.slot);
+            tasks.enqueue(w.slot);
         }
         false
     });
@@ -310,11 +310,10 @@ pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
     if open(me) && matches!(me.run, Run::Ready) {
         return;
     }
-    // Each thread is looked up afresh, because `enqueue` takes the
-    // table.
-    for i in 0..TASKS.get().threads.len() {
-        if open(&TASKS.get().threads[i]) {
-            sched::enqueue(i);
+    let tasks = TASKS.get();
+    for i in 0..tasks.threads.len() {
+        if open(&tasks.threads[i]) {
+            tasks.enqueue(i);
         }
     }
 }
@@ -393,7 +392,7 @@ fn enlist(threads: &mut [Thread], slot: usize) {
         if list.len() == list.capacity() {
             list.retain(|w| is_live(threads, w));
         }
-        list.push_back(Waiter { slot, wait_id, on });
+        list.push(Waiter { slot, wait_id, on });
     }
 }
 

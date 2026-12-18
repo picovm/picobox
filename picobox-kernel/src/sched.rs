@@ -8,7 +8,7 @@
 //! waits.
 
 use crate::arch::Regs;
-use crate::task::{State, TASKS, Thread, current};
+use crate::task::{State, TASKS, Tasks, Thread, current};
 use crate::time;
 use crate::wait::{self, BLOCK, wait_until};
 use crate::{OneCpu, Result, Unchecked, hypercall, inet, paging, signal, uaccess};
@@ -46,15 +46,14 @@ struct Sched {
 
 static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
 
-/// Thread `i` may run now: the only way into the run queue. The thread
-/// joins its end, unless it is already there or running (a switch away
-/// from a thread queues it if it can run).
-pub(crate) fn enqueue(i: usize) {
-    let tasks = TASKS.get();
-    let t = &mut tasks.threads[i];
-    if i != tasks.current.get() && !t.queued {
-        t.queued = true;
-        SCHED.candidates.get().push_back(i);
+impl Tasks {
+    /// Queue a candidate once. The current thread can join only after a switch.
+    pub(crate) fn enqueue(&mut self, i: usize) {
+        let t = &mut self.threads[i];
+        if i != self.current.get() && !t.queued {
+            t.queued = true;
+            SCHED.candidates.get().push_back(i);
+        }
     }
 }
 
@@ -113,7 +112,7 @@ pub fn after_rdtsc(regs: &mut Regs) {
 /// slice is up.
 fn is_switch_due(t: &Thread) -> bool {
     let alarm = time::next_alarm().is_some_and(|w| w <= time::now());
-    let signal = t.pending() & !t.signals.mask != 0;
+    let signal = t.deliverable_signals() != 0;
     alarm || signal || time::now() - SCHED.slice_start.get() >= SLICE
 }
 
@@ -183,21 +182,19 @@ pub fn yield_if_others() {
 /// that still can, once the threads past their deadlines have joined it.
 fn next_runnable() -> Option<usize> {
     let now = time::now();
-    // Once the clock reaches `Sched.soonest`, the waiting threads past their
-    // deadlines join the queue, and the soonest deadline of the rest is
-    // found. Each thread is looked up afresh, because `enqueue` takes
-    // the table.
+    let tasks = TASKS.get();
     if SCHED.soonest.get().is_some_and(|when| when <= now) {
-        for i in 0..TASKS.get().threads.len() {
-            if TASKS.get().threads[i].deadline().is_some_and(|when| when <= now) {
-                enqueue(i);
+        let mut soonest = None;
+        for i in 0..tasks.threads.len() {
+            let Some(when) = tasks.threads[i].deadline() else { continue };
+            if when <= now {
+                tasks.enqueue(i);
+            } else if soonest.is_none_or(|next| when < next) {
+                soonest = Some(when);
             }
         }
-        let tasks = TASKS.get();
-        let deadlines = tasks.threads.iter().filter_map(Thread::deadline);
-        SCHED.soonest.set(deadlines.filter(|&when| when > now).min());
+        SCHED.soonest.set(soonest);
     }
-    let tasks = TASKS.get();
     while let Some(i) = SCHED.candidates.get().pop_front() {
         tasks.threads[i].queued = false;
         if tasks.threads[i].can_run() {
@@ -284,7 +281,7 @@ fn switch(regs: &mut Regs, next: usize) {
         SCHED.soonest.set(Some(soonest));
     }
     if me.can_run() {
-        enqueue(left); // last, because it takes the table
+        tasks.enqueue(left);
     } else if !me.is_live() {
         // Only the tail can go. Live threads and queued slots keep their indices.
         while tasks.threads.last().is_some_and(Thread::can_reuse) {

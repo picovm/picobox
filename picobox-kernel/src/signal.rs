@@ -123,7 +123,7 @@ pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
     let mask = mask & !UNBLOCKABLE;
     t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
     t.signals.mask = mask;
-    if t.pending() & !mask == 0 {
+    if t.deliverable_signals() == 0 {
         wait_until(None)?; // no deadline (a poll's has not passed), so it waits
     }
     Err(EINTR)
@@ -190,9 +190,13 @@ const fn bit(sig: u32) -> u64 {
 }
 
 impl Thread {
-    /// The signals it may take: its own and its process's.
-    pub(crate) fn pending(&self) -> u64 {
+    /// Thread and process signals, including masked ones for rt_sigtimedwait.
+    fn pending(&self) -> u64 {
         self.signals.pending | self.process.get().signals.pending
+    }
+
+    pub(crate) fn deliverable_signals(&self) -> u64 {
+        self.pending() & !self.signals.mask
     }
 
     /// Take `sig`: the thread's own if it is pending there, else its
@@ -448,7 +452,7 @@ pub fn deliver(regs: &mut Regs) {
         // `after_syscall` resets a finished syscall's waits; a thread just
         // switched to, about to try its syscall again, needs them reset too.
         t.reset_waits();
-        let ready = t.pending() & !t.signals.mask;
+        let ready = t.deliverable_signals();
         // A thread just switched to, at a syscall that waits, runs the
         // syscall again first, as Linux checks again before it gives EINTR
         // (a child's exit both ends wait4 and sends SIGCHLD). If it blocks
@@ -494,7 +498,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
         // signal is looked at, under the same mask, as Linux's get_signal
         // goes on. With none left, a wait's mask is dropped, and a futex wait
         // runs again (`futex`).
-        if t.pending() & !t.signals.mask == 0 {
+        if t.deliverable_signals() == 0 {
             unmask();
         }
         return Acted::LookAgain;

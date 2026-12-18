@@ -8,7 +8,6 @@
 
 use crate::arch::{Context, Regs};
 use crate::pty::Pty;
-use crate::sched;
 use crate::signal::{self, ProcessSignals, ThreadSignals};
 use crate::wait::{self, BLOCK, Key, Run, Waits, futex_key, futex_wake, wake_some};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, uaccess};
@@ -297,7 +296,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     } else {
         tasks.threads.push(t);
     }
-    sched::enqueue(slot);
+    tasks.enqueue(slot);
     // After the table's last borrow, because a fault while writing to the
     // program's memory enters the table. At a bad address the tid isn't written,
     // and the child is made anyway, as on Linux.
