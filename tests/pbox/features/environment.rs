@@ -526,6 +526,15 @@ fn branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The entrypoint uses the same NUL-delimited fields as a later EXEC.
+#[test]
+fn boot_refuses_a_nul_in_an_argument() {
+    let run = test_run(&["echo", "a\0b", "next"], &[], "/");
+    let layers = image(&reference("busybox"));
+    let error = picobox_runtime::boot(data(), layers, &run, false).err().unwrap();
+    assert_eq!(error.downcast::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
+}
+
 /// A NUL in any of a command's strings, which execve can't pass, is
 /// refused before the server hears of it.
 #[test]

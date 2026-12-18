@@ -26,7 +26,7 @@ Three interfaces cross the system's boundaries:
 
 - **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
 - **The VM API** (`picobox_runtime::env`, [environments.md](environments.md)): the client-to-server interface over an environment's API socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
-- **The exec protocol** (`picobox-abi`'s `init`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
+- **The exec protocol** (`picobox-abi`'s `control`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
 The VM API and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
 

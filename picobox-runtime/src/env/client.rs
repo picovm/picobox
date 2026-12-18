@@ -65,12 +65,7 @@ impl Env {
     ) -> io::Result<Exited> {
         let ExecOptions { flags, stdin, check } = options;
         let mut s = connect(&self.socket)?;
-        // A NUL in a string is EINVAL, as execve has no way to pass one.
-        let Exec { cwd, user, argv, env } = command;
-        let mut strings = [cwd, user].into_iter().chain(argv).chain(env);
-        if strings.any(|s| s.contains('\0')) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        command.validate()?;
         let mut request = command.message(flags);
         // No input: its end, an empty STDIN, goes with the request, and the
         // command runs on this thread alone, as a thread is costly.

@@ -107,7 +107,7 @@ pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
     }
 }
 
-/// A command as our init's EXEC carries it (picobox-abi's `init`), an
+/// A command as our init's EXEC carries it (picobox-abi's `control`), an
 /// image's or one in an environment (`env::Env::exec`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exec {
@@ -122,6 +122,19 @@ pub struct Exec {
 }
 
 impl Exec {
+    fn strings(&self) -> impl Iterator<Item = &String> {
+        let Exec { cwd, user, argv, env } = self;
+        [cwd, user].into_iter().chain(argv).chain(env)
+    }
+
+    // An embedded NUL would shift every following field in init's EXEC.
+    fn validate(&self) -> io::Result<()> {
+        if self.strings().any(|s| s.contains('\0')) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
     /// Its EXEC: `flags` (an entrypoint's `BACKGROUND`, a command's
     /// `TERMINAL` and `env::COUNTED`, or 0), the counts, then the strings,
     /// each NUL-ended. A client's ask on the API socket too, which the
@@ -129,13 +142,12 @@ impl Exec {
     /// STDIN messages after it (at most `MOST_STDIN` bytes each, an empty
     /// one last).
     pub fn message(&self, flags: u8) -> Vec<u8> {
-        let Exec { cwd, user, argv, env } = self;
         let mut strings = Vec::new();
-        for s in [cwd, user].into_iter().chain(argv).chain(env) {
+        for s in self.strings() {
             strings.extend(s.as_bytes());
             strings.push(0);
         }
-        let counts = [argv.len(), env.len()].map(|n| (n as u32).to_le_bytes());
+        let counts = [self.argv.len(), self.env.len()].map(|n| (n as u32).to_le_bytes());
         let len = control::FLAGS + control::COUNTS + strings.len();
         let head = control::head(control::EXEC, len);
         [&head[..], &[flags], counts.as_flattened(), &strings].concat()
@@ -167,6 +179,7 @@ pub fn boot(
     let (meta_file, layer_files) = layers.split_last().unwrap();
     let layers_len = files_end(layer_files);
     within_limits(run.ram, layers_len, meta_file.len() as u64)?;
+    run.exec.validate()?;
     let boot = run.boot_block(console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());

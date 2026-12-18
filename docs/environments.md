@@ -144,7 +144,7 @@ primary gid and uid immediately before `execve`. Missing `PATH`, `HOME`, and
 In background mode, init loops reading `EXEC` messages containing flags (none
 or `TERMINAL`), arguments, directory, user, and additional environment
 variables. Fields are NUL-delimited with no shell parsing (an embedded NUL in
-an argument is rejected with `EINVAL` on the client).
+any field is rejected before boot or a later exec with `InvalidInput`).
 
 Each command runs as a `vfork`'d child in its own session and process group:
 
@@ -187,11 +187,15 @@ unknown request types close with no reply.
 
 | Request | Client messages | Server replies |
 |---|---|---|
-| `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and—if `COUNTED` (`--stat`) was set—instruction and branch counts (each tagged `0` + `u64`, `1` unavailable, or `2` multiplexed) |
+| `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and, only for `COUNTED` (`--stat`), a JSON `Counts` object with `instructions` and `branches` |
 | `branch` | `b` with branch count (`u32`) | From each branch, `m` (`MADE`) with its name (`<name>.sock`) once it is ready, or `r` with why it failed; none from a fork that failed |
 | `snapshot` | `n` | `m` with the snapshot name (`<name>.snap`), or `r` with why it failed; none if the fork failed |
 | `checkpoint` | `c` with checkpoint name (a filename) | `m` with the path (`<journal>.<name>.checkpoint`) once it is there, whole, or `r` with why it failed; none if the fork failed |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
+
+Init sends only the four-byte exit code. The server strips `COUNTED`
+before forwarding `EXEC` to init and appends the journal index and any
+counts to the reply. All fixed-width integers are little-endian.
 
 ### Server records and listing
 

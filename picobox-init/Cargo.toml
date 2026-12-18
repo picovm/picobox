@@ -12,7 +12,7 @@ publish.workspace = true
 # program built for the bare-metal target, as the test programs are, which
 # picobox-runtime embeds (its Cargo.toml's artifact dependency) as a file of our
 # layer, and the kernel boots as pid 1. Its protocol with the host is
-# picobox-abi's (`init`).
+# picobox-abi's `control`.
 
 [dependencies]
 picobox-abi.workspace = true
