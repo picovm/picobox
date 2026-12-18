@@ -37,13 +37,7 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
             Some("--journal") => opts.env.journal = Some(value(&mut args)),
             Some("--entrypoint") => opts.env.entrypoint = Some(value(&mut args)),
             Some("--name") => opts.env.name = Some(value(&mut args)),
-            Some("--no-publish") => {
-                if opts.env.no_publish {
-                    eprintln!("pbox: --no-publish: once");
-                    process::exit(2);
-                }
-                opts.env.no_publish = true;
-            }
+            Some("--no-publish") => opts.env.no_publish = true,
             Some("-w") => opts.env.workdir = Some(value(&mut args)),
             Some("-e") => opts.vars.push(value(&mut args)),
             Some("-m") => opts.env.memory = Some(memory(value(&mut args))?),

@@ -33,10 +33,7 @@ fn images() -> Result<(), Box<dyn Error>> {
         // Not a user's: `pbox run`'s, for an image not here whole
         // (`store::local`): pulled if not named here, else our files of it
         // written again (a format's bump, a new init).
-        ["local", image] => {
-            picobox_oci::image(data, reference(image))?;
-            Ok(())
-        }
+        ["local", image] => picobox_oci::image(data, reference(image)).map(drop),
         ["load", image] => picobox_oci::load(data, io::stdin().lock(), reference(image)),
         ["build", rest @ ..] => {
             let (mut tag, mut file, mut build_args) = (None, None, Vec::new());

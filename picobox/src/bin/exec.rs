@@ -44,8 +44,7 @@ pub(super) fn exec_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Err
     }
     // Each key sent as it is typed, the guest's terminal echoing.
     let raw = (tty && interactive).then(Raw::new).transpose()?;
-    let stdin: Option<Box<dyn Read + Send>> =
-        if interactive { Some(Box::new(io::stdin())) } else { None };
+    let stdin = interactive.then(|| Box::new(io::stdin()) as Box<dyn Read + Send>);
     let terminal = if tty { TERMINAL } else { 0 };
     let counted = if stat.is_some() { COUNTED } else { 0 };
     let options = ExecOptions { flags: terminal | counted, stdin, check: None };

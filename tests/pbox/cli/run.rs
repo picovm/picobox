@@ -139,17 +139,6 @@ fn an_unknown_option_is_no_image() {
     }
 }
 
-/// `--no-publish` twice is refused as a misuse, exit 2, before any pull.
-#[test]
-fn no_publish_twice_is_refused() {
-    let args = ["run", "-d", "--no-publish", "--no-publish", "true"];
-    let ran = pbox_command().args(args).env("ALL_PROXY", "http://127.0.0.1:9").output();
-    let ran = ran.unwrap();
-    let err = String::from_utf8_lossy(&ran.stderr);
-    assert_eq!(ran.status.code(), Some(2), "{args:?}: {err}");
-    assert!(err.contains("once") && !err.contains("pulling"), "{args:?}: {err}");
-}
-
 /// A VM's RAM below 64 MiB or above 63 GiB, or a command past the boot
 /// block's 512 KiB, fails before the VM is made, saying why.
 #[test]
