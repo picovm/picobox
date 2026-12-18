@@ -68,8 +68,8 @@ Consistent naming is used across all kernel modules:
 
 All global kernel state lives in statics—one struct per subsystem where a module has several (`Frames`, `Fs`, `Clock`). Statics fall into three categories:
 
-- **`OneCpu`**: wraps `Cell`s (scalars, counters, `HEAP`) or structs mixing `Cell` and `Unchecked` (`CLOCK`, `WAIT`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
-- **`Unchecked`**: wraps mutable containers (`TASKS`, `FS`, `RAM`, `LOCKS`, `WHOLE_LOCKS`, `PASSED`, socket and channel tables) whose `get` hands out `&mut`.
+- **`OneCpu`**: wraps `Cell`s (scalars, counters, `HEAP`) or structs mixing `Cell` and `Unchecked` (`CLOCK`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
+- **`Unchecked`**: wraps mutable containers (`TASKS`, `WAIT`, `FS`, `RAM`, `LOCKS`, `WHOLE_LOCKS`, `PASSED`, socket and channel tables) whose `get` hands out `&mut`.
 - **`static mut`**: used only for the CPU hardware tables (`arch.rs`) and static boot page tables (`paging.rs`).
 
 State structs use Rust's `default_field_values` so their statics initialize concisely (`Unchecked::new(Tasks { .. })`). Boot-populated tables (`RAM`, `FS`, `/proc` inode numbers) start empty in a valid state and are replaced whole during boot; boot creates and permanently holds the root vnode in `Fs.image_vnodes` (`tree_root`).

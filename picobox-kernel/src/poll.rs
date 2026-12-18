@@ -15,7 +15,7 @@ use crate::{Result, signal, time, uaccess};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -363,9 +363,9 @@ fn interests(epfd: u64) -> Result<(Rc<RefCell<Set>>, u64)> {
 /// An eventfd.
 pub struct EventFd {
     /// A counter, which a write adds to and a read takes whole.
-    count: Cell<u64>,
+    count: u64,
     /// How many writes ever came.
-    pub writes: Cell<u64>,
+    pub writes: u64,
     /// Its number (`fs::new_ino`), which is also its waiters' `Key::Ino`.
     ino: u64,
 }
@@ -376,27 +376,27 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
         missing!("EFD_SEMAPHORE (a plain counter)");
     }
     let ino = crate::fs::new_ino();
-    let eventfd = EventFd { count: Cell::new(initval), writes: Cell::new(0), ino };
+    let eventfd = EventFd { count: initval, writes: 0, ino };
     fd::install_backing(Backing::EventFd(eventfd), O_RDWR, flags)
 }
 
 impl EventFd {
     /// Take the count. With none yet, the read waits, or fails if `nonblock`.
-    pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
+    pub fn read(&mut self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
-        if self.count.get() == 0 {
+        if self.count == 0 {
             wait::wait_on(Key::Ino(self.ino));
             return Err(would_block(nonblock));
         }
-        *out = self.count.take().to_le_bytes();
+        *out = core::mem::take(&mut self.count).to_le_bytes();
         Ok(8)
     }
 
     /// Add the 8-byte number written to the count.
-    pub fn write(&self, bytes: &[u8]) -> Result<usize> {
+    pub fn write(&mut self, bytes: &[u8]) -> Result<usize> {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
-        self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
-        self.writes.set(self.writes.get() + 1);
+        self.count = self.count.checked_add(add).ok_or(EAGAIN)?;
+        self.writes += 1;
         wait::wake(Key::Ino(self.ino));
         Ok(bytes.len())
     }
@@ -406,7 +406,7 @@ impl EventFd {
     /// next write (mio's waker).
     pub fn ready(&self) -> u32 {
         wait::wait_on(Key::Ino(self.ino));
-        let read = if self.count.get() > 0 { POLLIN } else { 0 };
+        let read = if self.count > 0 { POLLIN } else { 0 };
         read | POLLOUT
     }
 }

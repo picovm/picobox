@@ -5,9 +5,8 @@
 
 use crate::task::{TASKS, Tasks, Thread, current, process};
 use crate::time::{self, GOLDEN};
-use crate::{Errno, OneCpu, Result, Unchecked, inet, mm, sched, uaccess};
+use crate::{Errno, Result, Unchecked, inet, mm, sched, uaccess};
 use alloc::vec::Vec;
-use core::cell::Cell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -17,13 +16,12 @@ struct Waiters {
     /// (`bucket`), each list in the order its threads began to wait, so a
     /// wake looks only at its own list, not every thread. A list keeps its
     /// capacity, so waiting allocates nothing once warm.
-    waiters: Unchecked<[Vec<Waiter>; BUCKETS]> =
-        Unchecked::new([const { Vec::new() }; BUCKETS]),
+    buckets: [Vec<Waiter>; BUCKETS] = [const { Vec::new() }; BUCKETS],
     /// The last wait's number (`Thread.wait_id`).
-    last_wait: Cell<u32> = Cell::new(0),
+    last_wait: u32 = 0,
 }
 
-static WAIT: OneCpu<Waiters> = OneCpu(Waiters { .. });
+static WAIT: Unchecked<Waiters> = Unchecked::new(Waiters { .. });
 
 /// Where a thread is in its wait. The scheduler, and whatever wakes a
 /// thread, match on it.
@@ -113,7 +111,7 @@ pub(crate) struct Waits {
     pub(crate) keys: Vec<Key> = Vec::new(),
 }
 
-/// A thread's entry in a list of `Waiters.waiters`. It is live while the
+/// A thread's entry in a list of `Waiters.buckets`. It is live while the
 /// thread is still in the wait it was in when listed (`Waiting`, with the
 /// same `wait_id`); otherwise it is stale, and dropped at the list's next
 /// walk (`is_live`).
@@ -250,7 +248,7 @@ pub fn wake(key: Key) {
 /// is walked.
 pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
     let mut count = 0;
-    WAIT.waiters.get()[bucket(key)].retain(|w| {
+    WAIT.get().buckets[bucket(key)].retain(|w| {
         let tasks = TASKS.get();
         let live = is_live(&tasks.threads, w);
         if !live || w.on != key || count == n {
@@ -280,7 +278,7 @@ fn is_live(threads: &[Thread], w: &Waiter) -> bool {
     t.wait_id == w.wait_id && matches!(t.run, Run::Waiting { .. })
 }
 
-/// The list of `Waiters.waiters` that holds the threads waiting on `key`,
+/// The list of `Waiters.buckets` that holds the threads waiting on `key`,
 /// together with those of any other key of the same hash (`wake_some`
 /// matches `key`).
 fn bucket(key: Key) -> usize {
@@ -295,7 +293,7 @@ fn bucket(key: Key) -> usize {
     (n.wrapping_mul(GOLDEN) >> (64 - BUCKETS.ilog2())) as usize
 }
 
-/// How many lists the waiters are in (`Waiters.waiters`). It is a power of
+/// How many lists the waiters are in (`Waiters.buckets`). It is a power of
 /// two because `bucket` takes as many of the hash's bits (8).
 const BUCKETS: usize = 256;
 
@@ -378,13 +376,14 @@ pub(crate) fn vfork_answered() -> Option<u64> {
 /// line, so that it costs nothing on the exit of every syscall.
 #[inline(never)]
 fn enlist(threads: &mut [Thread], slot: usize) {
-    let wait_id = WAIT.last_wait.get().wrapping_add(1);
-    WAIT.last_wait.set(wait_id);
+    let wait = WAIT.get();
+    wait.last_wait = wait.last_wait.wrapping_add(1);
+    let wait_id = wait.last_wait;
     threads[slot].wait_id = wait_id;
     let t = &threads[slot];
     let channels = t.waits.channels.iter().map(|a| Key::Channel(a.channel.number()));
     for on in t.waits.keys.iter().copied().chain(channels) {
-        let list = &mut WAIT.waiters.get()[bucket(on)];
+        let list = &mut wait.buckets[bucket(on)];
         if list.len() == list.capacity() {
             list.retain(|w| is_live(threads, w));
         }

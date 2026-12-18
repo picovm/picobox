@@ -258,7 +258,7 @@ impl OpenFile {
         match &self.backing {
             Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => ends.events(),
             Backing::Socket(socket) => socket::events(socket),
-            Backing::EventFd(eventfd) => eventfd.writes.get(),
+            Backing::EventFd(eventfd) => eventfd.writes,
             _ => 0,
         }
     }
