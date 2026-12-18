@@ -189,6 +189,12 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     picobox_runtime::journal::events(events).map(result_and_data).collect()
 }
 
+/// The checkpoint at `file`, read as far as its index.
+fn checkpoint(file: &str) -> picobox_runtime::checkpoint::Checkpoint {
+    let file = std::fs::File::open(file).unwrap();
+    picobox_runtime::checkpoint::Checkpoint::open(file).unwrap()
+}
+
 /// `pbox run -d args` (`detached`): a new environment.
 fn start(args: &[&str]) -> picobox_runtime::env::Env {
     let name = served(&mut detached(args));

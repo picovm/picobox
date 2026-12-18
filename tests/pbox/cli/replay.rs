@@ -212,12 +212,10 @@ fn a_checkpoint_cut_short_is_never_there() {
 fn replay_at_a_checkpoints_index_reads_no_journal() {
     let (id, journal) = recorded("unread");
     pbox(&["exec", &id, "sh", "-c", "echo kept > /f"]);
-    let checkpoint = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
+    let file = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
     pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
     pbox(&["stop", &id]);
-    let header =
-        picobox_runtime::checkpoint::header(&mut std::fs::File::open(&checkpoint).unwrap());
-    let at = header.unwrap().2;
+    let at = checkpoint(&file).index;
     let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();
     mode(0o200);
     let past = pbox_command().args(["replay", &journal, "--at", &(at + 1).to_string()]).output();

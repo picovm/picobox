@@ -8,7 +8,7 @@ use super::copy::{self, serve_snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::serve::{Outside, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
-use crate::checkpoint;
+use crate::checkpoint::Checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::record::Recorder;
 use crate::replay::Replay;
@@ -19,7 +19,7 @@ use picobox_vmm::live::{HostIo, Live};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -189,21 +189,21 @@ pub fn replay(
     let path = Path::new(&file);
     let journal = path.file_name().unwrap().to_string_lossy();
     let name = format!("{journal}.");
-    let mut nearest: Option<Opened> = None;
+    let mut nearest: Option<Checkpoint> = None;
     for entry in fs::read_dir(path.parent().unwrap())? {
         let path = entry?.path();
         let found = path.file_name().unwrap().to_string_lossy();
         if !(found.starts_with(&name) && found.ends_with(".checkpoint")) {
             continue;
         }
-        let mut input = BufReader::new(File::open(&path)?);
+        let Ok(checkpoint) = Checkpoint::open(File::open(&path)?) else { continue };
         // One of another journal (a branch's, named so) is passed over.
-        let Ok((header, parent, at)) = checkpoint::header(&mut input) else { continue };
-        if parent.name != journal {
+        if checkpoint.journal.name != journal {
             continue;
         }
-        if at <= n && nearest.as_ref().is_none_or(|(.., near)| at > *near) {
-            nearest = Some((input, header, parent, at));
+        let index = checkpoint.index;
+        if index <= n && nearest.as_ref().is_none_or(|nearest| index > nearest.index) {
+            nearest = Some(checkpoint);
         }
     }
     resume(data, &file, nearest, n, owner, kept)
@@ -226,15 +226,12 @@ pub fn restore(
     owner: Option<u32>,
     kept: bool,
 ) -> Result<Snapshot, Box<dyn Error>> {
-    let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
-    let (header, parent, at) = checkpoint::header(&mut input)?;
-    let journal = absolute(&Path::new(file).with_file_name(&parent.name).to_string_lossy())?;
-    resume(data, &journal, Some((input, header, parent, at)), at, owner, kept)
+    let checkpoint = Checkpoint::open(File::open(file).map_err(|e| format!("{file}: {e}"))?)?;
+    let journal = Path::new(file).with_file_name(&checkpoint.journal.name);
+    let journal = absolute(&journal.to_string_lossy())?;
+    let index = checkpoint.index;
+    resume(data, &journal, Some(checkpoint), index, owner, kept)
 }
-
-/// A checkpoint read as far as its header (`checkpoint::header`): its
-/// file, then its run, its journal so far and its index there.
-type Opened = (BufReader<File>, Header, Prefix, u64);
 
 /// A snapshot of the recorded environment whose journal is `file` (its
 /// full path) as it was after its first `n` events, in a forked process
@@ -243,11 +240,11 @@ type Opened = (BufReader<File>, Header, Prefix, u64);
 /// journals to `<file>.<name>`; it opens none itself. `owner` as
 /// `Server::owner`. `kept`: the snapshot outlives its caller, held for
 /// branching, so a checkpoint's pages are mapped, not read
-/// (`checkpoint::read`).
+/// (`Checkpoint::read`).
 fn resume(
     data: &Path,
     file: &str,
-    checkpoint: Option<Opened>,
+    checkpoint: Option<Checkpoint>,
     n: u64,
     owner: Option<u32>,
     kept: bool,
@@ -267,15 +264,16 @@ fn resume(
             let image = live_image(&header)?;
             (header, image, Start::Boot(recorded))
         }
-        Some((mut input, header, parent, at)) => {
-            let recorded = if at < n { Some(journal::read(file.as_ref())?) } else { None };
-            let image = live_image(&header)?;
-            let state = checkpoint::read(data, &mut input, &header, &image, kept)?;
+        Some(mut checkpoint) => {
+            let index = checkpoint.index;
+            let recorded = if index < n { Some(journal::read(file.as_ref())?) } else { None };
+            let image = live_image(&checkpoint.header)?;
+            let state = checkpoint.read(data, &image, kept)?;
             let start = match recorded {
-                Some(recorded) => Start::Before(state, at, recorded),
-                None => Start::At(state, parent.end),
+                Some(recorded) => Start::Before(state, index, recorded),
+                None => Start::At(state, checkpoint.journal.end),
             };
-            (header, image, start)
+            (checkpoint.header, image, start)
         }
     };
     let dir = data.join("run");

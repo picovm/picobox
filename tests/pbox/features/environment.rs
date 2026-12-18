@@ -4,14 +4,14 @@
 
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::Run;
-use picobox_runtime::checkpoint;
+use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::{Env, Packed, Server, Snapshot, Source};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -700,7 +700,7 @@ while True:
 /// `served` restored from its checkpoint (its host's listeners none).
 fn restored(served: &Served) -> Served {
     let file = served.env.checkpoint("copy").unwrap();
-    Served::restore(&served.dir, "copy", &mut BufReader::new(File::open(&file).unwrap()))
+    Served::restore(&served.dir, "copy", &file)
 }
 
 /// What the guest's server on `port` sends a connection from the host at
@@ -746,14 +746,13 @@ fn checkpoints() {
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = env.checkpoint("kept").unwrap();
     assert_eq!(file, served.dir.join("journal.kept.checkpoint"), "beside its journal");
-    let mut input = File::open(&file).unwrap();
-    let (_, parent, at) = checkpoint::header(&mut input).unwrap();
+    let checkpoint = Checkpoint::open(File::open(&file).unwrap()).unwrap();
+    let parent = &checkpoint.journal;
     let journal = journal::read(&served.dir.join(&parent.name)).unwrap();
     let (_, events) = journal::parse(&journal[..parent.end as usize]).unwrap();
-    assert_eq!(journal::events(events).count() as u64, at, "its index, its journal's");
+    assert_eq!(journal::events(events).count() as u64, checkpoint.index, "its journal's index");
     let entry = picobox_abi::KERNEL_SLOT.0 as usize;
-    checkpoint::pages(&mut input, |at, _| assert_ne!(at, entry, "the kernel's entry page"))
-        .unwrap();
+    checkpoint.pages(|at, _| assert_ne!(at, entry, "the kernel's entry page")).unwrap();
     let steps = [
         "cat /tmp/f; tail -1 /etc/passwd",
         "echo a > /tmp/p; sleep 1; echo b > /tmp/p; sleep 1; cat /tmp/out",
@@ -763,8 +762,7 @@ fn checkpoints() {
     let original = go_on(env);
     assert_eq!(original[1], out("a 100000\nb 100000\n", 0));
 
-    let from_file =
-        Served::restore(&served.dir, "file", &mut BufReader::new(File::open(&file).unwrap()));
+    let from_file = Served::restore(&served.dir, "file", &file);
     assert_eq!(go_on(&from_file.env), original);
 
     from_file.stop();
@@ -921,14 +919,14 @@ impl Served {
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
 
-    /// An environment from the checkpoint `input`, `name` in `dir`, its
+    /// An environment from the checkpoint `file`, `name` in `dir`, its
     /// pages mapped (`kept`), so the checkpoints of it here go through a
     /// mapped restore.
-    fn restore(dir: &Path, name: &str, input: &mut BufReader<File>) -> Served {
-        let (header, _, _) = checkpoint::header(input).unwrap();
-        let snapshot =
-            checkpoint::read(data(), input, &header, image(&header.image), true).unwrap();
-        Served::serve(dir, name, header, Some(snapshot), false)
+    fn restore(dir: &Path, name: &str, file: &Path) -> Served {
+        let mut checkpoint = Checkpoint::open(File::open(file).unwrap()).unwrap();
+        let image = image(&checkpoint.header.image);
+        let snapshot = checkpoint.read(data(), image, true).unwrap();
+        Served::serve(dir, name, checkpoint.header, Some(snapshot), false)
     }
 
     /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`;

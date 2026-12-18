@@ -271,8 +271,7 @@ fn restore_a_checkpoint() {
     let state = "cat /f; echo $$";
     let kept = pbox(&["exec", from_file, "sh", "-c", state]);
     assert!(kept.starts_with("kept\n"), "{kept}");
-    let header = picobox_runtime::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
-    let at = header.unwrap().2;
+    let at = checkpoint(&file).index;
     assert_eq!(record(from_file)["parent"]["index"].as_u64(), Some(at));
     assert_eq!(pbox(&["exec", again, "sh", "-c", state]), kept);
     pbox(&["exec", again, "sh", "-c", "echo again > /f"]);
@@ -348,13 +347,8 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     let restored = Stopping::start(&["restore", &file]);
     let again = pbox(&["checkpoint", &restored, "again"]).trim().to_owned();
     let pages = |file: &str| {
-        let mut input = std::fs::File::open(file).unwrap();
-        picobox_runtime::checkpoint::header(&mut input).unwrap();
         let mut pages = Vec::new();
-        picobox_runtime::checkpoint::pages(&mut input, |at, bytes| {
-            pages.push((at, bytes.to_vec()));
-        })
-        .unwrap();
+        checkpoint(file).pages(|at, bytes| pages.push((at, bytes.to_vec()))).unwrap();
         pages
     };
     assert!(pages(&file) == pages(&again), "the restore's checkpoint differs");
@@ -420,8 +414,7 @@ fn a_checkpoint_moves_with_its_journal() {
     assert!(replayed.contains("kept\n"), "{replayed}");
     // And `--at` its index finds it beside the journal moved: it reads
     // no journal, so one its owner can't read branches.
-    let header = picobox_runtime::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
-    let at = header.unwrap().2.to_string();
+    let at = checkpoint(&file).index.to_string();
     let journal = format!("{moved}/journal");
     let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();
     mode(0o200);

@@ -10,7 +10,7 @@
 //!   (`Cpu`'s bytes), and the count of extents of guest memory (a u64),
 //!   each its guest physical address and page count (u64s);
 //! - zeros to the next 4 KiB, then the extents' pages, page-aligned so a
-//!   restore kept for branching maps them (`read`).
+//!   restore kept for branching maps them (`Checkpoint::read`).
 //!
 //! The extents are the present pages of the kernel's first GiB and RAM,
 //! and those a restore mapped (`Memory::mapped`), but those all zeros
@@ -67,70 +67,83 @@ pub(crate) fn write(
     out.flush()
 }
 
-/// A checkpoint's header, its journal so far, and its index there, its
-/// first part. Next, with the image mapped, the snapshot (`read`).
-pub fn header(input: &mut dyn Read) -> Result<(Header, Prefix, u64), Box<dyn Error>> {
-    // A checkpoint starts with both frames, a journal with one: one from
-    // boot is refused here, a branch's at its first event.
-    let Origin::Branch(journal) = journal::origin(&read_field(input)?)? else {
-        return Err("not a checkpoint".into());
-    };
-    let run = journal::origin(&read_field(input)?)?;
-    let Origin::Boot(header) = run else { return Err("not a checkpoint".into()) };
-    Ok((header, journal, u64_of(input)?))
+/// A checkpoint's file, read as far as its index (`open`). The rest is
+/// read once: the snapshot, when its image is mapped (`read`), or its
+/// pages alone (`pages`).
+pub struct Checkpoint {
+    input: BufReader<File>,
+    pub header: Header,
+    /// The journal so far, the file of that name beside the checkpoint.
+    pub journal: Prefix,
+    /// Its index there.
+    pub index: u64,
 }
 
-/// The rest of a checkpoint (after its `header`): the snapshot, in fresh
-/// memory over `image`, of the size `header` gives. A snapshot `kept` for
-/// branching has its extents mapped copy-on-write from the file, its
-/// branches sharing them in the page cache. One that becomes one
-/// environment has them read into its own 2 MiB pages. The kernel's file
-/// is the data directory `data`'s.
-pub fn read(
-    data: &Path,
-    input: &mut BufReader<File>,
-    header: &Header,
-    image: &[crate::ImageFile],
-    kept: bool,
-) -> io::Result<VmState> {
-    crate::host_has_kernel_features().map_err(io::Error::other)?;
-    let ram = header.run.ram;
-    let mut cpu = [0; size_of::<Cpu>()];
-    input.read_exact(&mut cpu)?;
-    let cpu = Cpu::from_bytes(&cpu);
-    let mut memory = Memory::new(ram, &crate::image(data, image)?)?;
-    let (extents, mut offset) = table(input)?;
-    input.seek(io::SeekFrom::Start(offset))?;
-    for (at, pages) in extents {
-        let len = pages * PAGE;
-        if kept {
-            memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
-        } else {
-            input.read_exact(&mut memory.guest_bytes_mut()[at..][..len])?;
-        }
-        offset += len as u64;
+impl Checkpoint {
+    pub fn open(file: File) -> Result<Checkpoint, Box<dyn Error>> {
+        let mut input = BufReader::new(file);
+        // A checkpoint starts with both frames, a journal with one: one from
+        // boot is refused here, a branch's at its first event.
+        let Origin::Branch(journal) = journal::origin(&read_field(&mut input)?)? else {
+            return Err("not a checkpoint".into());
+        };
+        let run = journal::origin(&read_field(&mut input)?)?;
+        let Origin::Boot(header) = run else { return Err("not a checkpoint".into()) };
+        let index = u64_of(&mut input)?;
+        Ok(Checkpoint { input, header, journal, index })
     }
-    // Pages past a file cut short would fault the VM's process when touched.
-    if offset > input.get_ref().metadata()?.len() {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(VmState { memory, cpu })
-}
 
-/// The rest of a checkpoint (after its `header`) as pages: each one's
-/// guest address and bytes to `page`, in order, the vCPU's state skipped.
-pub fn pages(input: &mut (impl Read + Seek), mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
-    input.read_exact(&mut [0; size_of::<Cpu>()])?;
-    let mut bytes = [0; PAGE];
-    let (extents, data) = table(input)?;
-    input.seek(io::SeekFrom::Start(data))?;
-    for (at, pages) in extents {
-        for i in 0..pages {
-            input.read_exact(&mut bytes)?;
-            page(at + i * PAGE, &bytes);
+    /// The snapshot, in fresh memory over `image`, of the size its header
+    /// gives. One `kept` for branching has its extents mapped copy-on-write
+    /// from the file, its branches sharing them in the page cache. One that
+    /// becomes one environment has them read into its own 2 MiB pages. The
+    /// kernel's file is the data directory `data`'s.
+    pub fn read(
+        &mut self,
+        data: &Path,
+        image: &[crate::ImageFile],
+        kept: bool,
+    ) -> io::Result<VmState> {
+        crate::host_has_kernel_features().map_err(io::Error::other)?;
+        let input = &mut self.input;
+        let mut cpu = [0; size_of::<Cpu>()];
+        input.read_exact(&mut cpu)?;
+        let cpu = Cpu::from_bytes(&cpu);
+        let mut memory = Memory::new(self.header.run.ram, &crate::image(data, image)?)?;
+        let (extents, mut offset) = table(input)?;
+        input.seek(io::SeekFrom::Start(offset))?;
+        for (at, pages) in extents {
+            let len = pages * PAGE;
+            if kept {
+                memory.map_file(at, len, input.get_ref().as_raw_fd(), offset)?;
+            } else {
+                input.read_exact(&mut memory.guest_bytes_mut()[at..][..len])?;
+            }
+            offset += len as u64;
         }
+        // Pages past a file cut short would fault the VM's process when touched.
+        if offset > input.get_ref().metadata()?.len() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(VmState { memory, cpu })
     }
-    Ok(())
+
+    /// Its pages: each one's guest address and bytes to `page`, in order,
+    /// the vCPU's state skipped.
+    pub fn pages(mut self, mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
+        let input = &mut self.input;
+        input.read_exact(&mut [0; size_of::<Cpu>()])?;
+        let mut bytes = [0; PAGE];
+        let (extents, data) = table(input)?;
+        input.seek(io::SeekFrom::Start(data))?;
+        for (at, pages) in extents {
+            for i in 0..pages {
+                input.read_exact(&mut bytes)?;
+                page(at + i * PAGE, &bytes);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The extents' table, each one's guest address and page count, and the
