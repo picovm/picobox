@@ -86,6 +86,10 @@ impl Thread {
         self.process.get().pid
     }
 
+    pub(crate) fn can_reuse(&self) -> bool {
+        !self.is_live() && !self.queued
+    }
+
     pub(crate) fn is_live(&self) -> bool {
         !matches!(self.run, Run::Exited)
     }
@@ -287,7 +291,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
     let len = tasks.threads.len();
-    let slot = tasks.threads.iter().position(|t| !t.is_live() && !t.queued).unwrap_or(len);
+    let slot = tasks.threads.iter().position(Thread::can_reuse).unwrap_or(len);
     if slot < len {
         tasks.threads[slot] = t;
     } else {
@@ -333,19 +337,21 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 
 /// exit: the thread ends, and its process with its last thread.
 pub fn exit(code: u64) -> Result<u64> {
-    let me = current();
-    if me.clear_child_tid != 0 {
+    let clear = current().clear_child_tid;
+    if clear != 0 {
         // At a bad address, the tid stays, as on Linux.
-        let _ = uaccess::write_struct(me.clear_child_tid, &0u32);
-        futex_wake(futex_key(me.clear_child_tid, 0), 1);
+        let _ = uaccess::write_struct(clear, &0u32);
+        futex_wake(futex_key(clear, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
+    let me = current();
+    let pid = me.pid();
     me.run = Run::Exited;
     // Its vfork parent must not wait forever once the thread that clone
     // made is gone, even if its process lives on (a first thread leaving
     // before the others) or was never its own (a CLONE_THREAD one).
     wake_some(Key::Vfork(me.tid), 1);
-    if threads_of(me.pid()).next().is_none() {
+    if threads_of(pid).next().is_none() {
         end_process(exited_with(code));
     }
     Ok(0)

@@ -74,7 +74,9 @@ by the wait status (`State::Live` to `State::Zombie`) until reaped.
 
 Threads hold reference-counted handles to their `Process`. A central table
 (`Tasks`) stores every thread in a fixed slot (reused once the thread exits and
-leaves the run queue) and every live or zombie process in creation order for
+leaves the run queue). When switching away from an exited thread, the scheduler
+drops the reusable slots at the end of the table. Interior holes stay available
+for new threads. The process table keeps live and zombie processes in creation order for
 `wait4`, `kill`, and process-group lookups.
 
 Address spaces are also reference-counted:

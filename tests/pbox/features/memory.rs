@@ -19,6 +19,25 @@ const FREE: &str = "def free():
     return int(m['MemFree:']) - int(m['Slab:'])
 ";
 
+/// A timed-out poll can leave a stale waiter after its slot is gone.
+#[test]
+fn a_pipe_outlives_its_waiter() {
+    let out = python(
+        "import os, select
+r, w = os.pipe()
+pid = os.fork()
+if not pid:
+    p = select.poll()
+    p.register(r, select.POLLIN)
+    assert not p.poll(1)
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+os.write(w, b'x')
+assert os.read(r, 1) == b'x'",
+    );
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
+}
+
 /// A closed high fd must not add a MiB of empty slots to every child.
 #[test]
 fn fork_skips_trailing_closed_fds() {
