@@ -41,7 +41,7 @@ woken only by their specific event, a deadline, or a signal:
 | `wait4`, `waitid` (no exited child yet) | `Key::Process` of the waiter, woken by a child's exit (`end_process`, which also wakes PID 1 when reparenting already-exited orphans) |
 | `accept`, or polling a listener | Listener's `Key::Ino`, woken by a connection (`socket::connect_inside`) |
 | `rt_sigtimedwait` | `Key::Process` of the process, woken by `signal::send` or its deadline |
-| `pause`, `rt_sigsuspend`, masked waits (`ppoll`, `pselect6`, `epoll_pwait`), or any interruptible wait | Any unblocked signal, via `signal::send` calling `wait::interrupt` |
+| `pause`, `rt_sigsuspend`, masked waits (`ppoll`, `pselect6`, `epoll_pwait`), or any interruptible wait | Any unblocked signal, via `signal::send` |
 | `clock_nanosleep`, or polling nothing / always-ready files for other events | Its deadline |
 
 A non-last thread's exit wakes only its `CLONE_CHILD_CLEARTID` futex joiner.
@@ -219,9 +219,9 @@ or blocked.
 Pending signals live in two places:
 - **Process queue** (`ProcessSignals.pending`): signals sent to the process
   (`kill`, child `SIGCHLD`, `alarm`). Any unblocked thread may claim them, and
-  they survive individual thread exits and `execve`. If the current thread does
-  not block the signal, it takes it on syscall return; otherwise `signal::send`
-  calls `wait::interrupt` on every unblocked thread and the first to run claims
+  they survive individual thread exits and `execve`. If the current thread is ready, belongs
+  to that process and does not block the signal, it takes it on syscall return; otherwise `signal::send`
+  queues every unblocked thread and the first to run claims
   it. (Because there is only one vCPU, a woken thread claims the signal before
   user code can change its mask; a future multi-vCPU kernel would need mask
   retargeting.)

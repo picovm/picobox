@@ -8,6 +8,7 @@
 
 use crate::frame;
 use crate::fs::{Body, VnodeRef, new_owned, new_vnode};
+use crate::task::process;
 use crate::{Result, Unchecked, paging, uaccess};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -83,36 +84,12 @@ pub struct Mm {
     brk: u64,
 }
 
-/// The running process's space.
-pub(crate) fn mm() -> &'static mut Mm {
-    crate::task::mm_slot().as_ref().unwrap().get()
-}
-
 impl Drop for Mm {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
         paging::free_user_half(self.pml4);
         frame::release(self.pml4);
     }
-}
-
-/// A copy of the current space, for fork: both share its pages, read-only,
-/// until one of them writes; a shared mapping's stay writable in both.
-pub fn fork() -> Rc<Unchecked<Mm>> {
-    let cur = mm();
-    let new = Mm {
-        pml4: paging::new_page_table(),
-        exe: cur.exe.clone(),
-        argv: cur.argv.clone(),
-        vmas: cur.vmas.clone(),
-        start_brk: cur.start_brk,
-        brk: cur.brk,
-    };
-    for vma in &cur.vmas {
-        paging::share_pages(cur.pml4, new.pml4, vma.start, vma.end, vma.map.is_shared());
-    }
-    paging::activate(cur.pml4); // flush the TLB of the pages made read-only
-    Rc::new(Unchecked::new(new))
 }
 
 /// A fresh space for exec, of the program file `exe`. The old one is
@@ -122,13 +99,28 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     paging::activate(new.pml4);
-    *crate::task::mm_slot() = Some(Rc::new(Unchecked::new(new)));
+    *process().mm_slot() = Some(Rc::new(Unchecked::new(new)));
 }
 
-// The changes to the VMA list. They work on the space the syscall already
-// holds, so none of them takes `mm()` again while its caller holds it
-// (`Unchecked`'s rule).
 impl Mm {
+    /// A copy of the current space, for fork: both share its pages, read-only,
+    /// until one of them writes; a shared mapping's stay writable in both.
+    pub fn fork(&self) -> Rc<Unchecked<Mm>> {
+        let new = Mm {
+            pml4: paging::new_page_table(),
+            exe: self.exe.clone(),
+            argv: self.argv.clone(),
+            vmas: self.vmas.clone(),
+            start_brk: self.start_brk,
+            brk: self.brk,
+        };
+        for vma in &self.vmas {
+            paging::share_pages(self.pml4, new.pml4, vma.start, vma.end, vma.map.is_shared());
+        }
+        paging::activate(self.pml4); // flush the TLB of the pages made read-only
+        Rc::new(Unchecked::new(new))
+    }
+
     /// Map [start, end), joined to the VMAs beside it where `can_join` says.
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
         let at = self.vmas.partition_point(|other| other.start < start);
@@ -223,7 +215,7 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
 /// each allowing any of `prot`'s bits (0 accepts any mapping). This is
 /// where a page fault would map the pages.
 fn is_covered(addr: u64, len: u64, prot: u32) -> bool {
-    let vmas = &mm().vmas;
+    let vmas = &process().mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
     while at < end {
@@ -238,7 +230,7 @@ fn is_covered(addr: u64, len: u64, prot: u32) -> bool {
 // ## The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`, `madvise`, `mincore`
 
 pub fn brk(addr: u64) -> u64 {
-    let mm = mm();
+    let mm = process().mm();
     let old = mm.brk.next_multiple_of(PAGE_SIZE);
     if let Ok(new) = page_end(0, addr)
         && addr >= mm.start_brk
@@ -288,7 +280,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
             (vnode, may_write) => Map::Shared { vnode, offset: off, may_write },
         },
     };
-    let mm = mm();
+    let mm = process().mm();
     let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
         mm.find_gap(len)? // `addr` is only a hint, and not taken
     } else {
@@ -305,7 +297,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
 }
 
 pub fn munmap(addr: u64, len: u64) -> Result<u64> {
-    mm().unmap(addr, page_end(addr, len)?);
+    process().mm().unmap(addr, page_end(addr, len)?);
     Ok(0)
 }
 
@@ -322,7 +314,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let old_len = old_end - old;
-    let mm = mm();
+    let mm = process().mm();
     let at = mm.vmas.partition_point(|vma| vma.end <= old);
     // The range must lie inside one mapping.
     let Some(vma) = mm.vmas.get(at).filter(|v| v.start <= old && old_end <= v.end) else {
@@ -351,7 +343,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
-    let mm = mm();
+    let mm = process().mm();
     let vmas = &mm.vmas[overlapping(&mm.vmas, addr, end)];
     let read_only = |vma: &Vma| matches!(vma.map, Map::Shared { may_write: false, .. });
     if prot as u32 & PROT_WRITE != 0 && vmas.iter().any(read_only) {
@@ -375,7 +367,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
         return Ok(0);
     }
-    let mm = mm();
+    let mm = process().mm();
     let range = overlapping(&mm.vmas, addr, end);
     for vma in mm.vmas[range].iter().filter(|vma| !vma.map.is_shared()) {
         let (start, end) = (vma.start.max(addr), vma.end.min(end));
@@ -394,25 +386,23 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let n = (end - addr) / PAGE_SIZE;
     let out = uaccess::bytes_mut(vec, n as usize)?;
     let pages = (addr..end).step_by(PAGE_SIZE as usize);
+    let pml4 = process().mm().pml4;
     for (b, page) in out.iter_mut().zip(pages) {
-        // The space isn't held across the write, because a fault there takes
-        // it.
-        let present = paging::translate(mm().pml4, page).is_some();
-        *b = present as u8;
+        *b = paging::translate(pml4, page).is_some() as u8;
     }
     Ok(0)
 }
 
 /// Map [start, end) from a file, or zeroed (the ELF loader).
 pub fn map_fixed(start: u64, end: u64, prot: u32, map: Map) {
-    let mm = mm();
+    let mm = process().mm();
     mm.unmap(start, end);
     mm.insert(start, end, prot, map);
 }
 
 /// The brk heap starts at `end`, after the program.
 pub fn set_brk(end: u64) {
-    let mm = mm();
+    let mm = process().mm();
     mm.start_brk = end.next_multiple_of(PAGE_SIZE);
     mm.brk = mm.start_brk;
 }
@@ -514,7 +504,7 @@ pub fn shmat(id: u64, addr: u64, flags: u64) -> Result<u64> {
     let len = page_end(0, vnode.borrow().stat.size)?;
     let may_write = flags & SHM_RDONLY == 0;
     let prot = if may_write { RW } else { PROT_READ };
-    let mm = mm();
+    let mm = process().mm();
     let start = mm.find_gap(len)?;
     mm.insert(start, start + len, prot, Map::Shared { vnode, offset: 0, may_write });
     Ok(start)
@@ -525,7 +515,7 @@ pub fn shmat(id: u64, addr: u64, flags: u64) -> Result<u64> {
 /// VMAs there).
 pub fn shmdt(addr: u64) -> Result<u64> {
     let Some(Vma { start, map: Map::Shared { vnode, offset: 0, .. }, .. }) =
-        vma_at(&mm().vmas, addr)
+        vma_at(&process().mm().vmas, addr)
     else {
         return Err(EINVAL);
     };
@@ -576,7 +566,7 @@ pub enum Fault {
 /// The page tables follow the VMAs lazily: the first touch of a page faults
 /// here. Returns why it can't be mapped, if it can't.
 pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
-    let mm = mm();
+    let mm = process().mm();
     let Some(vma) = vma_at(&mm.vmas, addr) else { return Err(Fault::Segv) };
     let page = frame::page_start(addr);
     // Any of these bits permits the access (a read of an execute-only page
@@ -703,7 +693,7 @@ fn map_around(
 /// Where `addr` is for every process, if it is in a shared mapping and
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn shared_phys(addr: u64) -> Option<u64> {
-    let mm = mm();
+    let mm = process().mm();
     vma_at(&mm.vmas, addr).filter(|vma| vma.map.is_shared())?;
     paging::translate(mm.pml4, frame::page_start(addr)).map(|frame| frame + addr % PAGE_SIZE)
 }

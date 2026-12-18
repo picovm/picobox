@@ -4,7 +4,7 @@
 
 use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, VnodeRef};
-use crate::task::{self, files};
+use crate::task::process;
 use crate::wait::{self, BLOCK, Key};
 use crate::{Result, Unchecked, uaccess};
 use alloc::vec::Vec;
@@ -35,14 +35,23 @@ struct Fd {
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
-    cwd: VnodeRef,
-    root: VnodeRef,
+    pub cwd: VnodeRef,
+    pub root: VnodeRef,
     umask: u32,
     /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
     pub nofile: usize,
 }
 
 impl Files {
+    fn slot(&mut self, fd: u64) -> Result<&mut Fd> {
+        self.fds.get_mut(number(fd)).and_then(Option::as_mut).ok_or(EBADF)
+    }
+
+    /// Each open fd and its file, in order (/proc/self/fd's entries).
+    pub fn open_fds(&self) -> impl Iterator<Item = (usize, &OpenFileRef)> + Clone {
+        self.fds.iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
+    }
+
     pub fn fork(&mut self) -> Self {
         // A closed high fd can leave a long empty tail. Keep the parent's capacity.
         while let Some(None) = self.fds.last() {
@@ -69,7 +78,7 @@ pub fn init() -> Files {
 }
 
 pub fn close(fd: u64) -> Result<u64> {
-    let entry = fds().get_mut(number(fd)).ok_or(EBADF)?;
+    let entry = process().files().fds.get_mut(number(fd)).ok_or(EBADF)?;
     // Taken out before it drops, as in `install_at`.
     entry.take().ok_or(EBADF)?;
     Ok(0)
@@ -78,45 +87,35 @@ pub fn close(fd: u64) -> Result<u64> {
 /// Close fds `first` through `last`. Python's subprocess
 /// closes all but the child's fds this way, and a process's end closes all.
 pub fn close_range(first: u32, last: u32) {
-    let end = (last as usize + 1).min(fds().len());
+    let end = (last as usize + 1).min(process().files().fds.len());
     // Each file drops only once it is out of its slot, as in `install_at`,
     // and the table is taken afresh for each, because the drop may walk
     // /proc/self/fd, which takes the table.
     for fd in first as usize..end {
-        drop(fds()[fd].take());
+        drop(process().files().fds[fd].take());
     }
 }
 
-pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
+/// dup2 (no flags) onto itself preserves close-on-exec. dup3 rejects it.
+pub fn dup_to(fd: u64, new: u64, flags: Option<u64>) -> Result<u64> {
     let file = hold(fd)?;
     let new = number(new);
-    if new >= files().nofile {
+    let same = number(fd) == new;
+    if same && flags.is_none() {
+        return Ok(new as u64);
+    }
+    if new >= process().files().nofile {
         return Err(EBADF);
     }
-    if number(fd) == new {
+    if same {
         return Err(EINVAL);
     }
-    install_at(new, file, flags as u32 & O_CLOEXEC != 0);
+    install_at(new, file, flags.unwrap_or(0) as u32 & O_CLOEXEC != 0);
     Ok(new as u64)
 }
 
-/// dup2 onto the same fd changes nothing (its close-on-exec stays).
-pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    let to = number(new);
-    if number(fd) == to {
-        hold(fd)?;
-        return Ok(to as u64);
-    }
-    dup3(fd, new, 0)
-}
-
 pub fn hold(fd: u64) -> Result<OpenFileRef> {
-    Ok(slot(fd)?.file.clone())
-}
-
-/// fd's file, not held: for a call done with it before anything can close it.
-pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
-    Ok(&slot(fd)?.file)
+    Ok(process().files().slot(fd)?.file.clone())
 }
 
 /// Put `file` at the lowest free fd >= `min`, if below the limit.
@@ -129,7 +128,7 @@ pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
 /// The lowest free fd from `min`, or EMFILE if it is past the limit. `min`
 /// is an int (F_DUPFD's), so the search can't overflow.
 pub fn lowest_free(min: usize) -> Result<usize> {
-    let Files { fds, nofile, .. } = files();
+    let Files { fds, nofile, .. } = process().files();
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
     if fd >= *nofile { Err(EMFILE) } else { Ok(fd) }
 }
@@ -151,25 +150,11 @@ pub fn install_backing(backing: Backing, access: u32, flags: u32) -> Result<u64>
     install(open_file(backing, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }
 
-/// Each open fd and its file, in order (/proc/self/fd's entries).
-pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> + Clone {
-    fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
-}
-
 /// Close the close-on-exec fds, each taken afresh, as in `close_range`.
 pub fn close_on_exec() {
-    for fd in 0..fds().len() {
-        drop(fds()[fd].take_if(|f| f.cloexec));
+    for fd in 0..process().files().fds.len() {
+        drop(process().files().fds[fd].take_if(|f| f.cloexec));
     }
-}
-
-fn fds() -> &'static mut Vec<Option<Fd>> {
-    &mut files().fds
-}
-
-/// fd's entry, if it is open.
-fn slot(fd: u64) -> Result<&'static mut Fd> {
-    fds().get_mut(number(fd)).and_then(Option::as_mut).ok_or(EBADF)
 }
 
 /// An fd as an index of the table. An fd is an int, so a register's
@@ -180,7 +165,7 @@ fn number(fd: u64) -> usize {
 
 /// Put `file` at `fd`, growing the table.
 pub fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
-    let fds = fds();
+    let fds = &mut process().files().fds;
     fds.resize(fds.len().max(fd + 1), None);
     // The old file drops only once it is out of its slot, because its drop
     // may walk /proc/self/fd/N (`Pty::drop`), which must find the new one.
@@ -190,34 +175,35 @@ pub fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
 // ## The working directory, root, and umask
 
 pub fn umask(mask: u64) -> u64 {
-    let old = core::mem::replace(&mut files().umask, mask as u32 & 0o777);
+    let old = core::mem::replace(&mut process().files().umask, mask as u32 & 0o777);
     old as u64
 }
 
 /// `mode`'s permission bits as a new file gets them, under the umask.
 pub fn umasked(mode: u32) -> u32 {
-    mode & 0o7777 & !files().umask
+    mode & 0o7777 & !process().files().umask
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
+    process().files().cwd = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
     Ok(0)
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    files().cwd = fs::as_dir(fs::vnode_of_fd(fd)?)?;
+    process().files().cwd = fs::as_dir(fs::vnode_of_fd(fd)?)?;
     Ok(0)
 }
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
+    process().files().root = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
     Ok(0)
 }
 
 /// getcwd: a path of any length (Linux's past PATH_MAX is ENAMETOOLONG).
 pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
-    let mut path = fs::path_of(&cwd());
+    let files = process().files();
+    let mut path = fs::path_of(&files.cwd, &files.root);
     path.push(0);
     if path.len() > size as usize {
         return Err(ERANGE);
@@ -226,27 +212,22 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     Ok(path.len() as u64)
 }
 
-pub fn cwd() -> VnodeRef {
-    files().cwd.clone()
-}
-
-/// Where the running process's paths start: `/` unless it chroot'ed.
-pub fn root_dir() -> VnodeRef {
-    files().root.clone()
-}
-
 // ## fcntl and ioctl
 
 /// The type byte of a socket's own ioctls (<linux/sockios.h>).
 const SOCK_IOC_TYPE: u32 = 0x89;
 
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
-    let f = hold(fd)?;
+    let entry = process().files().slot(fd)?;
+    let f = entry.file.clone();
     match cmd as u32 {
         // An int, as Linux takes it.
         F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as u32 as usize, cmd as u32 == F_DUPFD_CLOEXEC),
-        F_GETFD => Ok(if slot(fd)?.cloexec { FD_CLOEXEC as u64 } else { 0 }),
-        F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
+        F_GETFD => Ok(if entry.cloexec { FD_CLOEXEC as u64 } else { 0 }),
+        F_SETFD => {
+            entry.cloexec = arg as u32 & FD_CLOEXEC != 0;
+            Ok(0)
+        }
         F_SETFL => {
             let mut f = f.borrow_mut();
             let settable = O_NONBLOCK | O_APPEND;
@@ -263,9 +244,13 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
 }
 
 pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
-    let f = hold(fd)?;
+    let entry = process().files().slot(fd)?;
+    let f = entry.file.clone();
     match req as u32 {
-        FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
+        FIOCLEX | FIONCLEX => {
+            entry.cloexec = req as u32 == FIOCLEX;
+            Ok(0)
+        }
         FIONBIO => {
             let on = uaccess::read_struct::<u32>(arg)? != 0;
             let mut f = f.borrow_mut();
@@ -290,11 +275,6 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             _ => Err(missing!(ENOTTY, "ioctl {req:#x}")),
         },
     }
-}
-
-fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
-    slot(fd)?.cloexec = cloexec;
-    Ok(0)
 }
 
 // ## Record locks (fcntl's), let go at a close
@@ -333,7 +313,7 @@ impl Drop for Fd {
         let Some(ino) = self.file.borrow().vnode().map(|vnode| vnode.borrow().ino) else {
             return;
         };
-        let pid = task::process().pid;
+        let pid = process().pid;
         let run = run_of(locks, ino);
         if locks.extract_if(run, |l| l.pid == pid).count() > 0 {
             wait::wake(Key::Ino(ino));
@@ -365,7 +345,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     if cmd != F_GETLK && wrong_mode {
         return Err(EBADF);
     }
-    let (pid, ino) = (task::process().pid, f.vnode().map(|vnode| vnode.borrow().ino));
+    let (pid, ino) = (process().pid, f.vnode().map(|vnode| vnode.borrow().ino));
     let base = match (asked.l_whence as u32, &f.backing) {
         (SEEK_SET, _) => 0,
         (SEEK_CUR, Backing::File { pos, .. } | Backing::Dir { pos, .. }) => *pos,
@@ -457,7 +437,8 @@ static WHOLE_LOCKS: Unchecked<Vec<WholeLock>> = Unchecked::new(Vec::new());
 /// waits until one on the file is let go. A conversion lets go of the open
 /// file's own lock first, so a failed one leaves none, as Linux's.
 pub fn flock(fd: u64, op: u32) -> Result<u64> {
-    let f = file(fd)?.borrow();
+    let file = hold(fd)?;
+    let f = file.borrow();
     let exclusive = match op & !LOCK_NB {
         LOCK_UN => None,
         LOCK_SH => Some(false),

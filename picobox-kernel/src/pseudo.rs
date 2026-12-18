@@ -151,7 +151,7 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
             if !is_borrowable(&file) {
                 return Err(ELOOP);
             }
-            Ok(if link { fd_link(&file) } else { as_vnode(&file) })
+            Ok(if link { fd_link(&file, &task::process().files().root) } else { as_vnode(&file) })
         }
         _ => {
             let tid = text.and_then(|n| n.parse().ok());
@@ -191,7 +191,10 @@ pub fn proc_stat(file: ProcNode, st: &mut stat) {
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
 fn fd_entries() -> Dir {
-    let fds = fd::open_fds().map(|(n, f)| (format!("{n}").into_bytes().into(), fd_link(f)));
+    let files = task::process().files();
+    let fds = files
+        .open_fds()
+        .map(|(n, f)| (format!("{n}").into_bytes().into(), fd_link(f, &files.root)));
     Dir::of(&[], fds)
 }
 
@@ -212,7 +215,9 @@ fn maps() -> Vec<u8> {
     // The last file's path: a library's segments are mappings of one file
     // in a row, so its path is found once.
     let mut last: Option<(&VnodeRef, Vec<u8>)> = None;
-    for v in &mm::mm().vmas {
+    let p = task::process();
+    let root = p.files().root.clone();
+    for v in &p.mm().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path): (u64, u64, &[u8]) = match &v.map {
@@ -221,7 +226,7 @@ fn maps() -> Vec<u8> {
             Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } => {
                 let path = match last.take() {
                     Some((file, path)) if Rc::ptr_eq(file, vnode) => path,
-                    _ if fs::has_name(vnode) => fs::path_of(vnode),
+                    _ if fs::has_name(vnode) => fs::path_of(vnode, &root),
                     // A file with no name in the tree is shared anonymous
                     // memory's (never named), and Linux names it so.
                     _ => b"/dev/zero (deleted)".to_vec(),
@@ -247,12 +252,12 @@ fn pid_dir(pid: u32) -> VnodeRef {
 /// and task only the running process's; mounts and mountinfo links to
 /// /proc's, which our layer holds.
 fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
+    let mine = pid == task::process().pid;
     let p = task::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
         task::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
         _ => None, // a zombie's
     };
-    let mine = pid == task::process().pid;
     let (mode, body) = match name {
         b"exe" => {
             let exe = space.map_or_default(|s| fs::program_path(&s.exe));
@@ -346,12 +351,12 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 /// /proc/self/fd/N where a walk ends without following it (lstat,
 /// readlink, a listing): a link to its file's path, or to "kind:[ino]" for
 /// a nameless file. Followed, it is the file itself, not its path walked.
-fn fd_link(file: &OpenFileRef) -> VnodeRef {
+fn fd_link(file: &OpenFileRef, root: &VnodeRef) -> VnodeRef {
     let f = file.borrow();
     let nameless = |kind| format!("{kind}:[{}]", as_vnode(file).borrow().ino).into_bytes();
     let target = match &f.backing {
         Backing::File { vnode, .. } | Backing::Dir { vnode, .. } if fs::has_name(vnode) => {
-            fs::path_of(vnode)
+            fs::path_of(vnode, root)
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
         Backing::Pty(end) if let Some(path) = end.path() => path,

@@ -297,24 +297,6 @@ fn bucket(key: Key) -> usize {
 /// two because `bucket` takes as many of the hash's bits (8).
 const BUCKETS: usize = 256;
 
-/// A signal was sent that the threads `open` names don't block. If the
-/// current thread is running and open, it takes the signal, as on Linux.
-/// Otherwise each open thread is queued and its wait ends; the first to run
-/// takes the signal and the rest are passed over (`next_runnable`), so one
-/// that blocks it again first (its ppoll's mask put back) leaves it to
-/// another.
-pub(crate) fn interrupt(tasks: &mut Tasks, open: impl Fn(&Thread) -> bool) {
-    let me = &tasks.threads[tasks.current];
-    if open(me) && matches!(me.run, Run::Ready) {
-        return;
-    }
-    for i in 0..tasks.threads.len() {
-        if open(&tasks.threads[i]) {
-            tasks.enqueue(i);
-        }
-    }
-}
-
 /// If thread `t` waits, its wait ends for a signal's handler. Returns true
 /// if its syscall then fails with EINTR rather than running again; only a
 /// `restart` (SA_RESTART) of a `Wait::Restartable` (or of a vfork parent's
@@ -440,7 +422,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             // Without a timeout a handler with SA_RESTART runs it again; with
             // one, it ends (Linux would restart it with the time left).
             let kind = if deadline.is_none() { Wait::Restartable } else { Wait::Timed(deadline) };
-            t.run = Run::Waiting { kind, woke: Woke::No };
+            current().run = Run::Waiting { kind, woke: Woke::No };
             wait_on(Key::Futex(futex_key(addr, op)));
             Err(BLOCK)
         }

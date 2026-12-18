@@ -6,7 +6,7 @@ use crate::arch::{Context, Regs, XSTATE_BV};
 use crate::sched::reschedule;
 use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::wait::{Key, end_for_signal, interrupt, wait_on, wait_until, wake};
+use crate::wait::{Key, end_for_signal, wait_on, wait_until, wake};
 use crate::{Result, time, uaccess};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -86,20 +86,19 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let new = if new == 0 { None } else { Some(uaccess::read_struct::<Action>(new)?) };
-    let action = process().signals.action(sig);
-    uaccess::write_unless_null(old, action)?;
+    let previous = *process().signals.action(sig);
+    uaccess::write_unless_null(old, &previous)?;
     if let Some(new) = new {
         if new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0 {
             missing!("SA_NODEFER and SA_RESETHAND (ignored)");
         }
-        *action = new;
+        *process().signals.action(sig) = new;
     }
     Ok(0)
 }
 
 pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
-    let t = current();
-    let mask = t.signals.mask;
+    let mask = current().signals.mask;
     if set != 0 {
         let set = uaccess::read_struct::<u64>(set)?;
         let new = match how as u32 {
@@ -108,7 +107,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             SIG_SETMASK => set,
             _ => return Err(EINVAL),
         };
-        t.signals.mask = new & !UNBLOCKABLE;
+        current().signals.mask = new & !UNBLOCKABLE;
     }
     uaccess::write_unless_null(old, &mask).map(|_| 0)
 }
@@ -290,7 +289,17 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
         }
         None => list[first].process.get().signals.pending |= bit(sig),
     }
-    interrupt(tasks, |t| live(t) && t.signals.mask & bit(sig) == 0);
+    // Prefer the running thread. Otherwise queue every candidate so that
+    // if the first restores a blocking ppoll mask, another can take it.
+    let accepts = |t: &Thread| live(t) && t.signals.mask & bit(sig) == 0;
+    let me = &list[tasks.current];
+    if !me.is_ready() || !accepts(me) {
+        for i in 0..list.len() {
+            if accepts(&tasks.threads[i]) {
+                tasks.enqueue(i);
+            }
+        }
+    }
     wake(Key::Process(pid));
 }
 
@@ -415,25 +424,24 @@ pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
         return 0;
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..MC_REGS].try_into().unwrap());
-    let t = current();
-    t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
+    current().signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
-        0 => t.context.set_area(None),
-        fp => uaccess::read_struct(fp).is_ok_and(|area| t.context.set_area(Some(area))),
+        0 => current().context.set_area(None),
+        fp => uaccess::read_struct(fp).is_ok_and(|area| current().context.set_area(Some(area))),
     };
     if !restored {
         end_process(SIGSEGV);
         return 0;
     }
-    t.context.restore_fpu_and_bases();
+    current().context.restore_fpu_and_bases();
     regs.rax // the syscall's result becomes rax, so return the restored one
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
-    let t = current();
-    uaccess::write_unless_null(old, &t.signals.altstack)?;
+    let previous = current().signals.altstack.clone();
+    uaccess::write_unless_null(old, &previous)?;
     if new != 0 {
-        t.signals.altstack = uaccess::read_struct(new)?;
+        current().signals.altstack = uaccess::read_struct(new)?;
     }
     Ok(0)
 }
@@ -488,11 +496,12 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 /// third word of its siginfo: a fault's si_addr, or a sent signal's sender
 /// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL.
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
-    let t = current();
-    let Action { handler, flags, restorer, mask } = *process().signals.action(sig);
-    if handler == SIG_DFL && is_killed_by_default(process().pid, sig) {
+    let p = process();
+    let Action { handler, flags, restorer, mask } = *p.signals.action(sig);
+    if handler == SIG_DFL && is_killed_by_default(p.pid, sig) {
         return kill_current(regs, sig);
     }
+    let t = current();
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (for a signal that does nothing) or SIG_IGN: the next
         // signal is looked at, under the same mask, as Linux's get_signal
@@ -541,17 +550,19 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     ucontext[MC_ERR..][..4].copy_from_slice(&[regs.error, regs.vector, old_mask, cr2]);
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
+    let area = fpstate(&t.context);
     info_words[..4].copy_from_slice(&siginfo(sig, code, addr));
     // If the frame can't go on the stack (overflowed, or never set up),
     // the process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    let written = uaccess::write_struct(sp, &words).is_ok()
-        && uaccess::write_struct(fp, &fpstate(&t.context)).is_ok();
+    let written =
+        uaccess::write_struct(sp, &words).is_ok() && uaccess::write_struct(fp, &area).is_ok();
     if !written {
         return kill_current(regs, SIGSEGV);
     }
     // The handler starts with a fresh FPU, every exception masked, as on
     // Linux (the program's state is in the frame). Otherwise an exception
     // the program unmasked would trap again in the handler's own float code.
+    let t = current();
     t.context.set_area(None);
     t.context.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);

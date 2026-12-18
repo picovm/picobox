@@ -292,6 +292,11 @@ pub fn run() -> u64 {
         same == fd as i64,
         -dup3 == EINVAL as i64
     );
+    for request in [guest::ioctl::FIONCLEX, guest::ioctl::FIOCLEX] {
+        let rc = guest::syscall3(__NR_ioctl, fd, request as u64, 0);
+        let flags = guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0);
+        println!("ioctl: {rc}, fd flags {flags}");
+    }
     // An fd is an int: a number's upper half is ignored, by dup2 and dup3
     // as by the rest (fd 50, and fd itself).
     let high = 1 << 32;

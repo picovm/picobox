@@ -44,6 +44,8 @@ statx 0: file 644 size 12
 NULL path: EFAULT true true
 closed: true true
 dup2 onto itself: true, cloexec 1; dup3: EINVAL true
+ioctl: 0, fd flags 0
+ioctl: 0, fd flags 1
 dup2 onto an upper half set: 50, onto itself true; dup3 onto itself EINVAL true
 close_range of upper halves set: true false
 splice of 0: 0; an offset on a pipe: ESPIPE true

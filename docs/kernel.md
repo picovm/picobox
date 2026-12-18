@@ -15,7 +15,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 | `frame.rs` | Physical frame allocation and reference counts. | [memory.md](memory.md) |
 | `heap.rs` | Kernel heap in the kernel's first GiB. | [memory.md](memory.md) |
 | `hypercall.rs` | VMM interface: hypercalls, output, exit, and logging (`log!`, `missing!`). Boot channels are exposed as sockets (`socket::boot_channel`, `inet::read_control`). | here, [vmm.md](vmm.md) |
-| **Memory** | *Depends on the machine and image files (`fs.rs`); queries `task::mm_slot`, `file::mappable`, and `task::process`.* | |
+| **Memory** | *Depends on the machine and image files (`fs.rs`); queries `file::mappable` and `task::process`.* | |
 | `mm.rs` | Process address spaces: VMAs, `mmap`, page faults, `brk`, and System V shared memory. | [memory.md](memory.md) |
 | `uaccess.rs` | In-place access to user memory, probed first: a bad address is `EFAULT` before the syscall acts. | here |
 | **Processes** | *Depends on memory, the machine, and files (for `exec` and fd tables).* | |
@@ -52,7 +52,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 
 Two rules are enforced by convention rather than the Rust compiler:
 
-1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` returns `&'static mut` and `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including any access to user memory, which can trigger a page fault and re-enter `mm()`.
+1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` borrows its receiver. The global `current()` and `process()` still return `&'static mut`. The process lends out its address space and file table through `Process::mm` and `Process::files`. Meanwhile `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including any access to user memory, which can trigger a page fault and re-enter `process().mm()`.
 2. **Waiting and readiness**: A file's readiness check (`ready`, a pipe's `room`, or a host socket's `await_channel`) must register its wait keys *before* testing readiness, regardless of whether it turns out to be ready ([processes.md](processes.md)). Naming keys only when not ready causes lost wake-ups. A listener registers its own key (woken by `connect`); an unconnected socket registers none and is always ready (`POLLHUP`).
 
 ## The kernel's words
@@ -101,7 +101,7 @@ Every `unsafe` operation is wrapped in its own block with a `// SAFETY:` comment
 
 Unchecked invariants the kernel relies on:
 
-- **`Unchecked` aliasing**: single CPU, no preemption, no interrupts, and no `&mut` from `Unchecked::get` (or helpers like `process()`, `files()`, `mm()`, `current()`) held across any call that could re-enter the same static—including user memory accesses that may fault into `mm()`.
+- **`Unchecked` aliasing**: single CPU, no preemption, no interrupts, and no `&mut` from `Unchecked::get` (or helpers like `process()` and `current()`) held across any call that could re-enter the same static—including user memory accesses that may fault into `process().mm()`.
 - **User memory slices**: `uaccess` slices are probed first, so every page of one stays mapped for the rest of the syscall; two slices in one syscall may overlap.
 - **`Fd` drop ordering**: dropping an `Fd` releases record locks via `process()`, so fds are never dropped while holding `&mut` to a process or thread (`end_process` and `begin_new_exec` close fds first).
 

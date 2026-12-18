@@ -187,7 +187,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getpgrp => task::getpgid(0),
         __NR_setpgid => task::setpgid(a0, a1),
         __NR_setsid => task::setsid(),
-        __NR_arch_prctl => task::arch_prctl(&mut task::current().context, a0, a1),
+        __NR_arch_prctl => task::arch_prctl(a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
         // checks take its failure to mean a debugger.
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
@@ -337,8 +337,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
             Ok(0)
         }
         __NR_dup => fd::install(fd::hold(a0)?, 0, false),
-        __NR_dup3 => fd::dup3(a0, a1, a2),
-        __NR_dup2 => fd::dup2(a0, a1),
+        __NR_dup3 => fd::dup_to(a0, a1, Some(a2)),
+        __NR_dup2 => fd::dup_to(a0, a1, None),
         __NR_fcntl => fd::fcntl(a0, a1, a2),
         __NR_ioctl => fd::ioctl(a0, a1, a2),
         __NR_umask => Ok(fd::umask(a0)),

@@ -10,6 +10,7 @@ use crate::fd;
 use crate::file::{Backing, OpenFile, OpenFileRef};
 use crate::inet::{self, Await};
 use crate::sched;
+use crate::task::process;
 use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Result, signal, time, uaccess};
 use alloc::rc::{Rc, Weak};
@@ -29,7 +30,7 @@ const FD_SETSIZE: usize = __FD_SETSIZE as usize;
 /// poll and ppoll: wait for any of `count` struct pollfds, where `count`
 /// is at most RLIMIT_NOFILE's soft limit, as on Linux.
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
-    if count > crate::task::files().nofile as u64 {
+    if count > process().files().nofile as u64 {
         return Err(EINVAL);
     }
     // The pollfds are read and written in place, not a struct at a time.
@@ -37,7 +38,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     let fds = uaccess::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
         let (fd, events) = fd_and_events(p);
-        let channel = fd::file(fd as u64).ok()?.borrow().channel()?;
+        let channel = fd::hold(fd as u64).ok()?.borrow().channel()?;
         Some(Await { channel, events })
     };
     inet::poll_ready(fds.iter().filter_map(channel));
@@ -85,7 +86,7 @@ pub fn pselect6(n: u64, sets: [u64; 3], timeout: u64, mask_arg: u64) -> Result<u
 pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     // Linux reads the sets up to its table's end, past FD_SETSIZE too.
     let past = |(fd, _): (usize, _)| fd >= FD_SETSIZE;
-    if n as usize > FD_SETSIZE && fd::open_fds().any(past) {
+    if n as usize > FD_SETSIZE && process().files().open_fds().any(past) {
         return Err(missing!(EINVAL, "select past fd {FD_SETSIZE}"));
     }
     let n = (n as usize).min(FD_SETSIZE);
@@ -105,12 +106,12 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
         Some(Await { channel, events: read | write })
     };
     let is_wanted = |fd: usize| want.iter().any(|s| has(s, fd));
-    let open = fd::open_fds().take_while(|&(fd, _)| fd < n);
+    let open = process().files().open_fds().take_while(|&(fd, _)| fd < n);
     inet::poll_ready(open.filter(|&(fd, _)| is_wanted(fd)).filter_map(channel));
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let mut found = 0;
     for fd in (0..n).filter(|&fd| is_wanted(fd)) {
-        let ready = fd::file(fd as u64)?.borrow().ready();
+        let ready = fd::hold(fd as u64)?.borrow().ready();
         // A hangup or an error counts as ready to read, as on Linux (a
         // pipe's error is writable already).
         for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {

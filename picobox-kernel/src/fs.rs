@@ -7,6 +7,7 @@
 use crate::file::as_vnode;
 use crate::frame;
 use crate::pseudo::{self, ProcNode};
+use crate::task::process;
 use crate::time::SEC;
 use crate::{Result, Unchecked, fd, uaccess};
 use alloc::borrow::Cow;
@@ -172,13 +173,12 @@ impl Dir {
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let image = self.image;
-        let meta: &'static Meta = &FS.get().image;
-        let of_image = move |e: &'static Dirent| (meta.name(e), e.ino() as u64, e.ty());
+        let of_image = |e: &'static Dirent| (FS.get().image.name(e), e.ino() as u64, e.ty());
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
         let skip = match after {
             None => 0,
-            Some(name) => match meta.search(image, name) {
+            Some(name) => match FS.get().image.search(image, name) {
                 Ok(at) => at + 1,
                 Err(at) => at,
             },
@@ -206,7 +206,7 @@ impl Dir {
                 (None, None) => return None,
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
-                (Some(e), Some((key, (name, _)))) => meta.order(e, *key, name).is_lt(),
+                (Some(e), Some((key, (name, _)))) => FS.get().image.order(e, *key, name).is_lt(),
             };
             if !from_image {
                 let (_, (name, vnode)) = added.next().unwrap();
@@ -429,9 +429,11 @@ impl Drop for Vnode {
 /// in its slot in `Fs.image_vnodes`. Its number is its place there (from
 /// 1, because 0 means no inode, which glibc's readdir skips).
 fn from_image(ino: u32, name: Name) -> VnodeRef {
-    let meta = FS.get().image;
-    let inode = image_inode(ino);
-    let body = match perm_at(inode.stat.perm_index).mode & S_IFMT {
+    let fs = FS.get();
+    let meta = &fs.image;
+    let inode = &meta.inodes[ino as usize];
+    let ty = fs.perms[inode.stat.perm_index as usize].mode & S_IFMT;
+    let body = match ty {
         S_IFDIR => Body::Dir(Dir { image: meta.children(inode), ..Dir::default() }),
         S_IFLNK => Body::Symlink(meta.target(inode).into()),
         S_IFCHR => Body::Dev(inode.off),
@@ -439,9 +441,9 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     };
     let n = Vnode { ino: ino as u64, stat: inode.stat, name, pinned: false, body };
     let vnode = Rc::new(RefCell::new(n));
-    FS.get().image_vnodes[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&vnode).cast_mut());
-    if is_dir(&vnode) {
-        let (dirs, last) = &mut FS.get().recent;
+    fs.image_vnodes[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&vnode).cast_mut());
+    if ty == S_IFDIR {
+        let (dirs, last) = &mut fs.recent;
         *last = (*last + 1) % dirs.len();
         // The directory it replaces drops once `dirs` is done with, as its
         // drop takes `FS`.
@@ -680,7 +682,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Lookup {
         return Lookup::Found { spot: None, vnode: vnode.clone() };
     }
     let Dir { image: children, hint, delta } = d;
-    let meta: &'static Meta = &FS.get().image;
+    let meta = &FS.get().image;
     // The name last found, or the one after it: fts (rm -rf, find) looks
     // up a directory's names in the order it read them.
     let is_name =
@@ -822,7 +824,7 @@ pub fn walk<T>(
                 if name == b".." && beneath.is_some_and(|b| Rc::ptr_eq(&dir, b)) {
                     return Err(EXDEV);
                 }
-                let up = name == b".." && !Rc::ptr_eq(&dir, &fd::root_dir());
+                let up = name == b".." && !Rc::ptr_eq(&dir, &process().files().root);
                 (Err(EINVAL), Some(if up { parent(&dir) } else { dir.clone() }))
             }
             // A process's names in /proc: none to make (ENOENT) or remove
@@ -857,7 +859,7 @@ pub fn walk<T>(
                 return Err(ELOOP);
             }
             *links += 1;
-            let from = if target.starts_with(b"/") { fd::root_dir() } else { dir };
+            let from = if target.starts_with(b"/") { process().files().root.clone() } else { dir };
             if end {
                 // Its target then wants a directory too.
                 let slash = path.ends_with(b"/");
@@ -892,9 +894,9 @@ pub fn walk_at<T>(
 ) -> Result<T> {
     let start = match dirfd as i32 {
         // An absolute path ignores dirfd, as Linux's.
-        _ if path.starts_with(b"/") => fd::root_dir(),
-        AT_FDCWD => fd::cwd(),
-        _ => fd::file(dirfd)?.borrow().vnode().ok_or(ENOTDIR)?.clone(),
+        _ if path.starts_with(b"/") => process().files().root.clone(),
+        AT_FDCWD => process().files().cwd.clone(),
+        _ => fd::hold(dirfd)?.borrow().vnode().ok_or(ENOTDIR)?.clone(),
     };
     let beneath = beneath.then(|| start.clone());
     let walked = walk(start, path, follow, beneath.as_ref(), &mut 0, last);
@@ -1274,7 +1276,7 @@ pub fn vnode_at(dirfd: u64, path: u64, flags: u64) -> Result<VnodeRef> {
 /// The file `fd` is open to: its vnode, or, for an anon file, one made for the
 /// call (`as_vnode`).
 pub fn vnode_of_fd(fd: u64) -> Result<VnodeRef> {
-    Ok(as_vnode(fd::file(fd)?))
+    Ok(as_vnode(&fd::hold(fd)?))
 }
 
 // ## Paths from vnodes: `path_of`, and a program's path
@@ -1302,13 +1304,14 @@ pub struct Program {
 /// directory's record), and a directory's names gone and added.
 pub fn diff() -> Vec<u8> {
     let mut out = Vec::new();
-    for &slot in FS.get().image_vnodes.iter().flatten() {
+    for i in 0..FS.get().image_vnodes.len() {
+        let Some(slot) = FS.get().image_vnodes[i] else { continue };
         let vnode = slot_vnode(slot);
         let n = vnode.borrow();
         if !n.pinned || n.stat.nlink == 0 {
             continue;
         }
-        let path = path_of(&vnode);
+        let path = path_of(&vnode, &process().files().root);
         let as_image = image_inode(n.ino as u32).stat;
         let but_names = Stat { nlink: as_image.nlink, ..n.stat };
         if n.is_copied() || but_names != as_image {
@@ -1328,15 +1331,14 @@ pub fn diff() -> Vec<u8> {
 
 /// The absolute path of a vnode, from its parents: a loop up them, not a
 /// call a level (the kernel's one stack has no guard below it).
-pub fn path_of(vnode: &VnodeRef) -> Vec<u8> {
+pub fn path_of(vnode: &VnodeRef, root: &VnodeRef) -> Vec<u8> {
     // Each named vnode from this one up, with room for a library's path at
     // once: maps prints one for each file mapped.
     let mut named = Vec::with_capacity(8);
     let mut vnode = vnode.clone();
-    let root = fd::root_dir();
     loop {
         let parent = parent(&vnode);
-        if Rc::ptr_eq(&parent, &vnode) || Rc::ptr_eq(&vnode, &root) {
+        if Rc::ptr_eq(&parent, &vnode) || Rc::ptr_eq(&vnode, root) {
             break;
         }
         named.push(vnode);
@@ -1371,8 +1373,9 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
 /// A program's path (/proc/self/exe), " (deleted)" after it once its names
 /// are all gone; by its vnode's (`path_of`) if exec found it nowhere.
 pub fn program_path(Program { file, name }: &Program) -> Vec<u8> {
-    let Some(name) = name else { return path_of(file) };
-    let mut path = path_of(&name.dir);
+    let root = &process().files().root;
+    let Some(name) = name else { return path_of(file, root) };
+    let mut path = path_of(&name.dir, root);
     if path.len() > 1 {
         path.push(b'/');
     }

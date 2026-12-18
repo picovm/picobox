@@ -149,16 +149,20 @@ pub(crate) fn find(pid: u32) -> Option<&'static mut Process> {
     processes().find(|p| p.pid == pid)
 }
 
-/// The running process's address space (`mm::mm` is the space itself).
-pub fn mm_slot() -> &'static mut Option<Rc<Unchecked<mm::Mm>>> {
-    let State::Live { mm, .. } = &mut process().state else { unreachable!() };
-    mm
-}
+impl Process {
+    pub fn mm_slot(&mut self) -> &mut Option<Rc<Unchecked<mm::Mm>>> {
+        let State::Live { mm, .. } = &mut self.state else { unreachable!() };
+        mm
+    }
 
-/// The running process's files.
-pub fn files() -> &'static mut fd::Files {
-    let State::Live { files, .. } = &mut process().state else { unreachable!() };
-    files
+    pub fn mm(&mut self) -> &mut mm::Mm {
+        self.mm_slot().as_ref().unwrap().get()
+    }
+
+    pub fn files(&mut self) -> &mut fd::Files {
+        let State::Live { files, .. } = &mut self.state else { unreachable!() };
+        files
+    }
 }
 
 // ## Made, replaced, ended, waited for: clone, exec's part, exit, wait
@@ -244,9 +248,6 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if !has(CLONE_THREAD) && exit_signal != SIGCHLD {
         missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");
     }
-    // Done before any borrow of the task table, because forking the space
-    // reaches the table (`mm::mm`).
-    let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
     let tid = new_tid(tasks);
     let me = &mut tasks.threads[tasks.current]; // not `current()`: `tasks` is held
@@ -258,12 +259,14 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     } else {
         let p = me.process.get();
         let State::Live { mm, files } = &mut p.state else { unreachable!() };
+        let space = mm.as_ref().unwrap();
+        let space = if has(CLONE_VM) { space.clone() } else { space.get().fork() };
         let child = Process {
             pid: tid,
             ppid: if has(CLONE_PARENT) { p.ppid } else { p.pid },
             pgid: p.pgid,
             signals: signal::for_new_process(&p.signals, clear),
-            state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.fork() },
+            state: State::Live { mm: Some(space), files: files.fork() },
             cred: p.cred,
             tty: p.tty.clone(),
         };
@@ -560,7 +563,7 @@ pub fn setsid() -> Result<u64> {
 pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (files().nofile as u64, fd::MAX_FDS as u64),
+        RLIMIT_NOFILE => (process().files().nofile as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
@@ -569,7 +572,7 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
         if soft > fd::MAX_FDS as u64 {
             return Err(EPERM);
         }
-        files().nofile = soft as usize;
+        process().files().nofile = soft as usize;
     } else if new != 0 {
         missing!("prlimit64 setting resource {resource}");
     }
@@ -599,7 +602,8 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
         PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NO_NEW_PRIVS | PR_SET_KEEPCAPS => Ok(0),
         PR_GET_DUMPABLE => Ok(1),
         PR_GET_NAME => {
-            uaccess::write_struct(arg, &current().comm)?;
+            let comm = current().comm;
+            uaccess::write_struct(arg, &comm)?;
             uaccess::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
         }
         _ => Err(missing!(EINVAL, "prctl {option}")),
@@ -614,12 +618,16 @@ const ARCH_GET_GS: u32 = 0x1004;
 /// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's wasm2c
 /// sandboxes). Kept in the thread's `context` too: with CR4.FSGSBASE off,
 /// only this and clone set them, so a switch needn't read them back.
-pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
+pub fn arch_prctl(code: u64, addr: u64) -> Result<u64> {
+    let arch = &mut current().context;
     let base = match code as u32 {
         ARCH_SET_FS => &mut arch.fs_base,
         ARCH_SET_GS => &mut arch.gs_base,
         // Wine's exception path reads gs's base back, into `addr`.
-        ARCH_GET_GS => return uaccess::write_struct(addr, &arch.gs_base).map(|_| 0),
+        ARCH_GET_GS => {
+            let gs = arch.gs_base;
+            return uaccess::write_struct(addr, &gs).map(|_| 0);
+        }
         _ => return Err(missing!(EINVAL, "arch_prctl {code:#x}")),
     };
     // Refused past the program's half, as Linux does, because a
