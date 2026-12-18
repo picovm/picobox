@@ -602,6 +602,30 @@ print(state())
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
 }
 
+/// A command past its timeout whose environment can't be asked to stop
+/// (its socket gone, its server up) raises, the server killed and reaped,
+/// not waited for with nothing to end it.
+#[test]
+fn a_timeout_whose_stop_fails_kills_its_server() {
+    let script = r#"
+import os, signal, sys, threading, picobox
+signal.alarm(60)  # a wait for the server never ends
+env = picobox.run(sys.argv[1])
+pid = record(env.name)["pid"]
+threading.Timer(0.5, os.unlink, [os.path.join(RUN, env.name + ".sock")]).start()
+try:
+    env.exec(["sleep", "1000"], timeout=2)
+    raise AssertionError("no timeout")
+except picobox.Timeout:
+    pass
+print("up" if os.path.exists(f"/proc/{pid}") else "gone")
+"#;
+    let script = [RECORDS, script].concat();
+    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{:?} {}", ran.status, String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
+}
+
 /// A `with` whose stop fails otherwise than by the environment being gone
 /// (a server stopped, which doesn't take the stop in its 10 s and is
 /// killed) raises, and still reaps its server.

@@ -177,13 +177,12 @@ impl Env {
             argv,
             env: env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect(),
         };
-        let stdin = stdin.unwrap_or_default();
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
         let flags = if stat { env::COUNTED } else { 0 };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let ran = py.detach(|| {
             // None for no input: no thread to send it.
-            let stdin = (!stdin.is_empty()).then(|| Box::new(io::Cursor::new(stdin)) as _);
+            let stdin = stdin.filter(|s| !s.is_empty()).map(|s| Box::new(io::Cursor::new(s)) as _);
             let mut signalled = None;
             let mut check = || {
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -328,17 +327,22 @@ impl Env {
         py.detach(|| self.end_detached())
     }
 
-    /// `end` where the GIL isn't held, or Python is gone.
+    /// `end` where the GIL isn't held, or Python is gone: the environment
+    /// stopped, then the `pbox` this process started, if any and not yet
+    /// waited for, killed if the stop failed, and waited for.
     fn end_detached(&self) -> io::Result<()> {
         if self.stopped.swap(true, Ordering::Relaxed) {
             let missing = format!("no such environment: {}", self.env.name());
             return Err(io::Error::new(io::ErrorKind::NotFound, missing));
         }
         let stopped = self.env.stop();
-        if stopped.is_err() {
-            self.kill();
+        let server = self.server.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut server) = server {
+            if stopped.is_err() {
+                let _ = server.kill();
+            }
+            let _ = server.wait();
         }
-        self.reap();
         stopped
     }
 
@@ -358,22 +362,6 @@ impl Env {
     fn server_pid(&self) -> Option<u32> {
         let server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         server.as_ref().map(Child::id)
-    }
-
-    /// Kill the `pbox` this process started, if any and not yet reaped.
-    fn kill(&self) {
-        let mut server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = server.as_mut() {
-            let _ = server.kill();
-        }
-    }
-
-    /// Wait for the `pbox` this process started, if any, once it has ended.
-    fn reap(&self) {
-        let server = self.server.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(mut server) = server {
-            let _ = server.wait();
-        }
     }
 }
 
