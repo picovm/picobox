@@ -121,6 +121,11 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 
 Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including `restore` and `replay`) pass `--end-with` so environments, snapshots, and their branches terminate automatically if the Python process exits or crashes. Branches outlive the environment or snapshot they were branched from while still ending with the Python process. A handle (from `run`, `branch`, `branches`, `snapshot`, `restore` or `replay`) also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
 
+A forked child can run commands on an inherited handle. Passing `timeout`
+to its `exec` raises `ValueError` before submission because a timeout
+stops the whole environment. Use `env.branch()` in the child for a copy
+that the child can stop. The branch still ends when the original owner exits.
+
 Because Linux delivers parent-death signals when the spawning *thread* exits, the module runs all spawns from a single dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). All API socket calls release the GIL.
 
 Install with `pip install picovm`: a release's wheel carries `pbox` and

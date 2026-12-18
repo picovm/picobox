@@ -311,6 +311,13 @@ env = picobox.run(sys.argv[1])
 snapshot = env.snapshot()
 child = os.fork()
 if child == 0:
+    try:
+        env.exec(["true"], timeout=5)
+    except ValueError as e:
+        assert "timeout" in str(e)
+    else:
+        os._exit(1)
+    assert env.exec(["true"]).exit_code == 0
     with env, snapshot:
         pass
     env.stop()

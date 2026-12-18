@@ -157,6 +157,8 @@ impl Env {
     /// which kills it as it ends a command (one spinning without
     /// syscalls runs on). A command that didn't finish raises with its
     /// `stdout` and `stderr` as far as they came.
+    /// A handle inherited by fork cannot set a timeout, since only the
+    /// owner may stop the environment.
     /// With `stat`, its guest instructions are counted (`instructions`).
     #[pyo3(signature = (argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=false))]
     #[allow(clippy::too_many_arguments)] // Python's keywords, each its own
@@ -171,6 +173,11 @@ impl Env {
         user: Option<String>,
         stat: bool,
     ) -> PyResult<Ran> {
+        if timeout.is_some() && self.owner != process::id() {
+            return Err(PyValueError::new_err(
+                "timeout requires an environment owned by this process",
+            ));
+        }
         let command = Exec {
             cwd: cwd.unwrap_or_default(),
             user: user.unwrap_or_default(),
