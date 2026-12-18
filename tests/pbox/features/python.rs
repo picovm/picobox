@@ -144,6 +144,18 @@ with picobox.run(image) as env:
     except picobox.Ended as e:
         assert "no such environment" in str(e), e
 
+# Each stop path releases the name before Python drops the handle.
+with picobox.run(image, name=env.name) as old:
+    del env
+    assert old.exec(["true"]).exit_code == 0
+new = picobox.run(image, name=old.name)
+del old
+assert new.exec(["true"]).exit_code == 0
+new.stop()
+with picobox.run(image, name=new.name) as replacement:
+    del new
+    assert replacement.exec(["true"]).exit_code == 0
+
 # memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
     with picobox.run(image, memory=memory) as env:

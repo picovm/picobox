@@ -18,6 +18,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -53,6 +54,8 @@ struct Env {
     /// The `pbox` serving it, if this process started it (`run`'s, not
     /// a branch's): waited for once it is stopped.
     server: Mutex<Option<Child>>,
+    /// Once stopped, the name can already belong to another environment.
+    stopped: AtomicBool,
     /// The pid of the process that made it, which stops it when dropped.
     owner: u32,
 }
@@ -201,8 +204,7 @@ impl Env {
                 // then the environment stopped, which ends the command.
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                     let threads = self.server_pid().map_or_default(threads);
-                    let _ = self.env.stop();
-                    self.reap();
+                    let _ = self.end_detached();
                     let why =
                         format!("Command timed out after {} seconds{threads}", timeout.unwrap());
                     Err(Timeout::new_err(why))
@@ -328,6 +330,10 @@ impl Env {
 
     /// `end` where the GIL isn't held, or Python is gone.
     fn end_detached(&self) -> io::Result<()> {
+        if self.stopped.swap(true, Ordering::Relaxed) {
+            let missing = format!("no such environment: {}", self.env.name());
+            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+        }
         let stopped = self.env.stop();
         if stopped.is_err() {
             self.kill();
@@ -339,7 +345,12 @@ impl Env {
     /// One of this process's, `server` the `pbox` serving it if this
     /// process started it (`run`'s, not a branch's).
     fn new(env: env::Env, server: Option<Child>) -> Env {
-        Env { env, server: Mutex::new(server), owner: process::id() }
+        Env {
+            env,
+            server: Mutex::new(server),
+            stopped: AtomicBool::new(false),
+            owner: process::id(),
+        }
     }
 
     /// The pid of the `pbox` this process started, if any (the lock let
