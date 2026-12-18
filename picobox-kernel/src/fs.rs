@@ -125,7 +125,8 @@ impl Delta {
 
     fn added(&self, key: u64, name: &[u8]) -> Option<&VnodeRef> {
         let names = self.added.get(&key)?;
-        names.iter().find(|(n, _)| **n == *name).map(|(_, vnode)| vnode)
+        let at = names.binary_search_by(|(n, _)| n.as_ref().cmp(name)).ok()?;
+        Some(&names[at].1)
     }
 
     fn add(&mut self, name: Box<[u8]>, vnode: VnodeRef) {
@@ -137,7 +138,8 @@ impl Delta {
     fn remove(&mut self, name: &[u8]) {
         let key = key(name);
         let names = self.added.get_mut(&key).unwrap();
-        names.retain(|(n, _)| **n != *name);
+        let at = names.binary_search_by(|(n, _)| n.as_ref().cmp(name)).unwrap();
+        names.remove(at);
         if names.is_empty() {
             self.added.remove(&key);
         }
