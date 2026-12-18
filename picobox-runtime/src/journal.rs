@@ -8,10 +8,10 @@
 //! (`Responder::respond`'s: stdin, the network, and the host's time where
 //! something came, `time.md`) as written into the call area, a length
 //! (u32) and those bytes; but a POLL's own timeout, which brings nothing,
-//! is held as its channel count alone, a u32 (`is_timed_out`,
-//! `timeout_channels`), and replay makes its response again. A branch's
-//! file holds only its own events: its journal is its parent's up to the
-//! end, then them (`read`).
+//! is held as its channel count alone, a u32 (`is_timed_out`, `event`),
+//! and replay makes its response again. A branch's file holds only its
+//! own events: its journal is its parent's up to the end, then them
+//! (`read`).
 
 use crate::{Exec, Run};
 use picobox_abi::*;
@@ -139,7 +139,7 @@ fn header(bytes: &[u8]) -> Header {
 }
 
 /// An event of a journal: a response and its data, or a POLL's own
-/// timeout, its channel count (`timeout_channels`).
+/// timeout, its channel count (`is_timed_out`).
 #[derive(Debug, PartialEq)]
 pub enum Event<'a> {
     Response(Response, &'a [u8]),
@@ -156,9 +156,10 @@ pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
 /// The next event of `events` (a `field`), or why there is none whole.
 pub(crate) fn event<'a>(events: &mut &'a [u8]) -> io::Result<Event<'a>> {
     let bytes = field(events)?;
-    Ok(match timeout_channels(bytes) {
-        Some(channels) => Event::Timeout(channels),
-        None => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
+    // A POLL's own timeout is 4 bytes, shorter than any response's head.
+    Ok(match bytes.try_into() {
+        Ok(channels) => Event::Timeout(u32::from_le_bytes(channels)),
+        Err(_) => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
     })
 }
 
@@ -217,12 +218,6 @@ pub(crate) fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
     let bytes = take(&mut rest, n as usize)?;
     *events = rest;
     Ok(bytes)
-}
-
-/// The channel count a POLL's own timeout's event holds (`is_timed_out`), if
-/// `event` is one: 4 bytes, shorter than any response's head.
-fn timeout_channels(event: &[u8]) -> Option<u32> {
-    event.try_into().ok().map(u32::from_le_bytes)
 }
 
 pub(crate) fn diverged(what: &str) -> io::Error {

@@ -169,7 +169,8 @@ impl<'a> Trace<'a> {
     /// Trace `vm` from now on, to `out`: its probe armed.
     pub fn start(vm: &Vm, out: &'a mut dyn Write) -> io::Result<Self> {
         probe(vm, &[HANDLE_SYSCALL])?;
-        let instructions = counter()?;
+        // 0: the count alone.
+        let instructions = open(PERF_COUNT_HW_INSTRUCTIONS, 0, None)?;
         Ok(Trace { pending: None, instructions, out })
     }
 
@@ -271,13 +272,6 @@ fn function(addr: u64) -> Option<&'static str> {
     let before = &KERNEL_SYMBOLS[..KERNEL_SYMBOLS.partition_point(|s| s.addr <= addr)];
     let covering = before.last().filter(|s| addr - s.addr < s.size);
     covering.map(|s| s.name)
-}
-
-/// A counter of this thread's guest instructions (perf's `instructions:G`),
-/// a read giving the count.
-fn counter() -> io::Result<File> {
-    let count_alone = 0;
-    open(PERF_COUNT_HW_INSTRUCTIONS, count_alone, None)
 }
 
 pub(crate) const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;

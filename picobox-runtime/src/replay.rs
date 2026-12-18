@@ -93,9 +93,9 @@ impl<H: HostIo> Responder for Replay<'_, H> {
                 (Response { op: POLL, channel: 0, result: 0, time: 0 }, &nothing_ready[..])
             }
         };
+        let at = self.at;
         let asked = Response::to(&call, 0, 0);
         if (asked.op, asked.channel) != (got.op, got.channel) {
-            let at = self.at;
             let asked = call_name(asked.op, asked.channel);
             let got = call_name(got.op, got.channel);
             return Err(diverged(&format!(
@@ -103,7 +103,6 @@ impl<H: HostIo> Responder for Replay<'_, H> {
             )));
         }
         if !fits(&call, &got, recorded.len()) {
-            let at = self.at;
             let why =
                 format!("event {at}: a response to {call:?} the guest can't be handed: {got:?}");
             return Err(diverged(&why));

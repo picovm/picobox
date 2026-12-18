@@ -47,8 +47,6 @@ pub(crate) fn write(
     let memory = snapshot.memory.guest_bytes();
     let extents = extents(memory, &snapshot.memory.mapped)?;
     let mut out = io::BufWriter::new(out);
-    // Its journal by its file name, as a branch's journal names its
-    // parent: beside it, a directory moved whole still restores.
     out.write_all(&journal::frame(&journal.branch()))?;
     out.write_all(&journal::frame(&Origin::Boot(header.clone())))?;
     out.write_all(&at.to_le_bytes())?;

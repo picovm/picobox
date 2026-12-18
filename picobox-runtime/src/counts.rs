@@ -104,8 +104,7 @@ impl Counts {
     /// What `counter` (a `timed_counter`, if this host has one) counted.
     pub fn read(counter: &Option<TimedCounter>) -> Counts {
         let unavailable = Counts { instructions: Count::Unavailable, branches: Count::Unavailable };
-        let read = counter.as_ref().and_then(|counter| timed_count(counter).ok());
-        read.unwrap_or(unavailable)
+        counter.as_ref().and_then(timed_count).unwrap_or(unavailable)
     }
 }
 
@@ -135,20 +134,21 @@ pub fn timed_counter() -> io::Result<TimedCounter> {
 /// was without the PMU's counters for a while (more events on a CPU than
 /// it has counters), so its counts are short. Not pinned: a pinned one,
 /// once it lost its counters, would read nothing for the rest of the run.
-/// Branches are unavailable where the host has no branch counter.
-pub(crate) fn timed_count(counter: &TimedCounter) -> io::Result<Counts> {
+/// Branches are unavailable where the host has no branch counter; None if
+/// the counter can't be read.
+fn timed_count(counter: &TimedCounter) -> Option<Counts> {
     // The group's read, a word each: its members' number, the time it was
     // enabled, the time it ran, then each member's count.
     const WORD: usize = 8;
     let has_branches = counter.branches.is_some();
     let words = if has_branches { 5 } else { 4 };
     let mut read = [0; 5 * WORD];
-    (&counter.instructions).read_exact(&mut read[..words * WORD])?;
+    (&counter.instructions).read_exact(&mut read[..words * WORD]).ok()?;
     let word = |i: usize| u64::from_le_bytes(read[i * WORD..][..WORD].try_into().unwrap());
     let ran_throughout = word(1) == word(2);
     let count = |i| if ran_throughout { Count::Counted(word(i)) } else { Count::Multiplexed };
     let branches = if has_branches { count(4) } else { Count::Unavailable };
-    Ok(Counts { instructions: count(3), branches })
+    Some(Counts { instructions: count(3), branches })
 }
 
 /// `fields` to stderr in `form`, after a run or a command (`pbox exec
@@ -188,16 +188,10 @@ impl Stat {
         Stat { form, started, made, counter }
     }
 
-    /// The run is over: its fields to stderr, from `calls` (`Counting`'s).
-    /// A count that can't be read is unavailable: the run's exit stays the
-    /// guest's.
+    /// The run is over: its fields to stderr, in their order, from `calls`
+    /// (`Counting`'s). A count that can't be read is unavailable: the run's
+    /// exit stays the guest's.
     pub fn print(self, calls: &Calls) -> io::Result<()> {
-        print(self.form, &self.fields(calls))
-    }
-
-    /// The fields, in their order: why there is no value where there is
-    /// none (a guest counter this host lacks, or one that shared the PMU).
-    fn fields(&self, calls: &Calls) -> Vec<(&'static str, Count)> {
         let counts = Counts::read(&self.counter);
         let mut fields = vec![
             ("instructions", counts.instructions),
@@ -211,6 +205,6 @@ impl Stat {
             fields.push(("first_output_us", Count::Counted(us)));
         }
         fields.push(("branches", counts.branches));
-        fields
+        print(self.form, &fields)
     }
 }

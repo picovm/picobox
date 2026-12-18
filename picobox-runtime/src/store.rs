@@ -164,17 +164,13 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 pub fn layer_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let manifest = read_json(data, hex)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let mut paths = Vec::with_capacity(descriptors.len() + 1);
+    let mut paths = Vec::new();
     for descriptor in descriptors {
         paths.push(layer_path(data, sha256_hex(digest(descriptor)?)?));
     }
     paths.push(ours_path(data));
-    let mut files = Vec::with_capacity(paths.len() + 1);
-    for path in paths {
-        let Some(file) = if_there(ImageFile::open(&path))? else { return Ok(None) };
-        files.push(file);
-    }
-    Ok(Some(files))
+    let files = paths.iter().map(|path| if_there(ImageFile::open(path)));
+    Ok(files.collect::<io::Result<_>>()?)
 }
 
 /// Our files of the image of manifest `hex`, mapped in the order the VMM

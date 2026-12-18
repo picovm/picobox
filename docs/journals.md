@@ -37,7 +37,7 @@ A few special cases keep journals compact and exact:
 - **Self-timed `POLL` timeouts:** When a `POLL` times out (or a zero-timeout
   poll finds nothing ready), nothing arrived from outside. The event stores
   only the `u32` channel count (no host time), and replay synthesizes the
-  timeout response (`live::is_timed_out`, `journal::timeout_channels`).
+  timeout response (`live::is_timed_out`, `journal::event`).
 - **Non-blocking reads:** When input is not yet available, both the `-EAGAIN`
   response and the subsequent `POLL` are recorded, preserving exact arrival
   timing on replay.
