@@ -9,7 +9,8 @@
 //! binary, so an image without a shell or tar takes them; what goes in is
 //! a command's stdin, so the journal keeps it.
 
-use super::Env;
+use super::{Env, ExecOptions, Exited};
+use crate::Exec;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -138,10 +139,12 @@ impl Env {
         let init = format!("/{}", picobox_abi::INIT_NAME);
         let argv: Vec<String> =
             [init].into_iter().chain(args.iter().map(|s| s.to_string())).collect();
+        let command = Exec { cwd: "/".into(), user: user.into(), argv, env: Vec::new() };
         let mut err = Vec::new();
-        match self.exec("/", user, &argv, &[], 0, None, stdin, out, &mut err)? {
-            (0, at, _) => Ok(at),
-            (code, ..) => Err(failed(args[0], code, &err).into()),
+        let options = ExecOptions { stdin, ..ExecOptions::default() };
+        match self.exec(&command, options, out, &mut err)? {
+            Exited { code: 0, index, .. } => Ok(index),
+            Exited { code, .. } => Err(failed(args[0], code, &err).into()),
         }
     }
 }

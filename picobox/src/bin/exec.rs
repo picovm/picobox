@@ -4,8 +4,8 @@
 use super::args::{usage, value};
 use super::stat_form;
 use picobox_abi::control::TERMINAL;
-use picobox_runtime::counts;
-use picobox_runtime::env::{COUNTED, Env};
+use picobox_runtime::env::{COUNTED, Env, ExecOptions};
+use picobox_runtime::{Exec, counts};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Read};
@@ -14,12 +14,9 @@ use std::process;
 
 /// As `docker exec`: the command's exit code is pbox's.
 pub(super) fn exec_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Error>> {
-    // Each empty: the environment's.
-    let (mut cwd, mut user) = ("", "");
+    let mut command = Exec::default();
     // Where the journal index after the command goes (`--at`'s index).
     let mut index = None;
-    // The `-e`s' variables, added to the environment's.
-    let mut vars: Vec<String> = Vec::new();
     let (mut interactive, mut tty) = (false, false);
     // `--stat`: its guest instructions and branches at the end, on stderr.
     let mut stat = None;
@@ -29,16 +26,16 @@ pub(super) fn exec_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Err
             Some("-i") => interactive = true,
             Some("-t") => tty = true,
             Some("-it") => (interactive, tty) = (true, true),
-            Some("-w") => cwd = value(&mut args),
-            Some("-u" | "--user") => user = value(&mut args),
+            Some("-w") => command.cwd = value(&mut args).into(),
+            Some("-u" | "--user") => command.user = value(&mut args).into(),
             Some("--index") => index = Some(value(&mut args)),
-            Some("-e") => vars.push(value(&mut args).into()),
+            Some("-e") => command.env.push(value(&mut args).into()),
             Some(flag) if let Some(form) = stat_form(flag) => stat = Some(form),
             Some(name) => break name,
             None => usage(),
         }
     };
-    let argv: Vec<String> = args.map(String::from).collect();
+    command.argv = args.map(String::from).collect();
     let env = Env::open(data, name)?;
     // SAFETY: isatty reads no memory.
     if tty && interactive && unsafe { libc::isatty(0) } == 0 {
@@ -49,20 +46,20 @@ pub(super) fn exec_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Err
     let raw = (tty && interactive).then(Raw::new).transpose()?;
     let stdin: Option<Box<dyn Read + Send>> =
         if interactive { Some(Box::new(io::stdin())) } else { None };
-    let (out, err) = (&mut io::stdout(), &mut io::stderr());
     let terminal = if tty { TERMINAL } else { 0 };
     let counted = if stat.is_some() { COUNTED } else { 0 };
-    let ran = env.exec(cwd, user, &argv, &vars, terminal | counted, None, stdin, out, err);
+    let options = ExecOptions { flags: terminal | counted, stdin, check: None };
+    let ran = env.exec(&command, options, &mut io::stdout(), &mut io::stderr());
     drop(raw);
-    let (code, at, counts) = ran?;
-    if let (Some(form), Some(counts)) = (stat, counts) {
+    let ran = ran?;
+    if let (Some(form), Some(counts)) = (stat, ran.counts) {
         let fields = [("instructions", counts.instructions), ("branches", counts.branches)];
         counts::print(form, &fields)?;
     }
     if let Some(file) = index {
-        fs::write(file, format!("{at}\n"))?;
+        fs::write(file, format!("{}\n", ran.index))?;
     }
-    process::exit(code)
+    process::exit(ran.code)
 }
 
 /// The local tty's modes before `exec -it` made it raw, which `restore`

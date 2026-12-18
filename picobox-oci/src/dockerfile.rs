@@ -14,7 +14,8 @@ mod parse;
 use crate::layer::{Manifest, changes_then_stop, name_stored};
 use crate::sha256;
 use parse::{Instruction, command, instructions, words};
-use picobox_runtime::env::{self, Source};
+use picobox_runtime::Exec;
+use picobox_runtime::env::{self, ExecOptions, Exited, Source};
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
 use picobox_runtime::store::{aside, step_cache};
@@ -374,15 +375,16 @@ impl Building<'_> {
         vars.sort(); // the same environment, in the same order, every build
         let key = sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default().to_owned();
+        let command = Exec { cwd: String::new(), user, argv, env: vars };
         // Where `build` keeps its journal if it fails, with the image it ran on.
         let record = self.record.file_name().unwrap();
         let kept = self.data.join("builds/failed").join(record).join(journal_name(line));
         self.in_vm(line, &key, |_, env| {
             let out = &mut io::stderr(); // stdout is the image's digest
             let err = &mut io::stderr();
-            match env.exec("", &user, &argv, &vars, 0, None, None, out, err)? {
-                (0, at, _) => Ok(at),
-                (code, ..) => {
+            match env.exec(&command, ExecOptions::default(), out, err)? {
+                Exited { code: 0, index, .. } => Ok(index),
+                Exited { code, .. } => {
                     Err(format!("exit code {code}; its journal: {}", kept.display()).into())
                 }
             }

@@ -31,7 +31,7 @@ mod serve;
 mod start;
 pub(crate) mod transfer;
 
-pub use client::{Env, Snapshot, Source, api_socket, branches, stop};
+pub use client::{Env, ExecOptions, Snapshot, Source, api_socket, branches, stop};
 pub(crate) use list::gone;
 pub use list::{Listing, list};
 pub use protocol::{COUNTED, Exited};

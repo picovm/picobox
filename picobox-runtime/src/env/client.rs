@@ -30,6 +30,21 @@ pub struct Snapshot {
     pub socket: PathBuf,
 }
 
+/// How `Env::exec` runs a command.
+#[derive(Default)]
+pub struct ExecOptions<'a> {
+    /// `TERMINAL` (`pbox exec -t`): `stdin` is typed on a terminal, and what
+    /// it shows is the output. `COUNTED` (`pbox exec --stat`): its guest
+    /// counts are in its `Exited`.
+    pub flags: u8,
+    /// Its input, sent as it is read.
+    pub stdin: Option<Box<dyn Read + Send>>,
+    /// Run at least every `CHECK_EVERY` while the command runs (a caller's
+    /// deadline, its signals); its error ends the exec, hanging up, which
+    /// kills the command.
+    pub check: Option<&'a mut dyn FnMut() -> io::Result<()>>,
+}
+
 impl Env {
     /// The live environment `name`, in the data directory `data` (a
     /// snapshot's name is none).
@@ -42,32 +57,17 @@ impl Env {
         listed(&self.socket.with_extension("json"))
     }
 
-    /// Run `argv` in directory `cwd`, as `user` (docker's `--user`; each
-    /// empty: the environment's), with `env` added to its variables, `stdin`
-    /// its input, sent as it is read, its output to `out` and errors to
-    /// `err` as they come; returns its exit code, the journal index after
-    /// it, and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
-    /// counts. With `TERMINAL` (`pbox exec -t`), `stdin` is typed on a
-    /// terminal, and what it shows is `out`'s. `check`, if any, runs at
-    /// least every `CHECK_EVERY` while the command runs (a caller's
-    /// deadline, its signals); its error ends the exec, hanging up, which
-    /// kills the command.
-    #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
+    /// Run `command`, its output to `out` and errors to `err` as they come.
     pub fn exec(
         &self,
-        cwd: &str,
-        user: &str,
-        argv: &[String],
-        env: &[String],
-        flags: u8,
-        check: Option<&mut dyn FnMut() -> io::Result<()>>,
-        stdin: Option<Box<dyn Read + Send>>,
+        command: &Exec,
+        options: ExecOptions,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
+        let ExecOptions { flags, stdin, check } = options;
         let mut s = connect(&self.socket)?;
-        let exec = Exec { cwd: cwd.into(), user: user.into(), argv: argv.into(), env: env.into() };
-        let mut request = protocol::exec(&exec, flags)?;
+        let mut request = protocol::exec(command, flags)?;
         // No input: its end, an empty STDIN, goes with the request, and the
         // command runs on this thread alone, as a thread is costly.
         if stdin.is_none() {

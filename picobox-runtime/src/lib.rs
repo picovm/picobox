@@ -102,7 +102,8 @@ pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
     }
 }
 
-/// A command as our init's EXEC carries it (picobox-abi's `init`).
+/// A command as our init's EXEC carries it (picobox-abi's `init`), an
+/// image's or one in an environment (`env::Env::exec`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exec {
     /// Its directory (empty: the environment's).
@@ -111,6 +112,7 @@ pub struct Exec {
     /// root, an environment's entrypoint's user).
     pub user: String,
     pub argv: Vec<String>,
+    /// Its variables, `K=V`s (in an environment, added to the environment's).
     pub env: Vec<String>,
 }
 

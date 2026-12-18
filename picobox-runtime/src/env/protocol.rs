@@ -36,9 +36,16 @@ pub(super) fn uncounted(payload: &mut [u8]) -> bool {
     counted
 }
 
-/// What an `EXITED` says: the command's exit code, the journal index
-/// after it, and its counts, if it was counted.
-pub type Exited = (i32, u64, Option<Counts>);
+/// What an `EXITED` says of a command.
+#[derive(Debug, PartialEq)]
+pub struct Exited {
+    /// Its exit code.
+    pub code: i32,
+    /// The journal index after it.
+    pub index: u64,
+    /// Its guest counts, if it was counted.
+    pub counts: Option<Counts>,
+}
 
 /// `EXITED`'s payload: `code`, init's (an i32, the guest's bytes), the
 /// index, then the counts as JSON if the command was counted (nothing if
@@ -48,8 +55,7 @@ pub(super) fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8>
     [code, &index.to_le_bytes(), &counts].concat()
 }
 
-/// An `EXITED`'s code, index, and counts (`exited`); None if it is cut
-/// short.
+/// An `EXITED`'s payload (`exited`) read back; None if it is cut short.
 pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
     let (code, rest) = payload.split_first_chunk()?;
     let (index, rest) = rest.split_first_chunk()?;
@@ -57,7 +63,8 @@ pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
         [] => None,
         json => Some(serde_json::from_slice(json).ok()?),
     };
-    Some((i32::from_le_bytes(*code), u64::from_le_bytes(*index), counts))
+    let (code, index) = (i32::from_le_bytes(*code), u64::from_le_bytes(*index));
+    Some(Exited { code, index, counts })
 }
 
 /// A message of `kind` and `payload`.
@@ -160,9 +167,9 @@ mod tests {
             counts(Count::Unavailable, Count::Unavailable),
             counts(Count::Multiplexed, Count::Multiplexed),
         ];
-        for count in all {
-            let payload = exited(&code, 7, count);
-            assert_eq!(read_exited(&payload), Some((3, 7, count)));
+        for counts in all {
+            let payload = exited(&code, 7, counts);
+            assert_eq!(read_exited(&payload), Some(Exited { code: 3, index: 7, counts }));
         }
         let counted = exited(&code, 7, counts(Count::Counted(5), Count::Counted(2)));
         assert_eq!(read_exited(&counted[..counted.len() - 1]), None);

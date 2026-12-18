@@ -7,6 +7,7 @@
 //! (a command's timeout and Python's signals are checked by `Env::exec`
 //! as it waits).
 
+use picobox_runtime::Exec;
 use picobox_runtime::env::{self, Source};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -167,11 +168,13 @@ impl Env {
         user: Option<String>,
         stat: bool,
     ) -> PyResult<Ran> {
-        let cwd = cwd.unwrap_or_default();
-        let user = user.unwrap_or_default();
+        let command = Exec {
+            cwd: cwd.unwrap_or_default(),
+            user: user.unwrap_or_default(),
+            argv,
+            env: env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect(),
+        };
         let stdin = stdin.unwrap_or_default();
-        let vars: Vec<String> =
-            env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect();
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
         let flags = if stat { env::COUNTED } else { 0 };
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -188,17 +191,8 @@ impl Env {
                     io::ErrorKind::Interrupted.into()
                 })
             };
-            let ran = self.env.exec(
-                &cwd,
-                &user,
-                &argv,
-                &vars,
-                flags,
-                Some(&mut check),
-                stdin,
-                &mut out,
-                &mut err,
-            );
+            let options = env::ExecOptions { flags, stdin, check: Some(&mut check) };
+            let ran = self.env.exec(&command, options, &mut out, &mut err);
             if let Some(raised) = signalled {
                 return Err(raised);
             }
@@ -217,7 +211,7 @@ impl Env {
             }
         });
         let failed = match ran {
-            Ok((code, index, counts)) => {
+            Ok(env::Exited { code, index, counts }) => {
                 return Ok(Ran {
                     stdout: PyBytes::new(py, &out).unbind(),
                     stderr: PyBytes::new(py, &err).unbind(),

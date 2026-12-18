@@ -269,11 +269,15 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
     }
 }
 
-/// An EXEC of `argv` as a client sends it: no flags, the environment's
-/// directory and user, no variables of its own.
+/// `argv` as a command in an environment: the environment's directory and
+/// user, no variables of its own.
+pub fn exec(argv: &[&str]) -> Exec {
+    Exec { argv: argv.iter().map(|a| a.to_string()).collect(), ..Exec::default() }
+}
+
+/// An EXEC of `argv` (`exec`) as a client sends it, no flags.
 pub fn exec_message(argv: &[&str]) -> Vec<u8> {
-    let argv = argv.iter().map(|a| a.to_string()).collect();
-    Exec { argv, ..Exec::default() }.message(0)
+    exec(argv).message(0)
 }
 
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must

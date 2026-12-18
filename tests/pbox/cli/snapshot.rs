@@ -7,16 +7,15 @@ use super::*;
 /// no command, and once stopped is gone.
 #[test]
 fn snapshot_and_branch() {
-    use picobox_runtime::env::Env;
+    use picobox_runtime::env::{Env, ExecOptions};
     let data = tests_common::data();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let run = |env: &Env, cmd: &str| {
+        let command = tests_common::exec(&["sh", "-c", cmd]);
         let mut out = Vec::new();
-        let argv = ["sh".into(), "-c".into(), cmd.into()];
-        let (code, ..) =
-            env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut io::sink()).unwrap();
-        assert_eq!(code, 0, "{cmd}");
+        let ran = env.exec(&command, ExecOptions::default(), &mut out, &mut io::sink());
+        assert_eq!(ran.unwrap().code, 0, "{cmd}");
         String::from_utf8(out).unwrap()
     };
     run(&env, "echo kept > /f");

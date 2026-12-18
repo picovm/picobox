@@ -3,11 +3,11 @@
 //! (`FORKING`): a branch forks the process.
 
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
-use picobox_runtime::Run;
 use picobox_runtime::checkpoint::Checkpoint;
-use picobox_runtime::env::{Env, Packed, Server, Snapshot, Source};
+use picobox_runtime::env::{Env, ExecOptions, Exited, Packed, Server, Snapshot, Source};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
+use picobox_runtime::{Exec, Run};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use tests_common::{LISTEN_AT, PATH, data, free_port, image, reference, test_run};
+use tests_common::{LISTEN_AT, PATH, data, exec, free_port, image, reference, test_run};
 
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
@@ -37,14 +37,14 @@ fn a_deadline_ends_a_command_that_keeps_writing() {
     let env = served.env.clone();
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let argv = ["yes".to_owned()];
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let mut check = || {
             let is_past = std::time::Instant::now() >= deadline;
             if is_past { Err(io::ErrorKind::TimedOut.into()) } else { Ok(()) }
         };
         let (out, err) = (&mut io::sink(), &mut io::sink());
-        let ran = env.exec("", "", &argv, &[], 0, Some(&mut check), None, out, err);
+        let options = ExecOptions { check: Some(&mut check), ..ExecOptions::default() };
+        let ran = env.exec(&exec(&["yes"]), options, out, err);
         let _ = done.send(ran.map(|_| ()).map_err(|e| e.kind()));
     });
     let ran = ended.recv_timeout(std::time::Duration::from_secs(30));
@@ -64,8 +64,8 @@ fn commands() {
     let both = RefCell::new(Vec::new());
     let mut out_half = Both(&both);
     let mut err_half = Both(&both);
-    let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
-    env.exec("", "", &interleaved, &[], 0, None, None, &mut out_half, &mut err_half).unwrap();
+    let interleaved = exec(&["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"]);
+    env.exec(&interleaved, ExecOptions::default(), &mut out_half, &mut err_half).unwrap();
     assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
     // Stdin, read or not (the next command still starts where it should),
     // and in a directory that isn't there.
@@ -219,11 +219,12 @@ fn an_exec_without_input_makes_no_thread() {
         drop(said);
         let one = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
         unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &one) };
-        let argv = ["true".to_string()];
+        let command = exec(&["true"]);
         let ran = std::panic::catch_unwind(|| {
-            served.env.exec("", "", &argv, &[], 0, None, None, &mut io::sink(), &mut io::sink())
+            let (out, err) = (&mut io::sink(), &mut io::sink());
+            served.env.exec(&command, ExecOptions::default(), out, err)
         });
-        let answered = matches!(ran, Ok(Ok((0, ..))));
+        let answered = matches!(ran, Ok(Ok(Exited { code: 0, .. })));
         let _ = says.write_all(if answered { b"answered" } else { b"failed" });
         unsafe { libc::_exit(0) }
     }
@@ -287,10 +288,11 @@ fn exec_variables_add_to_the_images() {
     let served = Served::start("variables");
     let variables = |vars: &[&str]| {
         // By its path: PATH may be the command's.
-        let argv = ["/bin/env".to_owned()];
-        let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
+        let env = vars.iter().map(|v| v.to_string()).collect();
+        let command = Exec { env, ..exec(&["/bin/env"]) };
         let mut out = Vec::new();
-        served.env.exec("", "", &argv, &vars, 0, None, None, &mut out, &mut io::sink()).unwrap();
+        let options = ExecOptions::default();
+        served.env.exec(&command, options, &mut out, &mut io::sink()).unwrap();
         let out = String::from_utf8(out).unwrap();
         let mut got: Vec<String> = out.lines().map(String::from).collect();
         got.retain(|v| !v.starts_with("SHLVL="));
@@ -534,9 +536,9 @@ fn a_batch_of_branches() {
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
     let none = env.branches(0).map(|_| ()).unwrap_err();
     assert_eq!(none.kind(), io::ErrorKind::InvalidInput, "{none}");
-    let argv = ["true".to_string()];
-    let ran = env.exec("", "", &argv, &[], 0, None, None, &mut io::sink(), &mut io::sink());
-    let before = ran.unwrap().1;
+    let options = ExecOptions::default();
+    let ran = env.exec(&exec(&["true"]), options, &mut io::sink(), &mut io::sink());
+    let before = ran.unwrap().index;
     let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
     // Every copy starts at the original's index at the one pause, past its
     // last command. How many idle reads the original and each copy record
@@ -830,10 +832,10 @@ fn a_copy_and_its_original_run_commands_at_once() {
     let fed = thread::spawn({
         let copy = copy.0.clone();
         move || {
-            let argv = ["cat".to_owned()];
             let stdin: Box<dyn Read + Send> = Box::new(Slowly(10));
+            let options = ExecOptions { stdin: Some(stdin), ..ExecOptions::default() };
             let mut out = Vec::new();
-            copy.exec("", "", &argv, &[], 0, None, Some(stdin), &mut out, &mut io::sink()).unwrap();
+            copy.exec(&exec(&["cat"]), options, &mut out, &mut io::sink()).unwrap();
             out
         }
     });
@@ -1000,12 +1002,13 @@ impl Write for Both<'_> {
 /// A command's output (any bytes) and errors, apart, and its exit code;
 /// its stdin `stdin`.
 fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (Vec<u8>, String, i32) {
-    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    let command = Exec { cwd: cwd.into(), ..exec(argv) };
     let mut out = Vec::new();
     let mut err = Vec::new();
     let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
-    let (code, ..) = env.exec(cwd, "", &argv, &[], 0, None, stdin, &mut out, &mut err).unwrap();
-    (out, String::from_utf8(err).unwrap(), code)
+    let options = ExecOptions { stdin, ..ExecOptions::default() };
+    let ran = env.exec(&command, options, &mut out, &mut err).unwrap();
+    (out, String::from_utf8(err).unwrap(), ran.code)
 }
 
 /// A command's output and exit code.
@@ -1239,9 +1242,8 @@ fn dump_changed_writes_the_changes() {
 
 /// `/pbox-init dump` of `args`: its output, its errors, and its code.
 fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
-    let mut argv = vec!["/pbox-init".to_owned(), "dump".to_owned()];
-    argv.extend(args.iter().map(|a| a.to_string()));
+    let dump = exec(&[&["/pbox-init", "dump"], args].concat());
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (code, ..) = env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut err).unwrap();
-    (out, err, code)
+    let ran = env.exec(&dump, ExecOptions::default(), &mut out, &mut err).unwrap();
+    (out, err, ran.code)
 }

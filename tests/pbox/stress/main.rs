@@ -1,11 +1,12 @@
 //! stress-ng (github.com/ColinIanKing/stress-ng) in a live environment,
 //! in rounds, for PBOX_STRESS_SECONDS (60) of wall time.
 
-use picobox_runtime::env::{Env, Source};
+use picobox_runtime::Exec;
+use picobox_runtime::env::{Env, ExecOptions, Exited, Source};
 use std::fs;
 use std::io;
 use std::time::{Duration, Instant};
-use tests_common::{data, detached, pbox, served, target};
+use tests_common::{data, detached, exec, pbox, served, target};
 
 /// stress-ng's image, its linux/amd64 manifest.
 const IMAGE: &str = "colinianking/stress-ng@sha256:cdd4634a3ac6983afa08788a6a8bc5cf78a9e3dace97a443e7785e747441fe2a";
@@ -49,6 +50,7 @@ fn stress() {
         argv.extend([format!("--{stressor}"), "1".into(), format!("--{stressor}-ops"), OPS.into()]);
     }
     argv.extend(["-t".into(), "60s".into()]);
+    let command = Exec { cwd: "/".into(), argv, ..Exec::default() };
 
     let end = Instant::now() + Duration::from_secs(seconds);
     let (mut rounds, mut failed, mut first) = (0, 0, None);
@@ -59,9 +61,9 @@ fn stress() {
             let is_past = Instant::now() >= deadline;
             if is_past { Err(io::ErrorKind::TimedOut.into()) } else { Ok(()) }
         };
-        let (sink, errors) = (&mut io::sink(), &mut io::sink());
-        match env.exec("/", "", &argv, &[], 0, Some(&mut check), None, sink, errors) {
-            Ok((0, ..)) => {}
+        let options = ExecOptions { check: Some(&mut check), ..ExecOptions::default() };
+        match env.exec(&command, options, &mut io::sink(), &mut io::sink()) {
+            Ok(Exited { code: 0, .. }) => {}
             Ok(_) => failed += 1,
             Err(error) => {
                 gone = Some(error.to_string());
@@ -92,9 +94,10 @@ fn stress() {
 
 /// The environment's free memory, /proc/meminfo's MemFree, in KiB.
 fn mem_free(env: &Env) -> u64 {
-    let (mut out, argv) = (Vec::new(), ["cat".to_string(), "/proc/meminfo".to_string()]);
-    let ran = env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut std::io::sink());
-    assert_eq!(ran.unwrap().0, 0);
+    let command = exec(&["cat", "/proc/meminfo"]);
+    let mut out = Vec::new();
+    let ran = env.exec(&command, ExecOptions::default(), &mut out, &mut io::sink());
+    assert_eq!(ran.unwrap().code, 0);
     let meminfo = String::from_utf8(out).unwrap();
     let line = meminfo.lines().find(|l| l.starts_with("MemFree:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
