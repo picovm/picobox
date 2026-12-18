@@ -11,48 +11,44 @@ use crate::arch::Regs;
 use crate::task::{State, TASKS, Tasks, Thread, current};
 use crate::time;
 use crate::wait::{self, BLOCK, wait_until};
-use crate::{OneCpu, Result, Unchecked, hypercall, inet, paging, signal, uaccess};
+use crate::{Result, hypercall, inet, paging, signal, uaccess};
 use alloc::collections::VecDeque;
-use alloc::rc::Rc;
-use core::cell::Cell;
+use core::mem;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 // ## Where threads are: the scheduler's state and the run queue (`enqueue`)
 
-/// The scheduler's own state; the threads themselves live in
-/// `task::TASKS`. Each field is a `Cell` or its own `Unchecked`, so no
-/// `&mut Sched` exists to be held across a call that takes it again.
-struct Sched {
+pub(crate) struct Sched {
     /// No waiting thread other than the running one has a deadline before
     /// this time (`None` means none has a deadline), so their deadlines are
     /// looked at only once the clock reaches it (`next_runnable`).
-    soonest: Cell<Option<u64>> = Cell::new(None),
+    soonest: Option<u64> = None,
     /// The run queue: the slots of threads that may run, other than the
     /// running one, in the order they were queued (`enqueue` is the
     /// only way in). They are candidates, not surely runnable: one may have
     /// exited since, or lost its signal to another thread, so
     /// `next_runnable` checks each again as it takes it.
-    candidates: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
+    candidates: VecDeque<usize> = VecDeque::new(),
     /// The running thread gave the CPU away so that others go first. It is
     /// set by sched_yield, by a zero-timeout poll's `yield_if_others`, and
     /// by a `wait::futex_wake` that woke someone (processes.md's table lists
     /// the reasons a thread switches).
-    yielded: Cell<bool> = Cell::new(false),
+    yielded: bool = false,
     /// Virtual time at the last look at the host channels (`poll_blocked`),
     /// where the slice begins, whichever threads run in it (see `SLICE`).
-    slice_start: Cell<u64> = Cell::new(0),
+    slice_start: u64 = 0,
 }
 
-static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
+pub(crate) const EMPTY: Sched = Sched { .. };
 
 impl Tasks {
     /// Queue a candidate once. The current thread can join only after a switch.
     pub(crate) fn enqueue(&mut self, i: usize) {
         let t = &mut self.threads[i];
-        if i != self.current.get() && !t.queued {
+        if i != self.current && !t.queued {
             t.queued = true;
-            SCHED.candidates.get().push_back(i);
+            self.sched.candidates.push_back(i);
         }
     }
 }
@@ -77,20 +73,20 @@ const YIELD_WAIT: u64 = 1_000_000;
 /// signal it doesn't block is waiting, it can't go on, it yielded, or its
 /// slice is up; then `reschedule`, and `signal::deliver` for the next.
 pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
-    let t = if let Err(BLOCK) = ret {
+    let tasks = TASKS.get();
+    if let Err(BLOCK) = ret {
         regs.rewind_syscall();
-        wait::begin()
+        wait::begin(tasks);
     } else {
-        let t = current();
+        let t = &mut tasks.threads[tasks.current];
         wait::end(t);
         regs.set_result(ret);
         t.reset_waits();
         // The syscall is done, so its time is charged once, however
         // many tries it took.
         time::advance_clock();
-        t
-    };
-    if !t.is_ready() || SCHED.yielded.get() || is_switch_due(t) {
+    }
+    if !tasks.threads[tasks.current].is_ready() || tasks.sched.yielded || is_switch_due(tasks) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -101,19 +97,19 @@ pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
 /// say) is taken as it would be after a syscall: a thread spinning on
 /// rdtsc while it waits for another (a timing loop) lets that one run.
 pub fn after_rdtsc(regs: &mut Regs) {
-    if is_switch_due(current()) {
+    if is_switch_due(TASKS.get()) {
         reschedule(regs);
         signal::deliver(regs);
     }
 }
 
-/// Whether thread `t`, which could go on, should switch out instead
+/// Whether the current thread, which could go on, should switch out instead
 /// because an alarm is due, a signal it doesn't block is waiting, or its
 /// slice is up.
-fn is_switch_due(t: &Thread) -> bool {
+fn is_switch_due(tasks: &Tasks) -> bool {
     let alarm = time::next_alarm().is_some_and(|w| w <= time::now());
-    let signal = t.deliverable_signals() != 0;
-    alarm || signal || time::now() - SCHED.slice_start.get() >= SLICE
+    let signal = tasks.threads[tasks.current].deliverable_signals() != 0;
+    alarm || signal || time::now() - tasks.sched.slice_start >= SLICE
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
@@ -125,8 +121,9 @@ fn is_switch_due(t: &Thread) -> bool {
 #[inline(never)]
 pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
-    let yielded = SCHED.yielded.take();
-    let slice_up = time::now() - SCHED.slice_start.get() >= SLICE;
+    let tasks = TASKS.get();
+    let yielded = mem::take(&mut tasks.sched.yielded);
+    let slice_up = time::now() - tasks.sched.slice_start >= SLICE;
     // Whether a channel came ready since the yield: a thread that yielded
     // goes on only then, or once its wait is up.
     let mut woke = false;
@@ -150,13 +147,13 @@ pub fn reschedule(regs: &mut Regs) {
         // This thread goes on if it can (woken by a ready socket, say), but
         // a thread that yielded goes on only if a channel came ready since.
         if current().can_run() && (!yielded || woke) {
-            break TASKS.get().current.get();
+            break TASKS.get().current;
         }
         let yielder_goes_on = idle_until_event(yielded);
         // No thread ran while the CPU idled, so the slice starts after it.
-        SCHED.slice_start.set(time::now());
+        TASKS.get().sched.slice_start = time::now();
         if yielder_goes_on {
-            break TASKS.get().current.get();
+            break TASKS.get().current;
         }
         woke = true; // a channel came ready (a yielder's look), or time passed
     };
@@ -167,13 +164,13 @@ pub fn reschedule(regs: &mut Regs) {
 /// the run queue, the others first (sched_yield, `yield_if_others`, and
 /// `wait::futex_wake`, which gives the CPU to those it woke).
 pub(crate) fn yield_now() {
-    SCHED.yielded.set(true);
+    TASKS.get().sched.yielded = true;
 }
 
 /// Yield if another thread may run; a lone yielder would wait in
 /// `idle_until_event`.
 pub fn yield_if_others() {
-    if !SCHED.candidates.get().is_empty() {
+    if !TASKS.get().sched.candidates.is_empty() {
         yield_now();
     }
 }
@@ -183,7 +180,7 @@ pub fn yield_if_others() {
 fn next_runnable() -> Option<usize> {
     let now = time::now();
     let tasks = TASKS.get();
-    if SCHED.soonest.get().is_some_and(|when| when <= now) {
+    if tasks.sched.soonest.is_some_and(|when| when <= now) {
         let mut soonest = None;
         for i in 0..tasks.threads.len() {
             let Some(when) = tasks.threads[i].deadline() else { continue };
@@ -193,9 +190,9 @@ fn next_runnable() -> Option<usize> {
                 soonest = Some(when);
             }
         }
-        SCHED.soonest.set(soonest);
+        tasks.sched.soonest = soonest;
     }
-    while let Some(i) = SCHED.candidates.get().pop_front() {
+    while let Some(i) = tasks.sched.candidates.pop_front() {
         tasks.threads[i].queued = false;
         if tasks.threads[i].can_run() {
             return Some(i);
@@ -241,8 +238,13 @@ fn idle_until_event(yielded: bool) -> bool {
 /// blocked threads await, and wake the threads whose channels are ready
 /// (`inet::poll_host`).
 fn poll_blocked(wait: Option<u64>) -> inet::Waited {
-    SCHED.slice_start.set(time::now());
+    TASKS.get().sched.slice_start = time::now();
     inet::poll_host(wait, wait::awaited())
+}
+
+fn page_table(t: &Thread) -> Option<u64> {
+    let State::Live { mm: Some(mm), .. } = &t.process.get().state else { return None };
+    Some(mm.get().pml4)
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and
@@ -250,24 +252,24 @@ fn poll_blocked(wait: Option<u64>) -> inet::Waited {
 fn switch(regs: &mut Regs, next: usize) {
     let tasks = TASKS.get();
     wait::switched_to(&mut tasks.threads[next]);
-    if next == tasks.current.get() {
+    if next == tasks.current {
         return;
     }
-    let me = &mut tasks.threads[tasks.current.get()];
+    let me = &mut tasks.threads[tasks.current];
     if me.is_live() {
         me.context.regs = regs.clone();
         me.context.save_fpu();
     }
-    let old = if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
+    let old = page_table(me);
     let t = &mut tasks.threads[next];
-    let State::Live { mm: Some(new), .. } = &t.process.get().state else { unreachable!() };
-    if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
-        paging::activate(new.get().pml4);
+    let new = page_table(t).unwrap();
+    if old != Some(new) {
+        paging::activate(new);
     }
     // `next` is current from here, so a fault while writing its memory is
     // in its space.
-    let left = tasks.current.replace(next);
-    let set_child_tid = core::mem::take(&mut t.set_child_tid);
+    let left = mem::replace(&mut tasks.current, next);
+    let set_child_tid = mem::take(&mut t.set_child_tid);
     let tid = t.tid;
     t.context.restore_fpu_and_bases();
     *regs = t.context.regs.clone();
@@ -277,8 +279,8 @@ fn switch(regs: &mut Regs, next: usize) {
     // (another thread took its signal, and `next_runnable` passes it over).
     let me = &tasks.threads[left];
     if let Some(when) = me.deadline() {
-        let soonest = SCHED.soonest.get().map_or(when, |soonest| soonest.min(when));
-        SCHED.soonest.set(Some(soonest));
+        let soonest = tasks.sched.soonest.map_or(when, |soonest| soonest.min(when));
+        tasks.sched.soonest = Some(soonest);
     }
     if me.can_run() {
         tasks.enqueue(left);

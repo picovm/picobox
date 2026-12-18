@@ -249,6 +249,9 @@ pub fn set_alarm(pid: u32, value: u64) {
 /// Take the alarm of a process whose alarm is due and return its pid, in
 /// the order the alarms were set; none once no alarm is due.
 pub fn take_due() -> Option<u32> {
+    if next_alarm()? > now() {
+        return None;
+    }
     let &(pid, _) = CLOCK.alarms.get().iter().find(|&&(_, when)| when <= now())?;
     set_alarm(pid, 0); // clears the one alarm `pid` has
     Some(pid)

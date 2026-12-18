@@ -49,7 +49,8 @@ A non-last thread's exit wakes only its `CLONE_CHILD_CLEARTID` futex joiner.
 ### Deadlines and idle time
 
 Timed waits run on virtual time and keep their original deadline across retries.
-When virtual time reaches `Sched.soonest`, `next_runnable` queues expired
+The scheduler checks the cached earliest alarm before scanning alarms in
+set order. When virtual time reaches `Sched.soonest`, `next_runnable` queues expired
 waiters in slot order and finds the next deadline in one pass. The cached
 time is a lower bound for off-CPU deadlines. Before idling, the scheduler
 checks all deadlines, including the current thread's.
@@ -87,7 +88,8 @@ Address spaces are also reference-counted:
 - `clone` with `CLONE_THREAD` shares both the process's address space and file
   table.
 
-Each thread owns a boxed 1 KiB CPU context. Growing the thread table moves
+The run queue, deadline bound and time slice belong to the same table as
+the thread slots. Each thread owns a boxed 1 KiB CPU context. Growing the thread table moves
 only its pointer, and the context fits one heap block exactly.
 
 A `Thread` holds per-thread state: TID, saved CPU registers (`Regs`), FPU/SSE/AVX

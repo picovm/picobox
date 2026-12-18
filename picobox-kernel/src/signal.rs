@@ -290,7 +290,7 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
         }
         None => list[first].process.get().signals.pending |= bit(sig),
     }
-    interrupt(|t| live(t) && t.signals.mask & bit(sig) == 0);
+    interrupt(tasks, |t| live(t) && t.signals.mask & bit(sig) == 0);
     wake(Key::Process(pid));
 }
 

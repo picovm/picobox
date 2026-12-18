@@ -40,7 +40,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 
 ### Architecture and design choices
 
-- **Strict layering**: Low-level modules (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`) do not call upward except for `time.rs` clock updates on hypercall responses (`hypercall::call`) and `main.rs` entry points (`handle_syscall`, `handle_exception`). Global tables are encapsulated: `TASKS` is touched only by `task.rs`, `wait.rs`, `sched.rs`, and `signal.rs`; `SCHED` only by `sched.rs`; `WAIT` only by `wait.rs`.
+- **Strict layering**: Low-level modules (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`) do not call upward except for `time.rs` clock updates on hypercall responses (`hypercall::call`) and `main.rs` entry points (`handle_syscall`, `handle_exception`). Global tables are encapsulated: `TASKS` is touched only by `task.rs`, `wait.rs`, `sched.rs`, and `signal.rs`; `WAIT` only by `wait.rs`.
 - **Object ownership**: State whose identity outlives holders and is looked up by ID (vnodes, processes, channels) lives in tables indexed by number. State whose lifetime matches its holders (pipes, sockets, open file descriptions) uses `Rc`.
 - **Deliberate trade-offs**:
   - **Rewind-and-retry blocking**: Blocked syscalls rewind `rip` and retry when woken (`SA_RESTART` requires rewinding anyway, and this avoids per-thread kernel stacks or per-syscall state machines).
@@ -66,9 +66,9 @@ Consistent naming is used across all kernel modules:
 
 ## Where state lives
 
-All global kernel state lives in statics—one struct per subsystem where a module has several (`Frames`, `Fs`, `Clock`). Statics fall into two categories:
+All global kernel state lives in statics—one struct per subsystem where a module has several (`Frames`, `Fs`, `Clock`). Statics fall into three categories:
 
-- **`OneCpu`**: wraps `Cell`s (scalars, counters, `CLOCK`, `HEAP`) or structs mixing `Cell` and `Unchecked` (`SCHED`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
+- **`OneCpu`**: wraps `Cell`s (scalars, counters, `HEAP`) or structs mixing `Cell` and `Unchecked` (`CLOCK`, `WAIT`, `CALLS`). Safe to read and write through `&` on a single CPU; any `Unchecked` field inside still obeys `Unchecked`'s borrowing rule.
 - **`Unchecked`**: wraps mutable containers (`TASKS`, `FS`, `RAM`, `LOCKS`, `WHOLE_LOCKS`, `PASSED`, socket and channel tables) whose `get` hands out `&mut`.
 - **`static mut`**: used only for the CPU hardware tables (`arch.rs`) and static boot page tables (`paging.rs`).
 
@@ -77,7 +77,7 @@ State structs use Rust's `default_field_values` so their statics initialize conc
 | State | File | Holds | Lifecycle / Reset |
 |---|---|---|---|
 | Threads & processes (`TASKS`) | `task.rs` | Per-thread registers, FPU, signals, waits; per-process IDs, handlers, `Mm`, fds; current thread | PID 1 at boot; waits cleared per syscall try; reset at `exec`; zombie at `exit` until reaped |
-| Scheduler (`SCHED`) | `sched.rs` | Run queue, soonest deadline, slice start | Boot; slice start refreshed on host poll and after idle |
+| Scheduler (`Tasks.sched`) | `sched.rs` | Run queue, soonest deadline, slice start | Boot; slice start refreshed on host poll and after idle |
 | Wait lists (`WAIT`) | `wait.rs` | Hashed waiter lists | Boot |
 | Address spaces (`Mm`) | `mm.rs` | VMAs and page tables (held via `Rc` per process) | Replaced at `exec`; freed with last holder |
 | System V segments (`SEGMENTS`) | `mm.rs` | Backing file and removed flag per segment | Boot; removed segment freed on next `shm*` call once detached |

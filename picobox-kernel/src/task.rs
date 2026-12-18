@@ -14,7 +14,7 @@ use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, uaccess};
 use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
@@ -94,11 +94,12 @@ impl Thread {
     }
 }
 
-/// Every thread and process (the scheduler's own state is sched.rs's).
+/// Every thread and process, and the scheduler for this table.
 #[repr(C)] // `current` first: the host's trace reads it (picobox-runtime/src/trace.rs)
 pub(crate) struct Tasks {
     /// The running thread's slot in `threads`.
-    pub(crate) current: Cell<usize> = Cell::new(0),
+    pub(crate) current: usize = 0,
+    pub(crate) sched: crate::sched::Sched = crate::sched::EMPTY,
     /// Every thread in a slot it keeps for life, so `current` stays valid;
     /// an exited thread's slot is free for a new one once out of the run
     /// queue (`Thread.queued`).
@@ -125,7 +126,7 @@ pub fn init(files: fd::Files) {
 /// The running thread.
 pub(crate) fn current() -> &'static mut Thread {
     let tasks = TASKS.get();
-    &mut tasks.threads[tasks.current.get()]
+    &mut tasks.threads[tasks.current]
 }
 
 /// The running thread's process.
@@ -248,7 +249,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
     let tid = new_tid(tasks);
-    let me = &mut tasks.threads[tasks.current.get()]; // not `current()`: `tasks` is held
+    let me = &mut tasks.threads[tasks.current]; // not `current()`: `tasks` is held
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
             missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");

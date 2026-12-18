@@ -3,7 +3,7 @@
 //! `wake_some`), the waiters' hashed lists, and futexes. The scheduler
 //! (sched.rs) runs the threads a wake makes runnable.
 
-use crate::task::{TASKS, Thread, current, process};
+use crate::task::{TASKS, Tasks, Thread, current, process};
 use crate::time::{self, GOLDEN};
 use crate::{Errno, OneCpu, Result, Unchecked, inet, mm, sched, uaccess};
 use alloc::vec::Vec;
@@ -305,12 +305,11 @@ const BUCKETS: usize = 256;
 /// takes the signal and the rest are passed over (`next_runnable`), so one
 /// that blocks it again first (its ppoll's mask put back) leaves it to
 /// another.
-pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
-    let me = current();
+pub(crate) fn interrupt(tasks: &mut Tasks, open: impl Fn(&Thread) -> bool) {
+    let me = &tasks.threads[tasks.current];
     if open(me) && matches!(me.run, Run::Ready) {
         return;
     }
-    let tasks = TASKS.get();
     for i in 0..tasks.threads.len() {
         if open(&tasks.threads[i]) {
             tasks.enqueue(i);
@@ -331,17 +330,14 @@ pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
 /// The current thread's syscall waits (`Err(BLOCK)`, rewound). It begins
 /// a new wait, `Wait::Restartable`, unless the syscall set its own
 /// (`wait_until`, a futex's, a vfork's) or it retries (its wait stays, but
-/// no longer woken), and joins the lists of what it waits on. Returns the
-/// thread, taken again after `enlist` has used the table.
-pub(crate) fn begin() -> &'static mut Thread {
-    let tasks = TASKS.get();
-    let slot = tasks.current.get();
+/// no longer woken), and joins the lists of what it waits on.
+pub(crate) fn begin(tasks: &mut Tasks) {
+    let slot = tasks.current;
     match &mut tasks.threads[slot].run {
         Run::Waiting { woke, .. } => *woke = Woke::No,
         run => *run = Run::Waiting { kind: Wait::Restartable, woke: Woke::No },
     }
     enlist(&mut tasks.threads, slot);
-    current()
 }
 
 /// Thread `t`'s syscall ended. A retry that ended, or a syscall about to
