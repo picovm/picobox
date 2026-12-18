@@ -43,7 +43,7 @@ case $commit in
 *-dirty) echo "$0: commit the tree first ($commit)" >&2 && exit 1 ;;
 esac
 
-cp -r $crates README.md LICENSE Cargo.lock "$stage"
+cp -R $crates README.md LICENSE Cargo.lock "$stage"
 # The workspace's manifest with these crates alone and without the
 # repository's builds' profiles; the profiles' panic setting is the one
 # they keep, in the workspace's and in picobox's own, which `cargo install
