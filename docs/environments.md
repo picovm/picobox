@@ -188,9 +188,9 @@ unknown request types close with no reply.
 | Request | Client messages | Server replies |
 |---|---|---|
 | `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and—if `COUNTED` (`--stat`) was set—instruction and branch counts (each tagged `0` + `u64`, `1` unavailable, or `2` multiplexed) |
-| `branch` | `b` with branch count (`u32`) | One line per branch name (`<name>.sock`) once all forks finish; fewer lines if a fork or setup failed |
-| `snapshot` | `n` | One line with the snapshot name (`<name>.snap`), or empty on failure |
-| `checkpoint` | `c` with checkpoint name (a filename) | `w` with the path (`<journal>.<name>.checkpoint`) once it is there, whole; or `r` with an error reason |
+| `branch` | `b` with branch count (`u32`) | From each branch, `m` (`MADE`) with its name (`<name>.sock`) once it is ready, or `r` with why it failed; none from a fork that failed |
+| `snapshot` | `n` | `m` with the snapshot name (`<name>.snap`), or `r` with why it failed; none if the fork failed |
+| `checkpoint` | `c` with checkpoint name (a filename) | `m` with the path (`<journal>.<name>.checkpoint`) once it is there, whole, or `r` with why it failed; none if the fork failed |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
 
 ### Server records and listing
@@ -288,7 +288,7 @@ State outside the VM is reconciled before the branch resumes:
 branches from a single pause: the server saves vCPU state once and forks `n`
 times in a loop so KVM and socket setup run in parallel across host cores. If
 any fork or child setup fails, the client stops the branches that succeeded and
-returns an error.
+returns an error with a failed child's reason.
 
 **Costs:** Forking copies only page tables (compact because guest RAM uses
 2 MiB pages), and initializing the new KVM VM takes milliseconds. Subsequent
@@ -359,7 +359,7 @@ Key properties:
   truncated in place.
 - **Single-pass streaming:** The snapshot's child writes the format documented
   in `picobox-runtime/src/checkpoint.rs` directly from memory to disk, then
-  replies `w` with the path. A live environment continues running as soon as
+  replies `m` with the path. A live environment continues running as soon as
   its millisecond snapshot finishes.
 - **External dependencies:** Neither the journal nor the image is embedded.
   Move the journal directory as a unit so the companion journal stays beside

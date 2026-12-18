@@ -6,10 +6,8 @@ use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::{is_readable, name_of};
 use crate::Exec;
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, head};
-use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -105,13 +103,8 @@ impl Env {
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
-        let mut s = ask(&self.socket, request::SNAPSHOT, &[])?;
-        let mut name = String::new();
-        s.read_to_string(&mut name)?;
-        match name.trim_end() {
-            "" => Err(io::Error::other("the snapshot failed")),
-            name => Ok(Snapshot { socket: self.socket.with_file_name(format!("{name}.snap")) }),
-        }
+        let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
+        Ok(Snapshot { socket: self.socket.with_file_name(format!("{name}.snap")) })
     }
 }
 
@@ -144,24 +137,21 @@ pub trait Source {
     }
 
     /// `copies` new environments in its state, forked at one pause, once
-    /// each has answered with its name, a line. If fewer answer, those that
-    /// did are stopped, and the branch fails. None asked for is refused
+    /// each has answered with its name. If fewer answer, those that did are
+    /// stopped, and the branch fails. None asked for is refused
     /// before the server pauses.
     fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
         if copies == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
         }
-        let mut s = ask(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
-        let mut names = String::new();
-        s.read_to_string(&mut names)?;
-        let copy =
-            |name: &str| Env { socket: self.socket().with_file_name(format!("{name}.sock")) };
-        let made: Vec<Env> = names.lines().map(copy).collect();
+        let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
+        let copy = |name| Env { socket: self.socket().with_file_name(format!("{name}.sock")) };
+        let made: Vec<Env> = names.iter().map(copy).collect();
         if made.len() < copies as usize {
             for env in &made {
                 let _ = env.stop();
             }
-            let why = format!("the branch failed: {} of {copies} copies made", made.len());
+            let why = format!("the branch failed: {} of {copies} copies made: {why}", made.len());
             return Err(io::Error::other(why));
         }
         Ok(made)
@@ -227,26 +217,12 @@ impl Source for Snapshot {
         &self.socket
     }
 
-    /// The snapshot's child says `WRITTEN` and the path once the file is
-    /// there, whole, or else why not (`STDERR`). Never written into one
-    /// there, which a restore may map. An error of kind Other, not
-    /// AlreadyExists, which the binding would raise as FileExistsError, not
-    /// picobox.Error.
+    /// Never written into a file there, which a restore may map. An error
+    /// of kind Other, not AlreadyExists, which the binding would raise as
+    /// FileExistsError, not picobox.Error.
     fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
-        let mut reply = Vec::new();
-        let asked = ask(&self.socket, request::CHECKPOINT, name.as_bytes());
-        let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
-        let mut why = "the checkpoint failed".to_owned();
-        let mut replies = &reply[..];
-        while let Ok((kind, payload)) = read_message(&mut replies) {
-            match kind {
-                reply::WRITTEN => return Ok(PathBuf::from(OsStr::from_bytes(&payload))),
-                reply::STDERR => why = String::from_utf8_lossy(&payload).into_owned(),
-                _ => {}
-            }
-        }
-        answered?;
-        Err(io::Error::other(why))
+        let name = name.as_bytes();
+        Ok(ask_made_one(&self.socket, request::CHECKPOINT, name, "checkpoint")?.into())
     }
 }
 
@@ -314,6 +290,36 @@ fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::NotFound, missing));
     }
     Ok(socket)
+}
+
+/// The names (a checkpoint's path) of what the server at `socket` made for
+/// an ask of `kind` and `payload`, read to the connection's end, each
+/// child's reply a message; and why one failed, for a caller that has fewer
+/// than it asked for.
+fn ask_made(socket: &Path, kind: u8, payload: &[u8]) -> io::Result<(Vec<String>, String)> {
+    let mut s = ask(socket, kind, payload)?;
+    let (mut made, mut why) = (Vec::new(), "its server didn't say why".to_owned());
+    loop {
+        match read_message(&mut s) {
+            Ok((kind, said)) => {
+                let said = String::from_utf8_lossy(&said).into_owned();
+                match kind {
+                    reply::MADE => made.push(said),
+                    _ => why = said,
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok((made, why)),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// `ask_made`, for an ask that makes one thing, `what`: its name, or an
+/// error saying why it failed.
+fn ask_made_one(socket: &Path, kind: u8, payload: &[u8], what: &str) -> io::Result<String> {
+    let (made, why) = ask_made(socket, kind, payload)?;
+    let failed = || io::Error::other(format!("the {what} failed: {why}"));
+    made.into_iter().next().ok_or_else(failed)
 }
 
 /// Send an ask, a message of `kind` (a `request`) and `payload`, to the

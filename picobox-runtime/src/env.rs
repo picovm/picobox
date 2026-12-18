@@ -8,7 +8,7 @@
 //! Clients (`Env`) reach the environment's `Server` over its API socket,
 //! `run/<name>.sock`: a request is a message (its type a `request` byte;
 //! for a command, init's EXEC and STDIN messages), and the answer `reply`
-//! messages or a copy's name (`docs/environments.md`, "The API socket").
+//! messages (`docs/environments.md`, "The API socket").
 //! Beside the socket is the server's record, `run/<name>.json`
 //! (`write_record`), which `list` (`pbox ps`) reads.
 //!
@@ -17,10 +17,10 @@
 //! own (`VmState::resume`) and serves its own API socket (`serve`). A
 //! snapshot's child instead keeps it as a `VmState` and serves
 //! `<name>.snap` (`snapshot_child`, `serve_snapshot`): `b` branches a new
-//! environment from it, `c` writes its checkpoint into the file the client
-//! made, and `s` ends it (any other ask is dropped). A restore's or a
-//! replay's snapshot is the same server, started on its own (`start.rs`).
-//! A live environment's checkpoint is its snapshot's.
+//! environment from it, `c` writes its checkpoint to a new file, and `s`
+//! ends it (any other ask is dropped). A restore's or a replay's snapshot
+//! is the same server, started on its own (`start.rs`). A live
+//! environment's checkpoint is its snapshot's.
 
 mod address;
 mod client;

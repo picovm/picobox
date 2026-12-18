@@ -775,7 +775,8 @@ fn checkpoints() {
 
 /// A copy that fails before it serves (here its socket's path is too long
 /// to bind: the original's `env.sock` fits, a copy's 12-hex name doesn't)
-/// leaves no journal, and the original goes on.
+/// leaves no journal, its client hears why (a snapshot's too), and the
+/// original goes on.
 #[test]
 fn a_failed_branch_leaves_no_journal() {
     // `<dir>/run/env.sock` 100 bytes, so `<dir>/run/<name>.sock` is 109:
@@ -787,7 +788,10 @@ fn a_failed_branch_leaves_no_journal() {
     let Err(err) = env.branch() else { panic!("the copy served") };
     assert!(err.to_string().contains("the branch failed"), "{err}");
     let Err(err) = env.branches(3) else { panic!("a batch's copies served") };
-    assert!(err.to_string().contains("0 of 3 copies made"), "{err}");
+    let why = "0 of 3 copies made: path must be shorter than SUN_LEN";
+    assert!(err.to_string().contains(why), "{err}");
+    let Err(err) = env.snapshot() else { panic!("the snapshot served") };
+    assert!(err.to_string().contains("the snapshot failed: path must be"), "{err}");
     assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
     let entries = fs::read_dir(&served.dir).unwrap();
     let names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -798,7 +802,7 @@ fn a_failed_branch_leaves_no_journal() {
 }
 
 /// A checkpoint its writer never finished (it failed, or was killed)
-/// fails: no `WRITTEN` answered it. One no snapshot answers at all fails.
+/// fails: no `MADE` answered it. One no snapshot answers at all fails.
 /// That it leaves no file is the writer's (`pbox replay`'s test).
 #[test]
 fn a_checkpoint_cut_short_fails() {

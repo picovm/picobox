@@ -135,18 +135,18 @@ impl Ask {
 /// The server's replies' types: a command's output as it comes, `STDOUT`
 /// or `STDERR`, then `EXITED` (`exited`); a stop's, `TAKEN` once the
 /// server has taken it, `STOPPED` once it has ended, its journal whole; a
-/// checkpoint's, `WRITTEN` and the file's path once it is there, whole.
-/// A branch's or a snapshot's reply is each copy's name,
-/// a line each. As a request's, a letter means one thing across the API
-/// and init's messages: `EXITED` is init's, its payload init's code and
-/// more.
+/// branch's, a snapshot's, or a checkpoint's, from each child that makes
+/// one, `MADE` and its name (a checkpoint's path) once it is there, whole,
+/// or else why not (`STDERR`). As a request's, a letter means one thing
+/// across the API and init's messages: `EXITED` is init's, its payload
+/// init's code and more.
 pub(super) mod reply {
     pub(in crate::env) use picobox_abi::control::EXITED;
     pub(in crate::env) const STDOUT: u8 = b'o';
     pub(in crate::env) const STDERR: u8 = b'r';
     pub(in crate::env) const TAKEN: u8 = b't';
     pub(in crate::env) const STOPPED: u8 = b's';
-    pub(in crate::env) const WRITTEN: u8 = b'w';
+    pub(in crate::env) const MADE: u8 = b'm';
 }
 
 #[cfg(test)]

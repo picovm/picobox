@@ -10,10 +10,11 @@ use super::{is_readable, name_of, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::{Header, Prefix};
 use crate::record::Recorder;
-use picobox_vmm::VmState;
 use picobox_vmm::live::{Live, Net};
+use picobox_vmm::{Vm, VmState};
 use std::error::Error;
 use std::ffi::CString;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, UdpSocket};
@@ -71,17 +72,12 @@ pub(super) fn forked(copies: u32) -> bool {
 
 /// A snapshot's forked child's answer to a checkpoint ask: `snapshot`,
 /// pointing at its journal and its index there, written to a new file
-/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; `WRITTEN`
-/// and its path to `client` once it is there. Written with no name
-/// (O_TMPFILE) and named once whole, never over a file there: whoever
-/// dies midway, no reader (`pbox replay --at`, a restore mapping it) finds
-/// one cut short. Only a recorded environment has one; refused or failed,
-/// `client` hears why (`STDERR`).
-fn write_checkpoint(
-    snapshot: &Snapshot,
-    client: &mut UnixStream,
-    name: &[u8],
-) -> Result<(), Box<dyn Error>> {
+/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; its path
+/// returned once it is there. Written with no name (O_TMPFILE) and named
+/// once whole, never over a file there: whoever dies midway, no reader
+/// (`pbox replay --at`, a restore mapping it) finds one cut short. Only a
+/// recorded environment has one.
+fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn Error>> {
     use std::os::unix::fs::OpenOptionsExt;
     let journal =
         snapshot.journal.as_ref().ok_or("only a recorded environment has a checkpoint")?;
@@ -110,7 +106,7 @@ fn write_checkpoint(
     if linked != 0 {
         return Err(taken(io::Error::last_os_error()).into());
     }
-    Ok(client.write_all(&message(reply::WRITTEN, path.as_bytes()))?)
+    Ok(path)
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -134,17 +130,30 @@ pub(super) fn branch(
     mut server: Server,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
+    let named = server.named.take();
+    let made = set_up(snapshot, server);
+    tell(client, made.as_ref().map(|(name, ..)| name.as_str()));
+    drop(named); // the original's VM runs on
+    let (_, vm, outside) = made?;
+    serve(vm, outside).map(exit_before_teardown)
+}
+
+/// `branch`'s copy, ready to serve: its name, its VM, and what that
+/// answers to.
+fn set_up(snapshot: Snapshot, mut server: Server) -> Result<(String, Vm, Outside), Box<dyn Error>> {
     let Snapshot { state, header, journal, index, listeners } = snapshot;
     let (path, parent) = disown(&mut server, index, "sock")?;
     let mut net = Net::default();
     let (held, unreachable) = listen_again(&mut net, listeners);
     server.held = held;
     let vm = state.resume()?;
-    // Its own, not interleaved with the original's.
     let console = path.with_extension("console");
     let name = own(&mut server, path, parent, net.listen_at, &unreachable)?;
     server.index = index;
-    let named = server.named.take();
+    if server.console.is_some() {
+        // Its own, not interleaved with the original's.
+        server.console = Some(File::create(console)?);
+    }
     let mut live = Live::new(server);
     live.net = net;
     let mut outside: Outside = Recorder { host: live, out: Box::new(io::sink()), header, journal };
@@ -152,12 +161,7 @@ pub(super) fn branch(
         let journal = format!("{}.{name}", original.name);
         outside.branch(Box::new(private_file(&journal)?), journal)?;
     }
-    send_name(client, &name, named);
-    let server = &mut outside.host.source;
-    if server.console.is_some() {
-        server.console = Some(File::create(console)?);
-    }
-    serve(vm, outside).map(exit_before_teardown)
+    Ok((name, vm, outside))
 }
 
 /// A copy's `listeners`, if any, the host's again at an address of its
@@ -210,12 +214,15 @@ fn own(
     Ok(name)
 }
 
-/// A new copy's or snapshot's `name` to `client`, once it is ready; then
-/// `named` closed, so the parent's VM runs again.
-fn send_name(mut client: UnixStream, name: &str, named: Option<io::PipeWriter>) {
-    // A line each: a batch's copies answer on the one connection.
-    let _ = client.write_all(format!("{name}\n").as_bytes());
-    drop(named);
+/// A forked child's answer to `client`: what it `made`, by name, or why it
+/// failed. In one write, as a batch's children answer on one connection,
+/// which ends once each has let go of it.
+fn tell(mut client: UnixStream, made: Result<&str, &impl Display>) {
+    let answer = match made {
+        Ok(name) => message(reply::MADE, name.as_bytes()),
+        Err(e) => message(reply::STDERR, e.to_string().as_bytes()),
+    };
+    let _ = client.write_all(&answer);
 }
 
 /// A snapshot of an environment (`pbox snapshot`), in its forked child:
@@ -225,9 +232,11 @@ pub(super) fn snapshot_child(
     mut server: Server,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
-    let (path, parent) = disown(&mut server, snapshot.index, "snap")?;
-    let name = own(&mut server, path, parent, None, &[])?;
-    send_name(client, &name, server.named.take());
+    let made = disown(&mut server, snapshot.index, "snap")
+        .and_then(|(path, parent)| own(&mut server, path, parent, None, &[]));
+    tell(client, made.as_deref());
+    made?;
+    drop(server.named.take());
     serve_snapshot(snapshot, server)
 }
 
@@ -263,12 +272,9 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), B
                 if forked(1) {
                     // `server` never dropped (`exit` runs no destructors):
                     // its socket is the snapshot's.
-                    let written = write_checkpoint(&snapshot, &mut client, &name);
-                    if let Err(e) = &written {
-                        let why = e.to_string();
-                        let _ = client.write_all(&message(reply::STDERR, why.as_bytes()));
-                    }
-                    exit(written)
+                    let written = write_checkpoint(&snapshot, &name);
+                    tell(client, written.as_deref());
+                    exit(written.map(drop))
                 }
                 continue;
             }
