@@ -12,6 +12,7 @@ use crate::sched;
 use crate::signal::{self, ProcessSignals, ThreadSignals};
 use crate::wait::{self, BLOCK, Key, Run, Waits, futex_key, futex_wake, wake_some};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, uaccess};
+use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -70,7 +71,7 @@ pub(crate) struct Thread {
     /// interpreter's, because pgrep finds it that way), or what PR_SET_NAME
     /// set (Python's thread names).
     pub(crate) comm: [u8; COMM_LEN] = [0; COMM_LEN],
-    pub(crate) context: Context,
+    pub(crate) context: Box<Context>,
 }
 
 /// The room for a thread's name: Linux's TASK_COMM_LEN, 16, less the NUL,
@@ -78,7 +79,7 @@ pub(crate) struct Thread {
 const COMM_LEN: usize = 15;
 
 // A thread's slot in `Tasks.threads`, copied as the table grows.
-const _: () = assert!(size_of::<Thread>() <= 1216);
+const _: () = assert!(size_of::<Thread>() <= 192);
 
 impl Thread {
     pub(crate) fn pid(&self) -> u32 {
@@ -115,7 +116,7 @@ pub fn init(files: fd::Files) {
     let first = Rc::new(Unchecked::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
-    tasks.threads.push(Thread { tid: 1, process: first, context: Context::default(), .. });
+    tasks.threads.push(Thread { tid: 1, process: first, context: Box::default(), .. });
 }
 
 /// The running thread.
@@ -403,7 +404,7 @@ pub fn begin_new_exec() {
     signal::reset_for_exec(&mut p.signals, &mut t.signals);
     // The old program's tid word is gone with it.
     t.clear_child_tid = 0;
-    t.context = Context::default();
+    *t.context = Context::default();
     t.context.restore_fpu_and_bases();
     wake_some(Key::Vfork(p.pid), 1);
 }

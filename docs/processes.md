@@ -84,6 +84,9 @@ Address spaces are also reference-counted:
 - `clone` with `CLONE_THREAD` shares both the process's address space and file
   table.
 
+Each thread owns a boxed 1 KiB CPU context. Growing the thread table moves
+only its pointer, and the context fits one heap block exactly.
+
 A `Thread` holds per-thread state: TID, saved CPU registers (`Regs`), FPU/SSE/AVX
 state (saved via `xsave`), `fs`/`gs` segment bases (TLS pointer managed by
 `arch_prctl`), signal mask, pending thread-directed signals, alternate signal
