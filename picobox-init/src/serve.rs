@@ -143,20 +143,19 @@ fn start(
         return exited(126);
     }
     read_exact(&mut memory.exec[..len]);
-    if len < FLAGS + COUNTS {
+    let Some(command) = Command::read(&memory.exec[..len]) else {
         return exited(126);
-    }
-    let terminal = memory.exec[0] & TERMINAL != 0;
-    let payload = &memory.exec[FLAGS..len];
-    let (argc, envc, _) = command(payload);
+    };
+    let terminal = command.flags & TERMINAL != 0;
+    let envc = command.envc;
     // More pointers than its arrays hold, the environment's variables, its
     // user's HOME and a terminal's TERM too.
     let most_envc = envc + base_envc + 1 + usize::from(terminal);
-    let too_many = argc >= memory.argv.len() || most_envc >= memory.envp.len();
+    let too_many = command.argc >= memory.argv.len() || most_envc >= memory.envp.len();
     if too_many {
         return exited(126);
     }
-    let Some((cwd, user, envc)) = parse(payload, &mut memory.argv, &mut memory.envp) else {
+    let Some((cwd, user)) = parse(command, &mut memory.argv, &mut memory.envp) else {
         return exited(126);
     };
     let mut n = envc;

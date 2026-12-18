@@ -7,7 +7,7 @@
 /// A message's head: its type and its payload's length.
 pub const HEAD: usize = 5;
 
-/// A command: its flags (a byte), then its payload (`command`). The first
+/// A command (`Command`). The first
 /// is the entrypoint, whose variables and user every later command's
 /// default to; a later one's stdin comes in STDIN.
 pub const EXEC: u8 = b'x';
@@ -43,16 +43,29 @@ pub fn payload_len(head: &[u8; HEAD]) -> usize {
 
 /// An EXEC's payload before its command's: its flags.
 pub const FLAGS: usize = 1;
-/// A command's payload's counts, before its strings: argv's and the
-/// environment's, each a u32.
-pub const COUNTS: usize = 8;
+/// Bytes before the strings, including the flags and both counts.
+pub const EXEC_PREFIX: usize = FLAGS + 2 * size_of::<u32>();
 
-/// A command's payload: its argv's and environment's counts, and its
-/// strings (the directory, the user spec, the arguments, the variables,
-/// each NUL-ended), the rest of the payload.
-pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
-    let count = |i: usize| u32::from_le_bytes(payload[4 * i..][..4].try_into().unwrap()) as usize;
-    (count(0), count(1), &payload[COUNTS..])
+/// An EXEC payload. Its strings are the directory, user, arguments and
+/// variables in order, each NUL-ended.
+pub struct Command<'a> {
+    pub flags: u8,
+    pub argc: usize,
+    pub envc: usize,
+    pub strings: &'a [u8],
+}
+
+impl<'a> Command<'a> {
+    /// None if the flags or counts are cut short. Init checks the strings
+    /// as it fills the argument and environment arrays.
+    pub fn read(payload: &'a [u8]) -> Option<Self> {
+        let (&flags, counts) = payload.split_first()?;
+        let (argc, rest) = counts.split_first_chunk()?;
+        let (envc, strings) = rest.split_first_chunk()?;
+        let argc = u32::from_le_bytes(*argc) as usize;
+        let envc = u32::from_le_bytes(*envc) as usize;
+        Some(Self { flags, argc, envc, strings })
+    }
 }
 
 /// The PATH init sets when the entrypoint's variables leave it out,

@@ -142,25 +142,27 @@ impl Exec {
     /// STDIN messages after it (at most `MOST_STDIN` bytes each, an empty
     /// one last).
     pub fn message(&self, flags: u8) -> Vec<u8> {
-        let mut strings = Vec::new();
+        let bytes: usize = self.strings().map(|s| s.len() + 1).sum();
+        let len = control::EXEC_PREFIX + bytes;
+        let mut message = Vec::with_capacity(control::HEAD + len);
+        message.extend(control::head(control::EXEC, len));
+        message.push(flags);
+        message.extend((self.argv.len() as u32).to_le_bytes());
+        message.extend((self.env.len() as u32).to_le_bytes());
         for s in self.strings() {
-            strings.extend(s.as_bytes());
-            strings.push(0);
+            message.extend_from_slice(s.as_bytes());
+            message.push(0);
         }
-        let counts = [self.argv.len(), self.env.len()].map(|n| (n as u32).to_le_bytes());
-        let len = control::FLAGS + control::COUNTS + strings.len();
-        let head = control::head(control::EXEC, len);
-        [&head[..], &[flags], counts.as_flattened(), &strings].concat()
+        message
     }
 
-    /// An EXEC's payload (past its flags) back into its command.
-    pub(crate) fn parse(payload: &[u8]) -> Exec {
-        let (argc, envc, strings) = control::command(payload);
+    pub(crate) fn parse(command: control::Command<'_>) -> Exec {
+        let control::Command { argc, envc, strings, .. } = command;
         let mut strings =
             strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
+        let cwd = strings.next().unwrap();
+        let user = strings.next().unwrap();
         let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
-        let cwd = take(1).concat();
-        let user = take(1).concat();
         Exec { cwd, user, argv: take(argc), env: take(envc) }
     }
 }

@@ -116,17 +116,14 @@ fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
     if failed == ENOENT { 127 } else { 126 }
 }
 
-/// A command's payload (lib.rs's `command`) as an exec takes it: its
-/// directory and user, `argv`'s and `envp`'s pointers (each array
-/// NULL-ended) into `payload`; the directory, the user (empty: the
-/// environment's), and the variables' count. None if its counts promise
-/// more NUL-ended strings than it holds (the directory and the user first).
+/// Fill the NULL-ended arrays with pointers into the command's strings.
+/// Return its directory and user, or None if there are too few NUL-ended strings.
 pub fn parse<'a>(
-    payload: &'a [u8],
+    command: Command<'a>,
     argv: &mut [usize],
     envp: &mut [usize],
-) -> Option<(*const u8, &'a [u8], usize)> {
-    let (argc, envc, strings) = command(payload);
+) -> Option<(*const u8, &'a [u8])> {
+    let Command { argc, envc, strings, .. } = command;
     let ended = strings.split_inclusive(|&b| b == 0).take_while(|s| s.ends_with(&[0]));
     let mut starts = ended.map(|s| s.as_ptr() as usize);
     let cwd = starts.next()? as *const u8;
@@ -137,7 +134,7 @@ pub fn parse<'a>(
         }
         slots[count] = 0;
     }
-    Some((cwd, user, envc))
+    Some((cwd, user))
 }
 
 /// Whether variables `vars` (pointers to their strings) set `name`

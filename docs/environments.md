@@ -125,7 +125,9 @@ module, which init and the host both use).
 
 The host's first message on `CONTROL` is the entrypoint `EXEC`, carrying flags
 (`BACKGROUND` for `pbox run -d`), command, resolved environment variables,
-working directory, and user (`USER` or `--user`; empty means root).
+working directory, and user (`USER` or `--user`; empty means root). Both init
+and the journal reader use `control::Command` to read the flags, argument and
+environment counts, and the remaining bytes as a borrowed slice.
 
 Init resolves the user against `/etc/passwd` and `/etc/group` (numeric IDs not
 present in those files are accepted as-is; unknown names fail startup with

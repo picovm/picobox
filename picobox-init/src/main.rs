@@ -42,8 +42,8 @@ const MOST_STRINGS: usize = ROOM / 9;
 #[repr(C)]
 struct Memory {
     argv: [usize; MOST_STRINGS + DEFAULTS + 2],
-    entry: [u8; FLAGS + COUNTS + ROOM],
-    exec: [u8; FLAGS + COUNTS + ROOM],
+    entry: [u8; EXEC_PREFIX + ROOM],
+    exec: [u8; EXEC_PREFIX + ROOM],
     chunk: [u8; MOST_STDIN],
     base_env: [usize; MOST_STRINGS + DEFAULTS + 1],
     envp: [usize; 2 * MOST_STRINGS + DEFAULTS + 1],
@@ -74,16 +74,16 @@ extern "C" fn main(sp: *const usize) -> ! {
     read_exact(&mut head);
     let len = payload_len(&head);
     read_exact(&mut memory.entry[..len]);
-    let (&flags, payload) = memory.entry[..len].split_first().unwrap();
-    let background = flags & BACKGROUND != 0;
+    let entry = Command::read(&memory.entry[..len]).unwrap();
+    let background = entry.flags & BACKGROUND != 0;
     // A foreground entrypoint's variables after its arguments, in `argv`.
     let (argv, envp) = if background {
         (&mut memory.argv[..], &mut memory.base_env[..])
     } else {
-        let (argc, _, _) = command(payload);
-        memory.argv.split_at_mut(argc + 1)
+        memory.argv.split_at_mut(entry.argc + 1)
     };
-    let (cwd, user, envc) = parse(payload, argv, envp).unwrap();
+    let envc = entry.envc;
+    let (cwd, user) = parse(entry, argv, envp).unwrap();
     // A user not found fails the start, as docker's run (125).
     let Ok(user) = user::find(user, &mut memory.chunk) else { exit(125) };
     memory.entry_user = user;
