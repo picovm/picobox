@@ -4,7 +4,7 @@
 use crate::journal::{Header, Origin, Prefix, frame};
 use picobox_abi::*;
 use picobox_vmm::live::is_timed_out;
-use picobox_vmm::{Responder, Then};
+use picobox_vmm::{Answer, Responder};
 use std::io::{self, IoSlice, Write};
 
 /// Records a run to `out` while `host` serves it, an event per write, so
@@ -61,16 +61,17 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         call: Hypercall,
         data: &mut [u8],
         give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
-        let (head, n, then) = self.host.respond(call, data, give_back)?;
-        let mut head_bytes = [0; RESPONSE_HEAD];
-        head.write(&mut head_bytes);
+    ) -> io::Result<Answer> {
+        let answer = self.host.respond(call, data, give_back)?;
+        let data = &data[..answer.len];
+        let mut head = [0; RESPONSE_HEAD];
+        answer.response.write(&mut head);
         let channels;
-        let (written_head, written_data) = if is_timed_out(&call, head.result, &data[..n]) {
-            channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
+        let (written_head, written_data) = if is_timed_out(&call, answer.response.result, data) {
+            channels = ((data.len() / size_of::<u32>()) as u32).to_le_bytes();
             (&channels[..], &[][..])
         } else {
-            (&head_bytes[..], &data[..n])
+            (&head[..], data)
         };
         let event_len = written_head.len() + written_data.len();
         let len = (event_len as u32).to_le_bytes();
@@ -92,6 +93,6 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         if let Some(journal) = &mut self.journal {
             journal.end += (len.len() + event_len) as u64;
         }
-        Ok((head, n, then))
+        Ok(answer)
     }
 }

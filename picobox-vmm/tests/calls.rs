@@ -5,7 +5,7 @@
 
 use picobox_abi::*;
 use picobox_vmm::live::{self, HostIo, Live};
-use picobox_vmm::{Exit, Memory, Ran, Responder, Then, hypercall};
+use picobox_vmm::{Answer, Exit, Memory, Ran, Responder, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -39,8 +39,9 @@ type Responded = (i64, u64, Vec<u8>);
 /// `call`, as `host` responds to it: its response's result, time, and data.
 fn call<S: HostIo>(host: &mut Live<S>, call: Hypercall) -> Responded {
     let mut data = vec![0u8; MAX_RECV + SOCKADDR_IN6_SIZE];
-    let (head, n, Then::Run) = host.respond(call, &mut data, &mut || {}).unwrap() else { panic!() };
-    (head.result, head.time, data[..n].to_vec())
+    let Answer { response, len, stop } = host.respond(call, &mut data, &mut || {}).unwrap();
+    assert!(!stop);
+    (response.result, response.time, data[..len].to_vec())
 }
 
 /// Dialed channel `n`.
@@ -418,9 +419,9 @@ fn an_ipv4_peer_is_answered_the_same_over_any_bytes() {
     // `call`, its response's data over a response area of `stale` bytes.
     let mut over = |call: Hypercall, stale: u8| {
         let mut data = vec![stale; MAX_RECV + SOCKADDR_IN6_SIZE];
-        let (head, n, _) = host.respond(call, &mut data, &mut || {}).unwrap();
-        assert!(head.result >= 0, "{head:?}");
-        data[..n].to_vec()
+        let answer = host.respond(call, &mut data, &mut || {}).unwrap();
+        assert!(answer.response.result >= 0, "{answer:?}");
+        data[..answer.len].to_vec()
     };
     let port = TcpListener::bind((address, 0)).unwrap().local_addr().unwrap().port();
     assert_eq!(over(Hypercall::Listen { channel: ch(5), port }, 0), b"");

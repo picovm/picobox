@@ -235,7 +235,7 @@ mod tests {
     use crate::record::Recorder;
     use crate::replay::Replay;
     use picobox_vmm::live::{HostIo, Input, Live};
-    use picobox_vmm::{Exit, Ran, Responder, Then};
+    use picobox_vmm::{Answer, Exit, Ran, Responder};
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::{AsRawFd, RawFd};
@@ -279,14 +279,15 @@ mod tests {
     fn guest(host: &mut dyn Responder) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
-            let (_, n, Then::Run) = host.respond(STDIN_READ, &mut buf, &mut || {})? else {
+            let Answer { len, stop, .. } = host.respond(STDIN_READ, &mut buf, &mut || {})?;
+            if stop {
                 return Ok(Ran::Stopped);
-            };
-            if n == 0 {
+            }
+            if len == 0 {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
             host.output(Channel::STDOUT, b"> ")?;
-            host.output(Channel::STDOUT, &buf[..n])?;
+            host.output(Channel::STDOUT, &buf[..len])?;
         }
     }
 
@@ -334,9 +335,9 @@ mod tests {
 
     /// One call of a replay of `events`, with a buffer of `size` for its
     /// data: the data's length, and whether it stops.
-    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
-        let (_, n, then) = replay.respond(STDIN_READ, &mut vec![0; size], &mut || {})?;
-        Ok((n, then))
+    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, bool)> {
+        let answer = replay.respond(STDIN_READ, &mut vec![0; size], &mut || {})?;
+        Ok((answer.len, answer.stop))
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -407,7 +408,7 @@ mod tests {
     fn a_call_past_the_end_is_caught() {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let responded = [2, 3, 0].map(|n| (n, Then::Run));
+        let responded = [2, 3, 0].map(|n| (n, false));
         assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 64).unwrap()), responded);
         let err = ask(&mut replay, 64).unwrap_err();
         assert!(err.to_string().ends_with("the program asked for input past its end"), "{err}");
@@ -653,8 +654,8 @@ mod tests {
         let channels = [pair((CONTROL, 1))]; // POLLIN
         let wait = Hypercall::Poll { channels: &channels, timeout: 1_000_000 };
         let mut words = [9; 4];
-        let (head, n, _) = host.respond(wait, &mut words, &mut || {}).unwrap();
-        (head, words[..n].to_vec())
+        let Answer { response, len, .. } = host.respond(wait, &mut words, &mut || {}).unwrap();
+        (response, words[..len].to_vec())
     }
 
     /// A POLL's own timeouts, a run of them before an input, each the

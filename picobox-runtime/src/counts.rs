@@ -9,7 +9,7 @@
 
 use crate::trace::{PERF_COUNT_HW_BRANCH_INSTRUCTIONS, PERF_COUNT_HW_INSTRUCTIONS, open};
 use picobox_abi::*;
-use picobox_vmm::{Responder, Then};
+use picobox_vmm::{Answer, Responder};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -50,10 +50,10 @@ impl Responder for Counting<'_> {
         call: Hypercall,
         data: &mut [u8],
         give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
-        let (response, n, then) = self.host.respond(call, data, give_back)?;
+    ) -> io::Result<Answer> {
+        let answer = self.host.respond(call, data, give_back)?;
         self.calls.responses += 1;
-        Ok((response, n, then))
+        Ok(answer)
     }
 }
 

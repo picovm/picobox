@@ -13,7 +13,7 @@ mod harness;
 
 use harness::{take, word};
 use picobox_abi::*;
-use picobox_vmm::{Exit, Memory, Ran, Responder, Then, hypercall};
+use picobox_vmm::{Answer, Exit, Memory, Ran, Responder, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -39,7 +39,7 @@ impl Responder for Fake<'_> {
         call: Hypercall,
         data: &mut [u8],
         _: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
+    ) -> io::Result<Answer> {
         let result = i64::from_le_bytes(word(&mut self.bytes));
         let time = u64::from_le_bytes(word(&mut self.bytes));
         let len = u16::from_le_bytes(word(&mut self.bytes)) as usize % (data.len() + 1);
@@ -49,7 +49,7 @@ impl Responder for Fake<'_> {
         data[given.len()..len].fill(0);
         let response = Response { time, ..Response::to(&call, result, 0) };
         self.given = Some((response, len));
-        Ok((response, len, if stop { Then::Stop } else { Then::Run }))
+        Ok(Answer { response, len, stop })
     }
 }
 

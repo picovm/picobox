@@ -144,7 +144,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             .collect();
         talked
     });
-    use picobox_abi::{Channel, Hypercall, Response};
+    use picobox_abi::{Channel, Hypercall};
+    use picobox_runtime::Answer;
     /// Counts the POLLs a run makes, and its DIALs.
     struct Waits<'a>(picobox_runtime::Live<Captured>, &'a mut [usize; 2]);
 
@@ -157,7 +158,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             call: Hypercall,
             data: &mut [u8],
             give_back: &mut dyn FnMut(),
-        ) -> std::io::Result<(Response, usize, picobox_runtime::Then)> {
+        ) -> std::io::Result<Answer> {
             self.1[0] += matches!(call, Hypercall::Poll { .. }) as usize;
             self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
             self.0.respond(call, data, give_back)
@@ -237,6 +238,7 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
     use picobox_abi::{Channel, Hypercall, Response};
+    use picobox_runtime::Answer;
     struct Undialed(picobox_runtime::Live<Captured>);
 
     impl picobox_runtime::Responder for Undialed {
@@ -248,10 +250,10 @@ fn a_connect_whose_channel_is_gone_fails() {
             call: Hypercall,
             data: &mut [u8],
             give_back: &mut dyn FnMut(),
-        ) -> std::io::Result<(Response, usize, picobox_runtime::Then)> {
+        ) -> std::io::Result<Answer> {
             match call {
                 Hypercall::Dial { .. } => {
-                    Ok((Response::to(&call, 0, 0), 0, picobox_runtime::Then::Run))
+                    Ok(Answer { response: Response::to(&call, 0, 0), len: 0, stop: false })
                 }
                 _ => self.0.respond(call, data, give_back),
             }

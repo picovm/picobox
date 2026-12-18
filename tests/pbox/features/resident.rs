@@ -7,7 +7,7 @@ use picobox_abi::{Channel, Hypercall, Response};
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
-use picobox_runtime::{Exit, Live, Ran, Responder, Run, Then, Vm};
+use picobox_runtime::{Answer, Exit, Live, Ran, Responder, Run, Vm};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -81,12 +81,13 @@ impl Responder for Idle {
         call: Hypercall,
         data: &mut [u8],
         give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
+    ) -> io::Result<Answer> {
         match call {
             Hypercall::Recv { channel, .. } if channel == Channel::CONTROL => {
                 let pausing = self.input().front().is_none_or(Option::is_none);
                 if pausing && !std::mem::replace(&mut self.idled, true) {
-                    return Ok((Response::to(&call, -libc::EAGAIN as i64, 0), 0, Then::Run));
+                    let response = Response::to(&call, -libc::EAGAIN as i64, 0);
+                    return Ok(Answer { response, len: 0, stop: false });
                 }
             }
             Hypercall::Poll { timeout: picobox_abi::FOREVER, .. } => {

@@ -84,10 +84,9 @@ pub trait Responder {
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
     /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
-    /// A call whose response comes from outside the VM. The response's
-    /// data goes in `data`; returns its head, the data's length, and
-    /// whether the VM stops after it. The VMM writes it as it is: the host
-    /// and its journals are trusted. `give_back` returns the guest's free
+    /// A call whose response comes from outside the VM, the response's data
+    /// put in `data`. The VMM writes the response as it is: the host and
+    /// its journals are trusted. `give_back` returns the guest's free
     /// memory to the host; a live wait calls it once the guest has been
     /// idle a while.
     fn respond(
@@ -95,16 +94,18 @@ pub trait Responder {
         call: Hypercall,
         data: &mut [u8],
         give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)>;
+    ) -> io::Result<Answer>;
 }
 
-/// Whether the VM goes on or stops after a response (for a branch or a
-/// snapshot). A VM stops only after a response, so no call is ever in
-/// flight in a stopped one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Then {
-    Run,
-    Stop,
+/// What a `Responder` answers a call with.
+#[derive(Debug)]
+pub struct Answer {
+    pub response: Response,
+    /// The response's data's length.
+    pub len: usize,
+    /// Whether the VM stops after the response (for a branch or a
+    /// snapshot): only there, so none stops with a call in flight.
+    pub stop: bool,
 }
 
 /// How a run stopped: the guest ended, or the host stopped it after a
@@ -217,20 +218,19 @@ pub fn hypercall(
         Err(why) => return Ok(Some(Ran::Exited(Exit::Violation(why)))),
     };
     // Output on a channel from boot: all taken, nothing from outside.
-    let (response, then) = match call {
+    let answer = match call {
         Hypercall::Send { channel, bytes, .. } if !channel.is_dialed() => {
             responder.output(channel, bytes)?;
-            (Response::to(&call, bytes.len() as i64, 0), Then::Run)
+            Answer { response: Response::to(&call, bytes.len() as i64, 0), len: 0, stop: false }
         }
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
             let give_back = &mut || memory.give_back(libc::MADV_FREE);
-            let (response, _, then) = responder.respond(call, data, give_back)?;
-            (response, then)
+            responder.respond(call, data, give_back)?
         }
     };
-    response.write(&mut shared.response);
-    Ok((then == Then::Stop).then_some(Ran::Stopped))
+    answer.response.write(&mut shared.response);
+    Ok(answer.stop.then_some(Ran::Stopped))
 }
 #[cfg(test)]
 mod tests {

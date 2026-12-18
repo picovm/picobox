@@ -4,7 +4,7 @@
 
 The VMM is the security boundary. Whatever the guest does, it can reach the host only through those seven hypercalls and `hlt`. Of the three interfaces in [design.md](design.md), this document covers **the hypercalls** between the kernel and the VMM; the VM API and exec protocol above it are in [running.md](running.md) and [environments.md](environments.md).
 
-Only `picobox-runtime` uses `picobox-vmm`. Its crate root re-exports the entire host-facing interface (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`, and from `live.rs`: `Live`, `Net`, `HostIo`, `Input`).
+Only `picobox-runtime` uses `picobox-vmm`. Its crate root re-exports the entire host-facing interface (`Vm`, `Responder`, `Exit`, `Ran`, `Answer`, `VmState`, and from `live.rs`: `Live`, `Net`, `HostIo`, `Input`).
 
 | File / Crate | Responsibility |
 |---|---|
@@ -150,7 +150,7 @@ Every guest-supplied number that indexes or addresses host memory is bounds-chec
 All VM state lives in `Vm` (`picobox-vmm/src/lib.rs`): the vCPU, the KVM VM handle, and `Memory`. Everything else (filesystem, processes, clocks, call area) resides in guest memory.
 
 - `Vm::run` routes output to `Responder::output` and other hypercalls to `Responder::respond`. `Live` serves stdin and host sockets, `Recorder` wraps `Live` to write a journal, and `Replay` serves recorded responses with no sockets.
-- Any `Responder` can return `Then::Stop` to pause the VM cleanly. Branching and snapshotting call `Vm::save_cpu`, fork the host process, release the KVM VM in the child (`Vm::into_state`), and recreate it (`VmState::resume`); host sockets stay with the original ([environments.md](environments.md)).
+- Any `Responder` can set its `Answer`'s `stop` to pause the VM cleanly. Branching and snapshotting call `Vm::save_cpu`, fork the host process, release the KVM VM in the child (`Vm::into_state`), and recreate it (`VmState::resume`); host sockets stay with the original ([environments.md](environments.md)).
 
 To keep execution deterministic across machines (glibc, OpenSSL, NumPy, and OpenBLAS select code paths by CPUID), the VMM presents a fixed CPUID table (`PINNED` in `picobox-vmm/src/cpu.rs`):
 

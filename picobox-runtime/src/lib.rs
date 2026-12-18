@@ -21,7 +21,7 @@ pub mod trace;
 use counts::{Calls, Counting};
 use picobox_abi::*;
 pub use picobox_vmm::live::{HostIo, Input, Live, Net};
-pub use picobox_vmm::{Exit, Ran, Responder, Then, Vm, VmState};
+pub use picobox_vmm::{Answer, Exit, Ran, Responder, Vm, VmState};
 use picobox_vmm::{Image, Mmap};
 use std::error::Error;
 use std::fs::File;

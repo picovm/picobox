@@ -6,7 +6,7 @@
 use crate::journal::{Event, call_name, diverged, event, field, parse};
 use picobox_abi::*;
 use picobox_vmm::live::HostIo;
-use picobox_vmm::{Responder, Then};
+use picobox_vmm::{Answer, Responder};
 use std::error::Error;
 use std::io;
 
@@ -81,7 +81,7 @@ impl<H: HostIo> Responder for Replay<'_, H> {
         call: Hypercall,
         data: &mut [u8],
         _: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
+    ) -> io::Result<Answer> {
         if self.events.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
@@ -111,8 +111,7 @@ impl<H: HostIo> Responder for Replay<'_, H> {
         self.at += 1;
         let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(recorded);
-        let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
-        Ok((got, recorded.len(), then))
+        Ok(Answer { response: got, len: recorded.len(), stop: self.until == Some(self.at) })
     }
 }
 

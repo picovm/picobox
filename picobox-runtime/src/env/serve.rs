@@ -23,10 +23,10 @@ use std::path::PathBuf;
 use std::process;
 use std::time::Duration;
 
-/// A forked child's answer to a client's ask of a paused VM: a copy's
-/// (`branch`) or a snapshot's (`snapshot_child`), given the snapshot and
-/// the server it is a copy of.
-type Answer = fn(Snapshot, Server, UnixStream) -> Result<(), Box<dyn Error>>;
+/// What a forked child does with a paused VM, and answers the client that
+/// asked: a copy's (`branch`) or a snapshot's (`snapshot_child`), given the
+/// snapshot and the server it is a copy of.
+type Child = fn(Snapshot, Server, UnixStream) -> Result<(), Box<dyn Error>>;
 
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
@@ -186,7 +186,7 @@ impl Server {
                 return Ok(Some(Input::NoneYet));
             };
             let Some((client, ask)) = next else { continue };
-            let (answer, copies): (Answer, u32) = match ask {
+            let (child, copies): (Child, u32) = match ask {
                 Ask::Exec(mut payload) => {
                     // Init ignores the flag; it goes so that a counted EXEC's
                     // journal is byte for byte an uncounted one's.
@@ -214,8 +214,8 @@ impl Server {
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
                 Ask::Checkpoint(_) => continue,
             };
-            // The VM stops for `answer`; it goes on waiting after.
-            self.asked = Some(Asked::Pause(answer, client, copies));
+            // The VM stops for `child`; it goes on waiting after.
+            self.asked = Some(Asked::Pause(child, client, copies));
             return Ok(Some(Input::Pause));
         }
     }
@@ -303,9 +303,9 @@ impl Server {
 enum Asked {
     /// A stop: the client told `STOPPED` once the journal is whole.
     Stop(UnixStream),
-    /// A pause for a branch or a snapshot: the copy's answer to the
-    /// client, and how many copies it asked for.
-    Pause(Answer, UnixStream, u32),
+    /// A pause for a branch or a snapshot: what each copy's child
+    /// does, the client, and how many copies it asked for.
+    Pause(Child, UnixStream, u32),
 }
 
 /// How long a server waits on each read of a client's ask: the VM waits
@@ -432,7 +432,7 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
             break;
         }
         let asked = outside.host.source.asked.take();
-        let Some(Asked::Pause(answer, client, copies)) = asked else {
+        let Some(Asked::Pause(child, client, copies)) = asked else {
             unreachable!("a VM stops only for a pause")
         };
         // A request that fails fails alone: its client, dropped
@@ -444,7 +444,7 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         if forked(copies) {
             let (snapshot, mut server) = Snapshot::of(vm.into_state(state), outside);
             server.named = Some(named);
-            exit(answer(snapshot, server, client))
+            exit(child(snapshot, server, client))
         }
         // The parent's client dropped: the children's respond, or none did.
         drop((client, named));

@@ -7,7 +7,7 @@
 //! Addresses go to the host's calls as they are: where they lead is the
 //! host network's to say (design.md's "Limits").
 
-use crate::{Responder, Then};
+use crate::{Answer, Responder};
 use picobox_abi::*;
 use std::collections::BTreeMap;
 use std::io;
@@ -97,34 +97,33 @@ impl<S: HostIo> Responder for Live<S> {
         call: Hypercall,
         data: &mut [u8],
         give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
+    ) -> io::Result<Answer> {
         self.source.responded();
-        let most = match call {
-            Hypercall::Recv { channel, most, .. } if channel == Channel::CONTROL => most,
-            _ => {
-                // No stdin fd is -1, which a poll skips.
-                let stdin = self.source.stdin_fd().unwrap_or(-1);
-                let (result, len) = self.net.respond(call, data, stdin, give_back);
-                // The host's own poll failed (more pollfds than its fd
-                // limit): the host's error, ending the VM.
-                if matches!(call, Hypercall::Poll { .. }) && result < 0 {
-                    return Err(io::Error::from_raw_os_error(-result as i32));
-                }
-                // With the host's time where input came: a result not -errno,
-                // nor a POLL's own timeout, which brings nothing.
-                let came = result >= 0 && !is_timed_out(&call, result, &data[..len]);
-                let time = if came { host_time() } else { 0 };
-                return Ok((Response::to(&call, result, time), len, Then::Run));
+        let Hypercall::Recv { channel: Channel::CONTROL, most, .. } = call else {
+            // No stdin fd is -1, which a poll skips.
+            let stdin = self.source.stdin_fd().unwrap_or(-1);
+            let (result, len) = self.net.respond(call, data, stdin, give_back);
+            // The host's own poll failed (more pollfds than its fd limit):
+            // the host's error, ending the VM.
+            if matches!(call, Hypercall::Poll { .. }) && result < 0 {
+                return Err(io::Error::from_raw_os_error(-result as i32));
             }
+            // With the host's time where input came: a result not -errno,
+            // nor a POLL's own timeout, which brings nothing.
+            let came = result >= 0 && !is_timed_out(&call, result, &data[..len]);
+            let time = if came { host_time() } else { 0 };
+            let response = Response::to(&call, result, time);
+            return Ok(Answer { response, len, stop: false });
         };
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
-        let n = match self.source.stdin(&mut self.stdin[..most])? {
-            Input::Read(n) => n,
-            Input::NoneYet => return Ok((none_yet, 0, Then::Run)),
-            Input::Pause => return Ok((none_yet, 0, Then::Stop)),
+        let len = match self.source.stdin(&mut self.stdin[..most])? {
+            Input::Read(len) => len,
+            Input::NoneYet => return Ok(Answer { response: none_yet, len: 0, stop: false }),
+            Input::Pause => return Ok(Answer { response: none_yet, len: 0, stop: true }),
         };
-        data[..n].copy_from_slice(&self.stdin[..n]);
-        Ok((Response::to(&call, n as i64, self.source.now()?), n, Then::Run))
+        data[..len].copy_from_slice(&self.stdin[..len]);
+        let response = Response::to(&call, len as i64, self.source.now()?);
+        Ok(Answer { response, len, stop: false })
     }
 }
 
