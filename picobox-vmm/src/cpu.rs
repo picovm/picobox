@@ -314,7 +314,13 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 /// the host would make a private copy (`docs/vmm.md` on a slot's cost).
 pub(crate) fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     let kvm = Kvm::new().map_err(|e| format!("/dev/kvm: {e}"))?;
-    let vm = kvm.create_vm()?;
+    // Interrupted by any signal to this thread.
+    let vm = loop {
+        match kvm.create_vm() {
+            Err(e) if e.errno() == libc::EINTR => {}
+            made => break made?,
+        }
+    };
     // Before the slots: setting the filter waits out an SRCU grace period,
     // which is expedited only on a VM with no slots yet.
     msr_filter(&vm)?;
@@ -337,6 +343,7 @@ pub(crate) fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::thread::JoinHandleExt;
 
     /// A VM over 2 MiB of RAM and no kernel or image: its vCPU `create_vcpu`'s,
     /// at the kernel's start, never run.
@@ -355,5 +362,34 @@ mod tests {
         cpu.msrs[KERNEL_MSRS.len() - 1].index = 0x1234_5678; // no MSR
         let error = vm.into_state(cpu).resume().err().unwrap().to_string();
         assert!(error.contains(&format!("of {} MSRs", KERNEL_MSRS.len())), "{error}");
+    }
+
+    /// A signal to the host as it makes a VM (SIGWINCH, its handler a
+    /// no-op: a terminal resized) doesn't fail it.
+    #[test]
+    fn a_signal_as_a_vm_is_made_fails_nothing() {
+        extern "C" fn nothing(_: i32) {}
+        // SAFETY: a sigaction is integers alone, and its handler does nothing.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as extern "C" fn(i32) as usize;
+            assert_eq!(libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut()), 0);
+        }
+        let maker = std::thread::spawn(|| {
+            let memory = Memory::without_image(HUGE_PAGE_SIZE).unwrap();
+            for _ in 0..80 {
+                create_vcpu(&kvm_vm(&memory).unwrap()).unwrap();
+            }
+        });
+        // Each pause longer, so a slow host's calls get through at last.
+        for pause in (20..).step_by(2) {
+            if maker.is_finished() {
+                break;
+            }
+            // SAFETY: a thread not yet joined.
+            unsafe { libc::pthread_kill(maker.as_pthread_t(), libc::SIGWINCH) };
+            std::thread::sleep(std::time::Duration::from_micros(pause));
+        }
+        maker.join().unwrap();
     }
 }
