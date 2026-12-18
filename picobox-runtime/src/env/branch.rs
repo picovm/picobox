@@ -1,6 +1,6 @@
-//! A live environment's copies, each in a forked child of its server: a
-//! branch, which serves a VM of its own (`branch`), and a snapshot, which
-//! keeps a paused VM to branch and checkpoint (`serve_snapshot`).
+//! Branches of an environment or a snapshot, each in a forked child of its
+//! server, which serves a VM of its own (`branch`). A snapshot is a branch
+//! kept paused rather than run, to branch and checkpoint (`serve_snapshot`).
 
 use super::address::{free_address, hold};
 use super::list::{Parent, listen_with_record};

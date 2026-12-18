@@ -23,8 +23,8 @@
 //! environment's checkpoint is its snapshot's.
 
 mod address;
+mod branch;
 mod client;
-mod copy;
 mod list;
 mod protocol;
 mod serve;

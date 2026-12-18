@@ -1,9 +1,9 @@
 //! The server of a live environment's API socket: its requests, each a
 //! command for init (EXEC, then its stdin and signals) or a pause the VM
-//! stops for, a copy then made in a forked child (`copy.rs`); its
+//! stops for, a copy then made in a forked child (`branch.rs`); its
 //! replies, the command's output and end.
 
-use super::copy::{Snapshot, branch, forked, snapshot_child};
+use super::branch::{Snapshot, branch, forked, snapshot_child};
 use super::is_readable;
 use super::list::remove_with_record;
 use super::protocol::{self, Ask, message, read_message, reply, request};

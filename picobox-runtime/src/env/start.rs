@@ -3,8 +3,8 @@
 //! a checkpoint.
 
 use super::address::{free_address, hold};
+use super::branch::{self, serve_snapshot};
 use super::client::{Env, Snapshot};
-use super::copy::{self, serve_snapshot};
 use super::list::{listed, listen_with_record, remove_with_record};
 use super::serve::{Outside, Server, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
@@ -279,7 +279,7 @@ fn resume(
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.snap", random_hex(6)?));
-    let ready = || -> Result<(copy::Snapshot, Server), Box<dyn Error>> {
+    let ready = || -> Result<(branch::Snapshot, Server), Box<dyn Error>> {
         close_inherited()?;
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
@@ -301,7 +301,7 @@ fn resume(
         // Its branches listen at addresses of their own; the guest's
         // listeners so far, never the host's here, are lost.
         let listeners = Some(Vec::new());
-        Ok((copy::Snapshot { state, header, journal, index: n, listeners }, server))
+        Ok((branch::Snapshot { state, header, journal, index: n, listeners }, server))
     };
     forked(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
     Ok(Snapshot { socket: path })

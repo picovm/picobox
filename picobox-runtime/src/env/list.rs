@@ -60,7 +60,7 @@ pub struct Listing {
     /// Where its servers are on the host (`address.rs`'s `free_address`), if
     /// anywhere.
     pub addr: Option<Ipv4Addr>,
-    /// A copy's listeners that aren't the host's (`copy.rs`'s
+    /// A copy's listeners that aren't the host's (`branch.rs`'s
     /// `listen_again`), why each isn't: the guest's alone.
     pub unreachable: Vec<String>,
     /// Its server's resident memory (VmRSS) as it is listed, in bytes (0 in
