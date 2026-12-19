@@ -157,19 +157,13 @@ fn environments_get_addresses_of_their_own() {
     for env in &envs {
         serve_in(env, port, env);
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let answered = at.each_ref().map(|at| {
-        loop {
-            match std::net::TcpStream::connect((at.as_str(), port)) {
-                Ok(mut conn) => {
-                    let mut name = String::new();
-                    io::Read::read_to_string(&mut conn, &mut name).unwrap();
-                    break name;
-                }
-                Err(e) if std::time::Instant::now() > deadline => panic!("{at}:{port}: {e}"),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            }
-        }
+        let mut conn = tests_common::wait_for(&format!("a server at {at}:{port}"), || {
+            std::net::TcpStream::connect((at.as_str(), port)).ok()
+        });
+        let mut name = String::new();
+        io::Read::read_to_string(&mut conn, &mut name).unwrap();
+        name
     });
     assert_eq!(answered, envs.each_ref().map(|env| env.to_string()));
 }

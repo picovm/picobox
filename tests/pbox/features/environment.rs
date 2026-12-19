@@ -740,14 +740,9 @@ fn restored(served: &Served) -> Served {
 /// What the guest's server on `port` sends a connection from the host at
 /// `at`, once it listens there (refused till then; 30 s at most).
 fn from_the_host(at: std::net::Ipv4Addr, port: u16) -> String {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut conn = loop {
-        match std::net::TcpStream::connect((at, port)) {
-            Ok(conn) => break conn,
-            Err(e) if std::time::Instant::now() > deadline => panic!("{at}:{port}: {e}"),
-            Err(_) => thread::sleep(std::time::Duration::from_millis(50)),
-        }
-    };
+    let mut conn = tests_common::wait_for(&format!("a server at {at}:{port}"), || {
+        std::net::TcpStream::connect((at, port)).ok()
+    });
     let mut got = String::new();
     conn.read_to_string(&mut got).unwrap();
     got

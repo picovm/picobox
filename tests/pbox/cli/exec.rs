@@ -309,11 +309,10 @@ impl Terminal {
     }
 
     fn wait_for(&self, text: &str) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !String::from_utf8_lossy(&self.shown.lock().unwrap()).contains(text) {
-            assert!(std::time::Instant::now() < deadline, "no {text:?}");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        tests_common::wait_for(&format!("{text:?} on the terminal"), || {
+            let shown = self.shown.lock().unwrap();
+            String::from_utf8_lossy(&shown).contains(text).then_some(())
+        });
     }
 
     fn type_in(&self, bytes: &[u8]) {
