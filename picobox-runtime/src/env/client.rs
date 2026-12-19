@@ -38,7 +38,7 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct Socket {
     path: PathBuf,
-    file: Arc<OwnedFd>,
+    file: Arc<std::fs::File>,
 }
 
 impl Socket {
@@ -53,7 +53,7 @@ impl Socket {
             return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
         }
         // SAFETY: a new fd, owned by nothing else.
-        let file = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        let file = Arc::new(unsafe { std::fs::File::from_raw_fd(fd) });
         Ok(Socket { path, file })
     }
 
@@ -97,6 +97,17 @@ impl Env {
     /// snapshot's name is none).
     pub fn open(data: &Path, name: &str) -> io::Result<Env> {
         Ok(Env { socket: socket(data, name, "sock")? })
+    }
+
+    /// Reopen a client handle passed to another process. While the caller
+    /// holds the socket file open its inode cannot be reused in this store.
+    pub fn reopen(data: &Path, name: &str, inode: u64) -> io::Result<Env> {
+        use std::os::unix::fs::MetadataExt;
+        let env = Self::open(data, name)?;
+        if env.socket.file.metadata()?.ino() != inode {
+            return Err(missing(&env.socket.path));
+        }
+        Ok(env)
     }
 
     /// Its record (`pbox ps`'s), if its server is there.

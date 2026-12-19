@@ -37,7 +37,14 @@ With `--console`, kernel console output goes to `run/<name>.console`.
 
 ### Client API and command execution
 
-The client side lives in `picobox_runtime::env`:
+The `picobox` crate exposes the Rust client. Its `Run::start`,
+`branch(path, at)` and `snapshot(path, at)` start detached servers via
+`pbox api` on PATH. Pass `None` for a checkpoint or `Some(index)` for a
+journal. Use `Source::stop` to end the server. Dropping a Rust handle
+only releases its socket file. The crate reuses the socket handles and
+`Exec` from `picobox-runtime`, so building the Rust library also builds
+the runtime. Inside a single-threaded server, `picobox_runtime::env`
+supplies the lower-level operations:
 
 - `run` (`pbox run -d`) starts an `Env`. A `Saved::Checkpoint` or
   `Saved::Journal` starts an `Env` with `branch` or a `Snapshot` with
@@ -56,8 +63,7 @@ gone, none: never a later one of the same name. It costs the client one fd.
 
 `pbox exec`, `pbox branch`, `pbox checkpoint`, and `pbox stop` are CLI
 wrappers around these requests (`branch`, `checkpoint`, and `stop` accept
-either an environment or snapshot name). Keeping one client connection open, as
-the Python binding does, avoids spawning a `pbox` process per command.
+either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
 An `exec` request sends the command and its stdin, then streams back stdout
 and stderr chunks tagged by stream in deterministic write order, followed by
@@ -177,6 +183,39 @@ command's process group; if the client disconnects while a command is running
 (e.g., harness timeout or killed `pbox exec`), the server sends `SIGKILL` and
 the environment continues. When `CONTROL` closes on stop, init exits
 immediately, terminating the VM like `docker kill`.
+
+## Starting from another language
+
+Run `pbox api` with one UTF-8 JSON line on stdin and close the input.
+For example, to start a detached server and print its name:
+
+```sh
+echo '{"op":"run","image":"busybox","memory":"256m"}' | pbox api
+```
+
+Use `pbox api --end-with <pid>` to tie a start to its caller. For a run,
+the process becomes the server. Read stdout to EOF for its name, keep
+the process handle and wait for it after stopping. The Python client
+uses a socket pair for stdin and stdout. A start from a file launches a
+detached child even with an owner. Read its name and wait for the launcher.
+
+| Operation | Fields | stdout |
+|---|---|---|
+| `run` | `image` and optionally `args`, `memory` (string), `publish`, `journal`, `name`, `entrypoint`, `console` | live name |
+| `branch`, `snapshot` | checkpoint `path`, or journal `path` and `at` | live or snapshot name |
+| `read`, `write` | live `name`, held socket file's `inode`, guest `path` | file bytes or write index |
+| `upload`, `download` | same and host path `local` | upload index or empty |
+| `digest`, `gc` | `image` | digest (empty if absent) or bytes reclaimed |
+| `version` | none | package version and build label |
+| `sweep` | none | empty, cleans up records after a forced stop |
+
+Text replies end in a newline. For `write`, send file bytes immediately
+after the JSON line. Keep the socket file open while passing its inode
+and use the same data directory. The helper checks the inode on the
+handle it uses for the transfer. On failure check the exit status and
+stderr. Request errors end in a JSON line containing `error`, optional
+errno (`errno`, null if absent) and `ended` for a missing handle.
+The request schema lives in `picobox/src/lib.rs`.
 
 ## The API socket (`run/<name>.sock`)
 

@@ -1,6 +1,6 @@
-# Running: `pbox run`, the Python binding, files, images, and GUIs
+# Running: `pbox run`, the Python client, files, images, and GUIs
 
-`pbox` runs OCI images like `docker run`, keeps detached environments alive for `pbox exec` like `docker run -d`, and branches live environments copy-on-write between commands. This document covers CLI usage, the Python binding, file transfers, image builds, and GUI access. For how live environments and branching work internally, see [environments.md](environments.md).
+`pbox` runs OCI images like `docker run`, keeps detached environments alive for `pbox exec` like `docker run -d`, and branches live environments copy-on-write between commands. This document covers CLI usage, the Python client, file transfers, image builds, and GUI access. For how live environments and branching work internally, see [environments.md](environments.md).
 
 ### Binaries
 
@@ -87,7 +87,12 @@ Syscalls that never return (such as `exit_group`) emit no line, and blocking sys
 
 ## Python (`picobox-py`)
 
-The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, Python 3.9+), giving Python harnesses direct access to the environment API socket without spawning `pbox exec` per command.
+The `picobox` module uses the Python standard library (3.9+). It talks to
+the same [executable and sockets](environments.md#starting-from-another-language)
+as other clients. Commands, branches of live environments or snapshots,
+snapshots, checkpoints and stops use sockets directly. Transfers start
+a helper per call to reuse the Rust file code. For a command that works
+with bytes on stdin or stdout, `exec` avoids that extra process.
 
 ### Module functions
 
@@ -116,7 +121,7 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 - `picobox.Ended` (subclass of `picobox.Error`): the environment or snapshot is not there (`"no such environment"`: stopped, past a timeout, ended on its own, or never started) or ended mid-command (`"the command ended unfinished"`). One that ends during another call (a `branch`, a `snapshot`, a `download`) raises `picobox.Error`.
 - `picobox.Timeout` (subclass of `picobox.Error`): raised when startup or `exec` exceeds `timeout` seconds. An `exec` timeout stops the whole environment, not just the command: a command spinning without syscalls never returns to the guest kernel, so only stopping the VM ends it. For a command that may hang, snapshot or branch first and run it in the branch (`with env.branch() as b: b.exec(argv, timeout=60)`), so a timeout loses only the branch. Timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
 - `OSError`: raised with the errno for the file calls' errors in the guest (`env.read` of a missing file raises `FileNotFoundError`, an upload into a path under a file `NotADirectoryError`), a host file `upload` can't read, and other socket errors; `download`'s host-side errors are `picobox.Error`.
-- A signal's exception (Ctrl-C's `KeyboardInterrupt`) ends a waiting `exec` within 100 ms: it hangs up, which kills the command (unless it spins without syscalls) but leaves the environment running, and raises it with `.stdout` and `.stderr` as far as they came. Python runs signal handlers on its main thread only, so an `exec` on another thread (`asyncio.to_thread`) is ended by stopping its environment instead.
+- A signal's exception (Ctrl-C's `KeyboardInterrupt`) interrupts a waiting `exec`: it hangs up, which kills the command (unless it spins without syscalls) but leaves the environment running, and raises it with `.stdout` and `.stderr` as far as they came. Python runs signal handlers on its main thread only, so an `exec` on another thread (`asyncio.to_thread`) is ended by stopping its environment instead.
 - Any `picobox.Error` (including `Timeout`) raised by `exec` carries `.stdout` and `.stderr` (`bytes`) with all output produced up to the failure.
 
 ### Lifecycle and installation
@@ -128,12 +133,11 @@ to its `exec` raises `ValueError` before submission because a timeout
 stops the whole environment. Use `env.branch()` in the child for a copy
 that the child can stop. The branch still ends when the original owner exits.
 
-Because Linux delivers parent-death signals when the spawning *thread* exits, `run` starts its server from a dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). Starts from files use a short-lived CLI process that launches a detached server. All API socket calls release the GIL.
+Because Linux delivers parent-death signals when the spawning *thread* exits, `run` starts its server from a dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). Starts from files use a short-lived CLI process that launches a detached server. A blocking socket wait releases the GIL.
 
 Install with `pip install picovm`: a release's wheel carries `pbox` and
 `pbox-oci` beside the module. From a clone, `pip install ./picobox-py`
-builds the wheel using `maturin`, without them, so it spawns the `pbox` on
-`PATH`.
+installs only the Python code. Put the matching `pbox` and `pbox-oci` on PATH.
 
 ## Files in and out (`pbox cp` and transfer APIs)
 

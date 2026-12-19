@@ -1,21 +1,14 @@
 [build-system]
-requires = ["maturin>=1,<2"]
-build-backend = "maturin"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "picovm"
+version = "0.1.1"
+requires-python = ">=3.9"
 license = "Apache-2.0"
-dynamic = ["version"]
 
-# Published as picovm (PyPI's picobox and pbox are other projects'); the
-# Python module is `picobox`, and the Rust lib picobox_py, as the library
-# it binds is the crate `picobox-runtime` (Cargo.toml).
-[tool.maturin]
-module-name = "picobox"
-# The module's package, which the release fills with pbox and
-# pbox-oci (release.yml), the binding's first choice (lib.rs, `pbox`).
-python-source = "python"
-include = [
-  { path = "picobox/pbox", format = "wheel" },
-  { path = "picobox/pbox-oci", format = "wheel" },
-]
+[tool.hatch.build.targets.wheel]
+packages = ["python/picobox"]
+# Only a release bundles the executables. A source install uses PATH.
+artifacts = ["python/picobox/pbox", "python/picobox/pbox-oci"]

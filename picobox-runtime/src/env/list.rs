@@ -147,7 +147,7 @@ fn remove_with_record(socket: &Path) {
 
 /// Remove the files of the servers gone (`gone`: a killed server can't
 /// remove its own) in the data directory `data`: those no longer there.
-pub(crate) fn sweep(data: &Path) -> io::Result<Vec<PathBuf>> {
+pub fn sweep(data: &Path) -> io::Result<Vec<PathBuf>> {
     // Looked at without the lock, which starts take: mostly none has gone.
     let mut files = gone(data)?;
     for file in &files {

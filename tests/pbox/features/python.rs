@@ -165,8 +165,13 @@ with picobox.run(image, name=env.name) as old:
     del env
     assert old.exec(["true"]).exit_code == 0
 new = picobox.run(image, name=old.name)
-del old
 assert new.exec(["true"]).exit_code == 0
+try:
+    old.write("/stale", b"x")
+    raise AssertionError("write through a stopped handle")
+except picobox.Ended:
+    pass
+del old
 new.stop()
 with picobox.run(image, name=new.name) as replacement:
     del new
@@ -185,7 +190,7 @@ for kill in [False, True]:
         old.stop()
     with picobox.run(image, name=old.name) as new:
         for ask in [lambda: old.exec(["true"]), lambda: borrowed.exec(["true"]),
-                    old.branch, old.snapshot, old.stop]:
+                    old.branch, old.snapshot, lambda: borrowed.write("/stale", b"x"), old.stop]:
             try:
                 ask()
                 raise AssertionError("a handle reached another environment")
@@ -242,6 +247,24 @@ try:
     raise AssertionError("ran with memory='lots'")
 except picobox.Error as e:
     assert "not a size" in str(e), e
+
+# An open handle and all its copies stay in their original store.
+with picobox.run(image) as vm:
+    home = os.environ["XDG_DATA_HOME"]
+    os.environ["XDG_DATA_HOME"] = dir
+    try:
+        vm.write("/store", b"original")
+        with vm.branch() as copy:
+            assert copy.read("/store") == b"original"
+            assert copy.exec(["true"]).exit_code == 0
+    finally:
+        os.environ["XDG_DATA_HOME"] = home
+
+# stdin must progress while stdout fills, and end early when ignored.
+with picobox.run(image) as vm:
+    large = bytes(range(256)) * 4096
+    assert vm.exec(["cat"], stdin=large, timeout=5).stdout == large
+    assert vm.exec(["true"], stdin=large, timeout=5).exit_code == 0
 
 # Started by a thread that ends (asyncio's pool's do): it runs on, as
 # its starter, this process, does.
@@ -751,17 +774,14 @@ fn is_running(pid: u32) -> bool {
     tests_common::stat_fields(pid).is_some_and(|fields| fields[0] != "Z")
 }
 
-/// The host's python3, 3.9 or newer (the module is abi3), with
-/// the built module importable and this tree's `pbox` (and the
-/// `pbox-oci` it execs) beside it.
+/// Import the Python client beside this build's binaries as in the wheel.
 fn python() -> Command {
-    // Built as libpicobox_py.so; Python imports it as picobox.so (copied
-    // once: the tests run at once).
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
     let module = MODULE.get_or_init(|| {
         let module = scratch("module");
-        fs::copy(env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py"), module.join("picobox.so"))
-            .unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let client = root.join("../../picobox-py/python/picobox/__init__.py");
+        fs::copy(client, module.join("picobox.py")).unwrap();
         let pbox = tests_common::pbox();
         for name in ["pbox", "pbox-oci"] {
             fs::hard_link(pbox.with_file_name(name), module.join(name)).unwrap();

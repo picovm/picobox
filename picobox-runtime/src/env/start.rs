@@ -100,7 +100,7 @@ pub fn run(
     header.run.serve = true;
     let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
     // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
-    // and empty for a failed start (picobox-py's `started`).
+    // and empty for a failed start.
     let is_name = !name.is_empty() && name.trim() == name && !name.contains('/');
     if !is_name {
         let why = "a name is not empty, with no '/' and no whitespace at its ends";

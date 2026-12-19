@@ -27,7 +27,7 @@ mod start;
 pub(crate) mod transfer;
 
 pub use client::{Env, ExecOptions, Snapshot, Source, open};
-pub(crate) use list::sweep;
+pub use list::sweep;
 pub use list::{Listing, list};
 pub use protocol::Exited;
 pub use serve::{Server, exit_before_teardown, serve};

@@ -25,10 +25,10 @@ Inside the VM, execution is deterministic: one vCPU, cooperative thread switchin
 Three interfaces cross the system's boundaries:
 
 - **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
-- **The VM API** (`picobox_runtime::env`, [environments.md](environments.md)): the client-to-server interface over an environment's API socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
+- **The VM API** ([environments.md](environments.md)) starts a server with `pbox api` and uses its Unix socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
 - **The exec protocol** (`picobox-abi`'s `control`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
-The VM API and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
+The VM socket and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
 
 ## The one cut: self-contained in-memory state
 
@@ -193,7 +193,7 @@ Picobox shines when a workload needs several of these properties together. If yo
 | [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
 | [images.md](images.md) | Pulling, layer conversion, image format | `picobox-abi/src/image.rs`, `picobox-runtime/src/store.rs`, `picobox-oci` |
 | [journals.md](journals.md) | Record and replay format and verification | `picobox-runtime/src/journal.rs`, `record.rs`, `replay.rs` |
-| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python binding, file transfer, `pbox build`, GUIs | `picobox`, `picobox-runtime`, `picobox-oci`, `picobox-py`, `picobox-init/src/tar.rs` |
+| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python and Rust clients, file transfer, `pbox build`, GUIs | `picobox`, `picobox-runtime`, `picobox-oci`, `picobox-py`, `picobox-init/src/tar.rs` |
 | [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/control.rs` |
 
 ## Limits

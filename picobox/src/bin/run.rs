@@ -114,6 +114,15 @@ impl HostIo for Terminal {
     }
 }
 
+pub(super) fn detached(
+    data: &Path,
+    image: &str,
+    args: &[&str],
+    env: picobox_runtime::env::Options,
+) -> Result<(), Box<dyn Error>> {
+    run(data, image, args, Options { detach: true, env, ..Default::default() })
+}
+
 /// As `docker run` (`picobox_runtime::env::plan`), or `docker run -d`
 /// (`picobox_runtime::env::run`, printing its name).
 fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(), Box<dyn Error>> {

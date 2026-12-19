@@ -62,6 +62,7 @@ name = "fuzz_kernel"
 path = "fuzz/kernel.rs"
 
 [dev-dependencies]
+picobox = { path = "../../picobox" }
 tests-common = { path = "../common" }
 picobox-runtime.workspace = true
 picobox-vmm.workspace = true
@@ -69,8 +70,6 @@ picobox-oci.workspace = true
 picobox-abi.workspace = true
 serde_json = "1.0.154"
 libc = "0.2"
-# The Python binding, built as the module features/python.rs imports.
-picobox-py = { path = "../../picobox-py", artifact = "cdylib" }
 # cli/images.rs's image archives.
 tar = { version = "0.4.46", default-features = false }
 

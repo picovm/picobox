@@ -37,8 +37,7 @@ fn pbox_links_no_image_commands() {
     }
 }
 
-/// picobox-runtime, the library picobox-py links as well as `pbox`'s, names
-/// none of those crates (picobox-oci does).
+/// Only picobox-oci needs the image crates.
 #[test]
 fn the_host_library_needs_no_image_crates() {
     let toml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-runtime/Cargo.toml");

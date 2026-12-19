@@ -2,6 +2,7 @@
 # picobox-*/: the system. tests/: testing it, a crate a tier (tests/common:
 # what they share).
 members = ["picobox", "picobox-*", "tests/*"]
+exclude = ["picobox-py"]
 # The kernel builds for a bare-metal target, so plain `cargo build` and
 # `cargo test` skip it, and the guest test programs (tests/syscalls) build
 # only with their `programs` feature, which tests-common's artifact
