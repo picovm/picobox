@@ -109,9 +109,8 @@ pub fn run(
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{name}.sock"));
-    let json = path.with_extension("json");
     remove_gone(&path)?;
-    if path.exists() || json.exists() {
+    if path.with_extension("json").exists() {
         return Err(format!("{name} exists (pbox rm -f {name})").into());
     }
     let journal = opts.journal.map(absolute).transpose()?;

@@ -120,15 +120,16 @@ fn lock(run: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-/// Remove this server's own API socket `socket` and its record.
+/// Remove this server's own API socket `socket` and its record: left for a
+/// `sweep` if the lock can't be opened (EMFILE).
 pub(super) fn remove_own(socket: &Path) {
-    // Removed without the lock too, if it can't be opened (EMFILE).
-    let _lock = lock(socket.parent().unwrap());
-    remove_with_record(socket);
+    if let Ok(_lock) = lock(socket.parent().unwrap()) {
+        remove_with_record(socket);
+    }
 }
 
-/// Remove the API socket `socket` and its record if their server has gone
-/// (`listed`).
+/// Remove the API socket `socket` and its record (or the record alone, given
+/// its path) if their server has gone (`listed`).
 pub(super) fn remove_gone(socket: &Path) -> io::Result<()> {
     let _lock = lock(socket.parent().unwrap())?;
     if listed(&socket.with_extension("json")).is_none() {
@@ -145,18 +146,14 @@ fn remove_with_record(socket: &Path) {
 }
 
 /// Remove the files of the servers gone (`gone`: a killed server can't
-/// remove its own) in the data directory `data`: those removed.
+/// remove its own) in the data directory `data`: those no longer there.
 pub(crate) fn sweep(data: &Path) -> io::Result<Vec<PathBuf>> {
-    // Looked at first without the lock, which starts take: mostly none has.
+    // Looked at without the lock, which starts take: mostly none has gone.
     let mut files = gone(data)?;
-    if files.is_empty() {
-        return Ok(files);
+    for file in &files {
+        remove_gone(file)?;
     }
-    let _lock = lock(&data.join("run"))?;
-    files.retain(|file| {
-        let is_gone = listed(&file.with_extension("json")).is_none();
-        is_gone && fs::remove_file(file).is_ok()
-    });
+    files.retain(|file| !file.exists());
     Ok(files)
 }
 
@@ -330,6 +327,21 @@ mod tests {
             restarts.join().unwrap()
         });
         assert_eq!(lost, None, "the start whose record or socket was removed");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A stopping server that can't take the lock leaves both its files, for
+    /// a sweep: removed without it, they could be another start's.
+    #[test]
+    fn a_server_without_the_lock_leaves_its_files() {
+        let data = std::env::temp_dir().join(format!("pbox-unlocked-{}", process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(data.join("run/lock")).unwrap(); // a directory: no lock opens
+        let socket = data.join("run/own.sock");
+        write_record(&socket, "busybox", None, None, &[]).unwrap();
+        let _listener = listen(&socket).unwrap();
+        remove_own(&socket);
+        assert!(socket.exists() && socket.with_extension("json").exists());
         fs::remove_dir_all(&data).unwrap();
     }
 
