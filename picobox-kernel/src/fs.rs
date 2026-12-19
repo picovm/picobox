@@ -495,8 +495,39 @@ impl Vnode {
     }
 
     /// Copy what is at `off` into `out`, up to the end; how much.
+    /// For both reads and writes, uaccess probes a program's buffer before
+    /// the vnode is borrowed: the buffer may map this very file.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        read_pages(self.stat.size, off, out, self.pages())
+        let page = self.pages();
+        let n = self.stat.size.saturating_sub(off).min(out.len() as u64) as usize;
+        for (index, in_page, part) in pieces(off, n) {
+            let out = &mut out[part];
+            match page(index) {
+                Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
+                None => out.fill(0),
+            }
+        }
+        n
+    }
+
+    /// Write at `off`, growing the file. If RAM fills, return the bytes
+    /// written or ENOSPC if none fit.
+    pub fn write(&mut self, off: u64, bytes: &[u8]) -> Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let mut done = 0;
+        for (index, in_page, part) in pieces(off, bytes.len()) {
+            let Some(frame) = self.page_for_write(index) else { break };
+            frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
+            done = part.end;
+        }
+        if done == 0 {
+            return Err(ENOSPC);
+        }
+        self.stat.size = self.stat.size.max(off + done as u64);
+        self.stat.mtime = crate::time::realtime_ns();
+        Ok(done)
     }
 
     /// Its frames, with a file still the image's first copied to RAM: its
@@ -592,52 +623,6 @@ impl Vnode {
             }
         }
     }
-}
-
-/// `Vnode::read` into the program's memory. The vnode is borrowed to find
-/// each page but not while copying it, because `out` may be an untouched
-/// page of a mapping of this same file, whose fault borrows the vnode
-/// (`mm::page_fault`; in the closure, the borrow ends before the copy).
-pub fn read(vnode: &VnodeRef, off: u64, out: &mut [u8]) -> usize {
-    let size = vnode.borrow().stat.size;
-    read_pages(size, off, out, |index| vnode.borrow().pages()(index))
-}
-
-/// What is at `off` in a file of `size` bytes into `out`, from its pages as
-/// `page` finds them: how much.
-fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<u64>) -> usize {
-    let n = size.saturating_sub(off).min(out.len() as u64) as usize;
-    for (index, in_page, part) in pieces(off, n) {
-        let out = &mut out[part];
-        match page(index) {
-            Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
-            None => out.fill(0),
-        }
-    }
-    n
-}
-
-/// Write `bytes` at `off` in `vnode`, growing it; returns how much went in
-/// before RAM was full (ENOSPC if nothing did). As in `read`, the vnode is
-/// borrowed to find (or make) each page but not while copying, because
-/// the bytes may be the program's, in a mapping of this same file.
-pub fn write(vnode: &VnodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
-    if bytes.is_empty() {
-        return Ok(0);
-    }
-    let mut done = 0;
-    for (index, in_page, part) in pieces(off, bytes.len()) {
-        let Some(frame) = vnode.borrow_mut().page_for_write(index) else { break };
-        frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
-        done = part.end;
-    }
-    if done == 0 {
-        return Err(ENOSPC);
-    }
-    let stat = &mut vnode.borrow_mut().stat;
-    stat.size = stat.size.max(off + done as u64);
-    stat.mtime = crate::time::realtime_ns();
-    Ok(done)
 }
 
 /// [off, off + len) in pieces that don't cross a page: each one's page

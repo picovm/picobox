@@ -153,10 +153,7 @@ impl OpenFile {
         let start = at.unwrap_or(*pos);
         let vnode = file.borrow();
         let n = match vnode.body {
-            Body::File(_) => {
-                drop(vnode); // fs::read borrows it
-                fs::read(file, start, out)
-            }
+            Body::File(_) => vnode.read(start, out),
             Body::Dev(rdev) => pseudo::dev_read(rdev, out),
             // A symlink with O_PATH (the other kinds open as another).
             _ => return Err(EISDIR),
@@ -204,7 +201,7 @@ impl OpenFile {
             Backing::Dir { .. } | Backing::Epoll(_) | Backing::Inotify => return Err(EINVAL),
         };
         let start = at.unwrap_or(*pos);
-        let vnode = file.borrow();
+        let mut vnode = file.borrow_mut();
         let off = match vnode.body {
             Body::File(_) if append => vnode.stat.size,
             Body::File(_) => start,
@@ -212,8 +209,7 @@ impl OpenFile {
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
-        drop(vnode); // fs::write borrows it
-        let n = fs::write(file, off, bytes)? as u64;
+        let n = vnode.write(off, bytes)? as u64;
         // pwrite's and splice's `at` leaves the file's own position where it was.
         if at.is_none() {
             *pos = off + n;

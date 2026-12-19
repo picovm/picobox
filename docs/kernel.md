@@ -52,7 +52,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 
 Two rules are enforced by convention rather than the Rust compiler:
 
-1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` borrows its receiver. The global `current()` and `process()` still return `&'static mut`. The process lends out its address space and file table through `Process::mm` and `Process::files`. Meanwhile `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including any access to user memory, which can trigger a page fault and re-enter `process().mm()`.
+1. **Borrowing (`Unchecked` and `uaccess`)**: `Unchecked::get` borrows its receiver. The global `current()` and `process()` still return `&'static mut`. The process lends out its address space and file table through `Process::mm` and `Process::files`. Meanwhile `uaccess::bytes` returns `&'static` slices of user memory. No such reference may be held across any call that can access the same state—including probing user memory, which can trigger a page fault and re-enter `process().mm()`.
 2. **Waiting and readiness**: A file's readiness check (`ready`, a pipe's `room`, or a host socket's `await_channel`) must register its wait keys *before* testing readiness, regardless of whether it turns out to be ready ([processes.md](processes.md)). Naming keys only when not ready causes lost wake-ups. A listener registers its own key (woken by `connect`); an unconnected socket registers none and is always ready (`POLLHUP`).
 
 ## The kernel's words

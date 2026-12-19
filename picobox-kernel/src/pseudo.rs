@@ -203,10 +203,11 @@ fn fd_entries() -> Dir {
 /// (chromedriver opens it and closes it unread).
 pub fn make_maps(file: &VnodeRef) -> Result<()> {
     let Body::Proc(ProcNode::Maps) = file.borrow().body else { return Ok(()) };
-    file.borrow_mut().body = Body::EMPTY_FILE;
+    let text = maps();
+    let mut vnode = file.borrow_mut();
+    vnode.body = Body::EMPTY_FILE;
     // RAM full (no frame allocated): the next read tries again, not an EOF.
-    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcNode::Maps);
-    fs::write(file, 0, &maps()).map(drop).inspect_err(undo)
+    vnode.write(0, &text).map(drop).inspect_err(|_| vnode.body = Body::Proc(ProcNode::Maps))
 }
 
 /// /proc/self/maps's lines: each mapping, its permissions, and its file.
@@ -344,7 +345,7 @@ fn uptime() -> Result<VnodeRef> {
 /// A /proc file of `text`, made now.
 fn text_file(text: &[u8]) -> Result<VnodeRef> {
     let vnode = new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE);
-    fs::write(&vnode, 0, text)?;
+    vnode.borrow_mut().write(0, text)?;
     Ok(vnode)
 }
 
