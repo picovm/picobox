@@ -653,7 +653,15 @@ fn find(name: &Name) -> core::result::Result<usize, usize> {
 
 /// The live socket bound to `name`, if any.
 fn bound(name: &Name) -> Option<SocketRef> {
-    NAMES.get()[find(name).ok()?].1.upgrade()
+    let at = find(name).ok()?;
+    NAMES.get()[at].1.upgrade()
+}
+
+/// Claim a port or an abstract Unix name, or report it already taken.
+fn bind_name(socket: &SocketRef, name: Name) -> Result<()> {
+    let Err(at) = find(&name) else { return Err(EADDRINUSE) };
+    NAMES.get().insert(at, (name, Rc::downgrade(socket)));
+    Ok(())
 }
 
 /// A bound socket's key in `NAMES`.
@@ -694,7 +702,7 @@ const SOMAXCONN: u32 = 4096;
 
 /// Linux's ephemeral ports, which a bind to port 0 picks from.
 const EPHEMERAL: Range<u16> = 32768..61000;
-/// Where `free_port`'s next search starts.
+/// The first ephemeral port to try on the next bind.
 static NEXT_PORT: OneCpu<Cell<u16>> = OneCpu(Cell::new(EPHEMERAL.start));
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a name
@@ -704,9 +712,7 @@ static NEXT_PORT: OneCpu<Cell<u16>> = OneCpu(Cell::new(EPHEMERAL.start));
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
-        let name = Name::Abstract(path.to_vec());
-        let Err(at) = find(&name) else { return Err(EADDRINUSE) };
-        NAMES.get().insert(at, (name, Rc::downgrade(socket)));
+        bind_name(socket, Name::Abstract(path.to_vec()))?;
     } else {
         let mode = S_IFSOCK | fd::umasked(0o777);
         fs::walk_to(AT_FDCWD as u64, path)
@@ -725,27 +731,20 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     }
     // Ports are kept per family, as Linux keeps them when IPv6 is IPv6 only
     // (Redis binds 0.0.0.0 and [::] to one port), and per type.
-    let taken = |port| find(&Name::Port(s.family, s.ty, port)).is_ok();
-    let port = match at.port() {
-        0 => free_port(taken)?,
-        p if taken(p) => return Err(EADDRINUSE),
-        p => p,
-    };
-    let name = Name::Port(s.family, s.ty, port);
-    NAMES.get().insert(find(&name).unwrap_err(), (name, Rc::downgrade(socket)));
+    let bind = |port| bind_name(socket, Name::Port(s.family, s.ty, port));
+    let mut port = at.port();
+    if port == 0 {
+        // Start after the last one picked: Jupyter finds free ports by
+        // binding then closing, and wants each different.
+        let next = NEXT_PORT.get();
+        let mut search = (next..EPHEMERAL.end).chain(EPHEMERAL.start..next);
+        port = search.find(|&p| bind(p).is_ok()).ok_or(EADDRINUSE)?;
+        NEXT_PORT.set(if port + 1 == EPHEMERAL.end { EPHEMERAL.start } else { port + 1 });
+    } else {
+        bind(port)?;
+    }
     s.local = Some(Addr::Ip(SocketAddr::new(at.ip(), port)));
     Ok(())
-}
-
-/// An ephemeral port not `taken`, for a bind to port 0: the next after the
-/// last one picked, not the lowest, so a port bound and closed isn't picked
-/// again at once (Jupyter finds free ports so, and wants each different).
-fn free_port(taken: impl Fn(u16) -> bool) -> Result<u16> {
-    let next = NEXT_PORT.get();
-    let mut search = (next..EPHEMERAL.end).chain(EPHEMERAL.start..next);
-    let port = search.find(|&p| !taken(p)).ok_or(EADDRINUSE)?;
-    NEXT_PORT.set(if port + 1 == EPHEMERAL.end { EPHEMERAL.start } else { port + 1 });
-    Ok(port)
 }
 
 /// Whether `socket` can connect to `listener`: it listens, and is another.
