@@ -158,7 +158,7 @@ fn nanos(secs: i64, ns: i64) -> Result<u64> {
 
 /// A timeout given in ms, negative for none (poll's, epoll_wait's),
 /// converted to ns.
-pub fn ms_to_ns(ms: u64) -> Option<u64> {
+pub fn timeout_ms(ms: u64) -> Option<u64> {
     let ms = ms as i32;
     (ms >= 0).then(|| ms as u64 * 1_000_000)
 }

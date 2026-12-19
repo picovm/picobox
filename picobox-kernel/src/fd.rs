@@ -96,22 +96,26 @@ pub fn close_range(first: u32, last: u32) {
     }
 }
 
-/// dup2 (no flags) onto itself preserves close-on-exec. dup3 rejects it.
-pub fn dup_to(fd: u64, new: u64, flags: Option<u64>) -> Result<u64> {
+pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let file = hold(fd)?;
     let new = number(new);
-    let same = number(fd) == new;
-    if same && flags.is_none() {
-        return Ok(new as u64);
-    }
     if new >= process().files().nofile {
         return Err(EBADF);
     }
-    if same {
+    if number(fd) == new {
         return Err(EINVAL);
     }
-    install_at(new, file, flags.unwrap_or(0) as u32 & O_CLOEXEC != 0);
+    install_at(new, file, flags as u32 & O_CLOEXEC != 0);
     Ok(new as u64)
+}
+
+/// dup2 onto the same fd changes nothing (its close-on-exec stays).
+pub fn dup2(fd: u64, new: u64) -> Result<u64> {
+    if number(fd) == number(new) {
+        hold(fd)?;
+        return Ok(number(new) as u64);
+    }
+    dup3(fd, new, 0)
 }
 
 pub fn hold(fd: u64) -> Result<OpenFileRef> {

@@ -71,12 +71,12 @@ fn fd_and_events(&[a, b, c, d, e, f, ..]: &[u8; size_of::<pollfd>()]) -> (i32, u
 /// pselect6: select with a struct timespec's timeout and a signal mask,
 /// which it takes as a struct: the sigset's address, then its size.
 pub fn pselect6(n: u64, sets: [u64; 3], timeout: u64, mask_arg: u64) -> Result<u64> {
-    // The arguments read and the wait, as one result for `finish`.
+    // The arguments read and the wait, as one result for `remasked`.
     let wait = || {
         let sigmask = if mask_arg == 0 { 0 } else { uaccess::read_struct::<u64>(mask_arg)? };
         select(n, sets, time::timeout(timeout)?, sigmask)
     };
-    finish(wait())
+    remasked(wait())
 }
 
 /// select and pselect6: three fd sets, bitmaps of `n` bits (to read, to
@@ -135,7 +135,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
 /// its wait (its fd was closed or its timeout unmapped meanwhile), puts
 /// the thread's own mask back, as a call that ends does (`found_or_wait`).
 /// EINTR keeps the mask for the handler's return (`rt_sigsuspend`).
-pub fn finish(ret: Result<u64>) -> Result<u64> {
+pub fn remasked(ret: Result<u64>) -> Result<u64> {
     if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
         signal::restore_mask();
     }
