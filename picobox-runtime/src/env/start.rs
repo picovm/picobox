@@ -4,7 +4,7 @@
 
 use super::address::reserve_address;
 use super::branch::{self, serve_snapshot};
-use super::client::{Env, Snapshot};
+use super::client::{Env, Snapshot, Socket};
 use super::list::{Parent, remove_gone};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
 use super::{pidfd, private_file, random_hex};
@@ -165,7 +165,7 @@ pub fn run(
         served(ready)
     }
     start_server(ready, served)?;
-    Ok(Env { socket: path })
+    Ok(Env { socket: Socket::open(path)? })
 }
 
 /// `path` in full: an environment's journal is named so, as its
@@ -200,7 +200,7 @@ impl Saved<'_> {
             dest.branch(snapshot)
         };
         start_server(ready, |(vm, host)| -> ! { exit(serve(vm, host).map(exit_before_teardown)) })?;
-        Ok(Env { socket: path })
+        Ok(Env { socket: Socket::open(path)? })
     }
 
     /// Keep a frozen server for repeated branches.
@@ -211,7 +211,7 @@ impl Saved<'_> {
             Ok((snapshot, dest.bind(None, &[])?))
         };
         start_server(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
-        Ok(Snapshot { socket: path })
+        Ok(Snapshot { socket: Socket::open(path)? })
     }
 
     fn load(

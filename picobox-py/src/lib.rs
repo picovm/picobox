@@ -54,7 +54,8 @@ struct Env {
     /// The `pbox` serving it, if this process started it (`run`'s, not
     /// a branch's): waited for once it is stopped.
     server: Mutex<Option<Child>>,
-    /// Once stopped, the name can already belong to another environment.
+    /// Set by the first stop, the one that waits for `server`: another at
+    /// once would find the server on its way out and kill it.
     stopped: AtomicBool,
     /// Only the creating process stops it on drop. None for a borrowed name.
     owner: Option<u32>,

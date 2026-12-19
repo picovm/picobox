@@ -6,10 +6,13 @@ use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::{is_readable, name_of};
 use crate::Exec;
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
+use std::ffi::CString;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
@@ -17,7 +20,7 @@ use std::time::{Duration, Instant};
 /// socket, `<name>.sock`.
 #[derive(Clone)]
 pub struct Env {
-    pub(super) socket: PathBuf,
+    pub(super) socket: Socket,
 }
 
 /// A state held read-only in memory, copy-on-write: a live environment's
@@ -25,7 +28,53 @@ pub struct Env {
 /// (`replay`). It runs nothing, and makes environments (`branch`) and
 /// checkpoints until it is stopped. Its API socket is `<name>.snap`.
 pub struct Snapshot {
-    pub(super) socket: PathBuf,
+    pub(super) socket: Socket,
+}
+
+/// An API socket, held open (O_PATH), so every request is to the server it
+/// was opened to, or to none once that has gone: never to another that has
+/// taken its name since.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Socket {
+    path: PathBuf,
+    file: Arc<OwnedFd>,
+}
+
+impl Socket {
+    pub(super) fn open(path: PathBuf) -> io::Result<Socket> {
+        let name = CString::new(path.as_os_str().as_bytes())?;
+        // Not `File`'s open: musl counts O_PATH in O_ACCMODE, which its
+        // `custom_flags` leaves out.
+        // SAFETY: a NUL-terminated path that outlives the call.
+        let fd = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        if fd == -1 {
+            let e = io::Error::last_os_error();
+            return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
+        }
+        // SAFETY: a new fd, owned by nothing else.
+        let file = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        Ok(Socket { path, file })
+    }
+
+    /// A connection to its server.
+    fn connect(&self) -> io::Result<UnixStream> {
+        let file = format!("/proc/self/fd/{}", self.file.as_raw_fd());
+        UnixStream::connect(file).map_err(|e| {
+            if e.kind() != io::ErrorKind::ConnectionRefused {
+                return e;
+            }
+            // No server listens on it: stopped, or killed (SIGKILL, as
+            // `end_with`'s), its files then still there.
+            let _ = remove_gone(&self.path);
+            missing(&self.path)
+        })
+    }
+}
+
+fn missing(socket: &Path) -> io::Error {
+    let missing = format!("no such environment: {}", name_of(socket));
+    io::Error::new(io::ErrorKind::NotFound, missing)
 }
 
 /// How `Env::exec` runs a command.
@@ -52,7 +101,7 @@ impl Env {
 
     /// Its record (`pbox ps`'s), if its server is there.
     pub fn status(&self) -> Option<Listing> {
-        listed(&self.socket.with_extension("json"))
+        listed(&self.socket.path.with_extension("json"))
     }
 
     /// Run `command`, its output to `out` and errors to `err` as they come.
@@ -64,7 +113,7 @@ impl Env {
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
         let ExecOptions { terminal, stat, stdin, check } = options;
-        let mut s = connect(&self.socket)?;
+        let mut s = self.socket.connect()?;
         command.validate()?;
         let tty = if terminal { TERMINAL } else { 0 };
         let counts = if stat { protocol::COUNTED } else { 0 };
@@ -107,7 +156,8 @@ impl Env {
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
-        Ok(Snapshot { socket: self.socket.with_file_name(format!("{name}.snap")) })
+        let path = self.socket.path.with_file_name(format!("{name}.snap"));
+        Ok(Snapshot { socket: Socket::open(path)? })
     }
 }
 
@@ -121,9 +171,9 @@ impl Snapshot {
 /// What a live environment and a snapshot share: a name, the environments
 /// and checkpoints made of them, and their end.
 pub trait Source {
-    /// Its API socket's path, for this trait's own methods: no caller needs it.
+    /// Its API socket, for this trait's own methods: no caller needs it.
     #[doc(hidden)]
-    fn socket(&self) -> &Path;
+    fn socket(&self) -> &Socket;
 
     /// Its state as a checkpoint named `name`, a new file beside its
     /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
@@ -134,7 +184,7 @@ pub trait Source {
     }
 
     fn name(&self) -> &str {
-        name_of(self.socket())
+        name_of(&self.socket().path)
     }
 
     /// A new environment in its state, an environment's between commands.
@@ -151,16 +201,22 @@ pub trait Source {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
         }
         let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
-        let copy = |name| Env { socket: self.socket().with_file_name(format!("{name}.sock")) };
-        let made: Vec<Env> = names.iter().map(copy).collect();
-        if made.len() < copies as usize {
-            for env in &made {
-                let _ = env.stop();
-            }
-            let why = format!("the branch failed: {} of {copies} copies made: {why}", made.len());
-            return Err(io::Error::other(why));
+        let copy = |name: &String| {
+            let path = self.socket().path.with_file_name(format!("{name}.sock"));
+            Ok(Env { socket: Socket::open(path)? })
+        };
+        let opened: io::Result<Vec<Env>> = names.iter().map(copy).collect();
+        let why = match opened {
+            Ok(made) if made.len() == copies as usize => return Ok(made),
+            Ok(_) => why,
+            Err(e) => e.to_string(),
+        };
+        // Opened again one at a time: the fds may have run out above.
+        for env in names.iter().filter_map(|name| copy(name).ok()) {
+            let _ = env.stop();
         }
-        Ok(made)
+        let made = names.len();
+        Err(io::Error::other(format!("the branch failed: {made} of {copies} copies made: {why}")))
     }
 
     /// End it, returning once its journal is whole and its socket gone, or
@@ -191,7 +247,7 @@ pub trait Source {
                 is_readable(server.as_raw_fd(), -1);
                 // Its files stay for a sweep if the lock can't be taken; the
                 // stop fails either way.
-                let _ = remove_gone(self.socket());
+                let _ = remove_gone(&self.socket().path);
                 let why = format!(
                     "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
                     TAKEN_WITHIN.as_secs()
@@ -204,13 +260,13 @@ pub trait Source {
 }
 
 impl Source for Env {
-    fn socket(&self) -> &Path {
+    fn socket(&self) -> &Socket {
         &self.socket
     }
 }
 
 impl Source for Snapshot {
-    fn socket(&self) -> &Path {
+    fn socket(&self) -> &Socket {
         &self.socket
     }
 }
@@ -272,20 +328,15 @@ pub fn open(data: &Path, name: &str) -> io::Result<Box<dyn Source>> {
 }
 
 /// The API socket of `name` in the data directory `data`, `<name>.<kind>`.
-fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
-    let socket = data.join("run").join(format!("{name}.{kind}"));
-    if !socket.exists() {
-        let missing = format!("no such environment: {name}");
-        return Err(io::Error::new(io::ErrorKind::NotFound, missing));
-    }
-    Ok(socket)
+fn socket(data: &Path, name: &str, kind: &str) -> io::Result<Socket> {
+    Socket::open(data.join("run").join(format!("{name}.{kind}")))
 }
 
 /// The names (a checkpoint's path) of what the server at `socket` made for
 /// an ask of `kind` and `payload`, read to the connection's end, each
 /// child's reply a message; and why one failed, for a caller that has fewer
 /// than it asked for.
-fn ask_made(socket: &Path, kind: u8, payload: &[u8]) -> io::Result<(Vec<String>, String)> {
+fn ask_made(socket: &Socket, kind: u8, payload: &[u8]) -> io::Result<(Vec<String>, String)> {
     let mut s = ask(socket, kind, payload)?;
     let (mut made, mut why) = (Vec::new(), "its server didn't say why".to_owned());
     loop {
@@ -305,7 +356,7 @@ fn ask_made(socket: &Path, kind: u8, payload: &[u8]) -> io::Result<(Vec<String>,
 
 /// `ask_made`, for an ask that makes one thing, `what`: its name, or an
 /// error saying why it failed.
-fn ask_made_one(socket: &Path, kind: u8, payload: &[u8], what: &str) -> io::Result<String> {
+fn ask_made_one(socket: &Socket, kind: u8, payload: &[u8], what: &str) -> io::Result<String> {
     let (made, why) = ask_made(socket, kind, payload)?;
     let failed = || io::Error::other(format!("the {what} failed: {why}"));
     made.into_iter().next().ok_or_else(failed)
@@ -313,26 +364,11 @@ fn ask_made_one(socket: &Path, kind: u8, payload: &[u8], what: &str) -> io::Resu
 
 /// Send an ask, a message of `kind` (a `request`) and `payload`, to the
 /// server at `socket`; the connection, for the answer.
-fn ask(socket: &Path, kind: u8, payload: &[u8]) -> io::Result<UnixStream> {
-    let mut s = connect(socket)?;
+fn ask(socket: &Socket, kind: u8, payload: &[u8]) -> io::Result<UnixStream> {
+    let mut s = socket.connect()?;
     s.write_all(&message(kind, payload))?;
     s.shutdown(std::net::Shutdown::Write)?;
     Ok(s)
-}
-
-/// A connection to the server at `socket`.
-fn connect(socket: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(socket).map_err(|e| {
-        match e.kind() {
-            io::ErrorKind::NotFound => {} // stopped since it was opened
-            // No server listens on it: its server was killed (SIGKILL,
-            // as `end_with`'s), so it couldn't remove the socket.
-            io::ErrorKind::ConnectionRefused => _ = remove_gone(socket),
-            _ => return e,
-        }
-        let missing = format!("no such environment: {}", name_of(socket));
-        io::Error::new(io::ErrorKind::NotFound, missing)
-    })
 }
 
 /// Linux's since 6.5; not in libc yet.

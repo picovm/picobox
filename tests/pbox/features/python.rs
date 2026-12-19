@@ -172,6 +172,62 @@ with picobox.run(image, name=new.name) as replacement:
     del new
     assert replacement.exec(["true"]).exit_code == 0
 
+# A handle never reaches a later environment of its name, however its own
+# ended: stopped, or killed with its files left for the next start's sweep.
+import signal
+for kill in [False, True]:
+    old = picobox.run(image)
+    borrowed = picobox.Env.open(old.name)
+    if kill:
+        os.kill(record(old.name)["pid"], signal.SIGKILL)
+        os.waitid(os.P_PID, record(old.name)["pid"], os.WEXITED | os.WNOWAIT)
+    else:
+        old.stop()
+    with picobox.run(image, name=old.name) as new:
+        for ask in [lambda: old.exec(["true"]), lambda: borrowed.exec(["true"]),
+                    old.branch, old.snapshot, old.stop]:
+            try:
+                ask()
+                raise AssertionError("a handle reached another environment")
+            except picobox.Ended as e:
+                assert "no such environment" in str(e), e
+        del old, ask
+        assert new.exec(["true"]).exit_code == 0
+
+# Two threads leave one handle's block at once: the one whose stop comes
+# second finds it gone, as a later one does.
+import threading
+with picobox.run(image) as source:
+    for env in source.branches(8) + [picobox.run(image) for _ in range(4)]:
+        raised = []
+        def leave():
+            both.wait()
+            try:
+                env.__exit__(None, None, None)
+            except picobox.Error as e:
+                raised.append(e)
+        both = threading.Barrier(2)
+        leaving = [threading.Thread(target=leave) for _ in range(2)]
+        for thread in leaving:
+            thread.start()
+        for thread in leaving:
+            thread.join()
+        assert not raised, raised
+    del env
+    # Out of fds for its copies' handles, a branch leaves no copy running.
+    import resource
+    before, limits = up(), resource.getrlimit(resource.RLIMIT_NOFILE)
+    most = max(map(int, os.listdir("/proc/self/fd"))) + 5
+    resource.setrlimit(resource.RLIMIT_NOFILE, (most, limits[1]))
+    try:
+        source.branches(8)
+        raise AssertionError("8 handles in fewer fds")
+    except picobox.Error as e:
+        assert "Too many open files" in str(e), e
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+    assert up() == before, up() - before
+
 # memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
     with picobox.run(image, memory=memory) as env:

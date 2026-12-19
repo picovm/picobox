@@ -50,6 +50,10 @@ The client side lives in `picobox_runtime::env`:
   `Env`s), `checkpoint`, and `stop`.
   `open` finds either by its name.
 
+A handle holds the socket's file open (`O_PATH`) and connects through
+`/proc/self/fd`, so it reaches the server it was opened to or, once that has
+gone, none: never a later one of the same name. It costs the client one fd.
+
 `pbox exec`, `pbox branch`, `pbox checkpoint`, and `pbox stop` are CLI
 wrappers around these requests (`branch`, `checkpoint`, and `stop` accept
 either an environment or snapshot name). Keeping one client connection open, as
