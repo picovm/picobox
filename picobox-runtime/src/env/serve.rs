@@ -296,7 +296,7 @@ enum Asked {
 /// How long a server waits on each read of a client's ask: the VM waits
 /// with it, so a client stopped between its connect and its message (a
 /// harness paused, a process killed by SIGSTOP) is let go after it.
-const ASK_WITHIN: Duration = Duration::from_secs(10);
+const ASK_WITHIN: Duration = Duration::from_secs(1);
 
 /// The next client on `listener`, and its ask, read whole: an error for
 /// none taken (EMFILE), none for one gone, its ask cut short or late

@@ -183,7 +183,7 @@ A message type's letter means one thing in both: `x` is EXEC and `e` EXITED in
 either, and the API's other letters are none of init's.
 
 Each connection carries a single request and reads replies until the server
-closes the socket. Reads time out after 10 s (`ASK_WITHIN`), dropping stalled
+closes the socket. Each blocking request read times out after 1 s (`ASK_WITHIN`), dropping stalled
 clients. Snapshot sockets accept only `branch`, `checkpoint`, and `stop`;
 unknown request types close with no reply.
 
