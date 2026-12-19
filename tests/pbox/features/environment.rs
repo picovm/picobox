@@ -823,6 +823,10 @@ fn a_failed_branch_leaves_no_journal() {
     let entries = fs::read_dir(&served.dir).unwrap();
     let names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert!(!names.iter().any(|n| n.starts_with("journal.")), "{names:?}");
+    // A checkpoint needs no socket of its own.
+    let file = env.checkpoint("direct").unwrap();
+    assert!(file.is_file());
+    assert_eq!(run(env, "", &["echo", "still here"]), out("still here\n", 0));
     let dir = served.dir.clone();
     served.stop();
     fs::remove_dir_all(&dir).unwrap();

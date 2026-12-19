@@ -46,7 +46,7 @@ The client side lives in `picobox_runtime::env`:
 - `Snapshot` (`Snapshot::open`, `run/<name>.snap`) runs no command, so `pbox
   exec` on a snapshot name reports no such environment.
 - `Source` is the trait of both: `name`, `branch` and `branches` (returning
-  `Env`s), `checkpoint` (an `Env`'s via a temporary snapshot), and `stop`.
+  `Env`s), `checkpoint`, and `stop`.
   `open` finds either by its name.
 
 `pbox exec`, `pbox branch`, `pbox checkpoint`, and `pbox stop` are CLI
@@ -355,8 +355,11 @@ since the guest finishes booting to its first command wait on demand.
 A checkpoint saves a snapshot to disk so it can outlive the host or move to
 another machine. `pbox checkpoint <name> <checkpoint>` writes
 `<journal>.<checkpoint>.checkpoint` beside the environment's journal and prints
-its path. Checkpointing a live environment takes a snapshot, writes the
-checkpoint from it, and stops the temporary snapshot.
+its path. A live environment pauses between commands and forks one writer.
+The writer holds the frozen snapshot in memory and releases the parent
+before writing any pages. It answers the client directly and exits without
+creating a snapshot socket or a listing. An explicit snapshot forks the
+same writer and stays available for further requests.
 
 Key properties:
 
@@ -370,10 +373,9 @@ Key properties:
   `pbox replay --at` and restores never find a partial checkpoint. Because
   restores map the file directly, checkpoints are never overwritten or
   truncated in place.
-- **Single-pass streaming:** The snapshot's child writes the format documented
+- **Single-pass streaming:** The child writes the format documented
   in `picobox-runtime/src/checkpoint.rs` directly from memory to disk, then
-  replies `m` with the path. A live environment continues running as soon as
-  its millisecond snapshot finishes.
+  replies `m` with the path once the file has its final name.
 - **External dependencies:** Neither the journal nor the image is embedded.
   Move the journal directory as a unit so the companion journal stays beside
   the checkpoint, and ensure the target host has the image digest pulled

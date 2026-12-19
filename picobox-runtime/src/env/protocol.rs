@@ -92,14 +92,19 @@ pub(super) mod request {
 pub(super) enum Ask {
     /// Run a command: its EXEC's payload (`Exec::message`).
     Exec(Vec<u8>),
+    Fork(Fork),
+    /// A stop, the client told `TAKEN`.
+    Stop,
+}
+
+/// A request answered in a forked child with a frozen VM.
+pub(super) enum Fork {
     /// Copies of the environment or snapshot, so many (the payload's u32).
     Branch(u32),
     Snapshot,
     /// Write a checkpoint (a recorded environment's) to a new file beside
-    /// its journal, named by the payload (`Snapshot::checkpoint`).
+    /// its journal, named by the payload (`Source::checkpoint`).
     Checkpoint(Vec<u8>),
-    /// A stop, the client told `TAKEN`.
-    Stop,
 }
 
 impl Ask {
@@ -107,9 +112,11 @@ impl Ask {
     pub(super) fn read(kind: u8, payload: Vec<u8>) -> Option<Ask> {
         Some(match kind {
             request::EXEC => Ask::Exec(payload),
-            request::BRANCH => Ask::Branch(u32::from_le_bytes(payload.try_into().ok()?)),
-            request::SNAPSHOT => Ask::Snapshot,
-            request::CHECKPOINT => Ask::Checkpoint(payload),
+            request::BRANCH => {
+                Ask::Fork(Fork::Branch(u32::from_le_bytes(payload.try_into().ok()?)))
+            }
+            request::SNAPSHOT => Ask::Fork(Fork::Snapshot),
+            request::CHECKPOINT => Ask::Fork(Fork::Checkpoint(payload)),
             request::STOP => Ask::Stop,
             _ => return None,
         })

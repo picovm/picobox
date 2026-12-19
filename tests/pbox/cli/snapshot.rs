@@ -430,7 +430,7 @@ fn a_snapshots_checkpoint_is_its_environments() {
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let snapshot = Stopping::start(&["snapshot", name]);
     let live = pbox(&["checkpoint", name, "of-live"]).trim().to_owned();
-    // The checkpoint's own snapshot, stopped: ours is the one left of it.
+    // Only the explicit snapshot has a server record.
     let records = std::fs::read_dir(run_dir()).unwrap().map(|e| e.unwrap().path());
     let records = records.filter(|path| path.extension() == Some("json".as_ref()));
     let copies = records.filter_map(|path| {

@@ -20,7 +20,7 @@ Environments:
 Snapshots and branches:
   pbox snapshot <name>                  a live environment, frozen in memory
   pbox branch <snapshot>                a live copy of it
-  pbox checkpoint <snapshot> <name>     the snapshot to bytes, beside its journal
+  pbox checkpoint <source> <name>       save an environment or snapshot beside its journal
   pbox restore <file>                   bytes back to a snapshot
   pbox branch <file> | <journal> --at <index>   restored or replayed, then branched
 

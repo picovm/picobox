@@ -128,7 +128,10 @@ pub trait Source {
     /// Its state as a checkpoint named `name`, a new file beside its
     /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
     /// path returned.
-    fn checkpoint(&self, name: &str) -> io::Result<PathBuf>;
+    fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
+        let path = ask_made_one(self.socket(), request::CHECKPOINT, name.as_bytes(), "checkpoint")?;
+        Ok(path.into())
+    }
 
     fn name(&self) -> &str {
         name_of(self.socket())
@@ -204,28 +207,11 @@ impl Source for Env {
     fn socket(&self) -> &Path {
         &self.socket
     }
-
-    /// Its snapshot's, the snapshot then stopped.
-    fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
-        let snapshot = self.snapshot()?;
-        let written = snapshot.checkpoint(name);
-        let stopped = snapshot.stop();
-        let file = written?;
-        stopped.map(|()| file)
-    }
 }
 
 impl Source for Snapshot {
     fn socket(&self) -> &Path {
         &self.socket
-    }
-
-    /// Never written into a file there, which a restore may map. An error
-    /// of kind Other, not AlreadyExists, which the binding would raise as
-    /// FileExistsError, not picobox.Error.
-    fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
-        let name = name.as_bytes();
-        Ok(ask_made_one(&self.socket, request::CHECKPOINT, name, "checkpoint")?.into())
     }
 }
 

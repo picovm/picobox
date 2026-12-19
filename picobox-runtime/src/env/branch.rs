@@ -1,10 +1,9 @@
-//! Branches of an environment or a snapshot, each in a forked child of its
-//! server, which serves a VM of its own (`branch`). A snapshot is a branch
-//! kept paused rather than run, to branch and checkpoint (`serve_snapshot`).
+//! A forked child uses a frozen VM to run a branch, serve a snapshot
+//! or write a checkpoint (`Fork::run`).
 
 use super::address::reserve_address;
 use super::list::{Parent, listen_with_record};
-use super::protocol::{Ask, message, reply};
+use super::protocol::{Ask, Fork, message, reply};
 use super::serve::{Outside, Server, epoll, exit, exit_before_teardown, next_ask, serve, waits};
 use super::{is_readable, name_of, private_file, random_hex};
 use crate::checkpoint;
@@ -54,23 +53,64 @@ impl Snapshot {
     }
 }
 
-/// Fork `copies` children: true in each, to answer and exit, never into
-/// our code with our socket to remove; false in the parent, once they are
-/// or one fails (the client hears fewer names than it asked for).
-pub(super) fn fork_copies(copies: u32) -> bool {
-    for _ in 0..copies {
-        // SAFETY: the server is one thread, so the child has every lock
-        // and allocator state as it was.
-        match unsafe { libc::fork() } {
-            0 => return true,
-            -1 => break,
-            _ => {}
+impl Fork {
+    /// True in each child, false in the parent even on failure (the client
+    /// hears fewer names than it asked for).
+    pub(super) fn fork_copies(&self) -> bool {
+        let copies = match self {
+            Self::Branch(n) => *n,
+            _ => 1,
+        };
+        for _ in 0..copies {
+            // SAFETY: the server is one thread, so the child has every lock
+            // and allocator state as it was.
+            match unsafe { libc::fork() } {
+                0 => return true,
+                -1 => break,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Answer the client in the child. A live parent waits for `named`
+    /// to close before resuming its VM.
+    pub(super) fn run(
+        self,
+        snapshot: Snapshot,
+        mut server: Server,
+        client: UnixStream,
+        named: Option<io::PipeWriter>,
+    ) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::Branch(_) => {
+                let made = set_up(snapshot, server);
+                tell(client, made.as_ref().map(|(name, ..)| name.as_str()));
+                drop(named);
+                let (_, vm, outside) = made?;
+                serve(vm, outside).map(exit_before_teardown)
+            }
+            Self::Snapshot => {
+                let made = disown(&mut server, snapshot.index, "snap")
+                    .and_then(|(path, parent)| own(&mut server, path, parent, None, &[]));
+                tell(client, made.as_deref());
+                made?;
+                drop(named);
+                serve_snapshot(snapshot, server)
+            }
+            Self::Checkpoint(name) => {
+                server.path = None; // the socket belongs to the parent
+                drop(server);
+                drop(named);
+                let written = write_checkpoint(&snapshot, &name);
+                tell(client, written.as_deref());
+                written.map(drop)
+            }
         }
     }
-    false
 }
 
-/// A snapshot's forked child's answer to a checkpoint ask: `snapshot`,
+/// A forked child's answer to a checkpoint ask: `snapshot`,
 /// pointing at its journal and its index there, written to a new file
 /// beside it, `<journal>.<name>.checkpoint`, its owner's alone; its path
 /// returned once it is there. Written with no name (O_TMPFILE) and named
@@ -119,26 +159,7 @@ fn disown(server: &mut Server, index: u64, kind: &str) -> io::Result<(PathBuf, P
     Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
 }
 
-/// A forked child's copy of `snapshot`, its VM again, serving a new
-/// socket, `<name>.sock`, beside `server`'s, until it is stopped; its
-/// listeners the host's again at an address of its own (`listen_again`),
-/// and journaling (a copy of a recorded run) to `<journal>.<name>`, a
-/// branch of the snapshot's journal. The journal is written once the
-/// socket is ours, so a copy that fails before it serves leaves none.
-pub(super) fn branch(
-    snapshot: Snapshot,
-    mut server: Server,
-    client: UnixStream,
-) -> Result<(), Box<dyn Error>> {
-    let named = server.named.take();
-    let made = set_up(snapshot, server);
-    tell(client, made.as_ref().map(|(name, ..)| name.as_str()));
-    drop(named); // the original's VM runs on
-    let (_, vm, outside) = made?;
-    serve(vm, outside).map(exit_before_teardown)
-}
-
-/// `branch`'s copy, ready to serve: its name, its VM, and what that
+/// A branch, ready to serve: its name, its VM, and what that
 /// answers to.
 fn set_up(snapshot: Snapshot, mut server: Server) -> Result<(String, Vm, Outside), Box<dyn Error>> {
     let Snapshot { state, header, journal, index, listeners } = snapshot;
@@ -224,27 +245,12 @@ fn tell(mut client: UnixStream, made: Result<&str, &impl Display>) {
     let _ = client.write_all(&answer);
 }
 
-/// A snapshot of an environment (`pbox snapshot`), in its forked child:
-/// it serves `<name>.snap` beside the environment's API socket (`serve_snapshot`).
-pub(super) fn snapshot_child(
-    snapshot: Snapshot,
-    mut server: Server,
-    client: UnixStream,
-) -> Result<(), Box<dyn Error>> {
-    let made = disown(&mut server, snapshot.index, "snap")
-        .and_then(|(path, parent)| own(&mut server, path, parent, None, &[]));
-    tell(client, made.as_deref());
-    made?;
-    drop(server.named.take());
-    serve_snapshot(snapshot, server)
-}
-
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
 /// its API socket with `server`: `b` makes a new environment from it, `c`
 /// writes its checkpoint, and `s` ends it, each but the last in a child,
 /// so the snapshot stays for the next. It has no journal of its own: each
-/// copy's is a branch of the snapshot's (`branch`), so a snapshot costs
+/// copy's is a branch of the snapshot's (`set_up`), so a snapshot costs
 /// the same whatever the journal's size.
 pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), Box<dyn Error>> {
     // As `serve`'s (a restore's or a replay's snapshot never ran it).
@@ -265,18 +271,9 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), B
         };
         // A client gone: the snapshot stays for the next.
         let Some((mut client, ask)) = next else { continue };
-        let copies = match ask {
-            Ask::Branch(copies) => copies,
-            Ask::Checkpoint(name) => {
-                if fork_copies(1) {
-                    // `server` never dropped (`exit` runs no destructors):
-                    // its socket is the snapshot's.
-                    let written = write_checkpoint(&snapshot, &name);
-                    tell(client, written.as_deref());
-                    exit(written.map(drop))
-                }
-                continue;
-            }
+        let request = match ask {
+            Ask::Exec(_) | Ask::Fork(Fork::Snapshot) => continue,
+            Ask::Fork(fork) => fork,
             Ask::Stop => {
                 // Our memory freed and socket removed before `client` is
                 // told.
@@ -285,10 +282,9 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), B
                 let _ = client.write_all(&message(reply::STOPPED, &[]));
                 return Ok(());
             }
-            Ask::Exec(_) | Ask::Snapshot => continue,
         };
-        if fork_copies(copies) {
-            exit(branch(snapshot, server, client))
+        if request.fork_copies() {
+            exit(request.run(snapshot, server, client, None))
         }
     }
 }
