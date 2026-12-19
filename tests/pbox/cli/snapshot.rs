@@ -375,7 +375,7 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     assert_eq!(pbox(&["checkpoint", name, "mapped"]).trim(), file);
     let branch = Stopping::start(&["branch", &restored]);
     assert!(pbox(&["exec", &branch, "md5sum", "-c", "/sum"]).ends_with(": OK\n"));
-    // A one-step branch holds its own mapping after its snapshot exits.
+    // A direct branch keeps its mapping after unlink.
     let changed = Stopping::start(&["branch", &file]);
     std::fs::remove_file(&file).unwrap();
     assert_eq!(pbox(&["exec", &changed, "cat", "/f"]), "changed\n");
@@ -471,9 +471,15 @@ fn restore_and_branch_map_the_checkpoint() {
     let kept = Stopping::start(&["restore", &file]);
     assert!(maps(&kept).contains(&path), "a kept restore doesn't map its checkpoint");
     let one = Stopping::start(&["branch", &file]);
+    let parent = record(&one)["parent"].clone();
+    let source = std::path::Path::new(&file).file_name().unwrap().to_str().unwrap();
+    assert_eq!(parent["name"], source);
+    assert_eq!(parent["index"], checkpoint(&file).index);
     assert!(maps(&one).contains(&path), "a direct branch did not map its checkpoint");
     let index = checkpoint(&file).index.to_string();
     let at = Stopping::start(&["branch", &journal, "--at", &index]);
+    let source = std::path::Path::new(&journal).file_name().unwrap().to_str().unwrap();
+    assert_eq!(record(&at)["parent"]["name"], source);
     assert!(maps(&at).contains(&path), "branch --at did not map its checkpoint");
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();

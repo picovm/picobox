@@ -38,7 +38,7 @@ Four properties follow directly:
 
 - **Determinism.** Only the kernel needs to be deterministic and hypercall responses recorded—there is no other hidden state. Clocks, randomness, hash seeds, memory addresses, temporary names, directory order, thread interleaving, and child exit order all repeat identically.
 - **Small journals.** A journal records only incoming hypercall responses (stdin, network data, host timestamps). It captures the entire run at zero per-syscall cost.
-- **Instant branching.** Branching is a host copy-on-write `fork(2)` of guest RAM plus vCPU registers. Running processes, open files, and the clock come along automatically with no serialization.
+- **Instant branching.** Live branching is a host copy-on-write `fork(2)` of guest RAM plus vCPU registers. Running processes, open files, and the clock come along automatically with no serialization.
 - **Narrow security boundary.** The VMM handles only the seven hypercalls and halt; any other VM exit terminates the VM. It decodes requests strictly through `picobox-abi`, bounds-checks every guest-supplied address before touching host memory, and opens only internet sockets (listen requests name only a port, which the host binds on the environment's loopback address).
 
 Because the kernel is our own, virtual time also makes runs faster: a `sleep` or test timeout returns immediately when no other thread is runnable, rather than waiting out real wall-clock time.
@@ -83,7 +83,7 @@ Every guest–host exchange is a synchronous hypercall: the guest stops and wait
 
 A VM only stops immediately after a hypercall response—its **quiescent points** (analogous to RCU quiescent states or JVM safepoints). Because nothing is in flight at a quiescent point, the VM's complete state is just guest RAM and vCPU registers. Three things follow:
 
-- **Zero-serialization branching and checkpointing.** A branch is a `fork(2)` of the VMM process, and a checkpoint writes RAM and registers directly—no device state or queues to quiesce or serialize.
+- **Zero-serialization branching and checkpointing.** A live branch is a `fork(2)` of the VMM process, and a checkpoint writes RAM and registers directly—no device state or queues to quiesce or serialize.
 - **Response-only journals.** Inputs arrive strictly as answers to guest calls at known points.
 - **Arbitrary cut points.** Replay can stop—and a branch can start—after any response. A live environment pauses cleanly after a stdin read returns `-EAGAIN`.
 
@@ -119,22 +119,22 @@ Guest output is never stored in the journal—replay reproduces it. A run with n
 
 ### Branch the whole environment
 
-`pbox branch` forks a stopped environment's VMM process via `fork(2)`. Guest RAM becomes a host copy-on-write mapping, and the child creates its own KVM VM with the saved vCPU state. Processes, open files, and virtual clocks are preserved, and each side pays only for pages it modifies ([environments.md](environments.md)).
+For a live environment or retained snapshot, `pbox branch` forks the paused server via `fork(2)`. Guest RAM becomes a host copy-on-write mapping, and the child creates its own KVM VM with the saved vCPU state. Processes, open files, and virtual clocks are preserved, and each side pays only for pages it modifies ([environments.md](environments.md)).
 
 Environment state exists in four forms:
 
 - **Live:** an environment actively running in a VM.
-- **Snapshot:** guest RAM and vCPU registers held in a stopped host process with no active KVM VM.
+- **Snapshot:** guest RAM and vCPU registers held by a server with no active KVM VM.
 - **Checkpoint:** a snapshot serialized to disk beside its journal, outliving the host process.
 - **Recording:** a journal and an event index, reconstructed on demand by replaying up to that index.
 
-The **snapshot** is the hub: every other form converts to or from a snapshot, and branching creates a live environment from one. Undoing a step means branching a prior snapshot and stopping the old environment (there is no in-place restore). Each branch's journal references its parent's journal and records only its own subsequent responses, so any branch can replay from boot; snapshots and checkpoints act as caches over replay.
+All branches resume a frozen state. A direct branch from a checkpoint or journal loads that state inside the new environment and needs no separate snapshot server. Undoing a step means branching a prior snapshot and stopping the old environment (there is no in-place restore). Each branch's journal references its parent's journal and records only its own subsequent responses, so any branch can replay from boot; snapshots and checkpoints act as caches over replay.
 
 | Pair | Save | Use | Host (`picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
-| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; fork, then `VmState::resume` |
-| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `env::restore` → `Snapshot` | Serializes and deserializes `VmState` |
-| Record & replay | Automatic (`--journal` keeps it) | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `env::replay` → `Snapshot` | None |
+| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch`, `Saved::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; `VmState::resume` |
+| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `env::Saved::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
+| Record & replay | Automatic (`--journal` keeps it) | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `env::Saved::snapshot` → `Snapshot` | None |
 
 ### Images mapped in place
 

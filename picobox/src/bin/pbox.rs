@@ -14,7 +14,7 @@ mod exec;
 mod run;
 
 use picobox_runtime::counts;
-use picobox_runtime::env::{self, Env, Source, replay, restore};
+use picobox_runtime::env::{self, Env, Saved, Source};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::{io, process};
@@ -65,22 +65,24 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         }
         ["branch", journal, "--at", n, owner @ ..] => {
             let end_with = envs::end_with(owner)?;
-            envs::branch_and_stop(replay(data, journal, envs::at(n)?, end_with)?)
+            let saved = Saved::Journal { file: journal, at: envs::at(n)? };
+            envs::print_copy(&saved.branch(data, end_with)?)
         }
         ["branch", file, owner @ ..] => {
-            envs::branch_and_stop(restore(data, file, envs::end_with(owner)?)?)
+            envs::print_copy(&Saved::Checkpoint(file).branch(data, envs::end_with(owner)?)?)
         }
         ["checkpoint", name, checkpoint] => {
             println!("{}", env::open(data, name)?.checkpoint(checkpoint)?.display());
             Ok(())
         }
         ["restore", file, owner @ ..] => {
-            print_name(restore(data, file, envs::end_with(owner)?)?.name())
+            print_name(Saved::Checkpoint(file).snapshot(data, envs::end_with(owner)?)?.name())
         }
         // Journals
         ["replay", journal, "--at", n, owner @ ..] => {
             let end_with = envs::end_with(owner)?;
-            print_name(replay(data, journal, envs::at(n)?, end_with)?.name())
+            let saved = Saved::Journal { file: journal, at: envs::at(n)? };
+            print_name(saved.snapshot(data, end_with)?.name())
         }
         ["replay", flags @ .., file] => run::replay(data, flags, file),
         ["journal", file] => run::journal(file),

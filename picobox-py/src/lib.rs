@@ -16,7 +16,7 @@ use pyo3::types::PyBytes;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -56,8 +56,8 @@ struct Env {
     server: Mutex<Option<Child>>,
     /// Once stopped, the name can already belong to another environment.
     stopped: AtomicBool,
-    /// The pid of the process that made it, which stops it when dropped.
-    owner: u32,
+    /// Only the creating process stops it on drop. None for a borrowed name.
+    owner: Option<u32>,
 }
 
 /// A state held read-only in memory (an environment's, a checkpoint's, or
@@ -65,8 +65,8 @@ struct Env {
 #[pyclass(frozen, module = "picobox")]
 struct Snapshot {
     snapshot: env::Snapshot,
-    /// The pid of the process that made it, which stops it when dropped.
-    owner: u32,
+    /// Only the creating process stops it on drop. None for a borrowed name.
+    owner: Option<u32>,
 }
 
 /// A command's output, errors, exit code, and the journal index after
@@ -137,6 +137,16 @@ fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
 
 #[pymethods]
 impl Env {
+    /// Borrow a running server by name. Leaving the block keeps it running.
+    #[staticmethod]
+    fn open(name: &str) -> PyResult<Self> {
+        let env =
+            env::Env::open(&picobox_runtime::store::data_dir(), name).map_err(client_error)?;
+        let mut handle = Env::new(env, None);
+        handle.owner = None;
+        Ok(handle)
+    }
+
     #[getter]
     fn name(&self) -> &str {
         self.env.name()
@@ -157,7 +167,7 @@ impl Env {
     /// which kills it as it ends a command (one spinning without
     /// syscalls runs on). A command that didn't finish raises with its
     /// `stdout` and `stderr` as far as they came.
-    /// A handle inherited by fork cannot set a timeout, since only the
+    /// A borrowed or inherited handle cannot set a timeout, since only the
     /// owner may stop the environment.
     /// With `stat`, its guest instructions are counted (`instructions`).
     #[pyo3(signature = (argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=false))]
@@ -173,7 +183,7 @@ impl Env {
         user: Option<String>,
         stat: bool,
     ) -> PyResult<Ran> {
-        if timeout.is_some() && self.owner != process::id() {
+        if timeout.is_some() && self.owner != Some(process::id()) {
             return Err(PyValueError::new_err(
                 "timeout requires an environment owned by this process",
             ));
@@ -328,7 +338,7 @@ impl Env {
     /// nothing in a process forked from the one that made it, whose
     /// environment it is.
     fn end(&self, py: Python<'_>) -> io::Result<()> {
-        if self.owner != process::id() {
+        if self.owner != Some(process::id()) {
             return Ok(());
         }
         py.detach(|| self.end_detached())
@@ -360,7 +370,7 @@ impl Env {
             env,
             server: Mutex::new(server),
             stopped: AtomicBool::new(false),
-            owner: process::id(),
+            owner: Some(process::id()),
         }
     }
 
@@ -376,7 +386,7 @@ impl Drop for Env {
     /// The environment stopped (if it is still there), in the process
     /// that made it alone: a forked child has a copy of the handle.
     fn drop(&mut self) {
-        if self.owner == process::id() {
+        if self.owner == Some(process::id()) {
             ended_on_drop(|| self.end_detached());
         }
     }
@@ -384,13 +394,13 @@ impl Drop for Env {
 
 impl Snapshot {
     fn new(snapshot: env::Snapshot) -> Snapshot {
-        Snapshot { snapshot, owner: process::id() }
+        Snapshot { snapshot, owner: Some(process::id()) }
     }
 
     /// `stop`, the client's error kept for `__exit__`; nothing in a
     /// process forked from the one that made it.
     fn end(&self, py: Python<'_>) -> io::Result<()> {
-        if self.owner != process::id() {
+        if self.owner != Some(process::id()) {
             return Ok(());
         }
         py.detach(|| self.snapshot.stop())
@@ -400,7 +410,7 @@ impl Snapshot {
 impl Drop for Snapshot {
     /// Stopped (if it is still there), in the process that made it alone.
     fn drop(&mut self) {
-        if self.owner == process::id() {
+        if self.owner == Some(process::id()) {
             ended_on_drop(|| self.snapshot.stop());
         }
     }
@@ -418,6 +428,14 @@ fn ended_on_drop(end: impl Fn() -> io::Result<()> + Sync) {
 
 #[pymethods]
 impl Snapshot {
+    /// Borrow a running server by name. Leaving the block keeps it running.
+    #[staticmethod]
+    fn open(name: &str) -> PyResult<Self> {
+        let snapshot =
+            env::Snapshot::open(&picobox_runtime::store::data_dir(), name).map_err(client_error)?;
+        Ok(Snapshot { snapshot, owner: None })
+    }
+
     #[getter]
     fn name(&self) -> &str {
         self.snapshot.name()
@@ -524,7 +542,7 @@ fn run(
 /// or dropped), or this process ends.
 #[pyfunction]
 fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
-    start_snapshot(py, &["restore".into(), path.into_os_string()])
+    start_saved(py, "restore", path, None, env::Snapshot::open).map(Snapshot::new)
 }
 
 /// A snapshot of the recorded environment of `journal` as it was at index
@@ -532,25 +550,39 @@ fn restore(py: Python<'_>, path: PathBuf) -> PyResult<Snapshot> {
 /// as `restore`'s does.
 #[pyfunction]
 fn replay(py: Python<'_>, journal: PathBuf, at: u64) -> PyResult<Snapshot> {
-    start_snapshot(
-        py,
-        &["replay".into(), journal.into_os_string(), "--at".into(), at.to_string().into()],
-    )
+    start_saved(py, "replay", journal, Some(at), env::Snapshot::open).map(Snapshot::new)
 }
 
-/// The snapshot `pbox <args>` makes, its name printed once it is up; it
-/// and its branches end with this process (`--end-with`, a pidfd of it).
-fn start_snapshot(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
-    let pbox = pbox(py)?;
-    let owner = ["--end-with".to_string(), process::id().to_string()];
+/// Start one environment from a checkpoint, or from a journal at event `at`.
+#[pyfunction]
+#[pyo3(signature = (path, *, at=None))]
+fn branch(py: Python<'_>, path: PathBuf, at: Option<u64>) -> PyResult<Env> {
+    let env = start_saved(py, "branch", path, at, env::Env::open)?;
+    Ok(Env::new(env, None))
+}
+
+/// The server prints its name once ready. It and its branches end with
+/// this process (`--end-with`, a pidfd of it).
+fn start_saved<T: Send>(
+    py: Python<'_>,
+    command: &str,
+    path: PathBuf,
+    at: Option<u64>,
+    open: fn(&Path, &str) -> io::Result<T>,
+) -> PyResult<T> {
+    let mut pbox = Command::new(pbox(py)?);
+    pbox.arg(command).arg(path);
+    if let Some(index) = at {
+        pbox.arg("--at").arg(index.to_string());
+    }
+    pbox.arg("--end-with").arg(process::id().to_string());
     py.detach(|| {
-        let output = Command::new(&pbox).args(args).args(owner).stdin(Stdio::null()).output()?;
+        let output = pbox.stdin(Stdio::null()).output()?;
         if !output.status.success() {
             return Err(Error::new_err(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
         let name = String::from_utf8_lossy(&output.stdout);
-        let snapshot = env::Snapshot::open(&picobox_runtime::store::data_dir(), name.trim());
-        Ok(Snapshot::new(snapshot.map_err(client_error)?))
+        open(&picobox_runtime::store::data_dir(), name.trim()).map_err(client_error)
     })
 }
 
@@ -688,7 +720,9 @@ fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{Ended, Env, Error, Ran, Snapshot, Timeout, digest, gc, replay, restore, run};
+    use super::{
+        Ended, Env, Error, Ran, Snapshot, Timeout, branch, digest, gc, replay, restore, run,
+    };
 
     use pyo3::prelude::*;
 

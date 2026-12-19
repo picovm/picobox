@@ -92,6 +92,7 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 ### Module functions
 
 - `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, timeout=None) -> Env`: starts an environment (mirroring `pbox run -d`) that ends with this Python process. `memory` accepts bytes or size strings like `"8g"`. `publish=False` is `--no-publish`; by default the environment gets a loopback address of its own. Pass `entrypoint=""` to skip the image's default command. If startup exceeds `timeout` seconds, the spawned `pbox` process is killed and `picobox.Timeout` is raised.
+- `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.restore(path) -> Snapshot`: restores a checkpoint file (`pbox restore <file>`).
 - `picobox.replay(journal, at=index) -> Snapshot`: replays a journal to `index` (`pbox replay <journal> --at <index>`).
 - `picobox.digest(image) -> str | None`: returns the stored manifest digest (`sha256:<hex>`) for `image`, or `None`.
@@ -100,7 +101,8 @@ The `picobox` Python module wraps `picobox_runtime::env` via PyO3 (stable ABI, P
 
 ### `Env` and `Snapshot`
 
-- `.name`: its name, which `pbox exec`, `pbox stop` and the other CLI commands take. An environment that outlives Python, or one attached to by name, is the CLI's (`pbox run -d`, `pbox exec`).
+- `.name`: its name, which `pbox exec`, `pbox stop` and the other CLI commands take. Use `pbox run -d` for an environment that outlives Python.
+- `picobox.Env.open(name)` and `picobox.Snapshot.open(name)` borrow an existing server by name. The handle follows that name if reused. Its `stop()`, context exit and drop leave the server running. As with inherited handles, `exec` rejects a timeout. A new branch has its own handle and inherits the server's process lifetime limit.
 - `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a string, as docker's `--user`: a name, a uid, or `uid:gid`) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
 - `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only, its record's `unreachable` saying why ([environments.md](environments.md)).
 - `Env.snapshot() -> Snapshot`, `Env.checkpoint(name) -> path`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit. Once this handle stops the environment, dropping it or leaving its block leaves any new environment with the same name running.
@@ -126,7 +128,7 @@ to its `exec` raises `ValueError` before submission because a timeout
 stops the whole environment. Use `env.branch()` in the child for a copy
 that the child can stop. The branch still ends when the original owner exits.
 
-Because Linux delivers parent-death signals when the spawning *thread* exits, the module runs all spawns from a single dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). All API socket calls release the GIL.
+Because Linux delivers parent-death signals when the spawning *thread* exits, `run` starts its server from a dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). Starts from files use a short-lived CLI process that launches a detached server. All API socket calls release the GIL.
 
 Install with `pip install picovm`: a release's wheel carries `pbox` and
 `pbox-oci` beside the module. From a clone, `pip install ./picobox-py`

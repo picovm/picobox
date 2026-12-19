@@ -28,7 +28,7 @@ use std::time::Duration;
 pub struct Server {
     pub(super) listener: UnixListener,
     /// The API socket's path, removed when the environment is gone;
-    /// none in a forked child until it owns one (`disown`, `own`).
+    /// a forked child gives up the inherited path before dropping it.
     pub(super) path: Option<PathBuf>,
     /// The messages the guest is given, and how far it has read them: an
     /// offset, so a long message is copied out once, not moved up by each
@@ -57,7 +57,7 @@ pub struct Server {
     /// What a command's wait polls: one epoll, kept across commands,
     /// holding the running command's client alone (`watch`), so an exec
     /// opens no fd. Empty once its client is let go.
-    pub(super) command_wait: OwnedFd,
+    command_wait: OwnedFd,
     /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
     pub(super) image: String,
@@ -69,6 +69,10 @@ pub struct Server {
 }
 
 impl Server {
+    pub(super) fn name(&self) -> &str {
+        super::name_of(self.path.as_ref().unwrap())
+    }
+
     pub fn new(
         listener: UnixListener,
         path: PathBuf,
@@ -454,14 +458,14 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 /// An epoll of `listener` and, if any, the owner's pidfd: what a server's
 /// idle wait polls, as the VMM's wait polls a single `stdin_fd`. Each copy
 /// makes its own (a fork shares an epoll with its original).
-pub(super) fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
+fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
     epoll(&fds, libc::EPOLLIN as u32)
 }
 
 /// `epoll_of`, its -errno an `io::Error`.
-pub(super) fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
+fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
     epoll_of(fds, events).map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }
 

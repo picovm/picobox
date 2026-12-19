@@ -3,7 +3,7 @@
 
 use super::args::usage;
 use super::{pid, print_name};
-use picobox_runtime::env::{Env, Packed, Snapshot, Source};
+use picobox_runtime::env::{Env, Packed, Source};
 use std::error::Error;
 use std::path::Path;
 
@@ -41,16 +41,6 @@ pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
         println!("{}  {}  {mib:.1} MiB{addr}{from}", status.name, status.image);
     }
     Ok(())
-}
-
-/// `pbox branch` of a checkpoint or `--at`: a new environment from the
-/// restored or replayed `snapshot`, which is then stopped (its name
-/// printed even if the stop fails, so it can be stopped).
-pub(super) fn branch_and_stop(snapshot: Snapshot) -> Result<(), Box<dyn Error>> {
-    let branched = snapshot.branch();
-    let stopped = snapshot.stop();
-    print_copy(&branched?)?;
-    Ok(stopped?)
 }
 
 /// A branch's name, printed, and on stderr why each listener the host

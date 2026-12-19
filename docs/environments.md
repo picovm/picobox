@@ -39,8 +39,9 @@ With `--console`, kernel console output goes to `run/<name>.console`.
 
 The client side lives in `picobox_runtime::env`:
 
-- `run` (`pbox run -d`) starts an `Env`; `restore` and `replay` start a
-  `Snapshot`.
+- `run` (`pbox run -d`) starts an `Env`. A `Saved::Checkpoint` or
+  `Saved::Journal` starts an `Env` with `branch` or a `Snapshot` with
+  `snapshot` (`pbox restore` or `pbox replay --at`).
 - `Env` (`Env::open`, `run/<name>.sock`) runs commands (`exec`) and takes
   snapshots (`snapshot`).
 - `Snapshot` (`Snapshot::open`, `run/<name>.snap`) runs no command, so `pbox
@@ -229,7 +230,7 @@ Each JSON record contains:
 - `pid` / `pid_start`: server pid and process start ticks from
   `/proc/<pid>/stat` (to detect pid reuse).
 - `started`: Unix timestamp in seconds.
-- `parent`: `{"name", "index"}` for a branch or snapshot, or `null`.
+- `parent`: `{"name", "index"}` for a branch or snapshot, or `null`. A direct branch from a file records its basename and the saved index.
 - `addr`: host loopback address for published ports ([network.md](network.md)),
   or `null` for `--no-publish` and snapshots.
 - `unreachable`: any branch listeners that could not be rebound on the host
@@ -255,7 +256,9 @@ and `from <source> at <index>` for copies).
 A new environment comes either from an image (`pbox run -d`) or from branching
 a live environment, a snapshot, a checkpoint (`pbox branch <file>`), or a
 journal at an index (`pbox branch <journal> --at <index>`). The last two
-create a temporary snapshot, branch it, and stop the snapshot in one step.
+load the saved state directly into the new server. They use the same
+checkpoint mapping or replay as a retained snapshot and resume the same
+way as an in-memory branch. No snapshot server is started.
 
 Names are random hex strings unless specified via `pbox run -d --name` (names
 empty, containing `/`, or with whitespace at either end are rejected). Picobox
@@ -265,7 +268,7 @@ branch from a snapshot.
 Branches from the same point share one random stream until each is reseeded
 ([time.md](time.md#reseeding-branches)).
 
-### How branching works
+### How branching from a live environment works
 
 1. The environment pauses between commands at init's `CONTROL` read: the server
    returns `-EAGAIN` and stops the VM loop, recording that response in the
@@ -388,7 +391,7 @@ Key properties:
 **Costs:** File size is roughly the amount of memory the guest has written.
 Writing takes milliseconds to ~0.1 s; mapped restores take milliseconds.
 
-## Restore (`picobox_runtime::env::restore`, `pbox restore <file>`)
+## Restore (`picobox_runtime::env::Saved::snapshot`, `pbox restore <file>`)
 
 `pbox restore <file>` loads a checkpoint into a snapshot (requiring the image
 to be present in the local store) and prints its name. Every restore, including a direct
@@ -404,7 +407,7 @@ with host connections reset and the original boot console setting (`--console`
 cannot be changed after boot). `--end-with <pid>` binds the snapshot and its
 branches to an owner process.
 
-## Replay to an index (`picobox_runtime::env::replay`, `pbox replay <journal> --at <index>`)
+## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox replay <journal> --at <index>`)
 
 Replaying a journal to an index starts a snapshot of the environment as it
 stood then ([journals.md](journals.md#indexes-and-replaying-to-an-index)).

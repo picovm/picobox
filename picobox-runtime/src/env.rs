@@ -12,10 +12,10 @@
 //! Beside the socket is the server's record, `run/<name>.json`
 //! (`write_record`), which `list` (`pbox ps`) reads.
 //!
-//! A branch or a snapshot is made with the VM stopped between commands, in
+//! An in-memory branch or snapshot is made with the VM stopped between commands, in
 //! a forked child that serves an API socket of its own (`branch.rs`), a
-//! snapshot's `<name>.snap`. A restore's or a replay's snapshot is the same
-//! server, started on its own (`start.rs`).
+//! snapshot's `<name>.snap`. A saved state starts either server
+//! directly (`start.rs`).
 
 mod address;
 mod branch;
@@ -31,7 +31,7 @@ pub(crate) use list::sweep;
 pub use list::{Listing, list};
 pub use protocol::Exited;
 pub use serve::{Server, exit_before_teardown, serve};
-pub use start::{Options, journal, plan, replay, restore, run};
+pub use start::{Options, Saved, journal, plan, run};
 pub use transfer::{Failed, Packed};
 
 use std::fs::File;

@@ -17,7 +17,7 @@ use tests_common::{pids_with, reference};
 const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 
 /// What the scripts that look at a server from outside the module start
-/// with, as the module has no `ps` or `Env.open`: `record`, the record
+/// with, as the module has no `ps`: `record`, the record
 /// `pbox run` wrote (`pid`, `addr`); `up`, the environments and snapshots
 /// whose API sockets are there; `pbox_stop`, `pbox stop` of one.
 const RECORDS: &str = r#"
@@ -86,7 +86,17 @@ assert [c.exec(["test", "-f", "/made"]).exit_code for c in copies] == [0, 0]
 for c in copies:
     c.stop()
 snapshot = env.snapshot()
+with picobox.Env.open(env.name) as attached:
+    assert attached.exec(["test", "-f", "/made"]).exit_code == 0
+    try:
+        attached.exec(["true"], timeout=1)
+        raise AssertionError("timeout on borrowed environment")
+    except ValueError:
+        pass
+with picobox.Snapshot.open(snapshot.name) as held, held.branch() as copy:
+    assert copy.exec(["test", "-f", "/made"]).exit_code == 0
 assert repr(snapshot) == f"<picobox.Snapshot {snapshot.name}>", repr(snapshot)
+del attached, held
 env.exec(["rm", "/made"])
 started = snapshot.branches(2)
 assert [s.exec(["test", "-f", "/made"]).exit_code for s in started] == [0, 0]
@@ -100,6 +110,10 @@ try:
     raise AssertionError("a checkpoint written over")
 except picobox.Error as e:
     assert "exists" in str(e) and not isinstance(e, picobox.Ended), e
+with picobox.branch(checkpoint) as direct:
+    assert direct.exec(["test", "-f", "/made"]).exit_code == 1
+    direct.exec(["touch", "/made"])
+assert direct.name not in up()
 restored = picobox.restore(checkpoint)
 with restored.branch() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
@@ -116,6 +130,8 @@ env.stop()
 # Back to the end of `cat` (before /made) and of `touch`; to before and
 # after the upload `write`'s index ends.
 for index, made in [(at[0], 1), (at[1], 0)]:
+    with picobox.branch(journal, at=index) as direct:
+        assert direct.exec(["test", "-f", "/made"]).exit_code == made, index
     snapshot = picobox.replay(journal, at=index)
     with snapshot.branch() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
@@ -228,6 +244,7 @@ if sys.argv[2] == "restored":
     env.stop()
     restored, replayed = picobox.restore(checkpoint), picobox.replay(journal, at=index)
     copies = [restored, restored.branch(), replayed, replayed.branch()]
+    copies.extend([picobox.branch(checkpoint), picobox.branch(journal, at=index)])
     names = [copy.name for copy in copies]
 print(os.getpid(), *names, flush=True)
 if sys.argv[2] == "busy":
@@ -247,7 +264,7 @@ time.sleep(600)
         };
         let expected = match copies {
             "copies" => 2,
-            "restored" => 4,
+            "restored" => 6,
             _ => 1,
         };
         assert_eq!(names.len(), expected, "{line}");
