@@ -188,13 +188,8 @@ pub fn umasked(mode: u32) -> u32 {
     mode & 0o7777 & !process().files().umask
 }
 
-pub fn chdir(path: u64) -> Result<u64> {
-    process().files().cwd = fs::as_dir(fs::vnode_at(AT_FDCWD as u64, path, 0)?)?;
-    Ok(0)
-}
-
-pub fn fchdir(fd: u64) -> Result<u64> {
-    process().files().cwd = fs::as_dir(fs::vnode_of_fd(fd)?)?;
+pub fn chdir(vnode: VnodeRef) -> Result<u64> {
+    process().files().cwd = fs::as_dir(vnode)?;
     Ok(0)
 }
 
