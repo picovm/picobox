@@ -97,7 +97,7 @@ pub fn run() -> u64 {
     ioctl(term, TCSETS, &raw const tio as u64);
 
     if guest::fork() == 0 {
-        // A shell's background job (test.sh's) inherits SIGINT ignored.
+        // A shell's background job inherits SIGINT ignored.
         guest::sigaction(SIGINT, 0, 0); // SIG_DFL
         syscall3(__NR_setsid, 0, 0, 0);
         let before = guest::open(c"/dev/tty", O_RDWR);

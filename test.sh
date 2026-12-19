@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # ./test.sh [tier]: one tier (unit by default; all: every tier but kani,
 # fuzz-vmm, fuzz-kernel and stress, about 40 s after an edit to the kernel).
 # The times are the tiers' own, once built.
@@ -26,18 +26,14 @@ set -e
 cd "$(dirname "$0")"
 tier=${1:-unit}
 seconds=${2:-60}
-# A hung binary ends after 90 s (the slowest takes about 20, or 40 on four cores),
-# the harness having named the case at 60: "has been running for over". Not
-# so soon until the tier has passed on this host, as its first run pulls its
-# images. timeout ends the binary's children too, in a process group of its
-# own, which an interrupt misses: it ends with cargo (--pdeathsig).
-passed="${XDG_DATA_HOME:-$HOME/.local/share}/picobox-test-store/passed"
-limit=90
-[ -e "$passed/$tier" ] || limit=600
+# A hung binary ends after 300 s (the slowest takes about 20, but a tier's
+# first run pulls its images), the harness having named the case at 60: "has
+# been running for over". timeout ends the binary's children too, in a process
+# group of its own, which an interrupt misses: it ends with cargo (--pdeathsig).
 runner() {
 	export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setpriv --pdeathsig TERM timeout $1"
 }
-runner "$limit"
+runner 300
 case $tier in
 all | lint | unit | syscalls | images | features | cli) ;;
 kani)
@@ -77,17 +73,27 @@ on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
-trap 'trap "" TERM; kill 0; exit 1' INT TERM # the jobs too
 jobs=
+# Each job is a process group of its own (`set -m`), ended with the script and
+# without the script's caller, which may share the script's group.
+interrupted() {
+	for group in $(jobs -p); do
+		kill -- "-$group" 2>/dev/null || true
+	done
+	exit 1
+}
+trap interrupted HUP INT TERM
 # Report successes as they finish. The parent prints each failed log in full.
 start() {
 	job=$1
 	shift
+	set -m
 	(
 		began=$(date +%s)
 		"$@" >"$logs/$job" 2>&1
 		echo "ok      $job, $(($(date +%s) - began)) s"
-	) &
+	) </dev/null &
+	set +m
 	jobs="$jobs $job:$!"
 }
 finish() {
@@ -152,5 +158,3 @@ if on features; then
 	start resident cargo test --release --test resident -- --test-threads=1
 	finish
 fi
-mkdir -p "$passed"
-touch "$passed/$tier"
