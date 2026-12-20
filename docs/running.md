@@ -87,9 +87,9 @@ Syscalls that never return (such as `exit_group`) emit no line, and blocking sys
 
 ## Python (`picobox-py`)
 
-The `picobox` module (Python 3.9+) manages process ownership and context
-managers in Python. Its private PyO3 extension uses the same Rust client
-as the CLI. The [launcher](environments.md#starting-from-another-language)
+The `picobox` module (Python 3.9+) wraps a private PyO3 extension over the
+Rust client that the CLI uses, which starts servers and stops those this
+process made. The [launcher](environments.md#starting-from-another-language)
 starts a VM in a separate process. Each command, copy, file transfer and
 stop goes directly over the VM socket. No helper starts per file.
 
@@ -132,7 +132,12 @@ to its `exec` raises `ValueError` before submission because a timeout
 stops the whole environment. Use `env.branch()` in the child for a copy
 that the child can stop. The branch still ends when the original owner exits.
 
-Because Linux delivers parent-death signals when the spawning *thread* exits, `run` starts its server from a dedicated background thread (keeping environments alive across short-lived worker threads such as `asyncio` executors). Starts from files use a short-lived CLI process that launches a detached server. A blocking socket wait releases the GIL.
+A server lives as long as the Python process, whichever thread started it
+and whether or not the main thread has returned. A signal handler's
+exception during a start, a branch or a snapshot leaves no server running.
+How the client does both is in
+[environments.md](environments.md#client-api-and-command-execution). A
+blocking socket wait releases the GIL.
 
 Install with `pip install picovm`: a release's wheel carries `pbox` and
 `pbox-oci` beside the module. From a clone, `pip install ./picobox-py`

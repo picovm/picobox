@@ -44,10 +44,22 @@ tools live in separate processes. Rust callers can use `picobox-client`
 directly or depend on `picobox` with `default-features = false` to skip
 building those tools. The default `cli` feature builds both binaries.
 
-`Run::start`, `branch(path, at)` and `snapshot(path, at)` start detached
-servers via `pbox api` on PATH. Pass `None` for a checkpoint or
-`Some(index)` for a journal. Use `Source::stop` to end the server.
-Dropping a Rust handle only releases its socket file.
+`Run::start`, `branch(path, at)` and `snapshot(path, at)` start servers
+via `pbox api` on PATH, which end with this process. Pass `None` for a
+checkpoint or `Some(index)` for a journal.
+
+A handle knows whether its process made the server. One from a start, a
+branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
+it if it doesn't take the stop, and reaping it if it is a child. In a
+process forked from the maker it stops nothing. `Source::keep` leaves the
+server running instead, as `pbox branch` and `pbox snapshot` do. A handle
+found by name (`Env::open`) stops its server only by `Source::stop`.
+
+Linux ends a server started with `--end-with` when the *thread* that
+spawned it exits, so each run is spawned by a thread that the handle keeps
+until the server has ended (`picobox-client/src/start.rs`). A start that is
+interrupted or past its limit is killed. A start from a file whose launcher
+is still at work is left to a thread, which stops the server once it is up.
 
 The server side lives in `picobox_runtime::env`. It boots, records,
 forks and resumes VMs. A single-threaded launcher starts these servers
@@ -203,9 +215,8 @@ echo '{"op":"run","image":"busybox","memory":"256m"}' | pbox api
 
 Use `pbox api --end-with <pid>` to tie a start to its caller. For a run,
 the process becomes the server. Read stdout to EOF for its name, keep
-the process handle and wait for it after stopping. The Python client
-uses a socket pair for stdin and stdout. A start from a file launches a
-detached child even with an owner. Read its name and wait for the launcher.
+the process handle and wait for it after stopping. A start from a file
+launches a detached child even with an owner. Read its name and wait for the launcher.
 
 | Operation | Fields | stdout |
 |---|---|---|
@@ -216,7 +227,7 @@ detached child even with an owner. Read its name and wait for the launcher.
 
 Replies end in a newline. On failure check the exit status and
 stderr. The
-request schema lives in `picobox-client/src/lib.rs`. Once a server is
+request schema lives in `picobox-client/src/start.rs`. Once a server is
 running, use its socket directly, including for [file transfers](running.md#files-in-and-out-pbox-cp-and-transfer-apis).
 
 ## The API socket (`run/<name>.sock`)

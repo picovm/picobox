@@ -179,8 +179,8 @@ the branch.
 See the [Python API](docs/running.md#python-picobox-py). Rust callers can
 use the `picobox` crate with `pbox` on PATH. Set `default-features = false`
 to build only the SDK. It uses the same `picobox-client` library as the
-Python binding. A new VM runs in a separate process. Stop it explicitly
-when done.
+Python binding. A new VM runs in a separate process, stopped when its
+handle is dropped.
 
 ```rust
 use picobox::{Run, Source};

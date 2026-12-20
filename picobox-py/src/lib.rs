@@ -1,7 +1,9 @@
-//! Python conversions for the shared client. Python owns server processes
-//! and contexts, Rust owns the socket handles and their protocol.
+//! Python conversions for the shared client, which starts servers, stops
+//! those this process made, and speaks their protocol.
 
-use picobox_client::{Env, Exec, ExecOptions, Failed, Packed, Snapshot, Source, data_dir};
+use picobox_client::{
+    Check, Env, Exec, ExecOptions, Failed, Packed, Request, Snapshot, Source, data_dir,
+};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -58,6 +60,46 @@ impl Handle {
     }
 }
 
+/// Stops its server with the GIL let go, as a stop may take long; with no
+/// interpreter left to ask, `Env`'s drop stops it.
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.source().is_ours() {
+            Python::try_attach(|py| py.detach(|| _ = self.source().stop()));
+        }
+    }
+}
+
+/// `wait` run without the GIL, with a check for Python's signals; the
+/// exception of a handler that raised one, else its error as `error` has it.
+fn interruptible<T: Send>(
+    py: Python<'_>,
+    error: impl FnOnce(io::Error) -> PyErr + Send,
+    wait: impl FnOnce(Check) -> io::Result<T> + Send,
+) -> PyResult<T> {
+    py.detach(|| {
+        let mut raised = None;
+        let mut check = || {
+            Python::attach(|py| py.check_signals()).map_err(|e| {
+                raised = Some(e);
+                io::ErrorKind::Interrupted.into()
+            })
+        };
+        let done = wait(&mut check);
+        // A Ctrl-C may have ended what was waited for, not yet checked for.
+        done.map_err(|e| {
+            let signalled = || Python::attach(|py| py.check_signals()).err();
+            raised.or_else(signalled).unwrap_or_else(|| error(e))
+        })
+    })
+}
+
+/// `timeout` seconds, if given.
+fn limit(timeout: Option<f64>) -> PyResult<Option<Duration>> {
+    let limit = timeout.map(Duration::try_from_secs_f64).transpose();
+    limit.map_err(|e| PyValueError::new_err(format!("timeout: {e}")))
+}
+
 type Output<'py> = (i32, u64, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Option<u64>);
 
 #[pymethods]
@@ -74,6 +116,31 @@ impl Handle {
             Env::open(&data, name).map(Target::Live)
         };
         target.map(Self).map_err(client_error)
+    }
+
+    /// What the JSON `request` asks of the program `pbox`.
+    #[staticmethod]
+    fn start(py: Python<'_>, pbox: PathBuf, request: &str, timeout: Option<f64>) -> PyResult<Self> {
+        let limit = limit(timeout)?;
+        let request: Request =
+            serde_json::from_str(request).map_err(|e| Error::new_err(e.to_string()))?;
+        let error = |e: io::Error| match e.kind() {
+            io::ErrorKind::TimedOut => Timeout::new_err(e.to_string()),
+            _ => client_error(e),
+        };
+        interruptible(py, error, |check| match request {
+            Request::Snapshot { .. } => {
+                request.start(&pbox, limit, Some(check), Snapshot::open).map(Target::Frozen)
+            }
+            _ => request.start(&pbox, limit, Some(check), Env::open).map(Target::Live),
+        })
+        .map(Self)
+    }
+
+    /// Whether this process made it, so stops it.
+    #[getter]
+    fn owned(&self) -> bool {
+        self.source().is_ours()
     }
 
     #[getter]
@@ -132,32 +199,22 @@ impl Handle {
         let env = self.live()?;
         let (argv, cwd, user, env_vars) = command;
         let command = Exec { argv, cwd, user, env: env_vars };
-        let limit = timeout
-            .map(Duration::try_from_secs_f64)
-            .transpose()
-            .map_err(|_| PyValueError::new_err("invalid timeout"))?;
-        let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
+        let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
+        let stdin =
+            stdin.filter(|s| !s.is_empty()).map(|s| Box::new(io::Cursor::new(s.to_vec())) as _);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let ran = py.detach(|| {
-            let stdin =
-                stdin.filter(|s| !s.is_empty()).map(|s| Box::new(io::Cursor::new(s.to_vec())) as _);
-            let mut interrupted = None;
-            let mut check = || {
-                Python::attach(|py| py.check_signals()).map_err(|raised| {
-                    interrupted = Some(raised);
-                    io::ErrorKind::Interrupted.into()
-                })
-            };
-            let options =
-                ExecOptions { terminal: false, stat, stdin, deadline, check: Some(&mut check) };
-            let ran = env.exec(&command, options, &mut out, &mut err);
-            if let Some(raised) = interrupted {
-                return Err(raised);
+        let error = |e: io::Error| {
+            if e.kind() != io::ErrorKind::TimedOut {
+                return client_error(e);
             }
-            ran.map_err(|e| match e.kind() {
-                io::ErrorKind::TimedOut => Timeout::new_err("command timed out"),
-                _ => client_error(e),
-            })
+            let (seconds, threads) = (timeout.unwrap(), env.threads());
+            let _ = env.stop();
+            Timeout::new_err(format!("Command timed out after {seconds} seconds{threads}"))
+        };
+        let ran = interruptible(py, error, |check| {
+            let options =
+                ExecOptions { terminal: false, stat, stdin, deadline, check: Some(check) };
+            env.exec(&command, options, &mut out, &mut err)
         });
         let stdout = PyBytes::new(py, &out);
         let stderr = PyBytes::new(py, &err);

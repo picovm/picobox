@@ -40,3 +40,23 @@ fn rust_client() {
         assert_eq!(bytes.unwrap(), b"ok");
     }
 }
+
+/// A copy a Rust client made stops as its handle drops, one it kept or
+/// found by name does not.
+#[test]
+fn a_dropped_rust_handle_stops_what_it_made() {
+    use picobox::{Env, Source};
+    use tests_common::{data, detached, reference, served};
+    let name = served(&mut detached(&[&reference("busybox")]));
+    let found = Env::open(data(), &name).unwrap();
+    let dropped = found.branch().unwrap().name().to_owned();
+    let snapshot = found.snapshot().unwrap().name().to_owned();
+    let kept = found.branch().unwrap().keep().name().to_owned();
+    drop(found);
+    assert!(Env::open(data(), &dropped).is_err(), "a dropped copy runs");
+    assert!(picobox::Snapshot::open(data(), &snapshot).is_err(), "a dropped snapshot is held");
+    for name in [&name, &kept] {
+        let running = Env::open(data(), name).unwrap_or_else(|e| panic!("stopped: {e}"));
+        running.stop().unwrap();
+    }
+}

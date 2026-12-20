@@ -22,9 +22,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process;
 
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
 /// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
@@ -407,19 +406,9 @@ impl Building<'_> {
         }
         self.store_named()?;
         let journal_arg = journal.to_str().ok_or("a data directory not UTF-8")?;
-        let (mut server, env) = self.start(&self.stage_name()?, Some(journal_arg))?;
-        let layer = match put(self, &env) {
-            Ok(at) => changes_then_stop(self.data, &env).map(|layer| (at, layer)),
-            Err(e) => {
-                let _ = env.stop();
-                Err(e)
-            }
-        };
-        if layer.is_err() {
-            let _ = server.kill(); // its stop perhaps among what failed
-        }
-        server.wait()?;
-        let (at, layer) = layer?;
+        let env = self.start(&self.stage_name()?, Some(journal_arg))?;
+        let at = put(self, &env)?;
+        let layer = changes_then_stop(self.data, env)?;
         remember(&cached, &format!("{at} {} {}", layer.0, layer.1), &journal)?;
         self.push(layer)
     }
@@ -450,12 +439,8 @@ impl Building<'_> {
 
     /// A new environment of `image` (the stage's so far by its name, as
     /// `store_named` names it), journaled to `journal` if given, with the
-    /// build's `-m`: its server, to wait for, and the environment.
-    fn start(
-        &self,
-        image: &str,
-        journal: Option<&str>,
-    ) -> Result<(process::Child, Env), Box<dyn Error>> {
+    /// build's `-m`.
+    fn start(&self, image: &str, journal: Option<&str>) -> Result<Env, Box<dyn Error>> {
         let run = Run {
             image: image.into(),
             entrypoint: Some("true".into()),
@@ -463,7 +448,7 @@ impl Building<'_> {
             memory: self.memory.map(|bytes| bytes.to_string()),
             ..Run::default()
         };
-        pbox(self.data, Request::Run(run))
+        pbox(Request::Run(run))
     }
 
     /// COPY `[--from=<source>] <src>... <dest>`, put in an environment of
@@ -583,22 +568,13 @@ impl Building<'_> {
         let key = format!("{}\nfrom {hex}\n{paths:?}\n{target}", self.image.hex()?);
         let key = sha256(key.as_bytes());
         self.in_vm(line, &key, |build, env| {
-            let (mut server, source) = build.start(&image, None)?;
-            let copy_all = || {
-                let mut at = 0;
-                for path in &paths {
-                    at = source.copy_to(&format!("/{path}"), env, &target)?;
-                }
-                Ok(at)
-            };
-            let copied = copy_all();
-            let stopped = source.stop();
-            if stopped.is_err() {
-                let _ = server.kill();
+            let source = build.start(&image, None)?;
+            let mut at = 0;
+            for path in &paths {
+                at = source.copy_to(&format!("/{path}"), env, &target)?;
             }
-            server.wait()?;
-            stopped?;
-            copied
+            source.stop()?;
+            Ok(at)
         })
     }
 }
@@ -617,16 +593,12 @@ fn replay_step(
     crate::layers(data, &header.image)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     let branch = Request::Branch { path: journal.into(), at: Some(at) };
-    let (mut branching, env) = pbox(data, branch)?;
-    // A replay's launcher exits once its branch is ready.
-    let branched = branching.wait()?;
-    let again = changes_then_stop(data, &env);
+    let env = pbox(branch)?;
     // The branch's own journal, a branch of the build's.
-    let _ = fs::remove_file(format!("{journal}.{}", env.name()));
+    let branched = format!("{journal}.{}", env.name());
+    let again = changes_then_stop(data, env);
+    let _ = fs::remove_file(branched);
     let again = again?;
-    if !branched.success() {
-        return Err(format!("{journal}: pbox branch failed").into());
-    }
     if again.0 != layer {
         return Err(
             format!("{journal}: replayed, its layer is {}, the build's {layer}", again.0).into()
@@ -635,26 +607,11 @@ fn replay_step(
     Ok(again)
 }
 
-/// Use the pbox beside this binary. A build killed mid-step takes its
-/// VM with it, even though that VM has its own process group.
-fn pbox(data: &Path, request: Request) -> Result<(process::Child, Env), Box<dyn Error>> {
+/// The environment `request` asks of the `pbox` beside this binary. A build
+/// killed mid-step takes it with it.
+fn pbox(request: Request) -> Result<Env, Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
-    let mut child = request.spawn(&mut process::Command::new(pbox), Some(process::id()))?;
-    let mut name = String::new();
-    let opened = child.stdout.take().unwrap().read_to_string(&mut name).and_then(|_| {
-        if name.is_empty() {
-            return Err(io::Error::other("the build environment did not start"));
-        }
-        Env::open(data, name.trim())
-    });
-    match opened {
-        Ok(env) => Ok((child, env)),
-        Err(e) => {
-            let _ = child.kill();
-            child.wait()?;
-            Err(e.into())
-        }
-    }
+    Ok(request.start(&pbox, None, None, Env::open)?)
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts

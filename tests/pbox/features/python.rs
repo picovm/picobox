@@ -463,6 +463,164 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
+/// A process forked from one that has started an environment starts its own.
+#[test]
+fn a_forked_child_starts_an_environment() {
+    let script = r#"
+import os, sys, picobox
+env = picobox.run(sys.argv[1])
+child = os.fork()
+if child == 0:
+    with picobox.run(sys.argv[1], timeout=60) as own:
+        assert own.exec(["true"]).exit_code == 0
+    os._exit(0)
+assert os.waitpid(child, 0)[1] == 0
+assert env.exec(["true"]).exit_code == 0
+print("ok")
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
+/// Python's main thread returning leaves an environment to the threads
+/// still using it: Linux ends a server with the thread that spawned it.
+#[test]
+fn an_environment_outlives_the_main_thread() {
+    let script = r#"
+import sys, threading, time, picobox
+env = picobox.run(sys.argv[1])
+def work():
+    threading.main_thread().join()
+    time.sleep(0.2)
+    print(env.exec(["echo", "ok"]).stdout.decode(), end="", flush=True)
+threading.Thread(target=work).start()
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok", "{ran:?}");
+}
+
+/// A signal handler's exception, whenever it comes in a start, a branch or
+/// a snapshot, leaves no server of it running: none has a handle.
+#[test]
+fn an_interrupted_start_leaves_no_server() {
+    let script = r#"
+import os, signal, sys, threading, time, picobox
+image, dir = sys.argv[1:]
+journal = os.path.join(dir, "journal")
+env = picobox.run(image, journal=journal)
+at = env.exec(["true"]).index
+checkpoint = env.checkpoint("kept")
+# A replay past the loop runs it, far longer than a start waits between
+# its checks for signals.
+env.exec(["sh", "-c", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done"])
+slow = env.exec(["true"]).index
+def servers():
+    owner, found = b"--end-with\0%d\0" % os.getpid(), 0
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                found += owner in f.read()
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return found
+def only_env_is_left(what):
+    deadline = time.monotonic() + 10
+    while (left := servers()) > 1:
+        assert time.monotonic() < deadline, f"{what}: {left - 1} left"
+        time.sleep(0.01)
+class Stop(Exception): pass
+def stop(*_): raise Stop
+signal.signal(signal.SIGALRM, stop)
+starts = {
+    "run": lambda: picobox.run(image),
+    "branch": env.branch,
+    "branches": lambda: env.branches(3),
+    "snapshot": env.snapshot,
+    "restore": lambda: picobox.restore(checkpoint),
+    "replay": lambda: picobox.replay(journal, at=at),
+}
+for what, start in starts.items():
+    interrupted = 0
+    for i in range(20):
+        made = None
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.0001 * (i + 1))
+            made = start()
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        except Stop:
+            interrupted += 1
+    made = None
+    assert interrupted, what
+    only_env_is_left(what)
+signal.setitimer(signal.ITIMER_REAL, 0.05)
+try:
+    picobox.branch(journal, at=slow)
+    raise AssertionError("the replay took under 100 ms")
+except Stop:
+    assert servers() > 1, "the replay had ended"
+only_env_is_left("an abandoned replay")
+# A start waits for a FIFO's reader. Ctrl-C reaches the pbox too.
+fifo = os.path.join(dir, "fifo")
+os.mkfifo(fifo)
+try:
+    picobox.run(image, journal=fifo, timeout=0.2)
+    raise AssertionError("no timeout")
+except picobox.Timeout:
+    only_env_is_left("a start past its timeout")
+signal.setitimer(signal.ITIMER_REAL, 0.05)
+try:
+    picobox.run(image, journal=fifo)
+except Stop:
+    only_env_is_left("an interrupted run")
+os.setpgid(0, 0)
+threading.Timer(0.05, os.killpg, (0, signal.SIGINT)).start()
+try:
+    picobox.run(image, journal=fifo)
+except KeyboardInterrupt:
+    only_env_is_left("a run interrupted from the terminal")
+assert env.exec(["true"]).exit_code == 0
+print("ok")
+"#;
+    let dir = scratch("interrupted");
+    let ran = python().args(["-c", script, &reference("busybox")]).arg(&dir).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
+/// A process that has its children reaped by the kernel starts and stops
+/// servers; a start with no pbox to run is an `Error`, not `Ended`.
+#[test]
+fn a_start_needs_no_child_to_reap() {
+    let script = r#"
+import os, signal, sys, picobox
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+image, dir = sys.argv[1:]
+with picobox.run(image, journal=os.path.join(dir, "journal")) as env:
+    checkpoint = env.checkpoint("kept")
+with picobox.branch(checkpoint) as env:
+    assert env.exec(["true"]).exit_code == 0
+try:
+    picobox.run("not an image")
+    raise AssertionError("started")
+except picobox.Error as e:
+    assert "not an image" in str(e), e
+picobox._pbox = lambda: "/nowhere/pbox"
+try:
+    picobox.run(image)
+    raise AssertionError("started")
+except picobox.Error as e:
+    assert type(e) is picobox.Error and "No such file" in str(e), repr(e)
+print("ok")
+"#;
+    let dir = scratch("unreaped");
+    let ran = python().args(["-c", script, &reference("busybox")]).arg(&dir).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
 /// Ctrl-C (SIGINT, here from a timer) during an `exec` raises
 /// KeyboardInterrupt at once, with a timeout or none, and the hang-up
 /// kills the command, the environment left running; a timeout still

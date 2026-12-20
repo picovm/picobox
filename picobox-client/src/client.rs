@@ -5,30 +5,36 @@ use super::is_readable;
 use super::protocol::{self, Exited, message, read_message, reply, request};
 use super::registry::{Listing, listed, name_of, remove_gone};
 use crate::Exec;
+use crate::start::{Launched, threads};
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
-/// socket, `<name>.sock`.
+/// socket, `<name>.sock`. One this process made (`Run::start`, a branch)
+/// is stopped when its last clone is dropped, unless kept
+/// (`Source::keep`); one found by name (`Env::open`) runs on.
 #[derive(Clone)]
 pub struct Env {
-    socket: Socket,
+    socket: Arc<Socket>,
 }
 
 /// A state held read-only in memory, copy-on-write: a live environment's
 /// (`Env::snapshot`), a checkpoint's (`restore`), or a recording's
 /// (`replay`). It runs nothing, and makes environments (`branch`) and
-/// checkpoints until it is stopped. Its API socket is `<name>.snap`.
+/// checkpoints until it is stopped, or dropped if this process made it, as
+/// an `Env`. Its API socket is `<name>.snap`.
 pub struct Snapshot {
     socket: Socket,
 }
@@ -37,14 +43,27 @@ pub struct Snapshot {
 /// was opened to, or to none once that has gone: never to another that has
 /// taken its name since.
 #[doc(hidden)]
-#[derive(Clone)]
 pub struct Socket {
     path: PathBuf,
-    file: Arc<File>,
+    file: File,
+    /// The process that opened it: one forked from it stops nothing it drops.
+    opener: u32,
+    server: Mutex<Server>,
+}
+
+/// Whose a handle's server is to stop.
+pub(crate) enum Server {
+    /// Another's: found by name, or kept running.
+    Borrowed,
+    /// This process's, but not its child: a copy, or a saved state's.
+    Detached,
+    /// This process's child, to reap too.
+    Child(Launched),
+    Stopped,
 }
 
 impl Socket {
-    fn open(path: PathBuf) -> io::Result<Socket> {
+    fn open(path: PathBuf, server: Server) -> io::Result<Socket> {
         let name = CString::new(path.as_os_str().as_bytes())?;
         // Not `File`'s open: musl counts O_PATH in O_ACCMODE, which its
         // `custom_flags` leaves out.
@@ -55,10 +74,72 @@ impl Socket {
             return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
         }
         // SAFETY: a new fd, owned by nothing else.
-        let file = Arc::new(unsafe { File::from_raw_fd(fd) });
-        Ok(Socket { path, file })
+        let file = unsafe { File::from_raw_fd(fd) };
+        Ok(Socket { path, file, opener: process::id(), server: Mutex::new(server) })
     }
 
+    /// Its server is now `server`; what it was is returned.
+    pub(crate) fn hold(&self, server: Server) -> Server {
+        mem::replace(&mut *self.server.lock().unwrap(), server)
+    }
+
+    /// Whether this process made its server. In a forked one the lock,
+    /// perhaps held as it forked, isn't taken.
+    fn is_ours(&self) -> bool {
+        self.opener == process::id() && !matches!(*self.server.lock().unwrap(), Server::Borrowed)
+    }
+
+    /// `Source::stop`. Only the first stop of a server of ours reaches it.
+    fn stop(&self) -> io::Result<()> {
+        if !self.is_ours() {
+            return self.ask_stop();
+        }
+        match self.hold(Server::Stopped) {
+            Server::Stopped => Err(missing(&self.path)),
+            Server::Borrowed | Server::Detached => self.ask_stop(),
+            Server::Child(mut launched) => {
+                let stopped = self.ask_stop();
+                if stopped.is_err() {
+                    let _ = launched.child.kill();
+                }
+                let _ = launched.child.wait();
+                stopped
+            }
+        }
+    }
+
+    fn ask_stop(&self) -> io::Result<()> {
+        let mut s = ask(self, request::STOP, &[])?;
+        let server = peer(&s)?;
+        s.set_read_timeout(Some(TAKEN_WITHIN))?;
+        let name = name_of(&self.path);
+        match read_message(&mut s) {
+            Ok(_) => {
+                s.set_read_timeout(None)?;
+                let stopped = read_message(&mut s).map(|(kind, _)| kind);
+                if stopped.ok() != Some(reply::STOPPED) {
+                    let why =
+                        format!("{name} failed as it stopped: its journal, if any, is cut short");
+                    return Err(io::Error::other(why));
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                kill(&server);
+                // A pidfd reads as ready once its process has exited.
+                is_readable(server.as_raw_fd(), -1);
+                // Its files stay for a sweep if the lock can't be taken; the
+                // stop fails either way.
+                let _ = remove_gone(&self.path);
+                let why = format!(
+                    "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
+                    TAKEN_WITHIN.as_secs()
+                );
+                Err(io::Error::other(why))
+            }
+            Err(e) => Err(e),
+        }
+    }
     /// A connection to its server.
     fn connect(&self) -> io::Result<UnixStream> {
         let file = format!("/proc/self/fd/{}", self.file.as_raw_fd());
@@ -71,6 +152,14 @@ impl Socket {
             let _ = remove_gone(&self.path);
             missing(&self.path)
         })
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if self.is_ours() {
+            let _ = self.stop();
+        }
     }
 }
 
@@ -92,14 +181,14 @@ pub struct ExecOptions<'a> {
     pub deadline: Option<Instant>,
     /// Check for cancellation (for example a Python signal) while waiting.
     /// An error ends the exec and hangs up on the command.
-    pub check: Option<&'a mut dyn FnMut() -> io::Result<()>>,
+    pub check: Option<Check<'a>>,
 }
 
 impl Env {
     /// The live environment `name`, in the data directory `data` (a
     /// snapshot's name is none).
     pub fn open(data: &Path, name: &str) -> io::Result<Env> {
-        Ok(Env { socket: socket(data, name, "sock")? })
+        Ok(Env { socket: socket(data, name, "sock")?.into() })
     }
 
     /// Its record (`pbox ps`'s), if its server is there.
@@ -172,7 +261,7 @@ impl Env {
                 }
             })?;
         }
-        let ran = replies(&mut s, out, err, deadline, check);
+        let ran = replies(&mut s, out, err, Waiting::new(deadline, check));
         let _ = s.shutdown(std::net::Shutdown::Both);
         ran
     }
@@ -183,7 +272,7 @@ impl Env {
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
         let path = self.socket.path.with_file_name(format!("{name}.snap"));
-        Ok(Snapshot { socket: Socket::open(path)? })
+        Ok(Snapshot { socket: Socket::open(path, Server::Detached)? })
     }
 }
 
@@ -229,7 +318,7 @@ pub trait Source {
         let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
         let copy = |name: &String| {
             let path = self.socket().path.with_file_name(format!("{name}.sock"));
-            Ok(Env { socket: Socket::open(path)? })
+            Ok(Env { socket: Socket::open(path, Server::Detached)?.into() })
         };
         let opened: io::Result<Vec<Env>> = names.iter().map(copy).collect();
         let why = match opened {
@@ -237,9 +326,10 @@ pub trait Source {
             Ok(_) => why,
             Err(e) => e.to_string(),
         };
-        // Opened again one at a time: the fds may have run out above.
-        for env in names.iter().filter_map(|name| copy(name).ok()) {
-            let _ = env.stop();
+        // Opened again one at a time, each stopped as it is dropped: the
+        // fds may have run out above.
+        for name in &names {
+            let _ = copy(name);
         }
         let made = names.len();
         Err(io::Error::other(format!("the branch failed: {made} of {copies} copies made: {why}")))
@@ -251,36 +341,35 @@ pub trait Source {
     /// killed, and the stop fails: its journal may be cut short. One that
     /// took it is waited for however long it takes, and fails if it ends
     /// without `STOPPED`.
+    /// One this process made is stopped once, and reaped if its child.
     fn stop(&self) -> io::Result<()> {
-        let mut s = ask(self.socket(), request::STOP, &[])?;
-        let server = peer(&s)?;
-        s.set_read_timeout(Some(TAKEN_WITHIN))?;
-        let name = self.name();
-        match read_message(&mut s) {
-            Ok(_) => {
-                s.set_read_timeout(None)?;
-                let stopped = read_message(&mut s).map(|(kind, _)| kind);
-                if stopped.ok() != Some(reply::STOPPED) {
-                    let why =
-                        format!("{name} failed as it stopped: its journal, if any, is cut short");
-                    return Err(io::Error::other(why));
-                }
-                Ok(())
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                kill(&server);
-                // A pidfd reads as ready once its process has exited.
-                is_readable(server.as_raw_fd(), -1);
-                // Its files stay for a sweep if the lock can't be taken; the
-                // stop fails either way.
-                let _ = remove_gone(&self.socket().path);
-                let why = format!(
-                    "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
-                    TAKEN_WITHIN.as_secs()
-                );
-                Err(io::Error::other(why))
-            }
-            Err(e) => Err(e),
+        self.socket().stop()
+    }
+
+    /// It, left running when dropped. One `Run::start` started still ends
+    /// with this process.
+    fn keep(self) -> Self
+    where
+        Self: Sized,
+    {
+        // Not dropped: a child's server ends with the thread it holds.
+        mem::forget(self.socket().hold(Server::Borrowed));
+        self
+    }
+
+    /// Whether this process made it, so stops it.
+    #[doc(hidden)]
+    fn is_ours(&self) -> bool {
+        self.socket().is_ours()
+    }
+
+    /// What its server's threads are doing (`threads`), if it is this
+    /// process's child.
+    #[doc(hidden)]
+    fn threads(&self) -> String {
+        match &*self.socket().server.lock().unwrap() {
+            Server::Child(launched) => threads(launched.child.id()),
+            _ => String::new(),
         }
     }
 }
@@ -297,43 +386,63 @@ impl Source for Snapshot {
     }
 }
 
-/// How often `Env::exec`'s `check` runs while a command runs.
+/// How often a `check` runs while a command runs, or a start is waited for.
 const CHECK_EVERY: Duration = Duration::from_millis(100);
+
+/// A wait for a reply, up to a deadline and while a check passes, if any.
+pub(crate) struct Waiting<'a> {
+    deadline: Option<Instant>,
+    check: Option<Check<'a>>,
+    next_check: Instant,
+}
+
+/// Run while waiting (for a Python signal, say); its error ends the wait.
+pub type Check<'a> = &'a mut dyn FnMut() -> io::Result<()>;
+
+impl<'a> Waiting<'a> {
+    pub(crate) fn new(deadline: Option<Instant>, check: Option<Check<'a>>) -> Waiting<'a> {
+        Waiting { deadline, check, next_check: Instant::now() + CHECK_EVERY }
+    }
+
+    /// Wait for `fd` to be readable. With no deadline or check, the read
+    /// itself waits.
+    pub(crate) fn readable(&mut self, fd: i32) -> io::Result<()> {
+        if self.deadline.is_none() && self.check.is_none() {
+            return Ok(());
+        }
+        loop {
+            // Check even when stdout never runs dry. Do not round a short
+            // deadline up to the signal polling interval.
+            let now = Instant::now();
+            if self.deadline.is_some_and(|at| at <= now) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if now >= self.next_check {
+                if let Some(check) = self.check.as_deref_mut() {
+                    check()?;
+                }
+                self.next_check = now + CHECK_EVERY;
+            }
+            let until = self.deadline.map_or(self.next_check, |at| at.min(self.next_check));
+            let wait = (until - now).as_micros().div_ceil(1000) as i32;
+            if is_readable(fd, wait) && self.deadline.is_none_or(|at| Instant::now() < at) {
+                return Ok(());
+            }
+        }
+    }
+}
 
 /// A command's replies on `s`, its output to `out` and its errors to `err`
 /// as they come, until its exit code, journal index, and count, if any;
-/// `check`'s error, if it fails.
+/// an error if `waiting` ends first.
 fn replies(
     s: &mut UnixStream,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    deadline: Option<Instant>,
-    mut check: Option<&mut dyn FnMut() -> io::Result<()>>,
+    mut waiting: Waiting,
 ) -> io::Result<Exited> {
-    let mut next_check = Instant::now() + CHECK_EVERY;
     loop {
-        // Check even when stdout never runs dry. Do not round a short
-        // deadline up to the signal polling interval.
-        if deadline.is_some() || check.is_some() {
-            let now = Instant::now();
-            if deadline.is_some_and(|at| at <= now) {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            if now >= next_check {
-                if let Some(check) = check.as_deref_mut() {
-                    check()?;
-                }
-                next_check = now + CHECK_EVERY;
-            }
-            let until = deadline.map_or(next_check, |at| at.min(next_check));
-            let wait = (until - now).as_micros().div_ceil(1000) as i32;
-            if !is_readable(s.as_raw_fd(), wait) {
-                continue;
-            }
-            if deadline.is_some_and(|at| Instant::now() >= at) {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-        }
+        waiting.readable(s.as_raw_fd())?;
         // Of kind UnexpectedEof, as the environment's end is.
         let ended = || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
         let (kind, payload) = read_message(s).map_err(|_| ended())?;
@@ -365,7 +474,7 @@ pub fn open(data: &Path, name: &str) -> io::Result<Box<dyn Source>> {
 
 /// The API socket of `name` in the data directory `data`, `<name>.<kind>`.
 fn socket(data: &Path, name: &str, kind: &str) -> io::Result<Socket> {
-    Socket::open(data.join("run").join(format!("{name}.{kind}")))
+    Socket::open(data.join("run").join(format!("{name}.{kind}")), Server::Borrowed)
 }
 
 /// The names (a checkpoint's path) of what the server at `socket` made for
@@ -445,7 +554,7 @@ mod tests {
     fn deadline_while_sending_exec() {
         let path = std::env::temp_dir().join(format!("busy-client-{}.sock", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
-        let env = Env { socket: Socket::open(path.clone()).unwrap() };
+        let env = Env { socket: Socket::open(path.clone(), Server::Borrowed).unwrap().into() };
         let (done, wait) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let _ = wait.recv_timeout(Duration::from_secs(2));
