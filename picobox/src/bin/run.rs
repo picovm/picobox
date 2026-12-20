@@ -2,7 +2,7 @@
 //! exit (`run -d` starts an environment instead), and `journal`, which
 //! shows a journal.
 
-use super::args::{memory, reference, usage, value};
+use super::args::{reference, usage, value};
 use super::{pbox_oci, pid, print_name, stat_form};
 use picobox::Source;
 use picobox_abi::*;
@@ -26,7 +26,7 @@ use std::time::Instant;
 pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Error>> {
     let mut opts = Options::default();
     let mut args = rest.iter().copied();
-    let image = loop {
+    opts.env.image = loop {
         match args.next() {
             Some("-i") => opts.stdin = true,
             Some("-d") => opts.detach = true,
@@ -36,19 +36,20 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
                 opts.observers.stat = Some(form);
             }
             Some("--rm") => {} // an environment leaves nothing
-            Some("--journal") => opts.env.journal = Some(value(&mut args)),
-            Some("--entrypoint") => opts.env.entrypoint = Some(value(&mut args)),
-            Some("--name") => opts.env.name = Some(value(&mut args)),
-            Some("--no-publish") => opts.env.no_publish = true,
-            Some("-w") => opts.env.workdir = Some(value(&mut args)),
+            Some("--journal") => opts.env.journal = Some(value(&mut args).into()),
+            Some("--entrypoint") => opts.env.entrypoint = Some(value(&mut args).into()),
+            Some("--name") => opts.env.name = Some(value(&mut args).into()),
+            Some("--no-publish") => opts.env.publish = Some(false),
+            Some("-w") => opts.env.workdir = Some(value(&mut args).into()),
             Some("-e") => opts.vars.push(value(&mut args)),
-            Some("-m") => opts.env.memory = Some(memory(value(&mut args))?),
-            Some("--end-with") => opts.env.owner = Some(pid(value(&mut args))?),
-            Some(image) => break reference(image),
+            Some("-m") => opts.env.memory = Some(value(&mut args).into()),
+            Some("--end-with") => opts.owner = Some(pid(value(&mut args))?),
+            Some(image) => break reference(image).into(),
             None => usage(),
         }
     };
-    run(data, image, &args.collect::<Vec<_>>(), opts)
+    opts.env.args = args.map(String::from).collect();
+    run(data, opts)
 }
 
 #[derive(Default)]
@@ -58,7 +59,9 @@ struct Options<'a> {
     /// `-e K=V`s, over the image's environment.
     vars: Vec<&'a str>,
     /// The run's and the environment's (`--no-publish` with `-d` alone).
-    env: picobox_runtime::env::Options<'a>,
+    env: picobox::Run,
+    /// `--end-with`: the pid of the process an environment ends with.
+    owner: Option<u32>,
     /// Not with `-d`.
     observers: Observers,
 }
@@ -116,24 +119,25 @@ impl HostIo for Terminal {
     }
 }
 
+/// `pbox api`'s run: an environment as `env` says, ending with `owner`.
 pub(super) fn detached(
     data: &Path,
-    image: &str,
-    args: &[&str],
-    env: picobox_runtime::env::Options,
+    env: picobox::Run,
+    owner: Option<u32>,
 ) -> Result<(), Box<dyn Error>> {
-    run(data, image, args, Options { detach: true, env, ..Default::default() })
+    run(data, Options { detach: true, env, owner, ..Options::default() })
 }
 
 /// As `docker run` (`picobox_runtime::env::plan`), or `docker run -d`
 /// (`picobox_runtime::env::run`, printing its name).
-fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(), Box<dyn Error>> {
+fn run(data: &Path, opts: Options) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
+    let reference = &opts.env.image;
     let image = match store::local(data, reference)? {
         Some(image) => image,
         None => ensure_local_image(data, reference)?,
     };
-    let (image, mut header) = picobox_runtime::env::plan(data, image, args, &opts.env)?;
+    let (image, mut header) = picobox_runtime::env::plan(data, image, &opts.env)?;
     // An environment (-d) with none runs none; a run needs one.
     if header.run.exec.argv.is_empty() && !opts.detach {
         eprintln!("pbox: the image has no command; give one");
@@ -144,10 +148,10 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
         let (name, value) = pair.ok_or(format!("-e {var}: not K=V"))?;
         picobox_runtime::set_var(&mut header.run.exec.env, name, value);
     }
-    if opts.env.no_publish && !opts.detach {
+    if opts.env.publish == Some(false) && !opts.detach {
         return Err("--no-publish is for an environment (-d)".into());
     }
-    if opts.env.owner.is_some() && !opts.detach {
+    if opts.owner.is_some() && !opts.detach {
         return Err("--end-with is for an environment (-d)".into());
     }
     if opts.detach {
@@ -159,14 +163,13 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
             return Err("--stat counts a run, not an environment (-d)".into());
         }
         return print_name(
-            picobox_runtime::env::run(data, reference, &image, header, &opts.env)?.name(),
+            picobox_runtime::env::run(data, &image, header, &opts.env, opts.owner)?.name(),
         );
     }
     let vm = picobox_runtime::boot(data, &image, &header.run, opts.env.console)?;
     let terminal = Terminal { console: opts.env.console, stdin: opts.stdin };
-    let out = picobox_runtime::env::journal(opts.env.journal)?;
-    let record =
-        Recorder::new(Live::new(terminal), out, &header, opts.env.journal.map(Into::into))?;
+    let out = picobox_runtime::env::journal(opts.env.journal.as_deref())?;
+    let record = Recorder::new(Live::new(terminal), out, &header, opts.env.journal)?;
     run_to_exit(vm, record, opts.observers, started, |record| record.finish().map(drop))
 }
 

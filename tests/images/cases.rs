@@ -8,7 +8,8 @@
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use picobox_runtime::env::{Options, plan};
+use picobox_client::Run;
+use picobox_runtime::env::plan;
 use picobox_vmm::Exit;
 use serde_json::Value;
 use std::fs;
@@ -104,13 +105,13 @@ fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
 /// One case's run, its files written under `dir`: whether it passed, and
 /// its row of the table.
 fn run_one(case: &Case, dir: &Path) -> (bool, String) {
-    let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
     image(&case.reference); // pulls it, once for all its cases
     let data = tests_common::data();
     let stored = picobox_runtime::store::local(data, &case.reference).unwrap().unwrap();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
-    let opts = Options { entrypoint: case.entrypoint.as_deref(), ..Options::default() };
-    let (mapped, header) = plan(data, stored, &args, &opts).unwrap();
+    let (args, entrypoint) = (case.cmd.clone(), case.entrypoint.clone());
+    let opts = Run { args, entrypoint, ..Run::default() };
+    let (mapped, header) = plan(data, stored, &opts).unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
     let (got, log) = vm_header(&mapped, &header, stdin);
     let missing = tests_common::missing(&log);

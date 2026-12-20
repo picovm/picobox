@@ -2,7 +2,6 @@
 //! (pbox-oci.rs), and the usage of both: a user types `pbox` for either's
 //! commands.
 
-use std::error::Error;
 use std::process;
 
 pub const USAGE: &str = "usage: pbox <command> (docs/running.md and environments.md say more)
@@ -56,18 +55,4 @@ pub fn reference(arg: &str) -> &str {
 pub fn usage() -> ! {
     eprintln!("{USAGE}");
     process::exit(2);
-}
-
-/// A size as docker's `-m` takes it: bytes, or with b, k, m, or g.
-pub fn memory(size: &str) -> Result<u64, Box<dyn Error>> {
-    let digits = size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len());
-    let unit = match &size[digits..].to_ascii_lowercase()[..] {
-        "" | "b" => 1,
-        "k" => 1 << 10,
-        "m" => 1 << 20,
-        "g" => 1 << 30,
-        _ => return Err(format!("{size}: not a size (512m, 2g)").into()),
-    };
-    let n: u64 = size[..digits].parse().map_err(|_| format!("{size}: not a size"))?;
-    Ok(n.checked_mul(unit).ok_or(format!("{size}: too large"))?)
 }

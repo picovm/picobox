@@ -15,6 +15,7 @@ use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::store;
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
+use picobox_client::Run;
 use picobox_vmm::live::{HostIo, Live};
 use picobox_vmm::{Ran, Vm, VmState};
 use std::error::Error;
@@ -25,59 +26,34 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
 
-/// How an environment is started (`pbox run -d`'s flags but `-d`): its
-/// run's (`header`) and its server's (`run`).
-#[derive(Default)]
-pub struct Options<'a> {
-    /// `--journal`: its journal.
-    pub journal: Option<&'a str>,
-    pub entrypoint: Option<&'a str>,
-    /// `--no-publish`: the guest's servers its own, at no address on the host.
-    pub no_publish: bool,
-    /// `--name`: its name (none: a random one).
-    pub name: Option<&'a str>,
-    pub workdir: Option<&'a str>,
-    /// `-m`: RAM's size, in bytes.
-    pub memory: Option<u64>,
-    /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
-    pub console: bool,
-    /// `--end-with`: the pid of the process it, its branches, and its
-    /// snapshots end with (`Server::owner`), its starter, this process's
-    /// parent. This process then serves the environment itself (no fork),
-    /// printing its name once it is up, killed when the starter ends
-    /// (`end_with`). Its pidfd is opened at once, so an owner gone
-    /// meanwhile is seen (its pid then perhaps another's).
-    pub owner: Option<u32>,
-}
-
 /// A run planned: its image's layers, and its header.
 pub(super) type Planned = (Vec<ImageFile>, Header);
 
 /// As `docker run`: the image's layers and a run of it, whose config
-/// decides the command (with `args` and `--entrypoint` overriding it), the
+/// decides the command (with `opts`' arguments and entrypoint over it), the
 /// environment, and the directory; of the image `store::local` found (its
 /// manifest's digest and its layers). The command may be empty: an
 /// environment's, for none (`--entrypoint ''`, or an image with none).
 pub fn plan(
     data: &Path,
     (hex, image): store::Stored,
-    args: &[&str],
-    opts: &Options,
+    opts: &Run,
 ) -> Result<Planned, Box<dyn Error>> {
     let config = crate::image::config(data, &hex)?;
-    let cmd = config.argv(args, opts.entrypoint);
+    let args: Vec<&str> = opts.args.iter().map(String::as_str).collect();
+    let cmd = config.argv(&args, opts.entrypoint.as_deref());
     let mut run = config.run(cmd);
-    if let Some(dir) = opts.workdir {
-        run.exec.cwd = dir.into();
+    if let Some(dir) = &opts.workdir {
+        run.exec.cwd = dir.clone();
     }
-    if let Some(memory) = opts.memory {
+    if let Some(size) = &opts.memory {
         // Whole 2 MiB pages, the host's unit of RAM (`Memory::new`).
-        run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
+        run.ram = memory_size(size)?.next_multiple_of(HUGE_PAGE_SIZE);
     }
     // A journal is never written over, so what points at one (a branch,
     // a checkpoint beside it) finds its prefix as it was. A FIFO holds
     // nothing to point at.
-    if let Some(file) = opts.journal
+    if let Some(file) = &opts.journal
         && Path::new(file).is_file()
     {
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
@@ -85,20 +61,39 @@ pub fn plan(
     Ok((image, Header { image: hex, run }))
 }
 
+/// A size as docker's `-m` takes it: bytes, or with b, k, m, or g.
+pub fn memory_size(size: &str) -> Result<u64, Box<dyn Error>> {
+    let digits = size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len());
+    let unit = match &size[digits..].to_ascii_lowercase()[..] {
+        "" | "b" => 1,
+        "k" => 1 << 10,
+        "m" => 1 << 20,
+        "g" => 1 << 30,
+        _ => return Err(format!("{size}: not a size (512m, 2g)").into()),
+    };
+    let n: u64 = size[..digits].parse().map_err(|_| format!("{size}: not a size"))?;
+    Ok(n.checked_mul(unit).ok_or(format!("{size}: too large"))?)
+}
+
 /// `pbox run -d`: a new environment of the run `header` (`plan`'s of
-/// `reference`), its command run in the background and the commands
+/// `opts`), its command run in the background and the commands
 /// asked of it served by its kernel (`Run::serve`), its VM served by a
 /// process of its own until it is stopped. As `replay` and
 /// `restore`, it forks: the caller must have one thread.
+///
+/// With an `owner` (`--end-with`), the pid of this process's parent, it
+/// doesn't: this process serves the environment itself, printing its name
+/// once it is up, and is killed when the owner ends (`end_with`); its
+/// branches and snapshots end with the owner too (`Server::owner`).
 pub fn run(
     data: &Path,
-    reference: &str,
     image: &[ImageFile],
     mut header: Header,
-    opts: &Options,
+    opts: &Run,
+    owner: Option<u32>,
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
-    let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
+    let name = opts.name.clone().map_or_else(|| random_hex(6), Ok)?;
     // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
     // and empty for a failed start.
     let is_name = !name.is_empty() && name.trim() == name && !name.contains('/');
@@ -113,11 +108,14 @@ pub fn run(
     if path.with_extension("json").exists() {
         return Err(format!("{name} exists (pbox rm -f {name})").into());
     }
-    let journal = opts.journal.map(absolute).transpose()?;
+    let journal = opts.journal.as_deref().map(absolute).transpose()?;
     // Held here, so with none free it fails before the fork; the child keeps it.
-    let place = if opts.no_publish { None } else { Some(reserve_address()?) };
+    let published = opts.publish != Some(false);
+    let place = published.then(reserve_address).transpose()?;
     let addr = place.as_ref().map(|&(address, _)| address);
-    let owner = opts.owner.map(pidfd).transpose()?;
+    // Opened at once, so an owner gone meanwhile is seen (its pid then
+    // perhaps another's).
+    let owner_fd = owner.map(pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and
     // its recording begun.
@@ -128,8 +126,8 @@ pub fn run(
         let dest = branch::Launch {
             path: path.clone(),
             parent: None,
-            owner,
-            image: reference.to_owned(),
+            owner: owner_fd,
+            image: opts.image.clone(),
             console: None,
         };
         let mut server = dest.bind(addr, &[])?;
@@ -153,7 +151,7 @@ pub fn run(
         let out = self::journal(journal.as_deref())?;
         booted(out).inspect_err(|_| _ = made.map(fs::remove_file))
     };
-    if let Some(starter) = opts.owner {
+    if let Some(starter) = owner {
         end_with(starter)?;
         let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
         println!("{name}");
@@ -399,7 +397,7 @@ fn let_go() -> io::Result<()> {
     Ok(())
 }
 
-/// End this process when `starter`, its parent, ends (`Options::owner`):
+/// End this process when `starter`, its parent, ends (`run`'s owner):
 /// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
 /// the check, so a starter that ended in between is seen. Its copies, which
 /// a fork clears it in, watch the starter instead (`Server::owner`).

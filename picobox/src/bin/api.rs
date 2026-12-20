@@ -1,10 +1,10 @@
 //! The executable interface for clients. One JSON line on stdin, handled
 //! by a fresh process. A run becomes the VM server. Live commands and
 //! in-memory copies go straight to that server's Unix socket.
-use super::{args, print_name, run};
+use super::{print_name, run};
 use picobox::Source;
 use picobox_client::Request;
-use picobox_runtime::env::{self, Saved};
+use picobox_runtime::env::Saved;
 use picobox_runtime::{image, store};
 use std::error::Error;
 use std::io;
@@ -20,19 +20,8 @@ pub(super) fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Err
             let dirty = if commit.ends_with("-dirty") { ".dirty" } else { "" };
             println!("{}+g{}{dirty}", env!("CARGO_PKG_VERSION"), &commit[..7]);
         }
-        Request::Run(run) => {
-            let opts = env::Options {
-                memory: run.memory.as_deref().map(args::memory).transpose()?,
-                journal: run.journal.as_deref(),
-                name: run.name.as_deref(),
-                entrypoint: run.entrypoint.as_deref(),
-                no_publish: run.publish == Some(false),
-                console: run.console,
-                owner,
-                ..Default::default()
-            };
-            let argv = run.args.iter().map(String::as_str).collect::<Vec<_>>();
-            return run::detached(data, &run.image, &argv, opts);
+        Request::Run(env) => {
+            return run::detached(data, env, owner);
         }
         Request::Branch { path, at } => {
             return print_name(Saved { file: &path, at }.branch(data, owner)?.name());

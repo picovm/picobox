@@ -220,7 +220,7 @@ launches a detached child even with an owner. Read its name and wait for the lau
 
 | Operation | Fields | stdout |
 |---|---|---|
-| `run` | `image` and optionally `args`, `memory` (string), `publish`, `journal`, `name`, `entrypoint`, `console` | live name |
+| `run` | `image` and optionally `args`, `memory` (string), `publish`, `journal`, `name`, `entrypoint`, `workdir`, `console` | live name |
 | `branch`, `snapshot` | checkpoint `path`, or journal `path` and `at` | live or snapshot name |
 | `digest`, `gc` | `image` | digest (empty if absent) or bytes reclaimed |
 | `version` | none | package version and build label |

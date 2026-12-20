@@ -20,11 +20,17 @@ pub struct Run {
     pub image: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// RAM's size, as docker's `-m` takes it (`memory_size`).
     pub memory: Option<String>,
+    /// False: the guest's servers its own, at no address on the host.
     pub publish: Option<bool>,
     pub journal: Option<String>,
+    /// None: a random one.
     pub name: Option<String>,
     pub entrypoint: Option<String>,
+    pub workdir: Option<String>,
+    /// The kernel's console, in `run/<name>.console` (a foreground run's:
+    /// on stderr).
     #[serde(default)]
     pub console: bool,
 }

@@ -24,7 +24,7 @@ mod start;
 use picobox_client::registry::{self, name_of};
 use picobox_client::{Env, Snapshot, is_readable};
 pub use serve::{Server, exit_before_teardown, serve};
-pub use start::{Options, Saved, journal, plan, run};
+pub use start::{Saved, journal, memory_size, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};

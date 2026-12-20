@@ -494,6 +494,7 @@ dependencies = [
 name = "tests-images"
 version = "0.1.1"
 dependencies = [
+ "picobox-client",
  "picobox-runtime",
  "picobox-vmm",
  "serde_json",

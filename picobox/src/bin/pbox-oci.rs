@@ -6,7 +6,8 @@
 // `pbox`'s too: a user types `pbox` for either's commands.
 mod args;
 
-use args::{memory, reference, usage, value};
+use args::{reference, usage, value};
+use picobox_runtime::env::memory_size;
 use picobox_runtime::store;
 use std::error::Error;
 use std::io;
@@ -46,7 +47,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
                     Some("-f") => file = Some(value(&mut rest)),
                     Some("--build-arg") => build_args.push(value(&mut rest)),
                     Some("--no-cache") => no_cache = true,
-                    Some("-m") => memory = Some(self::memory(value(&mut rest))?),
+                    Some("-m") => memory = Some(memory_size(value(&mut rest))?),
                     Some(context) if !context.starts_with('-') => break Path::new(context),
                     _ => usage(),
                 }
