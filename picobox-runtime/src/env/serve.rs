@@ -466,6 +466,7 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         // One pause for all the copies: each sets itself up in its own
         // process while the next is forked.
         if request.fork_copies() {
+            drop(sent);
             let (snapshot, server) = Snapshot::of(vm.into_state(state), outside);
             exit(request.run(snapshot, server, client, Some(named)))
         }

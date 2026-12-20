@@ -215,6 +215,12 @@ fn branches_point_at_their_parents() {
     let b = Stopping::start(&["branch", a]);
     let b: &str = &b;
     pbox(&["exec", b, "echo", "three"]);
+    // Each branch should have released both ends of its startup pipe.
+    let fds = |name: &str| {
+        let pid = record(name)["pid"].as_u64().unwrap();
+        std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count()
+    };
+    assert_eq!(fds(b), fds(a), "a branch inherited an extra fd");
     for env in [b, a, name] {
         pbox(&["stop", env]);
     }
