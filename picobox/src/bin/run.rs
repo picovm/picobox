@@ -42,7 +42,11 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
             Some("--no-publish") => opts.env.publish = Some(false),
             Some("-w") => opts.env.workdir = Some(value(&mut args).into()),
             Some("-e") => opts.vars.push(value(&mut args)),
-            Some("-m") => opts.env.memory = Some(value(&mut args).into()),
+            Some("-m") => {
+                let size = value(&mut args);
+                picobox_runtime::env::memory_size(size)?;
+                opts.env.memory = Some(size.into());
+            }
             Some("--end-with") => opts.owner = Some(pid(value(&mut args))?),
             Some(image) => break reference(image).into(),
             None => usage(),
@@ -163,7 +167,7 @@ fn run(data: &Path, opts: Options) -> Result<(), Box<dyn Error>> {
             return Err("--stat counts a run, not an environment (-d)".into());
         }
         return print_name(
-            picobox_runtime::env::run(data, &image, header, &opts.env, opts.owner)?.name(),
+            picobox_runtime::env::run(data, &image, header, opts.env, opts.owner)?.name(),
         );
     }
     let vm = picobox_runtime::boot(data, &image, &header.run, opts.env.console)?;

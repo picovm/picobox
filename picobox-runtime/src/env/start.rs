@@ -40,15 +40,16 @@ pub fn plan(
     opts: &Run,
 ) -> Result<Planned, Box<dyn Error>> {
     let config = crate::image::config(data, &hex)?;
-    let args: Vec<&str> = opts.args.iter().map(String::as_str).collect();
-    let cmd = config.argv(&args, opts.entrypoint.as_deref());
+    let cmd = config.argv(&opts.args, opts.entrypoint.as_deref());
     let mut run = config.run(cmd);
     if let Some(dir) = &opts.workdir {
-        run.exec.cwd = dir.clone();
+        run.exec.cwd.clone_from(dir);
     }
     if let Some(size) = &opts.memory {
         // Whole 2 MiB pages, the host's unit of RAM (`Memory::new`).
-        run.ram = memory_size(size)?.next_multiple_of(HUGE_PAGE_SIZE);
+        run.ram = memory_size(size)?
+            .checked_next_multiple_of(HUGE_PAGE_SIZE)
+            .ok_or("RAM size too large")?;
     }
     // A journal is never written over, so what points at one (a branch,
     // a checkpoint beside it) finds its prefix as it was. A FIFO holds
@@ -89,11 +90,11 @@ pub fn run(
     data: &Path,
     image: &[ImageFile],
     mut header: Header,
-    opts: &Run,
+    opts: Run,
     owner: Option<u32>,
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
-    let name = opts.name.clone().map_or_else(|| random_hex(6), Ok)?;
+    let name = opts.name.map_or_else(|| random_hex(6), Ok)?;
     // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
     // and empty for a failed start.
     let is_name = !name.is_empty() && name.trim() == name && !name.contains('/');
@@ -127,7 +128,7 @@ pub fn run(
             path: path.clone(),
             parent: None,
             owner: owner_fd,
-            image: opts.image.clone(),
+            image: opts.image,
             console: None,
         };
         let mut server = dest.bind(addr, &[])?;

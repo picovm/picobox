@@ -10,7 +10,7 @@ mod python;
 /// Run the SDK with the installed command on PATH, in the test store.
 #[test]
 fn rust_client() {
-    use picobox::{Run, Source};
+    use picobox::{Exec, Run, Source};
     use tests_common::{command, pbox, reference};
     if std::env::var_os("PBOX_SDK_CHILD").is_none() {
         let status = command(std::env::current_exe().unwrap())
@@ -24,12 +24,21 @@ fn rust_client() {
     }
     let dir = picobox::data_dir();
     let journal = dir.join("sdk").to_str().unwrap().to_owned();
-    let vm = Run { image: reference("busybox"), journal: Some(journal.clone()), ..Run::default() }
-        .start()
-        .unwrap();
+    let vm = Run {
+        image: reference("busybox"),
+        journal: Some(journal.clone()),
+        workdir: Some("/tmp".into()),
+        ..Run::default()
+    }
+    .start()
+    .unwrap();
+    let pwd = Exec { argv: vec!["pwd".into()], ..Exec::default() };
+    let mut out = Vec::new();
+    vm.exec(&pwd, Default::default(), &mut out, &mut std::io::sink()).unwrap();
     let index = vm.write("/saved", b"ok").unwrap();
     let path = vm.checkpoint("saved").unwrap();
     vm.stop().unwrap();
+    assert_eq!(out, b"/tmp\n");
     let copy = picobox::branch(path.to_str().unwrap(), None).unwrap();
     let snapshot = picobox::snapshot(&journal, Some(index as usize)).unwrap();
     let replay = snapshot.branch().unwrap();

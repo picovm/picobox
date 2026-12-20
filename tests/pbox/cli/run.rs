@@ -147,6 +147,12 @@ fn ram_and_command_must_fit() {
         let out = pbox_command().arg("run").args(args).output().unwrap();
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
+    let (code, why) = fails(&["-m", "bad", "-m", "256m", &reference("busybox"), "true"]);
+    assert_eq!(code, Some(1));
+    assert!(why.contains("not a size"), "{why}");
+    let (code, why) = fails(&["-m", &u64::MAX.to_string(), &reference("busybox"), "true"]);
+    assert_eq!(code, Some(1));
+    assert!(why.contains("RAM size too large"), "{why}");
     let (code, why) = fails(&["-m", "32m", &reference("busybox"), "true"]);
     assert_eq!(code, Some(1));
     assert!(why.contains("a VM's RAM is 64 MiB or more"), "{why}");

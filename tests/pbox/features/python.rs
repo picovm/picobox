@@ -231,6 +231,11 @@ with picobox.run(image) as source:
 for memory in [256 << 20, "256m"]:
     with picobox.run(image, memory=memory) as env:
         assert env.exec(["true"]).exit_code == 0
+try:
+    picobox.run(image, memory="32m")
+    raise AssertionError("ran below minimum RAM")
+except picobox.Error as e:
+    assert "64 MiB or more" in str(e), e
 # publish: a free address by default, in the record; False for none (`--no-publish`).
 with picobox.run(image) as free, picobox.run(image, publish=False) as none:
     listed = {n: record(n) for n in [free.name, none.name]}
