@@ -284,7 +284,7 @@ pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn E
     }
     // Environments' and snapshots' files whose servers have gone.
     if images.is_empty() {
-        gone.extend(picobox_client::registry::sweep(data)?.into_iter().map(|path| (path, 0)));
+        gone.extend(picobox_client::registry::sweep(data, drop)?.into_iter().map(|path| (path, 0)));
     }
     Ok(gone)
 }

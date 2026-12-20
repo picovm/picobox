@@ -3,6 +3,7 @@
 //! server's too (`sweep`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
@@ -158,57 +159,42 @@ fn remove_with_record(socket: &Path) {
     let _ = fs::remove_file(socket);
 }
 
-/// Remove the files of the servers gone (`gone`: a killed server can't
-/// remove its own) in the data directory `data`: those no longer there.
-pub fn sweep(data: &Path) -> io::Result<Vec<PathBuf>> {
-    // Looked at without the lock, which starts take: mostly none has gone.
-    let mut files = gone(data)?;
-    for file in &files {
-        remove_gone(file)?;
-    }
-    files.retain(|file| !file.exists());
-    Ok(files)
-}
-
-/// The environments and snapshots in the data directory `data`, by their
-/// records (`run/<name>.json`), those whose servers are there (`listed`),
-/// once the files of those that have gone are removed (`sweep`).
+/// List live environments and snapshots, removing stale files as we go.
 pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
-    sweep(data)?;
-    let Some(entries) = if_there(fs::read_dir(data.join("run")))? else {
-        return Ok(Vec::new());
-    };
     let mut all = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension() == Some("json".as_ref())
-            && let Some(status) = listed(&path)
-        {
-            all.push(status);
-        }
-    }
+    sweep(data, |status| all.push(status))?;
     Ok(all)
 }
 
-/// The records in the data directory `data` whose servers have gone
-/// (`listed`), and the API sockets beside such a record or none.
-fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
+/// Report each live server once and return the paths removed. A socket
+/// and its record share a name, but either may be missing.
+pub fn sweep(data: &Path, mut live: impl FnMut(Listing)) -> io::Result<Vec<PathBuf>> {
     let Some(entries) = if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
+    let mut servers = HashMap::new();
     let mut files = Vec::new();
     for entry in entries {
         let path = entry?.path();
         let kind = path.extension().and_then(|kind| kind.to_str());
-        let dead = match kind {
-            Some("sock" | "snap") => listed(&path.with_extension("json")).is_none(),
-            Some("json") => listed(&path).is_none(),
-            _ => false,
-        };
-        if dead {
+        if !matches!(kind, Some("sock" | "snap" | "json")) {
+            continue;
+        }
+        let record = path.with_extension("json");
+        let up = servers.entry(record).or_insert_with_key(|record| {
+            let Some(status) = listed(record) else { return false };
+            live(status);
+            true
+        });
+        if !*up {
             files.push(path);
         }
     }
+    // A name may have been reused since the scan. Recheck under the lock.
+    for file in &files {
+        remove_gone(file)?;
+    }
+    files.retain(|file| !file.exists());
     Ok(files)
 }
 
@@ -286,7 +272,7 @@ mod tests {
         fs::remove_dir_all(&run).unwrap();
     }
 
-    /// `gone` (`pbox gc`) finds a live server's socket by its record
+    /// `sweep` (`pbox gc`) finds a live server's socket by its record
     /// alone, never connecting (which would wake its guest, responses in
     /// its journal), and a socket whose record's server has gone as gone.
     #[test]
@@ -299,7 +285,9 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let dead = data.join("run/dead.sock");
         drop(listen(&dead).unwrap()); // a socket with no record: its server killed
-        assert_eq!(gone(&data).unwrap(), [dead]);
+        let mut names = Vec::new();
+        assert_eq!(sweep(&data, |s| names.push(s.name)).unwrap(), [dead]);
+        assert_eq!(names, ["live"]);
         remove_gone(&live).unwrap();
         assert!(live.exists() && live.with_extension("json").exists(), "a live server's removed");
         let accepted = listener.accept().map(|_| ()).map_err(|e| e.kind());
