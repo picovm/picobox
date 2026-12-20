@@ -776,13 +776,15 @@ fn checkpoints() {
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = env.checkpoint("kept").unwrap();
     assert_eq!(file, served.dir.join("journal.kept.checkpoint"), "beside its journal");
-    let checkpoint = Checkpoint::open(File::open(&file).unwrap()).unwrap();
+    let mut checkpoint = Checkpoint::open(File::open(&file).unwrap()).unwrap();
     let parent = &checkpoint.journal;
     let journal = journal::read(&served.dir.join(&parent.name)).unwrap();
     let (_, events) = journal::parse(&journal[..parent.end as usize]).unwrap();
     assert_eq!(journal::events(events).count() as u64, checkpoint.index, "its journal's index");
     let entry = picobox_abi::KERNEL_SLOT.0 as usize;
-    checkpoint.pages(|at, _| assert_ne!(at, entry, "the kernel's entry page")).unwrap();
+    let state = checkpoint.read(data(), image(&reference("busybox"))).unwrap();
+    assert!(!state.memory.mapped.iter().any(|r| r.contains(&entry)), "the kernel's entry page");
+    drop(state);
     let steps = [
         "cat /tmp/f; tail -1 /etc/passwd",
         "echo a > /tmp/p; sleep 1; echo b > /tmp/p; sleep 1; cat /tmp/out",

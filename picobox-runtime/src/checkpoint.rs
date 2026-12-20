@@ -65,9 +65,7 @@ pub(crate) fn write(
     out.flush()
 }
 
-/// A checkpoint's file, read as far as its index (`open`). The rest is
-/// read once: the snapshot, when its image is mapped (`read`), or its
-/// pages alone (`pages`).
+/// A checkpoint read up to its index. `read` maps the remaining state.
 pub struct Checkpoint {
     input: BufReader<File>,
     pub header: Header,
@@ -111,23 +109,6 @@ impl Checkpoint {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         Ok(VmState { memory, cpu })
-    }
-
-    /// Its pages: each one's guest address and bytes to `page`, in order,
-    /// the vCPU's state skipped.
-    pub fn pages(mut self, mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
-        let input = &mut self.input;
-        input.read_exact(&mut [0; size_of::<Cpu>()])?;
-        let mut bytes = [0; PAGE];
-        let (extents, data) = table(input)?;
-        input.seek(io::SeekFrom::Start(data))?;
-        for (at, pages) in extents {
-            for i in 0..pages {
-                input.read_exact(&mut bytes)?;
-                page(at + i * PAGE, &bytes);
-            }
-        }
-        Ok(())
     }
 }
 

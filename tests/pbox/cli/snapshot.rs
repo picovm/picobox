@@ -341,20 +341,29 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     let file = pbox(&["checkpoint", name, "mapped"]).trim().to_owned();
     let restored = Stopping::start(&["restore", &file]);
     let again = pbox(&["checkpoint", &restored, "again"]).trim().to_owned();
-    let pages = |file: &str| {
-        let mut pages = Vec::new();
-        checkpoint(file).pages(|at, bytes| pages.push((at, bytes.to_vec()))).unwrap();
-        pages
-    };
-    assert!(pages(&file) == pages(&again), "the restore's checkpoint differs");
+    let image = tests_common::image(&reference("busybox"));
+    let memory = |file: &str| checkpoint(file).read(tests_common::data(), image).unwrap().memory;
+    {
+        let saved = memory(&file);
+        let restored = memory(&again);
+        assert!(!saved.mapped.is_empty());
+        assert_eq!(saved.mapped, restored.mapped);
+        let bytes = saved.guest_bytes();
+        for range in &saved.mapped {
+            assert!(bytes[range.clone()] == restored.guest_bytes()[range.clone()], "{range:?}");
+        }
+    }
     // Beside the journal, so its restore finds the journal.
     let cut = format!("{tmp}/cut-{pid}");
     let written = Stopping::start(&["branch", &restored]);
     let write = "dd if=/dev/zero of=/f bs=4096 count=10 conv=notrunc 2>/dev/null; md5sum /f > /sum";
     pbox(&["exec", &written, "sh", "-c", write]);
     let touched = pbox(&["checkpoint", &written, "touched"]).trim().to_owned();
-    let addresses: Vec<usize> = pages(&touched).into_iter().map(|(at, _)| at).collect();
-    assert!(addresses.windows(2).all(|pair| pair[0] < pair[1]), "a page twice, or out of order");
+    let ranges = memory(&touched).mapped;
+    assert!(
+        ranges.windows(2).all(|pair| pair[0].end <= pair[1].start),
+        "a page twice, or out of order"
+    );
     let from_touched = Stopping::start(&["branch", &touched]);
     assert!(pbox(&["exec", &from_touched, "md5sum", "-c", "/sum"]).ends_with(": OK\n"));
     let bytes = std::fs::read(&file).unwrap();
