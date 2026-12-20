@@ -95,7 +95,7 @@ pub fn is_complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
     Ok(named.is_some_and(|hexes| hexes.iter().all(|h| is_here(data, h))))
 }
 
-/// Whether blob `hex` is here: as pulled, or, a layer, as we converted it.
+/// Whether `hex` is here: a blob as pulled, or a layer as we converted it.
 pub fn is_here(data: &Path, hex: &str) -> bool {
     blob(data, hex).exists() || layer_path(data, hex).exists()
 }

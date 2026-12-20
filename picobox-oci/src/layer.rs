@@ -17,7 +17,7 @@ use std::path::Path;
 
 /// A built layer's media type: ours, its blocks and then its changeset
 /// (`store_layer`), not a tar, as no registry's layer is.
-const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
+pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 
 /// The layer of a run's changes, the tar init's `dump --changed` writes
 /// (each entry, and a whiteout for each name gone), read as a pulled
@@ -93,7 +93,7 @@ impl Manifest {
     }
 
     /// Stored, its config and then its manifest, each by its digest, and
-    /// converted, its metadata made, as a pull's are: its manifest's hex
+    /// its metadata made, as a pull's are: its manifest's hex
     /// and its files, mapped.
     pub fn store(&mut self, data: &Path) -> Result<Stored, Box<dyn Error>> {
         let hex = self.put(data)?;
@@ -101,8 +101,8 @@ impl Manifest {
         Ok((hex, layers))
     }
 
-    /// Its config and manifest stored, each by its digest, its layers not
-    /// converted: its manifest's hex.
+    /// Its config and manifest stored, each by its digest, its metadata not
+    /// made: its manifest's hex.
     pub fn put(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
         stored(data, &self.config)?;
         let hex = self.hex()?;
@@ -159,8 +159,8 @@ mod tests {
         fn new(test: &str) -> Store {
             let data = store(&format!("layer-{test}"));
             let layer = plain_layer(|t| BASE.iter().for_each(|(path, data)| file(t, path, data)));
-            let base = put_image(&data, &[layer], TAR);
-            // Converted, as a build's image is before a step runs on it.
+            let base = put_image(&data, &[layer], TAR).unwrap();
+            // Its metadata made, as a build's image's is before a step runs on it.
             crate::layers(&data, &base).unwrap();
             Store { data, base }
         }

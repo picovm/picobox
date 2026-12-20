@@ -9,8 +9,7 @@
 //!   names                  a line per reference: it in full (docker.io/
 //!                          library/busybox:musl), a space, and its
 //!                          manifest's digest (hex)
-//!   blobs/sha256/<hex>     manifests and configs, by their digest (a
-//!                          layer only until its load converts it)
+//!   blobs/sha256/<hex>     manifests and configs, by their digest
 //! layers/<c>/<hex>         the blocks of the layer blob <hex>, as
 //!                          conversion version <c> (`CHANGESET`) writes them;
 //!                          a built layer's <hex> is of these and its changeset
@@ -298,8 +297,8 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The files `names` reach: each manifest, its metadata, its layers as
-/// pulled and ours, and its config.
+/// The files `names` reach: each manifest, its metadata, its converted
+/// layers, and its config.
 fn reached(data: &Path, names: &[(String, String)]) -> Result<HashSet<PathBuf>, Box<dyn Error>> {
     let mut reached = HashSet::new();
     for (_, hex) in names {
@@ -688,7 +687,7 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "4255fa6f6df75397"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "e00107fd4e3964cd"));
         assert_eq!((META, digest(&meta).as_str()), (41, "a9de18b09f48e4ed"));
     }
 

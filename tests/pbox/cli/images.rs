@@ -105,8 +105,8 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     docker_save(&media_type, hex, size, &files.collect::<Vec<_>>())
 }
 
-/// A loaded image with docker's empty layer (1024 zero bytes), which the
-/// load converts by its media type, runs, pulling nothing; with its
+/// A loaded image with docker's empty layer (1024 zero bytes), which no
+/// header marks a layer, runs, pulling nothing; with its
 /// metadata and our layer gone (a format's bump), a run has `pbox-oci local` write them
 /// again, pulling nothing.
 #[test]

@@ -68,13 +68,18 @@ pub fn manifest(layers: &[Vec<u8>], media_type: &str) -> Vec<u8> {
 }
 
 /// The image of `layers` (`manifest`) stored in `data`, as a pull stores
-/// one before it converts its layers: its manifest's hex.
-pub fn put_image(data: &Path, layers: &[Vec<u8>], media_type: &str) -> String {
+/// one, its metadata not yet made: its manifest's hex, or why a layer is
+/// refused.
+pub fn put_image(
+    data: &Path,
+    layers: &[Vec<u8>],
+    media_type: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     for layer in layers {
-        put(data, layer);
+        crate::store_blob(data, &sha256(layer), &layer[..], "a test wrote")?;
     }
     put(data, CONFIG);
-    put(data, &manifest(layers, media_type))
+    Ok(put(data, &manifest(layers, media_type)))
 }
 
 /// What `docker save` writes: an OCI layout as a tar, each of `blobs` at

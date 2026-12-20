@@ -1,38 +1,20 @@
-//! Convert an image's layers, as a pull or load streams them or from a
-//! file, one at a time, each into its blocks and its changeset, whiteouts kept in it for
+//! Convert an image's layers, as a pull or load streams them, one at a
+//! time, each into its blocks and its changeset, whiteouts kept in it for
 //! the image's metadata to merge them by (`crate::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
 use crate::builder::{Changeset, Kind, LayerBuilder, Node};
 use std::error::Error;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::io::{BufWriter, Read, Write};
 
 /// A second in ns, the format's times' unit (tar's are seconds).
 const SEC: i64 = 1_000_000_000;
 
-/// Write `out` the blocks of the layer in the file `blob` (a stored one, of
-/// `media_type`, a manifest's descriptor's), decompressed as read, file
+/// Write `out` the blocks of the layer `stream`, gzip or a plain tar (a
+/// pull or load converts a layer as it reads it: `crate::store_blob`), file
 /// contents straight to `out`; returns its changeset.
-pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<Changeset, Box<dyn Error>> {
-    let file = File::open(blob)?;
-    // OCI's and Docker's names for each (docker's own builds' layers, as
-    // `docker save` writes them, are tars: `rootfs.diff.tar`).
-    let gzip = media_type.ends_with("tar+gzip") || media_type.ends_with("tar.gzip");
-    if !gzip && !media_type.ends_with(".tar") {
-        return Err(format!("unsupported layer type {media_type}").into());
-    }
-    layer_from(BufReader::new(file), gzip, out)
-}
-
-/// `layer` from `stream`, gzip or a plain tar (a pull or load converts
-/// a layer as it reads it: `crate::store_blob`).
-pub fn layer_from(
-    stream: impl Read,
-    gzip: bool,
-    out: &mut File,
-) -> Result<Changeset, Box<dyn Error>> {
+pub fn layer(stream: impl Read, gzip: bool, out: &mut File) -> Result<Changeset, Box<dyn Error>> {
     let layer: Box<dyn Read + '_> =
         if gzip { Box::new(flate2::read::GzDecoder::new(stream)) } else { Box::new(stream) };
     let mut builder = LayerBuilder::new(BufWriter::new(out))?;
@@ -164,13 +146,13 @@ mod tests {
     }
 
     /// Our layers of an image of `layers` (gzip tar layers, bottom first),
-    /// as the store converts them (`crate::layers`), then ours (`crate::ours`:
+    /// as the store converts them (`crate::store_blob`), then ours (`crate::ours`:
     /// /dev, /proc, and docker's /etc files), and its metadata, checked
     /// (`View::check`); or the error.
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = store(&format!("import-{name}"));
-        let manifest = put_image(&dir, layers, media_type);
-        let view = crate::layers(&dir, &manifest).map(View);
+        let view = put_image(&dir, layers, media_type)
+            .and_then(|manifest| crate::layers(&dir, &manifest).map(View));
         fs::remove_dir_all(&dir).unwrap();
         let view = view.map_err(|e| e.to_string())?;
         let mut names = HashMap::new();
@@ -270,15 +252,14 @@ mod tests {
         }
     }
 
-    /// A layer kept as a blob is converted, and its blob removed; with its
-    /// layer gone too (a conversion version's bump), it says to pull the
-    /// image again.
+    /// A layer's blob isn't kept; with the converted layer gone too (a
+    /// conversion version's bump), it says to pull the image again.
     #[test]
-    fn a_kept_layer_is_converted_and_its_blob_removed() {
-        let dir = store("import-blob-kept");
+    fn a_missing_layer_says_to_pull_again() {
+        let dir = store("import-layer-gone");
         let layer = tar_layer(|t| file(t, "a", b"x"));
         let hex = &crate::sha256(&layer);
-        let manifest = put_image(&dir, &[layer], GZIP);
+        let manifest = put_image(&dir, &[layer], GZIP).unwrap();
         crate::layers(&dir, &manifest).unwrap();
         assert!(!blob(&dir, hex).exists(), "the layer's blob kept");
         fs::remove_file(layer_path(&dir, hex)).unwrap();
@@ -293,7 +274,7 @@ mod tests {
     fn a_tree_needs_no_blob() {
         let dir = store("import-no-blob");
         let layers = [tar_layer(|t| file(t, "a", b"x")), tar_layer(|t| file(t, ".wh.a", b""))];
-        let manifest = put_image(&dir, &layers, GZIP);
+        let manifest = put_image(&dir, &layers, GZIP).unwrap();
         let meta = meta_path(&dir, &manifest);
         crate::layers(&dir, &manifest).unwrap();
         let first = fs::read(&meta).unwrap();
@@ -303,23 +284,23 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An image's layers, the same and in order whether `crate::layers`
-    /// converts them or finds them converted.
+    /// An image's files, the same and in order whether `crate::layers`
+    /// makes its metadata or finds it made.
     #[test]
-    fn layers_the_same_converted_or_not() {
-        let dir = store("import-converted-or-not");
+    fn layers_the_same_merged_or_not() {
+        let dir = store("import-merged-or-not");
         let small = |name: &str| tar_layer(|t| file(t, name, name.as_bytes()));
         let tars = [small("a"), small("b")];
-        let manifest = put_image(&dir, &tars, GZIP);
+        let manifest = put_image(&dir, &tars, GZIP).unwrap();
         let opened = || {
             let layers = crate::layers(&dir, &manifest).unwrap();
             layers.iter().map(|l| (l.path.clone(), fs::read(&l.path).unwrap())).collect::<Vec<_>>()
         };
-        let converting = opened();
+        let merging = opened();
         let paths: Vec<_> = tars.iter().map(|tar| layer_path(&dir, &crate::sha256(tar))).collect();
-        let layers: Vec<_> = converting[..2].iter().map(|(path, _)| path.clone()).collect();
+        let layers: Vec<_> = merging[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
-        assert_eq!(opened(), converting);
+        assert_eq!(opened(), merging);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -834,11 +815,11 @@ mod tests {
     }
 
     /// A load converts each layer before it names the image, its metadata
-    /// written, and keeps no layer's blob: one the stream's look doesn't
-    /// take for a tar (docker's empty one, 1024 zero bytes, which no header
-    /// marks a layer; a pre-POSIX tar) is kept as its blob and converted
-    /// from it by its media type; one the converter refuses (a name past
-    /// 255 bytes, a sparse file) fails the load, which names nothing.
+    /// written, and keeps no layer's blob, one that doesn't look like a tar
+    /// either (docker's empty one, 1024 zero bytes; a pre-POSIX tar; one
+    /// whose first name starts as JSON does); one the converter refuses (a
+    /// name past 255 bytes, a sparse file) fails the load, which names
+    /// nothing.
     #[test]
     fn a_load_converts_its_layers_or_fails() {
         let dir = store("import-load-kept");
@@ -857,9 +838,11 @@ mod tests {
         let sparse = plain_layer(sparse);
         let loads = [
             ("empty", vec![0; 1024], None),
+            ("brace", plain_layer(|t| file(t, "{{cookiecutter.name}}/f", b"x")), None),
             ("old", old, None),
             ("long", long, Some("past 255 bytes")),
             ("sparse", sparse, Some("sparse file at s")),
+            ("zstd", b"\x28\xb5\x2f\xfd".to_vec(), Some("unsupported layer type: zstd")),
         ];
         for (name, layer, refused) in loads {
             let (hex, save) = saved(&layer, DIFF_TAR, None);
@@ -888,6 +871,21 @@ mod tests {
         let zstd = "application/vnd.oci.image.layer.v1.tar+zstd";
         let err = build("zstd", zstd, &[tar_layer(|_| {})]).err().unwrap();
         assert!(err.contains("unsupported layer type"), "{err}");
+    }
+
+    /// A layer of another type is refused, though its bytes convert (a raw
+    /// disk's start is zeros, as an empty tar's is) or are JSON's.
+    #[test]
+    fn a_layer_that_is_no_tar_is_refused() {
+        let mut disk = vec![0; 4096];
+        disk[1080..1082].copy_from_slice(b"\x53\xef"); // ext4's magic
+        for (media_type, layer) in [
+            ("application/vnd.example.disk", disk),
+            ("application/vnd.in-toto+json", b"{}".to_vec()),
+        ] {
+            let error = build("no-tar", media_type, &[layer]).err().unwrap();
+            assert_eq!(error, format!("unsupported layer type {media_type}"));
+        }
     }
 
     /// A layer can't name a path with `..` (the tar crate won't write one, so

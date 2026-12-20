@@ -23,8 +23,8 @@ pub use builder::{Changeset, Kind, LayerBuilder, Node};
 
 use picobox_runtime::ImageFile;
 use picobox_runtime::image::{
-    Reference, Version, blob, digest, edit_names, is_complete, is_here, lock_names, name,
-    read_json, resolve, sha256_hex,
+    Reference, Version, blob, edit_names, is_complete, is_here, lock_names, name, read_json,
+    resolve, sha256_hex,
 };
 use picobox_runtime::store::{
     Stored, changeset, if_there, layer_files, layer_path, meta_path, write_aside,
@@ -121,11 +121,10 @@ pub(crate) fn amd64(manifest: &Value) -> Result<Option<&str>, Box<dyn Error>> {
 }
 
 /// Blob `hex` into the store from `body`, if it is what its digest says
-/// (else an error: `from` other bytes). One that looks like a layer (gzip,
-/// or a tar: its media type may come after it) is converted as it is read,
-/// and its blob not kept: one the converter refuses fails. Anything else
-/// (a config, a manifest, or a layer no header marks: docker's empty one,
-/// a pre-POSIX tar) is kept as it came, a layer until `layers` converts it.
+/// (else an error: `from` other bytes). What starts as JSON (a config, a
+/// manifest) is kept as it came; anything else is a layer (its media type
+/// may come after it: `layers` checks it), converted as it is read, its
+/// blob not kept: one the converter refuses fails.
 pub(crate) fn store_blob(
     data: &Path,
     hex: &str,
@@ -134,10 +133,15 @@ pub(crate) fn store_blob(
 ) -> Result<(), Box<dyn Error>> {
     let mut head = Vec::new();
     (&mut body).take(512).read_to_end(&mut head)?;
+    if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        return Err("unsupported layer type: zstd".into());
+    }
     let gzip = head.starts_with(&[0x1f, 0x8b]);
+    // A tar starts with its first name, which may start with a brace.
     let tar = head.get(257..262) == Some(b"ustar");
+    let json = !tar && head.trim_ascii_start().starts_with(b"{");
     let mut read = Hashed { inner: io::Cursor::new(head).chain(body), hash: Context::new(&SHA256) };
-    if !gzip && !tar {
+    if json {
         return write_aside(&blob(data, hex), |f| {
             io::copy(&mut read, f)?;
             read.rest_checked(hex, from)
@@ -146,7 +150,7 @@ pub(crate) fn store_blob(
     let blocks = layer_path(data, hex);
     fs::create_dir_all(blocks.parent().unwrap())?;
     convert(&blocks, |f| {
-        let changeset = import::layer_from(&mut read, gzip, f);
+        let changeset = import::layer(&mut read, gzip, f);
         // Other bytes than its digest's are the error, not what they made.
         read.rest_checked(hex, from)?;
         changeset
@@ -201,7 +205,7 @@ pub(crate) fn hex(digest: ring::digest::Digest) -> String {
 }
 
 /// The image `reference`: pulled unless named here, and our files of it
-/// (`layers`: after a format's bump or a new init, they are written again).
+/// (`layers`: after a `META` bump or a new init, what it makes is made again).
 pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
@@ -212,24 +216,22 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
-/// them (`store::stored_files`), each written unless there: a pull, load
-/// or build writes them before it names the image, under the names' lock
-/// (so no gc takes a blob meanwhile), and `local` after a format's bump or
-/// a new init.
-/// A layer kept as a blob (one no header marked: docker's empty one, a
-/// pre-POSIX tar) is converted by its media type, and its blob removed.
+/// them (`store::stored_files`): its converted layers, which must be there,
+/// then our layer and its metadata, each written unless there. A pull, load
+/// or build writes them before it names the image, and `local` after a
+/// `META` bump or a new init. An image with a layer of a type that is no tar (nor ours)
+/// is refused: a raw disk's first zeros convert as an empty tar does.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
-    ours::file(data)?;
     let manifest = read_json(data, hex)?;
     for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
-        let layer = sha256_hex(digest(descriptor)?)?;
-        let (blocks, raw) = (layer_path(data, layer), blob(data, layer));
-        if !blocks.exists() && raw.exists() {
-            let media_type = descriptor["mediaType"].as_str().unwrap_or("");
-            convert(&blocks, |f| import::layer(&raw, media_type, f))?;
-            fs::remove_file(&raw)?;
+        let media_type = descriptor["mediaType"].as_str().unwrap_or("");
+        // OCI's and Docker's names (`rootfs.diff.tar`, as `docker save` writes).
+        let tar = [".tar", "tar+gzip", "tar.gzip"].iter().any(|end| media_type.ends_with(end));
+        if !tar && media_type != layer::LAYER_TYPE {
+            return Err(format!("unsupported layer type {media_type}").into());
         }
     }
+    ours::file(data)?;
     let gone = || format!("image sha256:{hex}: a layer is gone: pull it again");
     let mut files = layer_files(data, hex)?.ok_or_else(gone)?;
     let meta = meta_path(data, hex);
@@ -309,7 +311,7 @@ mod tests {
     #[test]
     fn pinned_and_here_pulls_offline() {
         let data = store("pinned");
-        let hex = put_image(&data, &[], TAR);
+        let hex = put_image(&data, &[], TAR).unwrap();
         let pinned = format!("busybox@sha256:{hex}");
         assert_eq!(pull(&data, &pinned).unwrap(), hex);
         assert!(stored_files(&data, &hex).unwrap().is_some(), "named without its files");

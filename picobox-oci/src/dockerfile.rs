@@ -269,7 +269,7 @@ impl Building<'_> {
         Ok(())
     }
 
-    /// The stage ended at the next FROM: its image stored, converted and
+    /// The stage ended at the next FROM: its image stored and
     /// named, for a later FROM or COPY --from.
     fn end(&mut self) -> Result<(), Box<dyn Error>> {
         let hex = self.store_named()?;
@@ -279,7 +279,7 @@ impl Building<'_> {
         Ok(())
     }
 
-    /// The image so far stored and converted (`Manifest::store`), and
+    /// The image so far stored, its metadata made (`Manifest::store`), and
     /// named as the stage's (`stage_name`): its manifest's hex.
     fn store_named(&mut self) -> Result<String, Box<dyn Error>> {
         let (hex, _) = self.image.store(self.data)?;
