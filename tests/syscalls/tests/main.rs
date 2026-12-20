@@ -65,24 +65,19 @@ fn run_in_vm_with(name: &str, args: &[&str]) -> Outcome {
 }
 
 /// An image with the program `name` (`in_vm`) and FIXTURE.
+/// Built once a process, so a test never rewrites a mapped image.
 fn image(name: &str) -> &'static [ImageFile] {
-    image_named(name, name)
-}
-
-/// `image`, under `image_name`: built once a process, then shared, so one
-/// test never rewrites an image another is mapping.
-fn image_named(name: &str, image_name: &str) -> &'static [ImageFile] {
     static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Vec<ImageFile>>>> =
         Mutex::new(BTreeMap::new());
     let once = {
         let mut built = BUILT.lock().unwrap();
-        *built.entry(image_name.into()).or_insert_with(|| Box::leak(Box::default()))
+        *built.entry(name.into()).or_insert_with(|| Box::leak(Box::default()))
     };
     once.get_or_init(|| {
         let bytes = fs::read(program(name)).unwrap();
         let mut files = vec![(name, Content::File(&bytes, 0o755))];
         files.extend(FIXTURE.iter().copied());
-        image_of(image_name, &files)
+        image_of(name, &files)
     })
 }
 
@@ -927,16 +922,6 @@ fn by_name(output: &str) -> Vec<String> {
 #[test]
 fn copyup() {
     assert_same_as_host("copyup");
-}
-
-/// copyup.rs's `full`: a write through a shared mapping to an image page,
-/// with RAM too full to copy the file, is the writer's SIGBUS, and the
-/// image's page isn't freed with it.
-#[test]
-fn copyup_full() {
-    let out = vm(image_named("copyup", "copyup-full"), &["/copyup", "full"]);
-    assert_eq!(out.exit, Exit::Code(0), "{out:?}");
-    assert_eq!(out.output, "written with RAM full: status 0x7\nthen read: Ok(\"xxxx\")\n");
 }
 
 /// An image with its own /dev/shm, an absolute symlink, boots and runs:

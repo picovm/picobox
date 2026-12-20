@@ -2,8 +2,7 @@
 
 The guest filesystem consists of the container image plus the guest's own writes
 in RAM. Image files are mapped read-only into guest memory at `LAYERS` and
-never modified in place: a file is copied whole into guest RAM frames on its
-first write or truncation.
+never modified in place. RAM pages override individual image pages.
 
 Because the host merges all OCI layers into a single metadata table at import
 time ([images.md](images.md)), there is no runtime overlay filesystem. No host
@@ -13,7 +12,7 @@ branches.
 
 In the codebase, "layer" refers strictly to an OCI image layer merged at import
 time. At runtime, the filesystem has two halves: the read-only image and the
-in-RAM deltas and copied-up files.
+in-RAM directory and file deltas.
 
 ## Files (`fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
@@ -32,13 +31,16 @@ Each `Vnode` holds:
 
 #### Copy-up and file storage
 
-Image files are read directly from `LAYERS` until their first mutation (the
-copy-up trigger in [Vnodes](#vnodes)); opening a file `O_RDWR` without writing
-does not copy it.
+A read uses the RAM frame if present, otherwise the original image page
+within the retained extent, otherwise zeros. A partial write preserves the
+other bytes. A full-page write skips reading the old page. Truncation caps
+the image extent and clears the tail of a retained partial page so regrowth
+cannot reveal discarded image bytes.
 
-Mutable file data (`fs::Pages`) is a `Vec` of page frames indexed by page
-number (8 bytes of kernel heap per page up to the highest written offset; a
-sparse write whose slot table exceeds heap capacity fails with `ENOSPC`).
+Sequential writes append frame slots to a vector. A write beyond that
+prefix uses a B-tree keyed by page number. Filling the gap moves existing
+frames into the vector as it reaches them. The tree and image extent
+share one optional allocation, absent for ordinary dense new files.
 
 #### Directories, paths, and vnode lifetime
 
@@ -348,10 +350,10 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | Contiguous extent (`picobox_abi::image::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::copy_to_ram`) | Copied pages (`Pages::Ram`; truncate copies only kept pages) |
+| **File data** | Contiguous extent (`picobox_abi::image::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::change`) | RAM overrides and retained image extent (`Pages::Changed`) |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
-| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::copy_to_ram`), pinning the vnode | Mutable `Vnode` stat |
+| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::change`), pinning the vnode | Mutable `Vnode` stat |
 
 Three invariants govern image access, copy-up, and checkpointing:
 
@@ -360,10 +362,11 @@ Three invariants govern image access, copy-up, and checkpointing:
 - **L2. Page-aligned image files**: Every image file starts on a page boundary,
   so `mmap` maps it in place with zero copies.
 - **I1. The image is never written**: The host maps the image read-only and a
-  stray write terminates the VM ([vmm.md](vmm.md)). The guest copies a file
-  whole to RAM at the copy-up trigger above, so a file's data is either its
-  image extent or its RAM pages, never a hybrid; mappings created before
-  copy-up keep their original image pages.
+  stray write terminates the VM ([vmm.md](vmm.md)). Writes target RAM frames.
+  Private mappings created before the first change keep the image extent.
+  Shared mappings keep already mapped image pages until a write faults.
+  After a change, read faults within the file through its vnode use
+  stable RAM frames so later writes through another mapping or fd remain visible.
 
 ### Three kinds of state
 

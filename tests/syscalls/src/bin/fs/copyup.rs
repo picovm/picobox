@@ -1,13 +1,7 @@
-//! Image files changed in place, which the kernel copies whole on their
-//! first change (docs/files.md, I1): writes, appends, truncates, shared
-//! mappings, and changes a later lookup sees. With `full` (VM only), RAM
-//! too full to copy.
+//! Image files changed in place.
 
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
-
-/// data/big's length (and data/big2's): tests/main.rs's FIXTURE.
-const BIG: u64 = 64 * 4096 + 100;
 
 fn pread(fd: u64, buf: &mut [u8], off: u64) -> i64 {
     syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, buf.len() as u64, off)
@@ -19,14 +13,11 @@ fn size(fd: u64) -> i64 {
     st.st_size
 }
 
-fn map(fd: u64, prot: u32) -> *mut u8 {
-    syscall6(__NR_mmap, 0, 4096, prot as u64, MAP_SHARED as u64, fd, 0) as *mut u8
+fn map(fd: u64, len: u64, prot: u32) -> *mut u8 {
+    syscall6(__NR_mmap, 0, len, prot as u64, MAP_SHARED as u64, fd, 0) as *mut u8
 }
 
 pub fn run() -> u64 {
-    if guest::args().nth(1).is_some_and(|a| a == c"full") {
-        return full();
-    }
     // A write in the middle of the file, read through another fd.
     let rw = guest::open(c"data/big", O_RDWR) as u64;
     let ro = guest::open(c"data/big", O_RDONLY) as u64;
@@ -38,6 +29,19 @@ pub fn run() -> u64 {
     let mut last = [0u8; 100];
     let n = pread(ro, &mut last, 64 * 4096);
     println!("its last page: {n}, as it was: {}", last.iter().all(|&b| b == b'x'));
+
+    // Fault in an unchanged page after modifying its neighbor. A write
+    // through the fd must still reach both mappings.
+    let shared = map(rw, 8192, PROT_READ);
+    let private = syscall6(__NR_mmap, 0, 8192, PROT_READ as u64, MAP_PRIVATE as u64, rw, 0) as *const u8;
+    for p in [private, shared.cast_const()] {
+        unsafe { p.add(4096).read_volatile() };
+        unsafe { p.read_volatile() };
+    }
+    guest::write(rw, &[b'a'; 4096]);
+    if unsafe { private.read_volatile() != b'a' || shared.read_volatile() != b'a' } {
+        return 1;
+    }
 
     // An append.
     let fd = guest::open(c"data/hello.txt", O_WRONLY | O_APPEND) as u64;
@@ -61,11 +65,11 @@ pub fn run() -> u64 {
     // A write through a shared mapping, the page read first (mapped from
     // the image), then a second process's mapping, made after.
     let fd = guest::open(c"data/sub/inner.txt", O_RDWR) as u64;
-    let p = map(fd, PROT_READ | PROT_WRITE);
+    let p = map(fd, 4096, PROT_READ | PROT_WRITE);
     let first = unsafe { p.read_volatile() };
     unsafe { p.write_volatile(b'I') };
     if guest::fork() == 0 {
-        let q = map(guest::open(c"data/sub/inner.txt", O_RDONLY) as u64, PROT_READ);
+        let q = map(guest::open(c"data/sub/inner.txt", O_RDONLY) as u64, 4096, PROT_READ);
         let got = unsafe { core::slice::from_raw_parts(q, 6) };
         println!(
             "a shared mapping written, mapped by another process: {:?}",
@@ -107,51 +111,4 @@ fn unheld() {
     let nlink = guest::stat(c"data/one", 0).unwrap().st_nlink;
     let f = core::str::from_utf8(&f);
     println!("unheld, then looked up: mode {mode:o}, mtime {mtime}, data {f:?}, names {nlink}");
-}
-
-/// RAM free, as sysinfo says (in the VM, in bytes: its mem_unit is 1).
-fn free_ram() -> u64 {
-    let mut info = [0u64; 14]; // struct sysinfo
-    syscall3(__NR_sysinfo, info.as_mut_ptr() as u64, 0, 0);
-    info[5] // freeram
-}
-
-/// Touch anonymous pages until about half of `BIG` is free: less than
-/// copying data/big up takes.
-fn fill_ram(value: u8) {
-    let (rw, anon) = ((PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS) as u64);
-    let space = syscall6(__NR_mmap, 0, 1 << 36, rw, anon | MAP_NORESERVE as u64, u64::MAX, 0);
-    let mut page = space as *mut u8;
-    loop {
-        let over = free_ram().saturating_sub(BIG / 2) / 4096;
-        if over < 4 {
-            return;
-        }
-        for _ in 0..over * 3 / 4 {
-            unsafe { page.write_volatile(value) };
-            page = page.wrapping_add(4096);
-        }
-    }
-}
-
-/// With RAM too full to copy data/big up (in the VM only), a write through
-/// a shared mapping is the writer's SIGBUS, and the file still reads as it
-/// was once RAM is reused.
-fn full() -> u64 {
-    syscall3(__NR_alarm, 60, 0, 0); // a parent whose fill never ends is killed
-    let child = guest::fork();
-    if child == 0 {
-        fill_ram(1);
-        let fd = guest::open(c"data/big", O_RDWR) as u64;
-        let page = map(fd, PROT_READ | PROT_WRITE);
-        let first = unsafe { page.read_volatile() };
-        unsafe { page.write_volatile(first + 1) };
-        guest::exit(0);
-    }
-    println!("written with RAM full: status {:#x}", guest::wait(child));
-    fill_ram(b'y');
-    let mut got = [0u8; 4];
-    pread(guest::open(c"data/big", O_RDONLY) as u64, &mut got, 0);
-    println!("then read: {:?}", core::str::from_utf8(&got));
-    0
 }

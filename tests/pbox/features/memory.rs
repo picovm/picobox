@@ -462,28 +462,27 @@ print(m[0], open('/usr/local/bin/python3', 'rb').read(1)[0])";
     assert_eq!((out.output.as_str(), out.exit), ("127\n1 127\n", Exit::Code(0)));
 }
 
-/// A write far past a file's data is ENOSPC, as a full tmpfs gives, and
-/// the program goes on: the run doesn't end. So is one whose page map
-/// would outgrow the kernel heap's room, though not RAM's (a byte at 300
-/// GiB: 600 MiB of slots, under 2 GiB of RAM free), and one past any room
-/// (a byte at 1 TiB, whose slots up to it are 2 GiB), even in a file
-/// already that long; a write near its start still goes in.
+/// Writing beyond a hole reserves only the written pages, even in a
+/// file much larger than RAM. A mapping keeps its frame as the gap fills.
 #[test]
-fn a_write_far_past_a_files_data_is_enospc() {
-    let script = "import os
-fd = os.open('/tmp/sparse', os.O_CREAT | os.O_WRONLY)
-def write(at):
-    try:
-        print(os.pwrite(fd, b'x', at))
-    except OSError as e:
-        print(e.errno)
-write(300 << 30)
-write(1 << 40)
-os.ftruncate(fd, 1 << 40)
-write((1 << 40) - 1)
-write(4096)";
-    let out = python(script);
-    assert_eq!((out.output.as_str(), out.exit), ("28\n28\n28\n1\n", Exit::Code(0)));
+fn sparse_writes() {
+    let script = "import mmap, os
+fd = os.open('/tmp/sparse', os.O_CREAT | os.O_RDWR)
+far = 1 << 40
+os.pwrite(fd, b'x', far)
+assert os.pread(fd, 4, far - 3) == bytes(3) + b'x'
+os.pwrite(fd, b'ab', 8192)
+m = mmap.mmap(fd, 12288)
+assert m[8192] == 97
+os.write(fd, bytes(8193))
+assert m[8192:8194] == bytes(1) + b'b'
+os.ftruncate(fd, 4096)
+os.ftruncate(fd, far + 1)
+assert os.pread(fd, 1, far) == bytes(1)
+assert m[8193] == 0
+os.pwrite(fd, b'y', 8193)
+assert m[8193] == 121";
+    assert_eq!(python(script).exit, Exit::Code(0));
 }
 
 /// The kernel heap is outside RAM, so `-m` doesn't bound it: in 128 MiB,
@@ -581,21 +580,45 @@ print(os.waitpid(pid, 0)[1], m[:1])'";
     assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
 }
 
-/// A write to an image file whose copy doesn't fit in what RAM has left is
-/// ENOSPC, and takes nothing: in 128 MiB filled but for 2 MiB, a byte
-/// written into libpython (6 MiB) leaves MemFree as it was, and the file
-/// still the image's, its first byte 0x7f, not the one written.
+/// With no free pages an image write leaves no change. With room for
+/// part of the file a shared mapping writes a prefix, then faults.
 #[test]
-fn a_copy_that_does_not_fit_takes_nothing() {
-    let script = "dd if=/dev/zero of=/tmp/fill bs=1M 2>/dev/null; truncate -s -2M /tmp/fill
-f=/usr/local/lib/libpython3.15.so.1.0
-before=$(grep MemFree /proc/meminfo)
-printf x | dd of=$f conv=notrunc 2>&1 | head -1
-[ \"$(grep MemFree /proc/meminfo)\" = \"$before\" ] && echo kept
-[ \"$(head -c 1 $f | od -An -tx1)\" = \" 7f\" ] && echo image";
-    let expected = "dd: error writing '/usr/local/lib/libpython3.15.so.1.0': \
-        No space left on device\nkept\nimage\n";
-    assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
+fn copyup_full() {
+    let script = r#"python3 -c '
+import errno, mmap, os, signal
+f = "/usr/local/lib/libpython3.15.so.1.0"
+fd = os.open(f, os.O_RDWR)
+m = mmap.mmap(fd, 0)
+original = m[::4096]
+fill = os.open("/tmp/fill", os.O_CREAT | os.O_WRONLY)
+block = bytes(1048576)
+try:
+    while True:
+        os.write(fill, block)
+except OSError as e:
+    assert e.errno == errno.ENOSPC
+try:
+    os.write(fd, b"x")
+except OSError as e:
+    assert e.errno == errno.ENOSPC
+else:
+    os._exit(1)
+os.ftruncate(fill, os.fstat(fill).st_size - len(block))
+assert os.pread(fd, 1, 0) == original[:1]
+assert f.encode() not in open("/proc/diff", "rb").read()
+pid = os.fork()
+if not pid:
+    for i, b in enumerate(original):
+        m[i * 4096] = b ^ 1
+    os._exit(1)
+status = os.waitpid(pid, 0)[1]
+os.ftruncate(fill, 0)
+assert status == signal.SIGBUS
+after = os.pread(fd, len(m), 0)[::4096]
+n = sum(x != y for x,y in zip(after, original))
+assert 0 < n < len(original)
+assert after == bytes(b ^ 1 for b in original[:n]) + original[n:]'"#;
+    assert_eq!(in_128_mib(script).exit, Exit::Code(0));
 }
 
 /// RAM's size is `-m`'s, as /proc/meminfo's MemTotal shows it.
@@ -616,9 +639,8 @@ fn in_128_mib(script: &str) -> Outcome {
 }
 
 /// A file from the image is never written where the image is (files.md's
-/// I1): written in its middle, or through a shared mapping, it is copied
-/// whole into RAM first, so the host copies none of the read-only image's
-/// pages; deleted, its copy's frames are freed, and read as zeros after.
+/// I1). Writes use guest RAM, so the host copies no read-only image
+/// pages. Freed frames read as zeros when reused.
 #[test]
 fn image_files_are_copied_not_written() {
     let python = image(&reference("python"));
@@ -700,7 +722,7 @@ mib = lambda: free() >> 10
 before = mib()
 os.remove('/u')
 print(mib() - before)
-open('/a', 'r+b').write(b'y')
+open('/a', 'r+b').write(b'y' * (2 << 20))
 before = mib()
 os.remove('/a')
 links = os.stat('/a2').st_nlink
@@ -734,7 +756,7 @@ print(mapped, same, mib() - before)";
     let mib = |n: &str| n.parse::<i64>().unwrap();
     assert!(mib(unwritten).abs() <= 1, "freed {unwritten} MiB of an unwritten image file");
     let all = MIB - 1..=MIB + 1;
-    assert!(all.contains(&mib(freed)), "freed {freed} MiB of {MIB}");
+    assert_eq!(mib(freed), 2, "only overwritten pages are freed");
     assert!(mib(mapped).abs() <= 1, "freed {mapped} MiB while mapped");
     assert!(all.contains(&mib(unmapped)), "freed {unmapped} MiB of {MIB} once unmapped");
 }

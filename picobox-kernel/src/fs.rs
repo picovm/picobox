@@ -2,7 +2,7 @@
 //! metadata, which merges its layers, at abi's `META`) and is filled in
 //! lazily. A directory is its names in the metadata, read in place, under
 //! the program's changes to them (`Dir`). A file's data stays a layer's
-//! until its first change copies it into RAM (`Pages`). Deleting just
+//! except for pages replaced in RAM (`Pages`). Deleting just
 //! removes the name, so the guest writes no whiteouts.
 use crate::file::as_vnode;
 use crate::frame;
@@ -78,7 +78,8 @@ pub enum Body {
 
 impl Body {
     /// A regular file with no pages yet.
-    pub const EMPTY_FILE: Body = Body::File(Pages::Ram(Vec::new()));
+    pub const EMPTY_FILE: Body =
+        Body::File(Pages::Changed(Ram { prefix: Vec::new(), extra: None }));
 }
 
 /// Where a vnode's name is: the root's; in a directory, by its parent
@@ -219,19 +220,36 @@ impl Dir {
     }
 }
 
-/// A regular file's contents, which mappings of the file map too: its
-/// pages in the image (page-aligned there), never written (I1:
-/// `docs/files.md`), until its first change copies it into RAM's frames; a
-/// new file's are RAM's from the start. Its frames are freed when it is
-/// deleted. Bytes past the end, and pages it has none of, read as zeros.
-/// Its length is its vnode's (`stat.size`).
+/// Unchanged image files also give private mappings a fixed extent.
 pub enum Pages {
-    /// Still the image's: its pages in the image from this one, as many as
-    /// its size has.
     Image(u32),
-    /// Each page's frame, if it has one. Frame 0 is never a page's (it is
-    /// below the kernel's stack), so the option takes no room.
-    Ram(Vec<Option<NonZeroU64>>),
+    Changed(Ram),
+}
+
+/// Sequential writes need only the vector. A distant write leaves the gap
+/// unallocated. Slots in the prefix can become empty on truncate when a
+/// later frame must stay in place for a mapping.
+pub struct Ram {
+    prefix: Vec<Option<NonZeroU64>>,
+    extra: Option<Box<Overlay>>,
+}
+
+/// A missing page reads from the remaining image prefix, then as zeros.
+/// New sparse files have no image pages.
+#[derive(Default)]
+struct Overlay {
+    first: u32,
+    count: u32,
+    dirty: BTreeMap<u64, u64>,
+}
+
+impl Drop for Ram {
+    fn drop(&mut self) {
+        self.prefix.iter().flatten().for_each(|f| frame::release(f.get()));
+        if let Some(extra) = &self.extra {
+            extra.dirty.values().copied().for_each(frame::release);
+        }
+    }
 }
 
 // ## The tree and its vnodes, made and dropped: the metadata, the vnode table, permissions
@@ -383,7 +401,7 @@ impl Vnode {
     /// them.
     fn is_copied(&self) -> bool {
         match &self.body {
-            Body::File(Pages::Ram(frames)) => !frames.is_empty(),
+            Body::File(Pages::Changed(_)) => true,
             Body::Dir(dir) => dir.delta.is_some(),
             _ => false,
         }
@@ -398,15 +416,11 @@ impl Vnode {
 
 impl Drop for Vnode {
     fn drop(&mut self) {
-        // Only a file in RAM has frames to free.
-        if let Body::File(Pages::Ram(frames)) = &self.body {
-            frames.iter().flatten().for_each(|f| frame::release(f.get()));
-        }
         // An image file's vnode's slot is its alone: no other is made of its
         // image inode while it lives (and none once its last name is gone).
         if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
-            // without pinning it (`pin_mut`, `copy_to_ram`) would be lost.
+            // without pinning it (`pin_mut`, `change`) would be lost.
             // One whose last name is gone is never found again.
             let remade = self.stat.nlink > 0 && !self.pinned;
             let kept = self.stat == image_inode(self.ino as u32).stat && !self.is_copied();
@@ -518,7 +532,7 @@ impl Vnode {
         }
         let mut done = 0;
         for (index, in_page, part) in pieces(off, bytes.len()) {
-            let Some(frame) = self.page_for_write(index) else { break };
+            let Some(frame) = self.page_for_write(index, part.len()) else { break };
             frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
             done = part.end;
         }
@@ -530,49 +544,50 @@ impl Vnode {
         Ok(done)
     }
 
-    /// Its frames, with a file still the image's first copied to RAM: its
-    /// first `len` bytes (all, if it is shorter) are copied from the image
-    /// whole, on its first change (a write, a truncate, a write to a shared
-    /// mapping). None, leaving it the image's, if RAM can't hold them.
-    fn copy_to_ram(&mut self, len: u64) -> Option<&mut Vec<Option<NonZeroU64>>> {
+    /// Keep the image as the source for pages that have no RAM frame.
+    fn change(&mut self) -> &mut Ram {
         self.pin();
-        if let Pages::Image(first) = *self.data() {
-            let pages = self.stat.size.min(len).div_ceil(PAGE_SIZE);
-            let mut frames: Vec<Option<NonZeroU64>> = Vec::with_capacity(pages as usize);
-            for index in 0..pages {
-                let Some(frame) = frame::try_alloc(frame::Lifetime::Lasting, false) else {
-                    // All or none: the frames allocated so far go back.
-                    for allocated in frames.into_iter().flatten() {
-                        frame::release(allocated.get());
-                    }
-                    return None;
-                };
-                frame::bytes(frame).copy_from_slice(frame::bytes(frame::image_page(first, index)));
-                frames.push(NonZeroU64::new(frame));
-            }
-            *self.data_mut() = Pages::Ram(frames);
+        if let Some((first, count)) = self.image_extent() {
+            let base = Overlay { first, count, ..Default::default() };
+            *self.data_mut() =
+                Pages::Changed(Ram { prefix: Vec::new(), extra: Some(Box::new(base)) });
         }
-        let Pages::Ram(frames) = self.data_mut() else { unreachable!("copied") };
-        Some(frames)
+        let Pages::Changed(ram) = self.data_mut() else { unreachable!() };
+        ram
     }
 
-    /// Cut or grow it to `len` (ENOSPC if what an image file keeps doesn't
-    /// fit in RAM; EINVAL, as Linux's, for a length negative as a signed one).
     pub fn truncate(&mut self, len: u64) -> Result<()> {
         let len = crate::file::offset(len)?;
-        let frames = self.copy_to_ram(len).ok_or(ENOSPC)?;
-        if let Some(Some(frame)) = frames.get((len / PAGE_SIZE) as usize) {
-            frame::bytes(frame.get())[(len % PAGE_SIZE) as usize..].fill(0);
+        let end = len.div_ceil(PAGE_SIZE);
+        let index = len / PAGE_SIZE;
+        let tail = (len % PAGE_SIZE) as usize;
+        if len < self.stat.size && tail != 0 && self.pages()(index).is_some() {
+            let frame = self.page_for_write(index, 0).ok_or(ENOSPC)?;
+            frame::bytes(frame)[tail..].fill(0);
         }
-        // A frame past the end that a mapping still maps stays, zeroed, so
-        // that the mapping goes on seeing the file if it grows again.
-        for slot in frames.iter_mut().skip(len.div_ceil(PAGE_SIZE) as usize) {
-            let Some(frame) = slot.map(NonZeroU64::get) else { continue };
+        // Keep mapped frames in place so their mappings see later regrowth.
+        let keep = |frame| {
             if frame::has_other_holders(frame) {
                 frame::bytes(frame).fill(0);
+                true
             } else {
-                *slot = None;
                 frame::release(frame);
+                false
+            }
+        };
+        let ram = self.change();
+        for slot in ram.prefix.iter_mut().skip(end as usize) {
+            if slot.is_some_and(|f| !keep(f.get())) {
+                *slot = None;
+            }
+        }
+        if let Some(extra) = &mut ram.extra {
+            extra.count = end.min(extra.count as u64) as u32;
+            if extra.dirty.last_key_value().is_some_and(|(&i, _)| i >= end) {
+                extra.dirty.retain(|&i, f| i < end || keep(*f));
+            }
+            if extra.count == 0 && extra.dirty.is_empty() {
+                ram.extra = None;
             }
         }
         self.stat.size = len;
@@ -580,27 +595,37 @@ impl Vnode {
         Ok(())
     }
 
-    /// Page `index`, made (zeroed) if the file has none, with a file still
-    /// the image's copied to RAM first. None if RAM is all used, so that a
-    /// write is ENOSPC where a program's page ends the run.
-    pub fn page_for_write(&mut self, index: u64) -> Option<u64> {
-        let frames = self.copy_to_ram(self.stat.size)?;
-        let index = index as usize;
-        // The map's slots up to the page are on the heap, whose room used
-        // up ends the run. So a write far past the data (a sparse file) is
-        // ENOSPC instead, as on a full tmpfs, if growing the slots could take
-        // what is left: up to eight times the slots, as the new block's size
-        // class takes up to four times them and its alignment as much again.
-        let may_take = (index as u64 + 1) * 8 * size_of::<u64>() as u64;
-        if index >= frames.capacity() && may_take > crate::heap::left() {
-            missing!("a sparse file's page map past the heap's room (ENOSPC)");
-            return None;
+    /// The stable frame for a write or shared mapping, if RAM permits.
+    /// A full-page store immediately replaces every byte, even on a reused frame.
+    pub fn page_for_write(&mut self, index: u64, replaced: usize) -> Option<u64> {
+        let i = index as usize;
+        let src = self.pages()(index);
+        if let Some(frame) = src.filter(|f| !frame::is_in_image(*f)) {
+            // Move only the page reached, even if a long run follows the gap.
+            if let Pages::Changed(ram) = self.data_mut()
+                && i == ram.prefix.len()
+                && let Some(extra) = &mut ram.extra
+            {
+                extra.dirty.remove(&index);
+                ram.prefix.push(NonZeroU64::new(frame));
+            }
+            return Some(frame);
         }
-        frames.resize(frames.len().max(index + 1), None);
-        if frames[index].is_none() {
-            frames[index] = NonZeroU64::new(frame::try_alloc(frame::Lifetime::Lasting, true)?);
+        // ENOSPC must leave even the first write out of /proc/diff.
+        let preserve = replaced < PAGE_SIZE as usize;
+        let frame = frame::try_alloc(frame::Lifetime::Lasting, preserve && src.is_none())?;
+        if preserve && let Some(src) = src {
+            frame::bytes(frame).copy_from_slice(frame::bytes(src));
         }
-        frames[index].map(NonZeroU64::get)
+        let ram = self.change();
+        if i == ram.prefix.len() {
+            ram.prefix.push(NonZeroU64::new(frame));
+        } else if let Some(slot) = ram.prefix.get_mut(i) {
+            *slot = NonZeroU64::new(frame);
+        } else {
+            ram.extra.get_or_insert_default().dirty.insert(index, frame);
+        }
+        Some(frame)
     }
 
     /// Its first page in the image and how many of its pages are there:
@@ -612,14 +637,22 @@ impl Vnode {
 
     /// Each page `index`, if the file has it: in the image, or a frame, the
     /// file's kind checked once for many pages (a fault's around).
+    #[inline(always)]
     pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
         let (data, size) = (self.data(), self.stat.size);
         move |index| match *data {
             Pages::Image(first) => {
                 (index * PAGE_SIZE < size).then(|| frame::image_page(first, index))
             }
-            Pages::Ram(ref frames) => {
-                frames.get(index as usize).copied().flatten().map(NonZeroU64::get)
+            Pages::Changed(ref ram) => {
+                if let Some(Some(frame)) = ram.prefix.get(index as usize) {
+                    return Some(frame.get());
+                }
+                let extra = ram.extra.as_ref()?;
+                if let Some(&frame) = extra.dirty.get(&index) {
+                    return Some(frame);
+                }
+                (index < extra.count as u64).then(|| frame::image_page(extra.first, index))
             }
         }
     }

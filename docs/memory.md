@@ -70,9 +70,9 @@ for concurrent branches to make private copies of shared pages.
 
 The image is mapped read-only at fixed physical bases (`META` and `LAYERS`; [vmm.md](vmm.md)), with each layer 2 MiB-aligned so the host can map page-cache folios in 2 MiB pages.
 
-- **Copy-on-first-write**: Unmodified image files reference image frames directly (`frame::is_in_image`). The first write, writable shared mapping fault, or truncate copies the file into RAM frames (`fs::Pages`, `fs::Vnode::page_for_write`); truncating to zero copies nothing.
+- **Copy-on-first-write**: Unmodified image files reference image frames directly (`frame::is_in_image`). Changes allocate individual RAM frames ([files.md](files.md#copy-up-and-file-storage)). Truncating to zero copies nothing.
 - **No reference counts**: Image frames are never freed and carry no `FRAMES` entry (`frame::hold`/`release` ignore them; `has_other_holders` is always true).
-- **Space accounting**: Written files and copied image files count against `-m` alongside program memory. When RAM is full, file writes return `ENOSPC`.
+- **Space accounting**: File pages in RAM count against `-m` alongside program memory. When RAM is full, file writes return `ENOSPC`.
 - **Compact vnodes**: Each live image vnode (`fs::Fs.image_vnodes`) is 120 bytes (128-byte heap class), storing a 24-byte `Stat` plus its body, and is evicted once unreferenced and unmodified ([files.md](files.md)).
 
 An idle shell waiting for its first command uses roughly 470 KiB of guest RAM on a busybox image and ~556 KiB on a Python or Django image, regardless of how many files the image contains.
@@ -102,7 +102,7 @@ Pages still in use remain shared copy-on-write after `fork`; writing to a shared
 Each process address space (`Mm`, shared by threads and `vfork` children via `Rc`) pairs a page table with a sorted `Vec` of VMAs. Each VMA stores its range, protections, and a `Map` enum (anonymous, private file, or shared file—keeping flags consistent by construction, at most 56 bytes).
 
 - Lookups use binary search (`overlapping`), and unmaps drain VMAs in place.
-- **`MAP_SHARED` files** map the file's frames writable across processes and `fork`, keeping `mmap`, `read`, and `write` immediately coherent. Read-only fds cannot be mapped or `mprotect`ed writable (`EACCES`, checked via `may_write`).
+- **`MAP_SHARED` files** share RAM frames across processes and `fork`. Already mapped image pages have [separate rules](files.md#vnodes). Read-only fds cannot be mapped or `mprotect`ed writable (`EACCES`, checked via `may_write`).
 - **Shared anonymous memory** is backed by an unlinked internal file (`/dev/zero (deleted)` in `/proc/self/maps`), so it shares naturally across `fork` with its pages in RAM.
 - File offsets past `MAX_LFS_FILESIZE` fail with `EOVERFLOW`.
 
@@ -115,7 +115,7 @@ Each process address space (`Mm`, shared by threads and `vfork` children via `Rc
 Pages are populated on first touch in a single page-table walk to the leaf table:
 
 - **Anonymous**: maps a zeroed RAM frame.
-- **Shared file**: maps the file's frame (allocating a zeroed frame if absent); reads of unmodified image frames map read-only until a write copies the file to RAM.
+- **Shared file**: maps the file's frame (allocating a zeroed frame if absent); reads of an unchanged image file map its pages read-only. A write copies the touched page. A fault beyond the last page raises `SIGBUS`.
 - **Private file (read)**: maps the file's frame read-only (allocating a zeroed frame if below EOF so later file writes become visible, matching Linux).
 - **Fault-around (reads)**: maps up to an aligned 32 KiB window (`FAULT_AROUND`) of present file pages read-only around the faulting page.
 - **Private file (write) or past EOF**: allocates a private copy (zeroed past EOF).

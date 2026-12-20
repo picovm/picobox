@@ -49,8 +49,8 @@ pub enum Map {
     /// vnode. The mapping keeps these even if the file changes later,
     /// unlike Linux's. With no `extent`, a fault goes through the vnode.
     Private { vnode: VnodeRef, offset: u64, extent: Option<(u32, u32)> },
-    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), so the
-    /// mappings, read(), and write() all see one another's changes at once.
+    /// MAP_SHARED maps the file's RAM frames. Image pages mapped before
+    /// the first change keep their old bytes until a write fault.
     /// `may_write` is false for a file open only to read, so the mapping
     /// can't be made writable (EACCES).
     Shared { vnode: VnodeRef, offset: u64, may_write: bool },
@@ -268,6 +268,8 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
         (true, true) => {
             let vnode = new_vnode(S_IFREG | 0o600, Body::EMPTY_FILE);
+            // Anonymous shared memory can grow with mremap.
+            vnode.borrow_mut().stat.size = TASK_SIZE_MAX;
             Map::Shared { vnode, offset: 0, may_write: true }
         }
         (false, _) if past_files => return Err(EOVERFLOW),
@@ -580,7 +582,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     if let Some(frame) = paging::entry_frame(*e) {
         // Already mapped, so this is a write to a read-only page: a copy on
         // write, a page to make writable (a shared mapping's, or one no
-        // longer shared), or a shared mapping's image page, whose file is
+        // longer shared), or a shared mapping's image page, which is
         // copied to RAM below.
         if !write {
             return Err(Fault::Segv);
@@ -621,34 +623,34 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             let mut vnode = vnode.borrow_mut();
             let at = offset + page - vma.start;
             let index = at / PAGE_SIZE;
-            let held = vnode.pages()(index);
-            let in_image = held.is_some_and(frame::is_in_image);
-            // A read of an image page in a shared mapping maps it read-only;
-            // a write then copies the file to RAM (I1), as a read past such a
-            // file's end does (SIGBUS on Linux).
-            if vma.map.is_shared() && (write || !in_image) {
-                // None where RAM can't hold it: the process gets SIGBUS, as
-                // on Linux past a file's end, and the environment goes on.
-                let frame = vnode.page_for_write(index).ok_or(Fault::Bus)?;
-                frame::hold(frame);
-                paging::set_entry(e, page, frame, vma.prot);
-            } else if !write && held.is_none() && at < vnode.stat.size {
-                // A private read of a hole: the file's page, made now and
-                // mapped in place, so a later write through a shared mapping
-                // shows here, as on Linux (Wine's session memory). A file in
-                // the image has every page, so this copies nothing to RAM.
-                vnode.page_for_write(index).ok_or(Fault::Bus)?;
-            } else if write || held.is_none() {
+            let end = vnode.stat.size.div_ceil(PAGE_SIZE);
+            let shared = vma.map.is_shared();
+            if shared && index >= end {
+                return Err(Fault::Bus);
+            }
+            if !shared && (write || index >= end) {
                 let frame = page_frame(true)?;
                 vnode.read(at, frame::bytes(frame));
                 paging::set_entry(e, page, frame, vma.prot);
-                return Ok(());
-            }
-            // A read maps the file's page in place, read-only, with the pages
-            // around it that the file has and that aren't mapped yet. A write
-            // then faults (above).
-            if !write {
+            } else if !write && vnode.image_extent().is_some() {
                 map_around(leaf, page, vma, *offset, vnode.pages());
+            } else {
+                // After a change, even a private read needs a stable frame
+                // so later file writes are visible (Wine's session memory).
+                let frame = vnode.page_for_write(index, 0).ok_or(Fault::Bus)?;
+                if shared {
+                    frame::hold(frame);
+                    paging::set_entry(e, page, frame, vma.prot);
+                }
+                if !write {
+                    let page_of = vnode.pages();
+                    map_around(leaf, page, vma, *offset, |i| {
+                        if i >= end {
+                            return None;
+                        }
+                        page_of(i).filter(|f| !frame::is_in_image(*f))
+                    });
+                }
             }
         }
         Map::Anon => paging::set_entry(e, page, page_frame(true)?, vma.prot),
