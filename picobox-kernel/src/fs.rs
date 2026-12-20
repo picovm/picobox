@@ -78,8 +78,7 @@ pub enum Body {
 
 impl Body {
     /// A regular file with no pages yet.
-    pub const EMPTY_FILE: Body =
-        Body::File(Pages::Changed(Ram { prefix: Vec::new(), extra: None }));
+    pub const EMPTY_FILE: Body = Body::File(Pages::Mutable(PageMap { .. }));
 }
 
 /// Where a vnode's name is: the root's; in a directory, by its parent
@@ -223,31 +222,24 @@ impl Dir {
 /// Unchanged image files also give private mappings a fixed extent.
 pub enum Pages {
     Image(u32),
-    Changed(Ram),
+    Mutable(PageMap),
 }
 
-/// Sequential writes need only the vector. A distant write leaves the gap
-/// unallocated. Slots in the prefix can become empty on truncate when a
-/// later frame must stay in place for a mapping.
-pub struct Ram {
-    prefix: Vec<Option<NonZeroU64>>,
-    extra: Option<Box<Overlay>>,
+/// A RAM frame overrides its image page. Missing pages beyond the retained
+/// image extent read as zeros. Sequential writes need only the vector.
+pub struct PageMap {
+    image_start: u32 = 0,
+    image_pages: u32 = 0,
+    dense: Vec<Option<NonZeroU64>> = Vec::new(),
+    #[expect(clippy::box_collection, reason = "an inline tree moves every vnode past 128 bytes")]
+    sparse: Option<Box<BTreeMap<u64, u64>>> = None,
 }
 
-/// A missing page reads from the remaining image prefix, then as zeros.
-/// New sparse files have no image pages.
-#[derive(Default)]
-struct Overlay {
-    first: u32,
-    count: u32,
-    dirty: BTreeMap<u64, u64>,
-}
-
-impl Drop for Ram {
+impl Drop for PageMap {
     fn drop(&mut self) {
-        self.prefix.iter().flatten().for_each(|f| frame::release(f.get()));
-        if let Some(extra) = &self.extra {
-            extra.dirty.values().copied().for_each(frame::release);
+        self.dense.iter().flatten().for_each(|f| frame::release(f.get()));
+        if let Some(sparse) = &self.sparse {
+            sparse.values().copied().for_each(frame::release);
         }
     }
 }
@@ -401,7 +393,7 @@ impl Vnode {
     /// them.
     fn is_copied(&self) -> bool {
         match &self.body {
-            Body::File(Pages::Changed(_)) => true,
+            Body::File(Pages::Mutable(_)) => true,
             Body::Dir(dir) => dir.delta.is_some(),
             _ => false,
         }
@@ -420,7 +412,7 @@ impl Drop for Vnode {
         // image inode while it lives (and none once its last name is gone).
         if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
-            // without pinning it (`pin_mut`, `change`) would be lost.
+            // without pinning it (`pin_mut`, `pages_mut`) would be lost.
             // One whose last name is gone is never found again.
             let remade = self.stat.nlink > 0 && !self.pinned;
             let kept = self.stat == image_inode(self.ino as u32).stat && !self.is_copied();
@@ -545,15 +537,13 @@ impl Vnode {
     }
 
     /// Keep the image as the source for pages that have no RAM frame.
-    fn change(&mut self) -> &mut Ram {
+    fn pages_mut(&mut self) -> &mut PageMap {
         self.pin();
-        if let Some((first, count)) = self.image_extent() {
-            let base = Overlay { first, count, ..Default::default() };
-            *self.data_mut() =
-                Pages::Changed(Ram { prefix: Vec::new(), extra: Some(Box::new(base)) });
+        if let Some((image_start, image_pages)) = self.image_extent() {
+            *self.data_mut() = Pages::Mutable(PageMap { image_start, image_pages, .. });
         }
-        let Pages::Changed(ram) = self.data_mut() else { unreachable!() };
-        ram
+        let Pages::Mutable(pages) = self.data_mut() else { unreachable!() };
+        pages
     }
 
     pub fn truncate(&mut self, len: u64) -> Result<()> {
@@ -575,19 +565,19 @@ impl Vnode {
                 false
             }
         };
-        let ram = self.change();
-        for slot in ram.prefix.iter_mut().skip(end as usize) {
+        let pages = self.pages_mut();
+        for slot in pages.dense.iter_mut().skip(end as usize) {
             if slot.is_some_and(|f| !keep(f.get())) {
                 *slot = None;
             }
         }
-        if let Some(extra) = &mut ram.extra {
-            extra.count = end.min(extra.count as u64) as u32;
-            if extra.dirty.last_key_value().is_some_and(|(&i, _)| i >= end) {
-                extra.dirty.retain(|&i, f| i < end || keep(*f));
+        pages.image_pages = end.min(pages.image_pages as u64) as u32;
+        if let Some(sparse) = &mut pages.sparse {
+            if sparse.last_key_value().is_some_and(|(&i, _)| i >= end) {
+                sparse.retain(|&i, f| i < end || keep(*f));
             }
-            if extra.count == 0 && extra.dirty.is_empty() {
-                ram.extra = None;
+            if sparse.is_empty() {
+                pages.sparse = None;
             }
         }
         self.stat.size = len;
@@ -602,12 +592,12 @@ impl Vnode {
         let src = self.pages()(index);
         if let Some(frame) = src.filter(|f| !frame::is_in_image(*f)) {
             // Move only the page reached, even if a long run follows the gap.
-            if let Pages::Changed(ram) = self.data_mut()
-                && i == ram.prefix.len()
-                && let Some(extra) = &mut ram.extra
+            if let Pages::Mutable(pages) = self.data_mut()
+                && i == pages.dense.len()
+                && let Some(sparse) = &mut pages.sparse
             {
-                extra.dirty.remove(&index);
-                ram.prefix.push(NonZeroU64::new(frame));
+                sparse.remove(&index);
+                pages.dense.push(NonZeroU64::new(frame));
             }
             return Some(frame);
         }
@@ -617,13 +607,13 @@ impl Vnode {
         if preserve && let Some(src) = src {
             frame::bytes(frame).copy_from_slice(frame::bytes(src));
         }
-        let ram = self.change();
-        if i == ram.prefix.len() {
-            ram.prefix.push(NonZeroU64::new(frame));
-        } else if let Some(slot) = ram.prefix.get_mut(i) {
+        let pages = self.pages_mut();
+        if i == pages.dense.len() {
+            pages.dense.push(NonZeroU64::new(frame));
+        } else if let Some(slot) = pages.dense.get_mut(i) {
             *slot = NonZeroU64::new(frame);
         } else {
-            ram.extra.get_or_insert_default().dirty.insert(index, frame);
+            pages.sparse.get_or_insert_default().insert(index, frame);
         }
         Some(frame)
     }
@@ -644,15 +634,15 @@ impl Vnode {
             Pages::Image(first) => {
                 (index * PAGE_SIZE < size).then(|| frame::image_page(first, index))
             }
-            Pages::Changed(ref ram) => {
-                if let Some(Some(frame)) = ram.prefix.get(index as usize) {
+            Pages::Mutable(ref pages) => {
+                if let Some(Some(frame)) = pages.dense.get(index as usize) {
                     return Some(frame.get());
                 }
-                let extra = ram.extra.as_ref()?;
-                if let Some(&frame) = extra.dirty.get(&index) {
-                    return Some(frame);
+                if let Some(frame) = pages.sparse.as_ref().and_then(|s| s.get(&index)) {
+                    return Some(*frame);
                 }
-                (index < extra.count as u64).then(|| frame::image_page(extra.first, index))
+                (index < pages.image_pages as u64)
+                    .then(|| frame::image_page(pages.image_start, index))
             }
         }
     }

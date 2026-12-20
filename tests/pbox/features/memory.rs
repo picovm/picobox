@@ -481,7 +481,15 @@ os.ftruncate(fd, far + 1)
 assert os.pread(fd, 1, far) == bytes(1)
 assert m[8193] == 0
 os.pwrite(fd, b'y', 8193)
-assert m[8193] == 121";
+assert m[8193] == 121
+
+fd = os.open('/usr/local/lib/libpython3.15.so.1.0', os.O_RDWR)
+base = os.pread(fd, 12288, 0)
+os.pwrite(fd, bytes(4096), 8192)
+assert os.pread(fd, 12288, 0) == base[:8192] + bytes(4096)
+os.ftruncate(fd, 4096)
+os.ftruncate(fd, 12288)
+assert os.pread(fd, 12288, 0) == base[:4096] + bytes(8192)";
     assert_eq!(python(script).exit, Exit::Code(0));
 }
 

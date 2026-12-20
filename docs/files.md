@@ -37,10 +37,15 @@ other bytes. A full-page write skips reading the old page. Truncation caps
 the image extent and clears the tail of a retained partial page so regrowth
 cannot reveal discarded image bytes.
 
-Sequential writes append frame slots to a vector. A write beyond that
-prefix uses a B-tree keyed by page number. Filling the gap moves existing
-frames into the vector as it reaches them. The tree and image extent
-share one optional allocation, absent for ordinary dense new files.
+An unchanged file stores just its starting image page. New and modified
+files use one `PageMap`. Its `dense` vector indexes pages from zero.
+A write beyond that prefix creates a `sparse` tree keyed by page number.
+Filling a gap moves existing frames into the vector as writes reach them.
+Both indexes refer to the same file. Rewriting a page reuses its frame.
+
+The first `image_pages` pages fall back to the image at `image_start`.
+For a new file that count is zero. A page of zeros written by a program
+is still a RAM page and hides any underlying image bytes.
 
 #### Directories, paths, and vnode lifetime
 
@@ -350,10 +355,10 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | Contiguous extent (`picobox_abi::image::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::change`) | RAM overrides and retained image extent (`Pages::Changed`) |
+| **File data** | Contiguous extent (`picobox_abi::image::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::pages_mut`) | RAM overrides and retained image extent (`Pages::Mutable`) |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
-| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::change`), pinning the vnode | Mutable `Vnode` stat |
+| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::pages_mut`), pinning the vnode | Mutable `Vnode` stat |
 
 Three invariants govern image access, copy-up, and checkpointing:
 
