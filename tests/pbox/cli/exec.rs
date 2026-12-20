@@ -227,6 +227,31 @@ fn exec_t_without_a_tty() {
     assert_eq!(t.status.code(), Some(0));
 }
 
+/// The background entrypoint's variables and a command's, each set once:
+/// its own, the environment's it doesn't set (PATH_X sets no PATH), then
+/// Docker's defaults, HOME its own user's.
+#[test]
+fn variables_are_set_once() {
+    let script = "env > /tmp/part; mv /tmp/part /tmp/entry";
+    let set = ["-e", "A=env", "-e", "PATH=/bin"];
+    let env = Stopping::run(&[&set[..], &[&reference("busybox"), "sh", "-c", script]].concat());
+    let sorted = |shown: Output| {
+        assert!(shown.status.success(), "{shown:?}");
+        let shown = String::from_utf8(shown.stdout).unwrap();
+        let of_the_shell = |var: &&str| var.starts_with("SHLVL=") || var.starts_with("PWD=");
+        let mut vars: Vec<_> = shown.lines().filter(|var| !of_the_shell(var)).collect();
+        vars.sort();
+        vars.join(" ")
+    };
+    let written = "until [ -e /tmp/entry ]; do sleep 0.01; done; cat /tmp/entry";
+    let entry = sorted(exec_within(10, &env, &["sh", "-c", written]));
+    assert_eq!(entry, "A=env HOME=/root HOSTNAME=picobox PATH=/bin");
+    let mut command = pbox_command();
+    command.args(["exec", "-u", "1000:1000", "-e", "A=own", "-e", "PATH_X=1", &env, "env"]);
+    let command = sorted(command.output().unwrap());
+    assert_eq!(command, "A=own HOME=/ HOSTNAME=picobox PATH=/bin PATH_X=1");
+}
+
 /// `pbox exec -t`'s command has a TERM, as tmux needs: as docker does,
 /// `xterm` unless the environment or `-e` sets one, never the client's;
 /// without `-t`, none.

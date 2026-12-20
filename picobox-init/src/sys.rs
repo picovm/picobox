@@ -10,7 +10,7 @@ pub const CONTROL: usize = 0;
 
 /// The C string at `s`, without its NUL.
 pub fn cstr<'a>(s: *const u8) -> &'a [u8] {
-    // SAFETY: every string here is NUL-ended (a payload's).
+    // SAFETY: every string here is NUL-ended (a payload's, or init's own).
     unsafe { core::ffi::CStr::from_ptr(s.cast()).to_bytes() }
 }
 

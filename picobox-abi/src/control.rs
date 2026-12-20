@@ -68,6 +68,7 @@ impl<'a> Command<'a> {
     }
 }
 
-/// The PATH init sets when the entrypoint's variables leave it out,
-/// Docker's.
-pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// The PATH variable a program gets when neither its own nor the
+/// entrypoint's variables set one, Docker's.
+pub const DEFAULT_PATH: &core::ffi::CStr =
+    c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";

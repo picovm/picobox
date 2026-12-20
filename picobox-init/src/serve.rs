@@ -1,9 +1,9 @@
 //! `pbox run -d`'s pid 1: the commands, their stdin, terminals and
 //! signals, and the orphans' reaping.
 
-use crate::Memory;
 use crate::spawn::*;
 use crate::sys::*;
+use crate::{MOST_STRINGS, Memory};
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -25,8 +25,7 @@ struct Child {
 /// `pbox run -d`'s pid 1: the entrypoint (if any) in the background, then each
 /// EXEC's command, its end said on CONTROL, STDIN messages fed to it;
 /// orphans reaped; at CONTROL's end (a stop), the VM's end at once.
-/// `home_set`: whether the environment's own variables set HOME.
-pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
+pub fn serve(memory: &mut Memory) -> ! {
     // SIGCHLD ends ppoll's wait (with a handler: ignored, it wouldn't);
     // SIGPIPE a write to a pipe whose command has gone. Both blocked but
     // in ppoll; a child unblocks them before its exec.
@@ -37,85 +36,105 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
     syscall!(__NR_rt_sigaction, SIGCHLD, action.as_ptr(), 0, 8);
     syscall!(__NR_fcntl, CONTROL, F_SETFL, O_NONBLOCK);
     let null = syscall!(__NR_open, c"/dev/null".as_ptr(), O_RDWR | O_CLOEXEC) as usize;
-    let (argv, base_env) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
-    let cwd = c"".as_ptr().cast();
-    let user = &memory.entry_user;
-    let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null), user };
     if memory.argv[0] != 0 {
-        spawn(&entry, &mut memory.stack);
+        let user = &memory.entry_user;
+        let defaults = defaults(user, &memory.hostname, false);
+        variables(&mut memory.envp, 0, &memory.base_env, &defaults);
+        let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
+        let (cwd, stdio) = (c"".as_ptr().cast(), Stdio::Null(null));
+        spawn(&Spawn { argv, envp, cwd, stdio, user }, &mut memory.stack);
     }
-    let base_envc = memory.base_env.iter().position(|&p| p == 0).unwrap();
     let mut running: Option<Child> = None;
     loop {
-        let mut status = 0u32;
-        loop {
-            let pid = syscall!(__NR_wait4, !0, &raw mut status, WNOHANG);
-            if pid <= 0 {
-                break;
-            }
-            if let Some(mut command) = running.take_if(|command| command.pid == pid) {
-                // Its stdin's pipe closed; what its terminal still shows
-                // sent first.
-                end_input(&mut command);
-                end_terminal(&mut command);
-                let code = match status & 0x7f {
-                    0 => (status >> 8) & 0xff,
-                    sig => 128 + sig,
-                };
-                exited(code);
-            }
-        }
+        reap(&mut running);
         // CONTROL read before any wait, so that its RECV's none yet is the
-        // last response before the idle wait; read while a STDIN message is
-        // fed too, so a SIGNAL never waits behind stdin a command doesn't
-        // take (the host sends the next STDIN only once this one is taken).
-        let feeding = running.as_ref().is_some_and(|command| !command.feeding.is_empty());
-        let mut head = [0u8; HEAD];
-        let got = syscall!(__NR_read, CONTROL, head.as_mut_ptr(), HEAD);
-        if got == 0 {
-            exit(0)
+        // last response before the idle wait.
+        if !take_message(memory, &mut running, null) {
+            wait(&mut running, &memory.chunk);
         }
-        if got > 0 {
-            read_exact(&mut head[got as usize..]);
-            let len = payload_len(&head);
-            match (head[0], &mut running) {
-                (EXEC, None) => running = start(memory, len, base_envc, home_set, null),
-                (STDIN, Some(command)) if len == 0 => {
-                    end_input(command);
-                    taken();
-                }
-                (STDIN, Some(command)) if !feeding => {
-                    read_exact(&mut memory.chunk[..len]);
-                    command.feeding = 0..len;
-                    feed(command, &memory.chunk);
-                }
-                (SIGNAL, Some(command)) if len == 4 => {
-                    let mut signal = [0u8; 4];
-                    read_exact(&mut signal);
-                    signal_group(command.pid, u32::from_le_bytes(signal) as usize);
-                }
-                _ => drop_bytes(len),
-            }
-            continue;
+    }
+}
+
+/// Every child that has ended reaped, and the command's end said if it is
+/// among them.
+fn reap(running: &mut Option<Child>) {
+    let mut status = 0u32;
+    loop {
+        let pid = syscall!(__NR_wait4, !0, &raw mut status, WNOHANG);
+        if pid <= 0 {
+            return;
         }
-        // Nothing yet (EAGAIN): wait for it, room in the pipe, what a
-        // terminal shows, or a child's end (EINTR).
-        let pipe = running.as_ref().filter(|_| feeding).and_then(|command| command.stdin);
-        let master = running.as_ref().and_then(|command| command.master);
-        let mut fds = [
-            pollfd(CONTROL as i32, POLLIN),
-            pollfd(pipe.map_or(-1, |fd| fd as i32), POLLOUT),
-            pollfd(master.map_or(-1, |fd| fd as i32), POLLIN),
-        ];
-        let unmasked: u64 = 0;
-        syscall!(__NR_ppoll, fds.as_mut_ptr(), 3, 0, &raw const unmasked, 8);
-        let Some(command) = &mut running else { continue };
-        if fds[1].revents != 0 {
+        if let Some(mut command) = running.take_if(|command| command.pid == pid) {
+            // Its stdin's pipe closed; what its terminal still shows
+            // sent first.
+            end_input(&mut command);
+            end_terminal(&mut command);
+            let code = match status & 0x7f {
+                0 => (status >> 8) & 0xff,
+                sig => 128 + sig,
+            };
+            exited(code);
+        }
+    }
+}
+
+/// CONTROL's next message done: false if none is there yet; CONTROL's
+/// end ends init. Read
+/// while a STDIN message is fed too, so a SIGNAL never waits behind stdin
+/// a command doesn't take (the host sends the next STDIN only once this
+/// one is taken).
+fn take_message(memory: &mut Memory, running: &mut Option<Child>, null: usize) -> bool {
+    let mut head = [0u8; HEAD];
+    let got = syscall!(__NR_read, CONTROL, head.as_mut_ptr(), HEAD);
+    if got == 0 {
+        exit(0)
+    }
+    if got < 0 {
+        return false;
+    }
+    read_exact(&mut head[got as usize..]);
+    let len = payload_len(&head);
+    match (head[0], running) {
+        (EXEC, running @ None) => *running = start(memory, len, null),
+        (STDIN, Some(command)) if len == 0 => {
+            end_input(command);
+            taken();
+        }
+        (STDIN, Some(command)) if command.feeding.is_empty() => {
+            read_exact(&mut memory.chunk[..len]);
+            command.feeding = 0..len;
             feed(command, &memory.chunk);
         }
-        if fds[2].revents != 0 {
-            show(command);
+        (SIGNAL, Some(command)) if len == 4 => {
+            let mut signal = [0u8; 4];
+            read_exact(&mut signal);
+            signal_group(command.pid, u32::from_le_bytes(signal) as usize);
         }
+        _ => drop_bytes(len),
+    }
+    true
+}
+
+/// Wait for CONTROL, room in the command's pipe for what is fed, what its
+/// terminal shows, or a child's end (EINTR); then feed and show.
+fn wait(running: &mut Option<Child>, chunk: &[u8]) {
+    let command = running.as_ref();
+    let fed = command.filter(|command| !command.feeding.is_empty());
+    let pipe = fed.and_then(|command| command.stdin);
+    let master = command.and_then(|command| command.master);
+    let mut fds = [
+        pollfd(CONTROL as i32, POLLIN),
+        pollfd(pipe.map_or(-1, |fd| fd as i32), POLLOUT),
+        pollfd(master.map_or(-1, |fd| fd as i32), POLLIN),
+    ];
+    let unmasked: u64 = 0;
+    syscall!(__NR_ppoll, fds.as_mut_ptr(), 3, 0, &raw const unmasked, 8);
+    let Some(command) = running else { return };
+    if fds[1].revents != 0 {
+        feed(command, chunk);
+    }
+    if fds[2].revents != 0 {
+        show(command);
     }
 }
 
@@ -131,13 +150,7 @@ fn signal_group(pid: isize, signal: usize) {
 /// An EXEC's command started, its message `len` long: None if it can't be
 /// (too many strings or a bad message: 126, as E2BIG's; its user not
 /// found: 1, as docker exec's, its error on stderr).
-fn start(
-    memory: &mut Memory,
-    len: usize,
-    base_envc: usize,
-    home_set: bool,
-    null: usize,
-) -> Option<Child> {
+fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     if len > memory.exec.len() {
         drop_bytes(len);
         return exited(126);
@@ -148,19 +161,15 @@ fn start(
     };
     let terminal = command.flags & TERMINAL != 0;
     let envc = command.envc;
-    // More pointers than its arrays hold, the environment's variables, its
-    // user's HOME and a terminal's TERM too.
-    let most_envc = envc + base_envc + 1 + usize::from(terminal);
-    let too_many = command.argc >= memory.argv.len() || most_envc >= memory.envp.len();
-    if too_many {
+    // More strings than an exec takes (E2BIG): `envp` has room for that
+    // many of its own, as many of the environment's, and the defaults.
+    if command.argc > MOST_STRINGS || envc > MOST_STRINGS {
         return exited(126);
     }
     let Some((cwd, user)) = parse(command, &mut memory.argv, &mut memory.envp) else {
         return exited(126);
     };
-    let mut n = envc;
-    // Its user's, if it names one, else the entrypoint's; and that user's
-    // HOME, unless its variables or the environment's set one.
+    // Its user, if it names one, else the entrypoint's.
     let user = if user.is_empty() {
         &memory.entry_user
     } else {
@@ -170,28 +179,8 @@ fn start(
         memory.user = found;
         &memory.user
     };
-    if !home_set && !has_var(&memory.envp[..envc], b"HOME=") {
-        memory.envp[n] = user.home.as_ptr() as usize;
-        n += 1;
-    }
-    // Its variables, then the environment's it doesn't set.
-    let own = n;
-    for i in 0..base_envc {
-        let var = cstr(memory.base_env[i] as *const u8);
-        let name = &var[..var.iter().position(|&b| b == b'=').map_or(var.len(), |i| i + 1)];
-        if !has_var(&memory.envp[..own], name) {
-            memory.envp[n] = memory.base_env[i];
-            n += 1;
-        }
-    }
-    // A terminal's TERM, as tmux needs: docker's `xterm` (ncurses-base's, so
-    // in an image's terminfo where a client's may not be), unless its
-    // variables set one.
-    if terminal && !has_var(&memory.envp[..n], b"TERM=") {
-        memory.envp[n] = c"TERM=xterm".as_ptr() as usize;
-        n += 1;
-    }
-    memory.envp[n] = 0;
+    let defaults = defaults(user, &memory.hostname, terminal);
+    variables(&mut memory.envp, envc, &memory.base_env, &defaults);
     // Its stdio a terminal, typed on through a dup of its master; or its
     // stdin a pipe init feeds (or /dev/null if none can be made). `theirs`,
     // the child's end, is closed once it has its own.

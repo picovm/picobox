@@ -159,7 +159,7 @@ fn an_exit_code_cannot_be_forged() {
     served.stop();
 }
 
-/// A command of more strings than an exec takes (each at least its NUL
+/// A command of more arguments or variables than an exec takes (each at least its NUL
 /// and its pointer: ARG_MAX's room) fails alone, E2BIG's 126, as one
 /// whose strings are too long does; the environment goes on.
 #[test]
@@ -168,6 +168,10 @@ fn too_many_arguments_fail_alone() {
     let env = &served.env;
     let many: Vec<&str> = ["true"].into_iter().chain(std::iter::repeat_n("", 240_000)).collect();
     assert_eq!(run(env, "", &many), out("", 126));
+    // More variables than init has room for, its own and the environment's.
+    let many = Exec { env: vec![String::new(); 480_000], ..exec(&["true"]) };
+    let ran = env.exec(&many, ExecOptions::default(), &mut io::sink(), &mut io::sink());
+    assert_eq!(ran.unwrap().code, 126);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }

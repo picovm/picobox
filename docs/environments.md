@@ -164,8 +164,12 @@ environment counts, and the remaining bytes as a borrowed slice.
 Init resolves the user against `/etc/passwd` and `/etc/group` (numeric IDs not
 present in those files are accepted as-is; unknown names fail startup with
 exit code 125). Init itself remains root and drops each command to its user's
-primary gid and uid immediately before `execve`. Missing `PATH`, `HOME`, and
-`HOSTNAME` (`picobox`) variables receive Docker-compatible defaults.
+uid and gid (the group named, else the user's primary one) immediately before
+`execve`.
+
+Every program's variables follow one rule: its own, then the environment's
+that it doesn't set, then Docker's defaults that neither sets: `PATH`, its
+user's `HOME`, `HOSTNAME` (`picobox`), and on a terminal `TERM=xterm`.
 
 - **Foreground (`pbox run`):** Init execs the command directly as pid 1. The
   remainder of `CONTROL` becomes its read-only stdin (writes fail with

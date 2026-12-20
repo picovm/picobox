@@ -1,6 +1,7 @@
 //! A command's process: what it starts from, the vfork, the child's
 //! setup, the PATH search and Docker's exit codes, the parse of its
-//! payload, and Docker's default variables.
+//! payload, and its variables: its own, the environment's, and Docker's
+//! defaults.
 
 use crate::sys::*;
 use crate::user::User;
@@ -77,7 +78,8 @@ pub extern "C" fn child(spawn: &Spawn) -> ! {
 /// runs: 127 none found (or no command), 126 one found that can't run
 /// (one that is no program too: no /bin/sh retry, as runc's).
 fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
-    // SAFETY: argv and envp are NULL-ended arrays of C strings (`parse`),
+    // SAFETY: argv and envp are NULL-ended arrays of C strings (`parse`,
+    // `variables`),
     // each read up to its NULL alone.
     let argv0 = unsafe { *argv };
     if argv0 == 0 {
@@ -137,54 +139,55 @@ pub fn parse<'a>(
     Some((cwd, user))
 }
 
-/// Whether variables `vars` (pointers to their strings) set `name`
-/// (`NAME=`), even empty.
-pub fn has_var(vars: &[usize], name: &[u8]) -> bool {
-    vars.iter().any(|&p| cstr(p as *const u8).starts_with(name))
+/// How many variables `defaults` gives.
+pub const DEFAULTS: usize = 4;
+
+/// What a program gets where nothing sets it, as Docker's: PATH, its
+/// user's HOME, HOSTNAME, and on a terminal TERM, as tmux needs (docker's
+/// `xterm`: ncurses-base's, so in an image's terminfo where a client's
+/// may not be), else a NULL.
+pub fn defaults(user: &User, hostname: &Hostname, terminal: bool) -> [usize; DEFAULTS] {
+    let term = if terminal { c"TERM=xterm".as_ptr() as usize } else { 0 };
+    let (home, hostname) = (user.home.as_ptr() as usize, hostname.as_ptr() as usize);
+    [DEFAULT_PATH.as_ptr() as usize, home, hostname, term]
 }
 
-/// How many variables `defaults` may add.
-pub const DEFAULTS: usize = 3;
-/// Room for the strings `defaults` makes, PATH's and HOSTNAME's: under
-/// 256 bytes together.
-pub const DEFAULTS_ROOM: usize = 256;
-
-/// Docker's defaults after the entrypoint's `envc` variables in `envp`,
-/// each only if they leave it out (one there, even empty, is set): PATH,
-/// HOME (`user`'s, `user.rs`) and HOSTNAME (uname's nodename, as Docker's
-/// hostname). PATH's and HOSTNAME's strings go in `room`.
-pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_ROOM], user: &User) {
-    let mut uts = [0u8; 6 * UTS_FIELD];
-    let mut at = 0;
-    for name in [&b"PATH="[..], b"HOME=", b"HOSTNAME="] {
-        if has_var(&envp[..envc], name) {
-            continue;
-        }
-        let value = match name {
-            b"PATH=" => DEFAULT_PATH.as_bytes(),
-            b"HOME=" => {
-                envp[envc] = user.home.as_ptr() as usize;
-                envc += 1;
-                continue;
+/// A program's variables: after its own, the first `count` of `envp`,
+/// those of `base` (its NULL-ended environment's) it doesn't set, then
+/// the `defaults` neither sets; one set empty is set.
+pub fn variables(envp: &mut [usize], mut count: usize, base: &[usize], defaults: &[usize]) {
+    for vars in [base, defaults] {
+        let set = count;
+        for var in vars.iter().copied().take_while(|&var| var != 0) {
+            if !is_set(&envp[..set], var) {
+                envp[count] = var;
+                count += 1;
             }
-            _ => nodename(&mut uts), // HOSTNAME='s
-        };
-        envp[envc] = room[at..].as_ptr() as usize;
-        envc += 1;
-        for part in [name, value, b"\0"] {
-            room[at..at + part.len()].copy_from_slice(part);
-            at += part.len();
         }
     }
-    envp[envc] = 0;
+    envp[count] = 0;
+}
+
+/// Whether `vars` set the variable `var` names, even empty.
+fn is_set(vars: &[usize], var: usize) -> bool {
+    let var = cstr(var as *const u8);
+    let name = var.split_inclusive(|&b| b == b'=').next().unwrap_or(var);
+    vars.iter().any(|&p| cstr(p as *const u8).starts_with(name))
 }
 
 /// Each of uname's six strings: sysname, nodename, release, version,
 /// machine, domainname.
 const UTS_FIELD: usize = 65;
+const HOSTNAME_NAME: &[u8] = b"HOSTNAME=";
+/// A `HOSTNAME=` variable: the name, uname's nodename and its NUL.
+pub type Hostname = [u8; HOSTNAME_NAME.len() + UTS_FIELD];
 
-/// uname's nodename, `uts` its answer.
-fn nodename(uts: &mut [u8]) -> &[u8] {
+/// The machine's, as Docker's is the container's.
+pub fn hostname() -> Hostname {
+    let mut uts = [0u8; 6 * UTS_FIELD];
     syscall!(__NR_uname, uts.as_mut_ptr());
-    cstr(uts[UTS_FIELD..].as_ptr())
+    let mut hostname = [0; size_of::<Hostname>()];
+    hostname[..HOSTNAME_NAME.len()].copy_from_slice(HOSTNAME_NAME);
+    hostname[HOSTNAME_NAME.len()..].copy_from_slice(&uts[UTS_FIELD..][..UTS_FIELD]);
+    hostname
 }

@@ -24,7 +24,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::control::*;
 use serve::serve;
-use spawn::{DEFAULTS, DEFAULTS_ROOM, Spawn, Stdio, child, defaults, has_var, parse};
+use spawn::*;
 use sys::*;
 use user::User;
 
@@ -36,20 +36,22 @@ const MOST_STRINGS: usize = ROOM / 9;
 /// What init keeps, in its .bss (beside its code, so no page tables of its
 /// own): the entrypoint's EXEC, a later EXEC, a chunk of stdin on its way
 /// to a pipe (or a passwd or group file), the pointer arrays an exec
-/// takes, a child's stack, and the users. The fields' order is fixed
-/// (`repr(C)`) so a foreground entrypoint's `argv` and `entry` start in the
-/// leaf table of init's code, and its exec frees no other.
+/// takes, a child's stack, the users, and the HOSTNAME variable. The
+/// fields' order is fixed (`repr(C)`) so a foreground entrypoint's `argv`
+/// and `entry` start in the leaf table of init's code, and its exec frees
+/// no other.
 #[repr(C)]
 struct Memory {
     argv: [usize; MOST_STRINGS + DEFAULTS + 2],
     entry: [u8; EXEC_PREFIX + ROOM],
     exec: [u8; EXEC_PREFIX + ROOM],
     chunk: [u8; MOST_STDIN],
-    base_env: [usize; MOST_STRINGS + DEFAULTS + 1],
+    base_env: [usize; MOST_STRINGS + 1],
     envp: [usize; 2 * MOST_STRINGS + DEFAULTS + 1],
     stack: [u8; 1 << 16],
     entry_user: User,
     user: User,
+    hostname: Hostname,
 }
 
 #[unsafe(naked)]
@@ -87,12 +89,11 @@ extern "C" fn main(sp: *const usize) -> ! {
     // A user not found fails the start, as docker's run (125).
     let Ok(user) = user::find(user, &mut memory.chunk) else { exit(125) };
     memory.entry_user = user;
-    // Whether the image's variables set HOME: then every command has
-    // theirs, whatever its user.
-    let home_set = has_var(&envp[..envc], b"HOME=");
-    // On main's stack: main never returns, so they outlive every exec.
-    let mut room = [0u8; DEFAULTS_ROOM];
-    defaults(envp, envc, &mut room, &memory.entry_user);
+    memory.hostname = hostname();
+    if !background {
+        let defaults = defaults(&memory.entry_user, &memory.hostname, false);
+        variables(envp, envc, &[], &defaults);
+    }
     let envp = envp.as_ptr();
     // The environment's directory, made if missing, as Docker's WORKDIR
     // (most images' is there: one chdir).
@@ -107,7 +108,7 @@ extern "C" fn main(sp: *const usize) -> ! {
         exit(125) // as Docker's run refusing a bad workdir
     }
     if background {
-        serve(memory, home_set)
+        serve(memory)
     }
     // In the foreground: its program in init's place, the rest of CONTROL
     // its stdin, opened again read-only, so a write to it fails (EBADF) as
