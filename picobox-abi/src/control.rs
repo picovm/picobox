@@ -4,6 +4,9 @@
 //! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, SIGNAL) and
 //! takes init's (STDIN, EXITED).
 
+use alloc::string::String;
+use alloc::vec::Vec;
+
 /// A message's head: its type and its payload's length.
 pub const HEAD: usize = 5;
 
@@ -15,7 +18,8 @@ pub const EXEC: u8 = b'x';
 /// serves the EXECs after it; without it, exec'd in init's place.
 pub const BACKGROUND: u8 = 1;
 /// A later command's flag: on a pseudo-terminal, its stdio and controlling
-/// terminal.
+/// terminal. The top bit is taken too, by the API socket's EXECs
+/// (picobox-client's `COUNTED`), and never reaches init.
 pub const TERMINAL: u8 = 2;
 /// Bytes of stdin for the command running; empty, the end of its input.
 /// Init's, always empty: the host's last STDIN taken (written whole to the
@@ -65,6 +69,24 @@ impl<'a> Command<'a> {
         let argc = u32::from_le_bytes(*argc) as usize;
         let envc = u32::from_le_bytes(*envc) as usize;
         Some(Self { flags, argc, envc, strings })
+    }
+
+    /// An EXEC whole, its head too, whose payload `read` reads.
+    pub fn message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[String]) -> Vec<u8> {
+        let vectors = argv.iter().chain(env).map(String::as_str);
+        let strings = [cwd, user].into_iter().chain(vectors);
+        let bytes: usize = strings.clone().map(|s| s.len() + 1).sum();
+        let len = EXEC_PREFIX + bytes;
+        let mut message = Vec::with_capacity(HEAD + len);
+        message.extend(head(EXEC, len));
+        message.push(flags);
+        message.extend((argv.len() as u32).to_le_bytes());
+        message.extend((env.len() as u32).to_le_bytes());
+        for s in strings {
+            message.extend_from_slice(s.as_bytes());
+            message.push(0);
+        }
+        message
     }
 }
 
