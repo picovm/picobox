@@ -23,6 +23,14 @@ fn rust_client() {
         return;
     }
     let dir = picobox::data_dir();
+    let kept = Run { image: reference("busybox"), ..Run::default() }.start().unwrap().keep();
+    let pid = kept.status().unwrap().pid;
+    let name = kept.name().to_owned();
+    drop(kept);
+    picobox::Env::open(&dir, &name).unwrap().stop().unwrap();
+    tests_common::wait_for("kept child reaped", || {
+        tests_common::stat_fields(pid).is_none().then_some(())
+    });
     let journal = dir.join("sdk").to_str().unwrap().to_owned();
     let vm = Run {
         image: reference("busybox"),

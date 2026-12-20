@@ -352,8 +352,11 @@ pub trait Source {
     where
         Self: Sized,
     {
-        // Not dropped: a child's server ends with the thread it holds.
-        mem::forget(self.socket().hold(Server::Borrowed));
+        if self.socket().opener == process::id()
+            && let Server::Child(launched) = self.socket().hold(Server::Borrowed)
+        {
+            let _ = launched.spawner.send(launched.child);
+        }
         self
     }
 

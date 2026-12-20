@@ -52,7 +52,8 @@ A handle knows whether its process made the server. One from a start, a
 branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
 it if it doesn't take the stop, and reaping it if it is a child. In a
 process forked from the maker it stops nothing. `Source::keep` leaves the
-server running instead, as `pbox branch` and `pbox snapshot` do. A handle
+server running instead, as `pbox branch` and `pbox snapshot` do. A kept
+child is reaped by its spawning thread once it exits. A handle
 found by name (`Env::open`) stops its server only by `Source::stop`.
 
 Linux ends a server started with `--end-with` when the *thread* that

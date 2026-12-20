@@ -51,10 +51,10 @@ pub enum Request {
 /// A `pbox` asked for a server.
 pub(crate) struct Launched {
     pub(crate) child: Child,
-    /// Ends, as it is dropped, the thread that spawned `child`: Linux ends
+    /// Hand a kept child back to its spawning thread to reap. Linux ends
     /// a server with the thread that spawned it (PR_SET_PDEATHSIG), and a
     /// caller's may end before the server should.
-    _spawner: Sender<()>,
+    pub(crate) spawner: Sender<Child>,
 }
 
 /// How a kind of server is opened by name: `Env::open`, `Snapshot::open`.
@@ -99,16 +99,18 @@ impl Request {
         pbox.args(["api", "--end-with"]).arg(process::id().to_string());
         pbox.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let (spawned, child) = mpsc::channel();
-        let (spawner, ended) = mpsc::channel::<()>();
+        let (spawner, kept) = mpsc::channel::<Child>();
         thread::Builder::new().spawn(move || {
             let _ = spawned.send(pbox.spawn());
-            let _ = ended.recv();
+            if let Ok(mut child) = kept.recv() {
+                let _ = child.wait();
+            }
         })?;
         let failed = |e| io::Error::other(format!("pbox not started: {e}"));
         let mut child = child.recv().unwrap().map_err(failed)?;
         // One that has ended already says why on stderr.
         let _ = writeln!(child.stdin.take().unwrap(), "{request}");
-        Ok(Launched { child, _spawner: spawner })
+        Ok(Launched { child, spawner })
     }
 }
 
