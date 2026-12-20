@@ -27,11 +27,12 @@ required-features = ["cli"]
 name = "pbox-oci"
 path = "src/bin/pbox-oci.rs"
 test = false
-required-features = ["cli"]
+required-features = ["oci"]
 
 [features]
-default = ["cli"]
-cli = ["dep:libc", "dep:serde_json", "dep:picobox-abi", "dep:picobox-runtime", "dep:picobox-vmm", "dep:picobox-oci"]
+default = ["cli", "oci"]
+oci = ["dep:picobox-oci", "dep:picobox-runtime"]
+cli = ["dep:libc", "dep:serde_json", "dep:picobox-abi", "dep:picobox-runtime", "dep:picobox-vmm"]
 
 [dependencies]
 picobox-client.workspace = true

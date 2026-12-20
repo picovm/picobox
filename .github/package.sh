@@ -64,6 +64,7 @@ echo "${commit#pbox }" >"$prebuilt/commit"
 cd "$stage"
 export CARGO_TARGET_DIR="$stage/target"
 cargo +stable check -p picobox --lib --no-default-features
+cargo +stable check -p picobox --no-default-features --features cli --bin pbox
 cargo +stable package --workspace
 ls -l target/package/*.crate
 cargo +stable build --release -p picobox --bins --message-format=json >"$dir/stage.json"

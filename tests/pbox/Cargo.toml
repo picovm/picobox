@@ -10,8 +10,8 @@ publish.workspace = true
 
 # pbox's own tests, a directory a kind and a test binary a directory,
 # named after it, but where a test needs a process of its own (said at
-# each): features/, pbox's features; cli/, the `pbox` command; docs/,
-# the documents' links; stress/, stress-ng in an environment; fuzz/,
+# each): features/, pbox's features; cli/, the `pbox` command;
+# stress/, stress-ng in an environment; fuzz/,
 # Trinity on the kernel (fuzz_kernel).
 [[test]]
 name = "features"
@@ -48,10 +48,6 @@ path = "cli/output.rs"
 [[test]]
 name = "teardown"
 path = "cli/teardown.rs"
-
-[[test]]
-name = "docs"
-path = "docs/links.rs"
 
 [[test]]
 name = "stress"

@@ -13,10 +13,9 @@
 #   fuzz-kernel [s]  Trinity, a syscall fuzzer, on the debug
 #     [seed]         kernel (the first run builds its image)       2 min
 #   stress [s]       stress-ng in rounds in an environment         1 min
-# The tiers that run the system are crates of tests/: syscalls
-# tests/syscalls, images tests/images, features and cli tests/pbox (with
-# unit's docs, fuzz-kernel and stress);
-# tests/common is what they share.
+# tests/syscalls and tests/images have their own tiers. tests/pbox covers
+# features, cli, fuzz-kernel and stress. They share tests/common. Run
+# tests/docs alone with cargo test --test docs, without building a VM.
 # A tier builds first, then runs its test binaries at once, each one's
 # output shown if it fails; a case that measures the host runs last, alone.
 # Slow, internet and native-output cases are #[ignore]d: run them with

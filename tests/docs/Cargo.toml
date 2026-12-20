@@ -1,0 +1,12 @@
+[package]
+name = "tests-docs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[test]]
+name = "docs"
+path = "links.rs"
+
+[lints]
+workspace = true

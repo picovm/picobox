@@ -122,7 +122,7 @@ fn expected(name: &str) -> Outcome {
     Outcome { output: output.into(), exit: Exit::Code(code) }
 }
 
-const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/expected");
+const EXPECTED: &str = "expected";
 
 /// An output as its file keeps it: past 64 KiB (bigwrite's), its length
 /// and digest alone.

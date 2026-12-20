@@ -42,7 +42,7 @@ The Rust SDK (`picobox`) and Python extension (`picobox-py`) share
 transfers and the registry of local servers. The guest, KVM and image
 tools live in separate processes. Rust callers can use `picobox-client`
 directly or depend on `picobox` with `default-features = false` to skip
-building those tools. The default `cli` feature builds both binaries.
+building those tools. The default features build both binaries.
 
 `Run::start`, `branch(path, at)` and `snapshot(path, at)` start servers
 via `pbox api` on PATH, which end with this process. Pass `None` for a

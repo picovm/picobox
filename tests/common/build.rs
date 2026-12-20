@@ -13,7 +13,7 @@ fn main() {
     let dir = Path::new(&std::env::var("OUT_DIR").unwrap()).join("guest");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
-    let bins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../syscalls/src/bin");
+    let bins = Path::new("../syscalls/src/bin");
     for (key, path) in std::env::vars() {
         let Some(name) = key.strip_prefix("CARGO_BIN_FILE_TESTS_SYSCALLS_") else { continue };
         let topic = bins.join(name);

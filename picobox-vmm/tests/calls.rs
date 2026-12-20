@@ -509,7 +509,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 /// panic or an error of the host's.
 #[test]
 fn found_by_fuzzing() {
-    let found = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/found")).unwrap();
+    let found = std::fs::read_dir("fuzz/found").unwrap();
     for input in found {
         harness::steps(&std::fs::read(input.unwrap().path()).unwrap());
     }

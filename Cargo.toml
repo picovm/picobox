@@ -1,6 +1,5 @@
 [workspace]
-# picobox-*/: the system. tests/: testing it, a crate a tier (tests/common:
-# what they share).
+# picobox-*/: the system. tests/*: test crates and shared support.
 members = ["picobox", "picobox-*", "tests/*"]
 # The kernel builds for a bare-metal target, so plain `cargo build` and
 # `cargo test` skip it, and the guest test programs (tests/syscalls) build

@@ -952,8 +952,7 @@ fn python() -> Command {
         let dir = scratch("module");
         let module = dir.join("picobox");
         fs::create_dir(&module).unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let client = root.join("../../picobox-py/python/picobox/__init__.py");
+        let client = "../../picobox-py/python/picobox/__init__.py";
         fs::copy(client, module.join("__init__.py")).unwrap();
         let extension = env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py");
         fs::copy(extension, module.join("_client.so")).unwrap();

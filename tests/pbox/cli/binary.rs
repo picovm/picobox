@@ -40,8 +40,7 @@ fn pbox_links_no_image_commands() {
 /// Only picobox-oci needs the image crates.
 #[test]
 fn the_host_library_needs_no_image_crates() {
-    let toml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../picobox-runtime/Cargo.toml");
-    let toml = std::fs::read_to_string(toml).unwrap();
+    let toml = include_str!("../../../picobox-runtime/Cargo.toml");
     for name in ["rustls", "ureq", "ring", "flate2"] {
         let named = |line: &&str| line.split([' ', '=', '.']).next() == Some(name);
         assert!(!toml.lines().any(|line| named(&line)), "picobox-runtime names {name}");

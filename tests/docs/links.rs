@@ -6,26 +6,20 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use tests_common::root;
 
 /// The docs, with their text.
-fn docs() -> Vec<(PathBuf, String)> {
-    let root = root();
-    let mut paths = Vec::new();
-    for dir in [root.clone(), root.join("docs")] {
+fn docs(root: &Path) -> Vec<(PathBuf, String)> {
+    let mut docs = Vec::new();
+    for dir in [root.to_owned(), root.join("docs")] {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "md") {
-                paths.push(path);
+                let text = fs::read_to_string(&path).unwrap();
+                docs.push((path, text));
             }
         }
     }
-    (paths.into_iter())
-        .map(|path| {
-            let text = fs::read_to_string(&path).unwrap();
-            (path, text)
-        })
-        .collect()
+    docs
 }
 
 /// Files under `dir`, recursively, but for build output and data.
@@ -70,7 +64,7 @@ fn linked(text: &str) -> impl Iterator<Item = &str> {
 
 #[test]
 fn docs_name_what_exists() {
-    let root = root();
+    let root = Path::new("../..").canonicalize().unwrap();
     let mut all = Vec::new();
     files(&root, &mut all);
     let rust: Vec<(&PathBuf, String)> = (all.iter())
@@ -107,6 +101,9 @@ fn docs_name_what_exists() {
     let defined = |parent: &str, name: &str| {
         let crate_dir = parent.replace('_', "-");
         rust.iter().any(|(path, src)| {
+            if !src.contains(name) {
+                return false;
+            }
             let path = path.strip_prefix(&root).unwrap();
             let in_module =
                 (path.with_extension("").iter()).any(|c| c == parent || c == crate_dir.as_str());
@@ -114,7 +111,7 @@ fn docs_name_what_exists() {
         })
     };
     let mut wrong = Vec::new();
-    for (path, text) in docs() {
+    for (path, text) in docs(&root) {
         let doc = path.strip_prefix(&root).unwrap().display().to_string();
         for target in linked(&text) {
             if !path.parent().unwrap().join(target).exists() {
