@@ -46,7 +46,25 @@ Reference counts are 32-bit (storing `holders - 1`, so a fresh zeroed slot means
 - **Kernel-mode exhaustion**: if a kernel-mode fault (e.g., a syscall's probe of fresh memory, a signal frame), kernel heap exhaustion, or non-fault page-table allocation (`fork`, `exec`, `mremap`) runs out of memory, the VM exits cleanly with status `137` (`frame::out_of_memory`), not a panic.
 - **Shared mapping failure**: if a shared mapping cannot allocate or extend a file page (RAM full or past file-map limits), the process receives `SIGBUS`.
 
-Guest RAM is mapped `MAP_NORESERVE`, so `-m` costs no host RAM until touched—only virtual space for the kernel's tables. To ensure guest OOM (deterministic) triggers before the host's OOM killer (non-deterministic), the harness should place each environment in a cgroup with `memory.max` above `-m` plus VMM/kernel overhead (for example, `systemd-run --user --scope -p MemoryMax=...`). Unmodified image files are clean page-cache pages the host can evict and re-read; guest-written files are anonymous host memory (like tmpfs) and rely on host swap or zswap if they exceed host RAM.
+### Guest capacity and host limits
+
+`-m` sets guest RAM, rounded up to 2 MiB. Programs see the rounded size in
+`/proc/meminfo`. The run records that size for replay. The VMM maps RAM
+with `MAP_NORESERVE`, so untouched pages need no physical backing.
+After a branch, the original and its copies share pages until they write.
+Adding up their RSS counts shared pages repeatedly.
+
+For a host budget, launch the VM in a cgroup v2 scope. Branches forked
+from a live server inherit its scope. A start from a checkpoint or journal
+inherits the launcher’s scope. Use `memory.current` and `memory.swap.current` to
+observe the group, `memory.max` to limit memory and `memory.swap.max`
+to limit swap. Include the server, page tables and any files charged
+to the group. Unmodified image pages can be evicted and read again.
+Guest writes to files consume guest RAM like other allocations.
+
+A host limit can kill a server before the guest runs out of RAM.
+To exercise guest OOM reproducibly, leave headroom for the host and
+for concurrent branches to make private copies of shared pages.
 
 ## The image's frames
 
