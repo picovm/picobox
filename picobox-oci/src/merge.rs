@@ -8,7 +8,7 @@ use picobox_abi::image::{
     key,
 };
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 
 /// Metadata being made: its tables in memory, names each stored once,
@@ -31,20 +31,28 @@ impl<'a> MetaBuilder<'a> {
         t
     }
 
-    /// Where `bytes` are in the names.
-    fn name(&mut self, bytes: &'a [u8]) -> u32 {
-        *self.name_of.entry(bytes).or_insert_with(|| {
-            self.names.extend(bytes);
-            fits(self.names.len() - bytes.len())
-        })
+    /// Where `bytes` are in the names: a dirent's place in them has 24 bits
+    /// (`Dirent::new`), so an image past that is refused.
+    fn name(&mut self, bytes: &'a [u8]) -> io::Result<u32> {
+        if let Some(&at) = self.name_of.get(bytes) {
+            return Ok(at);
+        }
+        let at = fits(self.names.len());
+        self.names.extend(bytes);
+        if self.names.len() > 1 << NAME_BITS {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "an image's names past 16 MiB"));
+        }
+        self.name_of.insert(bytes, at);
+        Ok(at)
     }
 
     /// A dirent `name` for inode `ino`, which is added first: its type
     /// comes from it.
-    fn dirent(&mut self, name: &'a [u8], ino: u32) {
-        let at = self.name(name);
+    fn dirent(&mut self, name: &'a [u8], ino: u32) -> io::Result<()> {
+        let at = self.name(name)?;
         let ty = self.perms[self.inodes[ino as usize].stat.perm_index as usize].mode & S_IFMT;
         self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
+        Ok(())
     }
 
     /// Where `perm` is in the perms, added if new.
@@ -66,23 +74,6 @@ type Shown<'a> = (usize, &'a Node);
 /// written breadth first, so that each directory's children are
 /// contiguous, in order of name.
 pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
-    // Every layer's names and symlink targets, each once, as the names
-    // hold them: a dirent's place in them has 24 bits (`Dirent::new`), so
-    // an image past that is refused here, before any metadata is made.
-    let mut names = HashSet::new();
-    for (_, changeset) in layers {
-        for (path, node) in changeset.iter() {
-            names.insert(name_of(path));
-            if let Kind::Symlink(target) = &node.kind {
-                names.insert(target);
-            }
-        }
-    }
-    let bytes: usize = names.iter().map(|name| name.len()).sum();
-    if bytes > 1 << NAME_BITS {
-        let why = format!("{bytes} bytes of names: an image's names past 16 MiB");
-        return Err(io::Error::new(io::ErrorKind::InvalidData, why));
-    }
     // Where each layer starts, in pages from the first's start.
     let mut bases = Vec::new();
     let mut at = 0;
@@ -129,7 +120,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
             && let Some(&ino) = inodes.get(&(layer, b.id))
         {
             t.inodes[ino as usize].stat.nlink += 1;
-            t.dirent(name, ino);
+            t.dirent(name, ino)?;
             continue;
         }
         let ino = fits(t.inodes.len());
@@ -138,7 +129,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
                 inodes.insert((layer, b.id), ino);
                 (S_IFREG, 1, fits(bases[layer] + b.off / PAGE_SIZE), b.len)
             }
-            Kind::Symlink(target) => (S_IFLNK, 1, t.name(target.as_bytes()), target.len() as u64),
+            Kind::Symlink(target) => (S_IFLNK, 1, t.name(target.as_bytes())?, target.len() as u64),
             // A device: its number, the kernel's.
             &Kind::Device(number) => (S_IFCHR, 1, number, 0),
             Kind::Dir { .. } => {
@@ -154,7 +145,7 @@ pub fn write(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
         let perm_index = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
         let stat = Stat { perm_index, nlink, mtime: node.mtime, size };
         t.inodes.push(Inode { stat, off, pad: 0 });
-        t.dirent(name, ino);
+        t.dirent(name, ino)?;
     }
     write_tables(&t, out)
 }
@@ -212,5 +203,21 @@ mod tests {
         }
         let why = write(&[(0, &changeset)], io::sink()).unwrap_err().to_string();
         assert!(why.contains("names past 16 MiB"), "{why}");
+    }
+
+    /// Only the names that show count: a layer's 12 MiB of them hidden by
+    /// the next layer, which has another 12 MiB.
+    #[test]
+    fn hidden_names_do_not_count() {
+        let layer = |fill: char, opaque: bool| {
+            let root = Node::new(Kind::Dir { opaque, implied: false }, 0o755);
+            let mut changeset = Changeset::from([(String::new(), root)]);
+            for n in 0..(12 << 20) / 250 {
+                changeset.insert(format!("{n:0>249}{fill}"), Node::dir(0o755));
+            }
+            changeset
+        };
+        let (lower, upper) = (layer('a', false), layer('b', true));
+        write(&[(0, &lower), (0, &upper)], io::sink()).unwrap();
     }
 }

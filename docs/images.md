@@ -185,8 +185,8 @@ them (`store::stored_files`, on run, replay, and restore):
   (`picobox-abi/src/image.rs`): each directory's entries sorted by name
   for binary search ([files.md](files.md)), and stable inode numbers by
   table index (hard links are multiple dirents referencing one inode).
-- Images exceeding 4 Mi inodes (`INODES_MAX`) or 16 MiB of filenames are
-  refused at merge time.
+- Images exceeding 4 Mi inodes (`INODES_MAX`) or 16 MiB of names (file
+  names and symlink targets, each once, those that show) are refused at merge time.
 
 ### Image configuration
 
