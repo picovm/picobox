@@ -132,21 +132,15 @@ env.stop()
 for index, made in [(at[0], 1), (at[1], 0)]:
     with picobox.branch(journal, at=index) as direct:
         assert direct.exec(["test", "-f", "/made"]).exit_code == made, index
-    snapshot = picobox.replay(journal, at=index)
-    with snapshot.branch() as back:
+    with picobox.replay(journal, at=index) as snapshot, snapshot.branch() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
-    snapshot.stop()
+    assert snapshot.name not in up()
 for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
-    with picobox.replay(journal, at=index) as back, back.branch() as copy:
-        assert copy.exec(["test", "-f", "/written"]).exit_code == 0
-        assert copy.exec(["test", "-f", "/uploaded"]).exit_code == uploaded, index
-
-# A snapshot as a context: stopped after its block, or already stopped in it.
-with picobox.replay(journal, at=at[0]) as snapshot, snapshot.branch() as back:
-    assert back.exec(["test", "-f", "/made"]).exit_code == 1
-assert snapshot.name not in up()
-with picobox.replay(journal, at=at[0]) as snapshot:
-    snapshot.stop()
+    with picobox.replay(journal, at=index) as back:
+        with back.branch() as copy:
+            assert copy.exec(["test", "-f", "/written"]).exit_code == 0
+            assert copy.exec(["test", "-f", "/uploaded"]).exit_code == uploaded, index
+        back.stop()  # Context exit after an explicit stop.
 
 with picobox.run(image) as env:
     try:
@@ -859,6 +853,18 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
+/// A child still running or left as a zombie has a /proc entry.
+fn assert_reaped(script: &str) {
+    let check = r#"
+assert not os.path.exists(f"/proc/{pid}"), f"server {pid} was not reaped"
+print("gone")
+"#;
+    let script = [RECORDS, "import signal, sys\n", script, check].concat();
+    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{:?} {}", ran.status, String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone");
+}
+
 /// An environment stopped from outside (`pbox stop`), then by
 /// the Env that started it: that stop raises, as the environment is gone,
 /// and its server, this process's child, is still reaped, not left a
@@ -866,7 +872,6 @@ print("ok")
 #[test]
 fn a_failed_stop_reaps_its_server() {
     let script = r#"
-import sys, time, picobox
 env = picobox.run(sys.argv[1])
 pid = record(env.name)["pid"]
 pbox_stop(env.name)
@@ -875,22 +880,8 @@ try:
     raise AssertionError("a stopped environment's stop succeeded")
 except picobox.Ended:
     pass
-def state():
-    try:
-        with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().rsplit(") ", 1)[1][0]
-    except FileNotFoundError:
-        return "gone"
-# Its exit may come after the stop's answer: a zombie then, unless reaped.
-deadline = time.monotonic() + 10
-while state() not in ["Z", "gone"] and time.monotonic() < deadline:
-    time.sleep(0.01)
-print(state())
 "#;
-    let script = [RECORDS, script].concat();
-    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
+    assert_reaped(script);
 }
 
 /// A command past its timeout whose environment can't be asked to stop
@@ -899,7 +890,7 @@ print(state())
 #[test]
 fn a_timeout_whose_stop_fails_kills_its_server() {
     let script = r#"
-import os, signal, sys, threading, picobox
+import threading
 signal.alarm(60)  # a wait for the server never ends
 env = picobox.run(sys.argv[1])
 pid = record(env.name)["pid"]
@@ -909,12 +900,8 @@ try:
     raise AssertionError("no timeout")
 except picobox.Timeout:
     pass
-print("up" if os.path.exists(f"/proc/{pid}") else "gone")
 "#;
-    let script = [RECORDS, script].concat();
-    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
-    assert!(ran.status.success(), "{:?} {}", ran.status, String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
+    assert_reaped(script);
 }
 
 /// A `with` whose stop fails otherwise than by the environment being gone
@@ -923,7 +910,6 @@ print("up" if os.path.exists(f"/proc/{pid}") else "gone")
 #[test]
 fn a_failed_stop_at_a_with_s_end_reaps_its_server() {
     let script = r#"
-import os, signal, sys, picobox
 try:
     with picobox.run(sys.argv[1]) as env:
         pid = record(env.name)["pid"]
@@ -931,16 +917,8 @@ try:
     raise AssertionError("a stop not taken succeeded")
 except picobox.Error:
     pass
-try:
-    with open(f"/proc/{pid}/stat") as stat:
-        print(stat.read().rsplit(") ", 1)[1][0])
-except FileNotFoundError:
-    print("gone")
 "#;
-    let script = [RECORDS, script].concat();
-    let ran = python().args(["-c", &script, &reference("busybox")]).output().unwrap();
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
+    assert_reaped(script);
 }
 
 /// Servers the test started, killed if still running when it ends (by a
@@ -994,42 +972,32 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A data directory of its own, `name`'s (`picobox` in the directory to
-/// give as XDG_DATA_HOME), holding the image `reference` alone:
-/// its name, its manifest, config and converted layers, and the kernel,
-/// hard-linked from the tests' store (beside it, on its file system), its
-/// metadata made as it starts.
+/// A private store for a single image. Hard-link its manifest, config and
+/// converted layers. Startup supplies the metadata and kernel.
 fn store_of(name: &str, reference: &str) -> PathBuf {
+    use picobox_runtime::{image, store};
     tests_common::image(reference); // pulled, if the tests' store lacks it
     let shared = tests_common::data();
-    let hex = picobox_runtime::image::resolve(shared, reference).unwrap().unwrap();
+    let hex = image::resolve(shared, reference).unwrap().unwrap();
     // The test process's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();
     let home = shared.with_extension(format!("py-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     let store = home.join("picobox");
-    let link = |rel: PathBuf| {
-        fs::create_dir_all(store.join(&rel).parent().unwrap()).unwrap();
-        fs::hard_link(shared.join(&rel), store.join(&rel)).unwrap();
+    let link = |source: PathBuf| {
+        let dest = store.join(source.strip_prefix(&shared).unwrap());
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::hard_link(source, dest).unwrap();
     };
-    let blob = |hex: &str| PathBuf::from(format!("oci/blobs/sha256/{hex}"));
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(shared.join(blob(&hex))).unwrap()).unwrap();
-    link(blob(&hex));
-    link(blob(&manifest["config"]["digest"].as_str().unwrap()["sha256:".len()..]));
-    for layer in manifest["layers"].as_array().unwrap() {
-        let layer = &layer["digest"].as_str().unwrap()["sha256:".len()..];
-        for version in fs::read_dir(shared.join("layers")).unwrap() {
-            let version = Path::new("layers").join(version.unwrap().file_name());
-            for name in [layer.to_owned(), format!("{layer}.json")] {
-                if shared.join(version.join(&name)).exists() {
-                    link(version.join(name));
-                }
-            }
-        }
-    }
-    for kernel in fs::read_dir(shared.join("kernel")).unwrap() {
-        link(Path::new("kernel").join(kernel.unwrap().file_name()));
+    let manifest = image::read_json(&shared, &hex).unwrap();
+    let hexes = image::hexes(&manifest).unwrap();
+    let (config, layers) = hexes.split_last().unwrap();
+    link(image::blob(&shared, &hex));
+    link(image::blob(&shared, config));
+    for layer in layers {
+        let blocks = store::layer_path(&shared, layer);
+        link(store::changeset(&blocks));
+        link(blocks);
     }
     fs::write(store.join("oci/names"), format!("{reference} {hex}\n")).unwrap();
     store

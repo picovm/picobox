@@ -565,15 +565,9 @@ fn a_dockerfile_builds() {
     // blocks and changeset); the image runs from those alone, all there.
     let data = tests_common::data();
     assert!(picobox_runtime::store::local(data, &image).unwrap().is_some(), "named incomplete");
-    let layers = |hex: &str| -> Vec<String> {
-        let manifest = fs::read(picobox_runtime::image::blob(data, hex)).unwrap();
-        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
-        let layers = manifest["layers"].as_array().unwrap().iter();
-        layers.map(|l| l["digest"].as_str().unwrap()[7..].to_owned()).collect()
-    };
     let base = picobox_runtime::image::resolve(data, &reference("busybox")).unwrap().unwrap();
-    let base = layers(&base);
-    let made = layers(first.trim().strip_prefix("sha256:").unwrap());
+    let base = layer_hexes(&base);
+    let made = layer_hexes(first.trim().strip_prefix("sha256:").unwrap());
     assert_eq!(made.len(), base.len() + 6, "three COPYs' layers and three RUNs'");
     for hex in &made[base.len()..] {
         let blocks = picobox_runtime::store::layer_path(data, hex);
@@ -718,6 +712,28 @@ impl Drop for Left {
     }
 }
 
+fn layer_hexes(hex: &str) -> Vec<String> {
+    use picobox_runtime::image::{digest, read_json, sha256_hex};
+    let manifest = read_json(tests_common::data(), hex).unwrap();
+    let layers = manifest["layers"].as_array().unwrap();
+    layers.iter().map(|layer| digest(layer).and_then(sha256_hex).unwrap().to_owned()).collect()
+}
+
+fn remove_layer(hex: &str) {
+    use picobox_runtime::store::{changeset, layer_path};
+    let blocks = layer_path(tests_common::data(), hex);
+    fs::remove_file(changeset(&blocks)).unwrap();
+    fs::remove_file(blocks).unwrap();
+}
+
+/// The built image's digest, number of cached steps and build log.
+fn build_log(dir: &Path, args: &[&str]) -> (String, usize, String) {
+    let args = [&["build"], args, &[dir.to_str().unwrap()]].concat();
+    let (code, out, err) = run(&args);
+    assert_eq!(code, 0, "pbox {args:?}: {err}");
+    (out.trim().to_owned(), err.matches("pbox build: cached").count(), err)
+}
+
 /// `pbox build`'s step cache: a RUN shared by two Dockerfiles runs once;
 /// a changed ARG or copied file runs it again; a cached step whose layer
 /// left the store is made again from its journal; `--no-cache` runs all.
@@ -735,32 +751,9 @@ fn builds_share_their_steps() {
     fs::write(dir.join("A"), format!("{prefix}RUN echo a > /a\n")).unwrap();
     fs::write(dir.join("B"), format!("{prefix}RUN echo b > /b\n")).unwrap();
     let data = tests_common::data();
-    // `pbox build` of `args`: its image's layers, and how many RUNs were cached.
     let build = |args: &[&str]| {
-        let ran = tests_common::command(tests_common::pbox())
-            .args(["build"])
-            .args(args)
-            .arg(&dir)
-            .output()
-            .unwrap();
-        let err = String::from_utf8_lossy(&ran.stderr).into_owned();
-        assert!(ran.status.success(), "pbox build {args:?}: {err}");
-        let hex = String::from_utf8(ran.stdout)
-            .unwrap()
-            .trim()
-            .strip_prefix("sha256:")
-            .unwrap()
-            .to_owned();
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(picobox_runtime::image::blob(data, &hex)).unwrap())
-                .unwrap();
-        let layers: Vec<String> = manifest["layers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l["digest"].as_str().unwrap()[7..].to_owned())
-            .collect();
-        (layers, err.matches("pbox build: cached").count(), err)
+        let (digest, cached, err) = build_log(&dir, args);
+        (layer_hexes(digest.strip_prefix("sha256:").unwrap()), cached, err)
     };
     let (a, cached, _) = build(&["-f", dir.join("A").to_str().unwrap()]);
     assert_eq!(cached, 0);
@@ -781,12 +774,8 @@ fn builds_share_their_steps() {
     // The COPY's and the shared RUN's layers gone (this test's alone),
     // then each made again from its journal, as any step's.
     let gone = &a[shared - 1];
-    for layer in [&a[shared - 2], gone] {
-        let converted = picobox_runtime::store::layer_path(data, layer);
-        for file in [picobox_runtime::store::changeset(&converted), converted] {
-            fs::remove_file(file).unwrap();
-        }
-    }
+    remove_layer(&a[shared - 2]);
+    remove_layer(gone);
     let (again, cached, err) = build(&b_args);
     assert_eq!(cached, 3, "the COPY, its file new but the same, and both RUNs: {err}");
     assert_eq!(err.matches("made again from its journal").count(), 2, "{err}");
@@ -836,14 +825,7 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
     fs::remove_file(manifest).unwrap();
     // The RUN's layer, the image's last, gone too (this test's alone).
     let hex = first.trim().strip_prefix("sha256:").unwrap();
-    let built: serde_json::Value =
-        serde_json::from_slice(&fs::read(picobox_runtime::image::blob(data, hex)).unwrap())
-            .unwrap();
-    let layer = built["layers"].as_array().unwrap().last().unwrap()["digest"].as_str().unwrap();
-    let converted = picobox_runtime::store::layer_path(data, &layer["sha256:".len()..]);
-    for file in [picobox_runtime::store::changeset(&converted), converted] {
-        fs::remove_file(file).unwrap();
-    }
+    remove_layer(layer_hexes(hex).last().unwrap());
     let (code, again, err) = run(&["build", context]);
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("made again from its journal"), "{err}");
@@ -875,17 +857,7 @@ fn a_multi_stage_build() {
         busybox = reference("busybox")
     );
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
-    // `pbox build` of the Dockerfile: its image's digest, and how many steps were cached.
-    let build = |args: &[&str]| {
-        let pbox = tests_common::pbox();
-        let ran =
-            tests_common::command(pbox).args(["build", "-t", &image]).args(args).arg(&dir).output();
-        let ran = ran.unwrap();
-        let err = String::from_utf8_lossy(&ran.stderr).into_owned();
-        assert!(ran.status.success(), "pbox build: {err}");
-        let cached = err.matches("cached").count();
-        (String::from_utf8(ran.stdout).unwrap().trim().to_owned(), cached, err)
-    };
+    let build = |args: &[&str]| build_log(&dir, &[&["-t", image.as_str()], args].concat());
     let (first, cached, _) = build(&[]);
     assert_eq!(cached, 0);
     let want = |greeting: &str| {
@@ -906,10 +878,8 @@ fn a_multi_stage_build() {
     // No stage's image keeps a name; a `localhost/pbox-build/` name left
     // is another build's running at once.
     let names = fs::read_to_string(data.join("oci/names")).unwrap();
-    let layers = |hex: &str| {
-        let manifest = fs::read(picobox_runtime::image::blob(data, hex)).unwrap();
-        serde_json::from_slice::<serde_json::Value>(&manifest).unwrap()["layers"].clone()
-    };
+    let layers =
+        |hex: &str| picobox_runtime::image::read_json(data, hex).unwrap()["layers"].clone();
     for line in names.lines().filter(|l| l.starts_with("localhost/pbox-build/")) {
         let (_, named) = line.split_once(' ').unwrap();
         let named_layers = layers(named);
@@ -917,7 +887,7 @@ fn a_multi_stage_build() {
         let top = top.unwrap_or_default();
         let ours = hits[..2].iter().any(|hex| top.contains(hex));
         assert!(!ours, "a RUN's stage still named: {line}");
-        assert_ne!(layers(named), layers(hex), "the last stage still named: {line}");
+        assert_ne!(named_layers, layers(hex), "the last stage still named: {line}");
     }
     let (_, cached, _) = build(&["--build-arg", "GREETING=bye"]);
     assert_eq!(cached, 0, "every step, each COPY's source stage changed");
@@ -1203,23 +1173,6 @@ fn a_large_stdin_leaves_its_server_no_bigger() {
     assert!(after < before + 192, "the server grew from {before} to {after} KiB");
 }
 
-/// Environments started with `served` and stopped leave no zombie behind:
-/// a long-lived caller starting thousands would fill its process
-/// table with them otherwise.
-#[test]
-fn stopped_environments_leave_no_zombie() {
-    let busybox = reference("busybox");
-    for _ in 0..8 {
-        let id = started(&busybox);
-        pbox(&["stop", &id]);
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while zombie_children() > 0 {
-        assert!(std::time::Instant::now() < deadline, "{} zombies", zombie_children());
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
 /// The servers `served` started are waited for by one thread, not a
 /// thread each, as a caller with thousands up would fork slowly with all
 /// their stacks. A thread is named as the one that started it, so the
@@ -1232,16 +1185,19 @@ fn servers_are_waited_for_by_one_thread() {
     let tasks = fs::read_dir("/proc/self/task").unwrap();
     let comms = tasks.filter_map(|t| fs::read_to_string(t.ok()?.path().join("comm")).ok());
     let named_as_ours = comms.filter(|comm| *comm == ours).count();
+    let mut servers = Vec::new();
     for id in &ids {
+        let env = picobox::Env::open(tests_common::data(), id).unwrap();
+        servers.push(env.status().unwrap().pid);
         pbox(&["stop", id]);
     }
     assert!(named_as_ours <= 2, "{named_as_ours} threads of 8 servers");
-}
-
-/// How many of this process's children are zombies (/proc/<pid>/stat's
-/// state, then its parent, after the name's closing parenthesis).
-fn zombie_children() -> usize {
-    zombies_of(std::process::id())
+    // Both a live child and an unreaped zombie still have a proc entry.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(pid) = servers.iter().find(|pid| tests_common::stat_fields(pid).is_some()) {
+        assert!(Instant::now() < deadline, "server {pid} not reaped");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// How many of process `pid`'s children are zombies.

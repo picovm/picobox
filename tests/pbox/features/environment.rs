@@ -50,6 +50,7 @@ fn a_deadline_ends_a_command_that_keeps_writing() {
     });
     let ran = ended.recv_timeout(std::time::Duration::from_secs(30));
     assert_eq!(ran, Ok(Err(io::ErrorKind::TimedOut)), "not ended within 30 s of a 1 s deadline");
+    served.stop();
 }
 
 /// Commands run one at a time in one VM, each seeing what the last left,
@@ -426,11 +427,11 @@ fn the_background_runs_between_commands() {
     thread::sleep(std::time::Duration::from_millis(200));
     env.branch().unwrap().stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
-    let record = served.record.clone();
-    served.stop();
+    let (dir, record) = served.finish();
     let next = "= 0\nnext\n= 0\n"; // a job started, then echo
     let want = format!("= 0\n1\n2\n3\n= 0\n{next}{next}");
     assert_eq!(replay(&record), want);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// A command is answered beside a main process that never blocks but
@@ -500,8 +501,7 @@ fn branches() {
     let id2 = copy2.name().to_owned();
     copy2.stop().unwrap();
     copy.stop().unwrap();
-    let (dir, record) = (served.dir.clone(), served.record.clone());
-    served.stop();
+    let (dir, record) = served.finish();
 
     let entries = fs::read_dir(&dir).unwrap().chain(fs::read_dir(dir.join("run")).unwrap());
     for name in entries.map(|e| e.unwrap().file_name().into_string().unwrap()) {
@@ -554,9 +554,7 @@ fn a_nul_in_a_command_is_refused() {
         assert_eq!(ran.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{command:?}");
     }
     assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
-    let dir = served.dir.clone();
     served.stop();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A batch's copies (`branches`) are each the original's state at the one
@@ -589,8 +587,7 @@ fn a_batch_of_branches() {
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     let ids: Vec<String> = copies.iter().map(|copy| copy.name().to_owned()).collect();
     drop(copies);
-    let (dir, record) = (served.dir.clone(), served.record.clone());
-    served.stop();
+    let (dir, record) = served.finish();
     for (i, id) in ids.iter().enumerate() {
         let replayed = replay(&format!("{record}.{id}"));
         assert!(replayed.ends_with(&format!("kept\n= 0\n{i}\n= 0\n")), "{replayed}");
@@ -632,10 +629,8 @@ except TimeoutError: print('timed out')";
     let copy = restored(&served);
     assert_eq!(run(&copy.env, "", &ask), out("answered\n", 0));
     assert_eq!(run(env, "", &ask), out("answered\n", 0));
-    copy.stop();
-    let dir = served.dir.clone();
+    copy.finish();
     served.stop();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A thread in a blocking accept on that listener at the checkpoint takes
@@ -665,10 +660,8 @@ except TimeoutError: print('timed out')"
     while run(env, "", &["test", "-e", "/tmp/accepted"]).1 != 0 {}
     let copy = restored(&served);
     assert_eq!(run(&copy.env, "", &["python3", "-c", &client]), out("accepted\n", 0));
-    copy.stop();
-    let dir = served.dir.clone();
+    copy.finish();
     served.stop();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A branch's copy listens on its original's ports at an address of its
@@ -706,11 +699,7 @@ while True:
     while run(env, "", &["test", "-e", "/tmp/accepting"]).1 != 0 {}
     let copy = branch(env);
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/who"]), out("", 0));
-    let address = |env: &Env| -> std::net::Ipv4Addr {
-        let record = fs::read(served.dir.join(format!("run/{}.json", env.name()))).unwrap();
-        let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
-        record["addr"].as_str().expect("an address").parse().unwrap()
-    };
+    let address = |env: &Env| env.status().unwrap().addr.unwrap();
     let at = address(&copy);
     assert_ne!(at, LISTEN_AT);
     for port in [polled, blocking] {
@@ -727,9 +716,7 @@ while True:
     }
     started.stop().unwrap();
     snapshot.stop().unwrap();
-    let dir = served.dir.clone();
     served.stop();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `served` restored from its checkpoint (its host's listeners none).
@@ -797,10 +784,8 @@ fn checkpoints() {
     let from_file = Served::restore(&served.dir, "file", &file);
     assert_eq!(go_on(&from_file.env), original);
 
-    from_file.stop();
-    let dir = served.dir.clone();
+    from_file.finish();
     served.stop();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A copy that fails before it serves (here its socket's path is too long
@@ -830,9 +815,7 @@ fn a_failed_branch_leaves_no_journal() {
     let file = env.checkpoint("direct").unwrap();
     assert!(file.is_file());
     assert_eq!(run(env, "", &["echo", "still here"]), out("still here\n", 0));
-    let dir = served.dir.clone();
     served.stop();
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A checkpoint its writer never finished (it failed, or was killed)
@@ -980,7 +963,6 @@ impl Served {
             dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });
         let record = record.to_str().unwrap().to_owned();
         let listener = UnixListener::bind(&socket).unwrap();
-        let pid = process::id();
         let serving = thread::spawn({
             let socket = socket.clone();
             let record = record.clone();
@@ -1000,9 +982,6 @@ impl Served {
                     None => tests_common::boot(image(&header.image), &header.run),
                 };
                 picobox_runtime::env::serve(vm, host).unwrap();
-                if process::id() != pid {
-                    unsafe { libc::_exit(0) }; // a copy: not back into the harness
-                }
             }
         });
         Served {
@@ -1015,8 +994,15 @@ impl Served {
     }
 
     fn stop(self) {
+        let (dir, _) = self.finish();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Keep files for replay or for a server sharing the same directory.
+    fn finish(self) -> (PathBuf, String) {
         self.env.stop().unwrap();
         self.serving.join().unwrap();
+        (self.dir, self.record)
     }
 }
 
@@ -1141,7 +1127,6 @@ fn a_tree_goes_in_and_out_the_same() {
     env.upload(Packed::of(&from).unwrap(), "/up").unwrap();
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
-    served.stop();
 
     assert_eq!(read, b"long\n");
     assert_eq!(fs::read_to_string(back.join("sub").join(&long)).unwrap(), "long\n");
@@ -1149,6 +1134,7 @@ fn a_tree_goes_in_and_out_the_same() {
     assert_eq!(target, Path::new(&format!("sub/{long}")));
     let mode = fs::metadata(back.join("sub")).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o700);
+    served.stop();
 }
 
 /// A tar's entries: each one's name, header, link, and data.
@@ -1197,6 +1183,7 @@ fn load_fails_a_stream_cut_short() {
     let too_long = (String::new(), "/pbox-init: stdin: errno 36\n".to_string(), 1);
     let (out, err, code) = streams(&served.env, "", &load, &input);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), too_long);
+    served.stop();
 }
 
 /// `dump --changed` writes what the run changed (the kernel's

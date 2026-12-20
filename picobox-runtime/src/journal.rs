@@ -528,11 +528,17 @@ mod tests {
         let mut rec = Recorder::new(Live::new(fake), out, &header(), Some(name(&p))).unwrap();
         take_input(&mut rec);
         let mut copy = fs::read(&p).unwrap();
+        let end = rec.journal.as_ref().unwrap().end;
         rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
         take_input(&mut rec);
+        let file = fs::read(&a).unwrap();
+        let parent = Prefix { name: "p".into(), end };
+        assert!(file.starts_with(&frame(&Origin::Branch(parent))));
+        let boot = header().run.boot_block(false);
+        assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
         copy.extend(own(&a));
         rec.branch(File::create(&b).unwrap(), name(&b)).unwrap();
-        take_input(&mut rec);
+        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         copy.extend(own(&b));
         File::options().append(true).open(&p).unwrap().write_all(&[1; 9]).unwrap();
@@ -543,44 +549,19 @@ mod tests {
         let chained = read(&b).unwrap();
         assert_eq!(chained, copy);
         assert_eq!(events(&own(&b)).count(), 1);
-        assert_eq!(replay(&chained).unwrap(), b"> x\n> yz\n");
+        // Flattening keeps the boot header and needs no parent after the move.
+        assert!(chained.starts_with(&boot_frame()));
+        let (found, rest) = parse(&chained).unwrap();
+        assert_eq!(found, header());
+        assert_eq!(events(rest).count(), 3);
+        let flat = moved.join("flat");
+        fs::write(&flat, &chained).unwrap();
         fs::remove_file(&p).unwrap();
         let err = read(&b).unwrap_err().to_string();
         assert!(err.starts_with(p.to_str().unwrap()), "{err}");
+        assert_eq!(read(&flat).unwrap(), chained);
+        assert_eq!(replay(&chained).unwrap(), b"> x\n> yz\n");
         fs::remove_dir_all(&moved).unwrap();
-    }
-
-    /// A branch's file starts with its parent alone: read, its journal
-    /// starts with the parent's boot header; that read written out is a
-    /// journal from boot of its own, needing no other file.
-    #[test]
-    fn a_branch_holds_its_parent_alone() {
-        let dir = scratch("origin");
-        let [p, a, flat_file] = ["p", "p.a", "flat"].map(|name| dir.join(name));
-        let fake = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
-        let name = |path: &Path| path.to_str().unwrap().to_owned();
-        let out = File::create(&p).unwrap();
-        let mut rec = Recorder::new(Live::new(fake), out, &header(), Some(name(&p))).unwrap();
-        take_input(&mut rec);
-        let end = rec.journal.as_ref().unwrap().end;
-        rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
-        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
-        rec.finish().unwrap();
-        let file = fs::read(&a).unwrap();
-        let parent = Prefix { name: "p".into(), end };
-        assert!(file.starts_with(&frame(&Origin::Branch(parent))));
-        let boot = header().run.boot_block(false);
-        assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
-        let flat = read(&a).unwrap();
-        assert!(flat.starts_with(&boot_frame()));
-        let (found, rest) = parse(&flat).unwrap();
-        assert_eq!(found, header());
-        assert_eq!(events(rest).count(), 3);
-        fs::write(&flat_file, &flat).unwrap();
-        fs::remove_file(&p).unwrap();
-        assert_eq!(read(&flat_file).unwrap(), flat);
-        assert_eq!(replay(&flat).unwrap(), b"> x\n> yz\n");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A replay whose run makes another call than the recording's response is for
