@@ -42,11 +42,7 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
             Some("--no-publish") => opts.env.publish = Some(false),
             Some("-w") => opts.env.workdir = Some(value(&mut args).into()),
             Some("-e") => opts.vars.push(value(&mut args)),
-            Some("-m") => {
-                let size = value(&mut args);
-                picobox_runtime::env::memory_size(size)?;
-                opts.env.memory = Some(size.into());
-            }
+            Some("-m") => opts.env.memory = Some(value(&mut args).into()),
             Some("--end-with") => opts.owner = Some(pid(value(&mut args))?),
             Some(image) => break reference(image).into(),
             None => usage(),

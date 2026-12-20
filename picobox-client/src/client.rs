@@ -8,12 +8,10 @@ use crate::Exec;
 use crate::start::{Launched, threads};
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::ffi::CString;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -45,7 +43,7 @@ pub struct Snapshot {
 #[doc(hidden)]
 pub struct Socket {
     path: PathBuf,
-    file: File,
+    file: OwnedFd,
     /// The process that opened it: one forked from it stops nothing it drops.
     opener: u32,
     server: Mutex<Server>,
@@ -74,7 +72,7 @@ impl Socket {
             return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
         }
         // SAFETY: a new fd, owned by nothing else.
-        let file = unsafe { File::from_raw_fd(fd) };
+        let file = unsafe { OwnedFd::from_raw_fd(fd) };
         Ok(Socket { path, file, opener: process::id(), server: Mutex::new(server) })
     }
 
@@ -191,13 +189,10 @@ impl Env {
         Ok(Env { socket: socket(data, name, "sock")?.into() })
     }
 
-    /// Its record (`pbox ps`'s), if its server is there.
+    /// The record (`pbox ps`'s) of the environment that has its name now, if
+    /// its server is there.
     pub fn status(&self) -> Option<Listing> {
-        let status = listed(&self.socket.path.with_extension("json"))?;
-        // Check after reading the record, in case another server took the name.
-        let held = self.socket.file.metadata().ok()?;
-        let named = std::fs::metadata(&self.socket.path).ok()?;
-        ((held.dev(), held.ino()) == (named.dev(), named.ino())).then_some(status)
+        listed(&self.socket.path.with_extension("json"))
     }
 
     /// Run `command`, its output to `out` and errors to `err` as they come.
