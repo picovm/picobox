@@ -1,4 +1,4 @@
-//! The kernel's /proc/diff, which our init's `dump --changed` reads: what
+//! The kernel's /proc/diff, which our init's `changes` reads: what
 //! a run changed in its image, records each a kind, an absolute path and
 //! a NUL (a name may hold a newline, never a NUL), in no order. The kinds
 //! are `docker diff`'s letters, but for one difference: an `ADDED` record

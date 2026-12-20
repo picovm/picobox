@@ -113,15 +113,6 @@ impl Server {
         }
     }
 
-    /// `message` for the guest to read, after what it has not read yet.
-    fn give(&mut self, message: &[u8]) {
-        if self.given == self.request.len() {
-            self.request.clear();
-            self.given = 0;
-        }
-        self.request.extend(message);
-    }
-
     /// The command cancelled: a SIGKILL for the guest's next read (`now`),
     /// or once it reads (its client `Gone`), its client let go.
     fn cancel(&mut self, now: bool) {
@@ -130,7 +121,7 @@ impl Server {
         self.from_client.clear();
         self.command = if now { Command::Cancelled } else { Command::Gone };
         if now {
-            self.give(&message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes()));
+            self.request = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
         }
     }
 
@@ -196,7 +187,7 @@ impl Server {
                         self.command = Command::Idle;
                         continue;
                     }
-                    self.give(&message(request::EXEC, &payload));
+                    self.request = message(request::EXEC, &payload);
                     return Ok(None);
                 }
                 Ask::Stop => {
@@ -230,8 +221,7 @@ impl Server {
                 if self.from_client.len() >= whole && !(stdin && *feeding) {
                     *feeding |= stdin;
                     self.watch(libc::EPOLL_CTL_MOD)?;
-                    let message: Vec<u8> = self.from_client.drain(..whole).collect();
-                    self.give(&message);
+                    self.request.extend(self.from_client.drain(..whole));
                     return Ok(None);
                 }
             }
@@ -394,6 +384,8 @@ impl HostIo for Server {
     /// runs on and waits (`stdin_fd`).
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
         if self.given == self.request.len() {
+            self.request.clear();
+            self.given = 0;
             let next = match &self.command {
                 Command::Idle => self.ask()?,
                 Command::For { .. } => self.take_from_client()?,

@@ -254,7 +254,7 @@ files live in the init layer:
 - `meminfo` and `uptime`: generated on lookup (heap/sysinfo RAM with 0 swap and
   caches; virtual uptime with 0 idle).
 - `diff`: generated on lookup and not listed (`fs::diff`), what the run changed
-  in the image, for a `RUN`'s layer (`pbox-init dump --changed`): records, each
+  in the image, for a `RUN`'s layer (`pbox-init changes`): records, each
   a kind byte, an absolute path and a NUL, in no order, the kinds `docker
   diff`'s letters. The kernel finds them without a walk: only an image vnode
   that is pinned and still named can differ from the image, and each lives in
@@ -266,7 +266,7 @@ files live in the init layer:
   for all under it: a file made inside a new directory has no record of its own.
   A `C` record's path is `path_of`'s, the name the vnode was last given in its
   parent; if that name is gone and the file's other names are all in other
-  directories, its last part is `(deleted)`, which `dump --changed` can't find,
+  directories, its last part is `(deleted)`, which `changes` can't find,
   so the step fails.
 - Constant files: `cpuinfo` (1 CPU, `Picobox virtual CPU`, `pni` flag),
   `version` (matches `uname`), `stat` (zeroed times, `btime` `2026-01-01`),

@@ -1,6 +1,6 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs), each a tar: `dump <path>` writes the path's files, for copies
-//! out (`Env::download`, `Env::read`), and `dump --changed` what the run
+//! out (`Env::download`, `Env::read`), and `changes` what the run
 //! changed as a layer, for a RUN's (`Env::changed`); `load <path>` reads
 //! one on stdin, for copies in (`Env::upload`, `Env::write`), and
 //! `Env::copy_to` is one into the other. A tar of a directory names it
@@ -22,11 +22,11 @@ use std::time::{Duration, UNIX_EPOCH};
 use tar::{Archive, Builder, EntryType, Header};
 
 impl Env {
-    /// What this environment's run changed (init's `dump --changed`): a
+    /// What this environment's run changed (init's `changes`): a
     /// layer's tar of each entry it changed and a whiteout for each name
     /// gone, to `out`.
     pub fn changed(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
-        self.tool("", &["dump", "--changed"], None, out).map(drop)
+        self.tool("", &["changes"], None, out).map(drop)
     }
 
     /// The host's `local` into the environment at `path`, owned by root
@@ -70,8 +70,9 @@ impl Env {
         }
         let mtime = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
         let head = header(EntryType::Regular, 0o644, mtime);
-        let entries = vec![(head, name.as_bytes().to_vec(), data.to_vec())];
-        self.upload(Packed { entries, skipped: Vec::new() }, path)
+        let mut tar = Builder::new(Vec::new());
+        append(&mut tar, head, name.as_bytes(), data)?;
+        self.load(path, Box::new(io::Cursor::new(tar.into_inner()?)))
     }
 
     /// The bytes of the environment's file `path`, a symlink followed:
@@ -127,7 +128,7 @@ impl Env {
         })
     }
 
-    /// Init's tool `args` (`dump` or `load`) as `user`, `stdin` its input,
+    /// Init's tool `args` as `user`, `stdin` its input,
     /// to `out`: the journal's index after it.
     fn tool(
         &self,

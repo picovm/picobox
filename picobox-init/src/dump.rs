@@ -4,7 +4,7 @@
 //! symlinks under it stay symlinks. A directory is named `.`, what is in
 //! it by its names under it, and its entry comes again after them, for
 //! the times what went in changed; a file is named by its own name. /proc, /dev and
-//! /sys are skipped, and sockets left out. `dump --changed` writes what
+//! /sys are skipped, and sockets left out. `changes` writes what
 //! the run changed instead, from the kernel's /proc/diff, as a layer: a
 //! name gone a whiteout (`.wh.<name>`), names from the root (docs/images.md,
 //! "Building layers"). An error ends the tool, its path and errno on
@@ -33,7 +33,7 @@ const D_TYPE: usize = offset_of!(linux_dirent64, d_type);
 
 struct Dump {
     /// The end of `dump <path>`'s path in `path`, whose statx follows a
-    /// symlink; 0 for `dump --changed`.
+    /// symlink; 0 for `changes`.
     top: usize,
     /// Where an entry's name starts in `path`.
     start: usize,
@@ -62,25 +62,27 @@ struct Link {
 /// `args`: init's after its name.
 pub fn tool(args: &[*const u8]) -> ! {
     let mut args = args.iter().map(|&arg| cstr(arg));
-    match args.next() {
-        Some(b"dump") => {}
-        Some(b"load") => crate::load::load(args),
-        _ => usage(),
-    }
-    let (Some(path), None) = (args.next(), args.next()) else { usage() };
+    let path = match (args.next(), args.next(), args.next()) {
+        (Some(b"load"), Some(dest), None) => crate::load::load(dest),
+        (Some(b"dump"), Some(path), None) => Some(path),
+        (Some(b"changes"), None, None) => None,
+        _ => {
+            say(&[b"usage: /pbox-init dump <path> | changes | load <dest>\n"]);
+            exit(2)
+        }
+    };
+    let name = path.unwrap_or(b"/proc/diff");
     let mut dump = Dump {
         top: 0,
         start: 1,
         path: [0; PATH_MAX + 1],
         out: Out { bytes: [0; 1 << 16], used: 0 },
-        links: mapped(LINKS, path),
+        links: mapped(LINKS, name),
         linked: 0,
-        names: mapped(LINKS, path),
+        names: mapped(LINKS, name),
         named: 0,
     };
-    if path == b"--changed" {
-        dump.changed();
-    } else {
+    if let Some(path) = path {
         let end = dump.set_path(path);
         dump.top = end;
         // A directory's names start after its own `/`; a file's, after
@@ -94,15 +96,12 @@ pub fn tool(args: &[*const u8]) -> ! {
             end + 1
         };
         dump.entry(end);
+    } else {
+        dump.changed();
     }
     zeros(2 * BLOCK, &mut |b| dump.out.put(b));
     dump.out.flush();
     exit(0)
-}
-
-pub fn usage() -> ! {
-    say(&[b"usage: /pbox-init dump <path> | dump --changed | load <dir> [<name>]\n"]);
-    exit(2)
 }
 
 /// A fresh mapping of `count` `T`s, zeros, backed as it is used; `name`

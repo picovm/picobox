@@ -204,7 +204,7 @@ run exits with code `125` and an error on stderr.
 `pbox build` ([running.md](running.md)) constructs images using the same
 content-addressed layer pipeline:
 
-- **`RUN` layers (`picobox-oci/src/layer.rs`):** `pbox-init dump --changed`
+- **`RUN` layers (`picobox-oci/src/layer.rs`):** `pbox-init changes`
   writes the step's layer as a tar, which the host reads as it reads a
   pulled layer's (`import::entries`): from the kernel's `/proc/diff`
   ([files.md](files.md)),

@@ -11,15 +11,14 @@
 //! contents. Any other kind, a name past 4,096 bytes, a tar cut short, or
 //! a failing call ends the load, as in dump.rs.
 
-use crate::dump::{PATH_MAX, check, fail, usage, write_or_fail};
+use crate::dump::{PATH_MAX, check, fail, write_or_fail};
 use crate::sys::*;
 use crate::tar::{self, *};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 #[optimize(size)]
-pub fn load<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> ! {
-    let (Some(dest), None) = (args.next(), args.next()) else { usage() };
+pub fn load(dest: &[u8]) -> ! {
     // Where entries go: a directory's fd, and the name a file's tar
     // writes there, if not its own; set by the first entry.
     let mut into: Option<(usize, Option<&[u8]>)> = None;

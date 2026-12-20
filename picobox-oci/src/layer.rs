@@ -1,5 +1,5 @@
 //! `pbox build`'s layers, made into our format and stored: a RUN's or a
-//! COPY's changes over its image, from what init's `dump --changed` writes.
+//! COPY's changes over its image, from what init's `changes` writes.
 
 use crate::Hashed;
 use crate::builder::LayerBuilder;
@@ -19,7 +19,7 @@ use std::path::Path;
 /// (`store_layer`), not a tar, as no registry's layer is.
 pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 
-/// The layer of a run's changes, the tar init's `dump --changed` writes
+/// The layer of a run's changes, the tar init's `changes` writes
 /// (each entry, and a whiteout for each name gone), read as a pulled
 /// layer is (`import::entries`) and stored (`store_layer`): its hex and
 /// size.
@@ -136,7 +136,7 @@ fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     write_aside(&blob(data, &super::sha256(&bytes)), |f| Ok(f.write_all(&bytes)?))
 }
 
-/// A run's layers, tars as `dump --changed` writes them, over a base
+/// A run's layers, tars as `changes` writes them, over a base
 /// image of `BASE` (what is in them, `import`'s tests).
 #[cfg(test)]
 mod tests {

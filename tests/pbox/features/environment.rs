@@ -1046,7 +1046,7 @@ fn dump_writes_a_tar() {
          && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
     );
     assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
-    let (tar, errors, code) = dumped(env, &["/d"]);
+    let (tar, errors, code) = dumped(env, &["dump", "/d"]);
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
@@ -1108,6 +1108,10 @@ fn a_tree_goes_in_and_out_the_same() {
     env.upload(Packed::of(&from).unwrap(), "/up").unwrap();
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
+    // A layer export would return the first changed file instead.
+    env.write("/!first", b"other").unwrap();
+    env.write("--changed", b"literal").unwrap();
+    assert_eq!(env.read("--changed").unwrap(), b"literal");
 
     assert_eq!(read, b"long\n");
     assert_eq!(fs::read_to_string(back.join("sub").join(&long)).unwrap(), "long\n");
@@ -1167,7 +1171,7 @@ fn load_fails_a_stream_cut_short() {
     served.stop();
 }
 
-/// `dump --changed` writes what the run changed (the kernel's
+/// `changes` writes what the run changed (the kernel's
 /// /proc/diff), as a layer's tar: a file written, chmodded, made or
 /// renamed, a whiteout (`.wh.<name>`) for a name gone, a new directory
 /// with what is in it (and again after it), and every
@@ -1179,7 +1183,7 @@ fn load_fails_a_stream_cut_short() {
 /// under it once, though a name after it (`/nw-b`) sorts between them
 /// byte by byte. Nothing under /dev.
 #[test]
-fn dump_changed_writes_the_changes() {
+fn changes_writes_the_layer() {
     let served = Served::start("dump-changed");
     let env = &served.env;
     let change = "echo more >> /etc/passwd && echo made > /etc/made && rm /etc/shadow \
@@ -1190,11 +1194,11 @@ fn dump_changed_writes_the_changes() {
     let (nlink, code) = run(env, "", &["sh", "-c", change]);
     assert_eq!(code, 0, "{nlink}");
     let nlink: usize = nlink.trim().parse().unwrap();
-    let (tar, errors, code) = dumped(env, &["--changed"]);
+    let (tar, errors, code) = dumped(env, &["changes"]);
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&errors));
     // /dev is the kernel's, left out of the changes, but `dump <path>`
     // still writes a file there, by its own name.
-    let (shm, _, _) = dumped(env, &["/dev/shm/x"]);
+    let (shm, _, _) = dumped(env, &["dump", "/dev/shm/x"]);
     let shm: Vec<String> = entries(&shm).into_iter().map(|(name, ..)| name).collect();
     assert_eq!(shm, ["x"]);
     served.stop();
@@ -1249,9 +1253,9 @@ fn dump_changed_writes_the_changes() {
     assert!(bin.contains(&"h bin/sh -> aa/h".to_string()), "{bin:?}");
 }
 
-/// `/pbox-init dump` of `args`: its output, its errors, and its code.
+/// `/pbox-init` with `args`: its output, its errors, and its code.
 fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
-    let dump = exec(&[&["/pbox-init", "dump"], args].concat());
+    let dump = exec(&[&["/pbox-init"], args].concat());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ran = env.exec(&dump, ExecOptions::default(), &mut out, &mut err).unwrap();
     (out, err, ran.code)
