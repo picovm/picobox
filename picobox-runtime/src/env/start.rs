@@ -153,7 +153,6 @@ pub fn run(
         let out = self::journal(journal.as_deref())?;
         booted(out).inspect_err(|_| _ = made.map(fs::remove_file))
     };
-    let served = |(vm, host)| -> ! { exit(serve(vm, host).map(exit_before_teardown)) };
     if let Some(starter) = opts.owner {
         end_with(starter)?;
         let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
@@ -162,10 +161,14 @@ pub fn run(
         if let_go().is_err() {
             process::exit(1);
         }
-        served(ready)
+        serve_live(ready)
     }
-    start_server(ready, served)?;
+    start_server(ready, serve_live)?;
     Ok(Env::open(data, name_of(&path))?)
+}
+
+fn serve_live((vm, host): (Vm, Outside)) -> ! {
+    exit(serve(vm, host).map(exit_before_teardown))
 }
 
 /// `path` in full: an environment's journal is named so, as its
@@ -176,10 +179,10 @@ fn absolute(path: &str) -> io::Result<String> {
 
 /// A saved point to branch once or keep as a snapshot. Both operations
 /// fork a server and require a single-threaded caller.
-#[derive(Clone, Copy)]
-pub enum Saved<'a> {
-    Checkpoint(&'a str),
-    Journal { file: &'a str, at: usize },
+pub struct Saved<'a> {
+    pub file: &'a str,
+    /// An index selects a journal prefix. Without one, the file is a checkpoint.
+    pub at: Option<usize>,
 }
 
 impl Saved<'_> {
@@ -188,10 +191,7 @@ impl Saved<'_> {
         let path = saved_socket(data, "sock")?;
         let ready = || {
             let (mut dest, snapshot) = self.load(data, owner, &path)?;
-            let file = match self {
-                Self::Checkpoint(file) | Self::Journal { file, .. } => file,
-            };
-            let name = Path::new(file)
+            let name = Path::new(self.file)
                 .file_name()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
                 .to_string_lossy()
@@ -199,7 +199,7 @@ impl Saved<'_> {
             dest.parent = Some(Parent { name, index: snapshot.index });
             dest.branch(snapshot)
         };
-        start_server(ready, |(vm, host)| -> ! { exit(serve(vm, host).map(exit_before_teardown)) })?;
+        start_server(ready, serve_live)?;
         Ok(Env::open(data, name_of(&path))?)
     }
 
@@ -215,26 +215,24 @@ impl Saved<'_> {
     }
 
     fn load(
-        self,
+        &self,
         data: &Path,
         owner: Option<u32>,
         path: &Path,
     ) -> Result<(branch::Launch, branch::Snapshot), Box<dyn Error>> {
         close_inherited()?;
         let owner = owner.map(pidfd).transpose()?;
-        let (file, checkpoint, n) = match self {
-            Self::Journal { file, at } => {
-                let file = absolute(file)?;
-                let nearest = nearest_checkpoint(&file, at as u64)?;
-                (file, nearest, at as u64)
-            }
-            Self::Checkpoint(file) => {
-                let checkpoint =
-                    Checkpoint::open(File::open(file).map_err(|e| format!("{file}: {e}"))?)?;
-                let journal = Path::new(file).with_file_name(&checkpoint.journal.name);
-                let index = checkpoint.index;
-                (absolute(&journal.to_string_lossy())?, Some(checkpoint), index)
-            }
+        let file = self.file;
+        let (file, checkpoint, n) = if let Some(at) = self.at {
+            let file = absolute(file)?;
+            let nearest = nearest_checkpoint(&file, at as u64)?;
+            (file, nearest, at as u64)
+        } else {
+            let checkpoint =
+                Checkpoint::open(File::open(file).map_err(|e| format!("{file}: {e}"))?)?;
+            let journal = Path::new(file).with_file_name(&checkpoint.journal.name);
+            let index = checkpoint.index;
+            (absolute(&journal.to_string_lossy())?, Some(checkpoint), index)
         };
         // There, read or not: its branches' journals point at it.
         fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?;

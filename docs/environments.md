@@ -53,9 +53,10 @@ The server side lives in `picobox_runtime::env`. It boots, records,
 forks and resumes VMs. A single-threaded launcher starts these servers
 and returns client handles.
 
-- `run` (`pbox run -d`) starts an `Env`. A `Saved::Checkpoint` or
-  `Saved::Journal` starts an `Env` with `branch` or a `Snapshot` with
-  `snapshot` (`pbox restore` or `pbox replay --at`).
+- `run` (`pbox run -d`) starts an `Env`. A `Saved` identifies a checkpoint
+  file or, with an index, a journal prefix. Its `branch` starts an `Env`
+  directly. Its `snapshot` keeps a frozen server for repeated branches
+  (`pbox restore` or `pbox replay --at`).
 - `Env` (`Env::open`, `run/<name>.sock`) runs commands (`exec`) and takes
   snapshots (`snapshot`).
 - `Snapshot` (`Snapshot::open`, `run/<name>.snap`) runs no command, so `pbox
