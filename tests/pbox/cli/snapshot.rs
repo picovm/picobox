@@ -20,7 +20,6 @@ fn snapshot_and_branch() {
     };
     run(&env, "echo kept > /f");
     let snapshot = env.snapshot().unwrap();
-    let _snapshot = Stopping(snapshot.name().to_owned());
     // Only an environment runs commands: a snapshot's name is none.
     let ran = pbox_command().args(["exec", snapshot.name(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
@@ -32,7 +31,6 @@ fn snapshot_and_branch() {
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.name().to_owned();
     let copy = snapshot.branch().unwrap();
-    let _copy = Stopping(copy.name().to_owned());
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
@@ -43,13 +41,11 @@ fn snapshot_and_branch() {
     cli.stop().unwrap();
     // A batch of a snapshot's copies, each in its state.
     let copies = snapshot.branches(2).unwrap();
-    let _copies: Vec<Stopping> =
-        copies.iter().map(|copy| Stopping(copy.name().to_owned())).collect();
     assert_eq!(copies.len(), 2);
     for copy in &copies {
         assert_eq!(run(copy, "cat /f"), "kept\n");
     }
-    drop(_copies);
+    drop(copies);
 
     snapshot.stop().unwrap();
     assert!(picobox::Snapshot::open(data, snapshot.name()).is_err(), "the snapshot is left");
@@ -81,7 +77,6 @@ fn a_snapshot_out_of_fds_waits_idle() {
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
     let snapshot = env.snapshot().unwrap();
-    let _snapshot = Stopping(snapshot.name().to_owned());
     // Its server's pid from its record (read, not listed: a list sweeps).
     let record = data.join("run").join(format!("{}.json", snapshot.name()));
     let record: serde_json::Value =
@@ -109,8 +104,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     let spent = cpu() - before;
     unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) };
-    let copy = branching.join().unwrap().unwrap();
-    let _copy = Stopping(copy.name().to_owned());
+    let _copy = branching.join().unwrap().unwrap();
     assert!(spent < 10, "{spent} ticks of a second spent waiting");
 }
 

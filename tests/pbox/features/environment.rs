@@ -13,7 +13,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -418,7 +417,7 @@ fn the_background_runs_between_commands() {
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
-    let copy = branch(env);
+    let copy = env.branch().unwrap();
     assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
     copy.stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
@@ -490,14 +489,14 @@ fn branches() {
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     assert_eq!(run(env, "", &echo), out("out\n", 3));
     assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
-    let copy = branch(env);
+    let copy = env.branch().unwrap();
     let id = copy.name().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     // The copy's kernel console is its own: a missing /proc path, logged.
     assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
-    let copy2 = branch(&copy);
+    let copy2 = copy.branch().unwrap();
     let id2 = copy2.name().to_owned();
     copy2.stop().unwrap();
     copy.stop().unwrap();
@@ -570,12 +569,11 @@ fn a_batch_of_branches() {
     let options = ExecOptions::default();
     let ran = env.exec(&exec(&["true"]), options, &mut io::sink(), &mut io::sink());
     let before = ran.unwrap().index;
-    let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
+    let copies = env.branches(3).unwrap();
     // Every copy starts at the original's index at the one pause, past its
     // last command. How many idle reads the original and each copy record
     // around the pause, before their next command, is timing.
-    let branched_at =
-        |copy: &Branch| copy.status().and_then(|listing| listing.parent).unwrap().index;
+    let branched_at = |copy: &Env| copy.status().and_then(|listing| listing.parent).unwrap().index;
     let at = branched_at(&copies[0]);
     assert!(at > before, "branched at {at}, before the original's last command ({before})");
     for (i, copy) in copies.iter().enumerate() {
@@ -697,7 +695,7 @@ while True:
     }
     // In (or about to make) its blocking accept again.
     while run(env, "", &["test", "-e", "/tmp/accepting"]).1 != 0 {}
-    let copy = branch(env);
+    let copy = env.branch().unwrap();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/who"]), out("", 0));
     let address = |env: &Env| env.status().unwrap().addr.unwrap();
     let at = address(&copy);
@@ -708,7 +706,7 @@ while True:
     }
     copy.stop().unwrap();
     let snapshot = env.snapshot().unwrap();
-    let started = Branch(snapshot.branch().unwrap());
+    let started = snapshot.branch().unwrap();
     let at = address(&started);
     assert_ne!(at, LISTEN_AT);
     for port in [polled, blocking] {
@@ -848,9 +846,9 @@ fn a_checkpoint_cut_short_fails() {
 #[test]
 fn a_copy_and_its_original_run_commands_at_once() {
     let served = Served::start("at-once");
-    let copy = branch(&served.env);
+    let copy = served.env.branch().unwrap();
     let fed = thread::spawn({
-        let copy = copy.0.clone();
+        let copy = copy.clone();
         move || {
             let stdin: Box<dyn Read + Send> = Box::new(Slowly(10));
             let options = ExecOptions { stdin: Some(stdin), ..ExecOptions::default() };
@@ -881,27 +879,6 @@ impl Read for Slowly {
         self.0 -= 1;
         buf[0] = b'x';
         Ok(1)
-    }
-}
-
-fn branch(env: &Env) -> Branch {
-    Branch(env.branch().unwrap())
-}
-
-/// A branch's copy, stopped when dropped: a process of its own holding
-/// this one's output open, which left running would keep cargo waiting.
-struct Branch(Env);
-
-impl Deref for Branch {
-    type Target = Env;
-    fn deref(&self) -> &Env {
-        &self.0
-    }
-}
-
-impl Drop for Branch {
-    fn drop(&mut self) {
-        let _ = self.0.stop();
     }
 }
 
