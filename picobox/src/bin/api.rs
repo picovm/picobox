@@ -1,12 +1,13 @@
-//! The executable interface for clients. One JSON line on stdin, followed
-//! by raw bytes for write. A run becomes the VM server. Live commands and
+//! The executable interface for clients. One JSON line on stdin, handled
+//! by a fresh process. A run becomes the VM server. Live commands and
 //! in-memory copies go straight to that server's Unix socket.
 use super::{args, print_name, run};
-use picobox::Request;
-use picobox_runtime::env::{self, Env, Saved, Source};
+use picobox::Source;
+use picobox_client::Request;
+use picobox_runtime::env::{self, Saved};
 use picobox_runtime::{image, store};
 use std::error::Error;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::Path;
 
 fn saved(path: &str, at: Option<usize>) -> Saved<'_> {
@@ -16,29 +17,11 @@ fn saved(path: &str, at: Option<usize>) -> Saved<'_> {
     }
 }
 
-pub(super) fn serve(data: &Path, flags: &[&str]) {
-    let result = super::envs::end_with(flags).and_then(|owner| request(data, owner));
-    if let Err(e) = result {
-        let errno = e
-            .downcast_ref::<env::Failed>()
-            .and_then(|f| f.errno)
-            .or_else(|| e.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error));
-        let ended = e
-            .downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound && e.raw_os_error().is_none());
-        eprintln!("{}", serde_json::json!({"error":e.to_string(),"errno":errno,"ended":ended}));
-        std::process::exit(1);
-    }
-}
-
-fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Error>> {
+pub(super) fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Error>> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     let request = serde_json::from_str(&line)?;
     match request {
-        Request::Sweep => {
-            env::sweep(data)?;
-        }
         Request::Version => {
             let commit = picobox_runtime::COMMIT;
             let dirty = if commit.ends_with("-dirty") { ".dirty" } else { "" };
@@ -63,21 +46,6 @@ fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Error>> {
         }
         Request::Snapshot { path, at } => {
             return print_name(saved(&path, at).snapshot(data, owner)?.name());
-        }
-        Request::Read { name, inode, path } => {
-            io::stdout().write_all(&Env::reopen(data, &name, inode)?.read(&path)?)?;
-        }
-        Request::Write { name, inode, path } => {
-            let mut bytes = Vec::new();
-            io::stdin().read_to_end(&mut bytes)?;
-            println!("{}", Env::reopen(data, &name, inode)?.write(&path, &bytes)?);
-        }
-        Request::Upload { name, inode, local, path } => {
-            let packed = env::Packed::of(Path::new(&local))?;
-            println!("{}", Env::reopen(data, &name, inode)?.upload(packed, &path)?);
-        }
-        Request::Download { name, inode, local, path } => {
-            Env::reopen(data, &name, inode)?.download(&path, Path::new(&local))?;
         }
         Request::Digest { image } => {
             if let Some(hex) = image::resolve(data, &image)? {

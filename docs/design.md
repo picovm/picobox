@@ -130,7 +130,7 @@ Environment state exists in four forms:
 
 All branches resume a frozen state. A direct branch from a checkpoint or journal loads that state inside the new environment and needs no separate snapshot server. Undoing a step means branching a prior snapshot and stopping the old environment (there is no in-place restore). Each branch's journal references its parent's journal and records only its own subsequent responses, so any branch can replay from boot; snapshots and checkpoints act as caches over replay.
 
-| Pair | Save | Use | Host (`picobox-runtime/src/env/`) | VMM |
+| Pair | Save | Use | Host (`picobox-client` and `picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
 | Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch`, `Saved::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; `VmState::resume` |
 | Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `env::Saved::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
@@ -193,8 +193,8 @@ Picobox shines when a workload needs several of these properties together. If yo
 | [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
 | [images.md](images.md) | Pulling, layer conversion, image format | `picobox-abi/src/image.rs`, `picobox-runtime/src/store.rs`, `picobox-oci` |
 | [journals.md](journals.md) | Record and replay format and verification | `picobox-runtime/src/journal.rs`, `record.rs`, `replay.rs` |
-| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python and Rust clients, file transfer, `pbox build`, GUIs | `picobox`, `picobox-runtime`, `picobox-oci`, `picobox-py`, `picobox-init/src/tar.rs` |
-| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/control.rs` |
+| [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python and Rust clients, file transfer, `pbox build`, GUIs | `picobox`, `picobox-client`, `picobox-runtime`, `picobox-oci`, `picobox-py`, `picobox-init/src/tar.rs` |
+| [environments.md](environments.md) | Live environments, server/init, API socket, branch/snapshot/checkpoint/restore/replay | `picobox-client`, `picobox-runtime/src/env.rs`, `picobox-runtime/src/env/`, `picobox-init`, `picobox-abi/src/control.rs` |
 
 ## Limits
 

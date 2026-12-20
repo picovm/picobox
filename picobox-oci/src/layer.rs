@@ -3,7 +3,7 @@
 
 use crate::Hashed;
 use crate::builder::LayerBuilder;
-use picobox_runtime::env::{Env, Source};
+use picobox_client::{Env, Source};
 use picobox_runtime::image::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
 };

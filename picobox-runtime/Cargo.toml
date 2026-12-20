@@ -17,11 +17,10 @@ doctest = false
 
 [dependencies]
 libc = "0.2"
-# A record's JSON (env/list.rs's `Listing`).
+# Image metadata and manifests.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
-# Copies in and out (env/transfer.rs).
-tar = { version = "0.4.46", default-features = false }
+picobox-client.workspace = true
 # The syscalls' numbers, for their names in a trace (trace.rs).
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["general", "no_std"] }
 picobox-abi.workspace = true

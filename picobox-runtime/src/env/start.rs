@@ -4,9 +4,9 @@
 
 use super::address::reserve_address;
 use super::branch::{self, serve_snapshot};
-use super::client::{Env, Snapshot, Socket};
-use super::list::{Parent, remove_gone};
+use super::registry::{Parent, remove_gone};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
+use super::{Env, Snapshot, name_of};
 use super::{pidfd, private_file, random_hex};
 use crate::ImageFile;
 use crate::checkpoint::Checkpoint;
@@ -165,7 +165,7 @@ pub fn run(
         served(ready)
     }
     start_server(ready, served)?;
-    Ok(Env { socket: Socket::open(path)? })
+    Ok(Env::open(data, name_of(&path))?)
 }
 
 /// `path` in full: an environment's journal is named so, as its
@@ -200,7 +200,7 @@ impl Saved<'_> {
             dest.branch(snapshot)
         };
         start_server(ready, |(vm, host)| -> ! { exit(serve(vm, host).map(exit_before_teardown)) })?;
-        Ok(Env { socket: Socket::open(path)? })
+        Ok(Env::open(data, name_of(&path))?)
     }
 
     /// Keep a frozen server for repeated branches.
@@ -211,7 +211,7 @@ impl Saved<'_> {
             Ok((snapshot, dest.bind(None, &[])?))
         };
         start_server(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
-        Ok(Snapshot { socket: Socket::open(path)? })
+        Ok(Snapshot::open(data, name_of(&path))?)
     }
 
     fn load(

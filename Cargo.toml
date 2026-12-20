@@ -2,13 +2,12 @@
 # picobox-*/: the system. tests/: testing it, a crate a tier (tests/common:
 # what they share).
 members = ["picobox", "picobox-*", "tests/*"]
-exclude = ["picobox-py"]
 # The kernel builds for a bare-metal target, so plain `cargo build` and
 # `cargo test` skip it, and the guest test programs (tests/syscalls) build
 # only with their `programs` feature, which tests-common's artifact
 # dependency turns on; pbox embeds the kernel and the tests run the
 # programs.
-default-members = ["picobox", "picobox-abi", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
+default-members = ["picobox", "picobox-client", "picobox-abi", "picobox-vmm", "picobox-runtime", "picobox-oci", "tests/*"]
 resolver = "3"
 
 [workspace.package]
@@ -36,6 +35,7 @@ redundant_else = "warn"
 # change these with workspace.package's.
 [workspace.dependencies]
 picobox-abi = { path = "picobox-abi", version = "0.1.1" }
+picobox-client = { path = "picobox-client", version = "0.1.1" }
 picobox-vmm = { path = "picobox-vmm", version = "0.1.1" }
 picobox-runtime = { path = "picobox-runtime", version = "0.1.1" }
 picobox-oci = { path = "picobox-oci", version = "0.1.1" }

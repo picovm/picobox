@@ -3,7 +3,7 @@
 
 use super::args::usage;
 use super::{pid, print_name};
-use picobox_runtime::env::{Env, Packed, Source};
+use picobox::{Env, Packed, Source};
 use std::error::Error;
 use std::path::Path;
 
@@ -26,11 +26,11 @@ pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Erro
 }
 
 /// `pbox ps` (or `ls`): the environments and snapshots there are
-/// (`picobox_runtime::env::list`), oldest first, a line each: its name,
+/// (`picobox::list`), oldest first, a line each: its name,
 /// image, memory, address, and the source it was copied from and at what
 /// index.
 pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
-    let mut all = picobox_runtime::env::list(data)?;
+    let mut all = picobox::list(data)?;
     all.sort_by_key(|status| status.started);
     for status in all {
         let mib = status.memory as f64 / (1 << 20) as f64;

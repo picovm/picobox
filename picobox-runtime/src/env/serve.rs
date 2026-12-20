@@ -5,12 +5,12 @@
 
 use super::branch::Snapshot;
 use super::is_readable;
-use super::list::remove_own;
-use super::protocol::{self, Ask, Fork, message, read_message, reply, request};
-use crate::counts::{self, Counts, TimedCounter};
+use super::registry::remove_own;
+use crate::counts::{self, TimedCounter};
 use crate::record::Recorder;
 use picobox_abi::Channel;
 use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, payload_len};
+use picobox_client::protocol::{self, message, read_message, reply, request};
 use picobox_vmm::live::{HostIo, Input, Live, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
@@ -158,7 +158,7 @@ impl Server {
         let command = std::mem::replace(&mut self.command, Command::Idle);
         let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
         if let Command::For { mut client, counter, .. } = command {
-            let counts = counter.map(|counter| Counts::read(&counter));
+            let counts = counter.map(|counter| counts::read(&counter));
             let reply = protocol::exited(code, self.index, counts);
             let _ = client.write_all(&message(reply::EXITED, &reply));
         }
@@ -287,6 +287,41 @@ impl Server {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+/// A client's ask, read whole.
+pub(super) enum Ask {
+    /// Run a command: its EXEC's payload (`Exec::message`).
+    Exec(Vec<u8>),
+    Fork(Fork),
+    /// A stop, the client told `TAKEN`.
+    Stop,
+}
+
+/// A request answered in a forked child with a frozen VM.
+pub(super) enum Fork {
+    /// Copies of the environment or snapshot, so many (the payload's u32).
+    Branch(u32),
+    Snapshot,
+    /// Write a checkpoint (a recorded environment's) to a new file beside
+    /// its journal, named by the payload (`Source::checkpoint`).
+    Checkpoint(Vec<u8>),
+}
+
+impl Ask {
+    /// The ask a message of `kind` and `payload` is, if any a server takes.
+    pub(super) fn read(kind: u8, payload: Vec<u8>) -> Option<Ask> {
+        Some(match kind {
+            request::EXEC => Ask::Exec(payload),
+            request::BRANCH => {
+                Ask::Fork(Fork::Branch(u32::from_le_bytes(payload.try_into().ok()?)))
+            }
+            request::SNAPSHOT => Ask::Fork(Fork::Snapshot),
+            request::CHECKPOINT => Ask::Fork(Fork::Checkpoint(payload)),
+            request::STOP => Ask::Stop,
+            _ => return None,
+        })
     }
 }
 

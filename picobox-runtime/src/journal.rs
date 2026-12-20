@@ -122,6 +122,15 @@ pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
     }
 }
 
+fn entrypoint(command: control::Command<'_>) -> Exec {
+    let control::Command { argc, envc, strings, .. } = command;
+    let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
+    let cwd = strings.next().unwrap();
+    let user = strings.next().unwrap();
+    let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
+    Exec { cwd, user, argv: take(argc), env: take(envc) }
+}
+
 /// A boot's header bytes (past its tag) back into its `Header`, its boot
 /// block by abi's `read_boot` (its run in the entrypoint's EXEC,
 /// CONTROL's first message).
@@ -131,7 +140,7 @@ fn header(bytes: &[u8]) -> Header {
     let entry = control::Command::read(&control[control::HEAD..]).unwrap();
     let serve = entry.flags & control::BACKGROUND != 0;
     let run =
-        Run { exec: Exec::parse(entry), boot_time_ns: boot.boot_time_ns, ram: boot.ram, serve };
+        Run { exec: entrypoint(entry), boot_time_ns: boot.boot_time_ns, ram: boot.ram, serve };
     Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run }
 }
 

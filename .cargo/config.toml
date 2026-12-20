@@ -24,3 +24,8 @@ rustflags = [
 # address randomization.
 [target.x86_64-unknown-linux-musl]
 rustflags = ["-Crelocation-model=static"]
+
+# Cargo also builds the extension for tests, outside maturin. Resolve
+# Python symbols in the interpreter that loads it.
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"

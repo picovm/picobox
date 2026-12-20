@@ -14,8 +14,7 @@ mod parse;
 use crate::layer::{Manifest, changes_then_stop, name_stored};
 use crate::sha256;
 use parse::{Instruction, command, instructions, words};
-use picobox_runtime::Exec;
-use picobox_runtime::env::{self, ExecOptions, Exited, Source};
+use picobox_client::{Env, Exec, ExecOptions, Exited, Packed, Request, Run, Source};
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
 use picobox_runtime::store::{aside, step_cache};
@@ -25,7 +24,7 @@ use std::error::Error;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{self, Stdio};
+use std::process;
 
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
 /// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
@@ -399,7 +398,7 @@ impl Building<'_> {
         &mut self,
         line: usize,
         key: &str,
-        put: impl FnOnce(&Self, &env::Env) -> Result<u64, Box<dyn Error>>,
+        put: impl FnOnce(&Self, &Env) -> Result<u64, Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
         let journal = self.record.join(journal_name(line));
         let cached = step_cache(self.data).join(key);
@@ -456,19 +455,15 @@ impl Building<'_> {
         &self,
         image: &str,
         journal: Option<&str>,
-    ) -> Result<(process::Child, env::Env), Box<dyn Error>> {
-        let owner = process::id().to_string();
-        let memory = self.memory.map(|bytes| bytes.to_string());
-        // Its own command: none needed, each step an exec.
-        let mut args = vec!["run", "-d", "--end-with", &owner, "--entrypoint", "true"];
-        if let Some(journal) = journal {
-            args.extend(["--journal", journal]);
-        }
-        if let Some(bytes) = &memory {
-            args.extend(["-m", bytes]);
-        }
-        args.push(image);
-        pbox(self.data, &args)
+    ) -> Result<(process::Child, Env), Box<dyn Error>> {
+        let run = Run {
+            image: image.into(),
+            entrypoint: Some("true".into()),
+            journal: journal.map(String::from),
+            memory: self.memory.map(|bytes| bytes.to_string()),
+            ..Run::default()
+        };
+        pbox(self.data, Request::Run(run))
     }
 
     /// COPY `[--from=<source>] <src>... <dest>`, put in an environment of
@@ -540,7 +535,7 @@ impl Building<'_> {
             if !real.starts_with(&self.context) {
                 return Err(format!("{src}: outside the context").into());
             }
-            let packed = env::Packed::of(&path).map_err(|e| format!("{src}: {e}"))?;
+            let packed = Packed::of(&path).map_err(|e| format!("{src}: {e}"))?;
             key.extend(packed.key().map_err(|e| format!("{src}: {e}"))?);
             packs.push(packed);
         }
@@ -621,11 +616,9 @@ fn replay_step(
     // The image it ran on with our files of it, which `pbox` writes none of.
     crate::layers(data, &header.image)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-    // Its server is the replay's fork; the `pbox` that made it has ended.
-    let at = at.to_string();
-    let owner = process::id().to_string();
-    let (mut branching, env) = pbox(data, &["branch", journal, "--at", &at, "--end-with", &owner])?;
-    // Its exit: whether the replay's snapshot stopped.
+    let branch = Request::Branch { path: journal.into(), at: Some(at) };
+    let (mut branching, env) = pbox(data, branch)?;
+    // A replay's launcher exits once its branch is ready.
     let branched = branching.wait()?;
     let again = changes_then_stop(data, &env);
     // The branch's own journal, a branch of the build's.
@@ -642,30 +635,24 @@ fn replay_step(
     Ok(again)
 }
 
-/// `pbox <args>`, `--end-with` this process among them, the `pbox` beside
-/// this binary (as it execs this one: running.md), and the name of the
-/// environment it printed once it was up, opened: so this process boots no
-/// VM, and a build killed mid-RUN (SIGKILL, or a ^C, which misses the
-/// server's process group) takes the RUN's environment with it. Its errors
-/// on this process's stderr. Its process, to be waited for: a `run -d`'s
-/// serves the environment until it is stopped.
-fn pbox(data: &Path, args: &[&str]) -> Result<(process::Child, env::Env), Box<dyn Error>> {
+/// Use the pbox beside this binary. A build killed mid-step takes its
+/// VM with it, even though that VM has its own process group.
+fn pbox(data: &Path, request: Request) -> Result<(process::Child, Env), Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
-    let mut pbox = process::Command::new(pbox);
-    let mut child = pbox.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
-    // Its stdout to its end: the name once up (then /dev/null), or nothing.
+    let mut child = request.spawn(&mut process::Command::new(pbox), Some(process::id()))?;
     let mut name = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut name)?;
-    let opened = match name.trim() {
-        "" => Err(format!("pbox {} failed", args[0]).into()),
-        name => env::Env::open(data, name).map_err(Box::from),
-    };
+    let opened = child.stdout.take().unwrap().read_to_string(&mut name).and_then(|_| {
+        if name.is_empty() {
+            return Err(io::Error::other("the build environment did not start"));
+        }
+        Env::open(data, name.trim())
+    });
     match opened {
         Ok(env) => Ok((child, env)),
         Err(e) => {
             let _ = child.kill();
             child.wait()?;
-            Err(e)
+            Err(e.into())
         }
     }
 }

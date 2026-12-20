@@ -4,7 +4,7 @@
 
 use picobox_abi::*;
 use picobox_oci::{Changeset, Kind, LayerBuilder, Node};
-use picobox_runtime::counts::{Count, Counts, timed_counter};
+use picobox_runtime::counts::{self, Count, timed_counter};
 use picobox_runtime::image::EARLIEST;
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
@@ -350,7 +350,7 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u6
     let mut vm = boot(image, &test_run(cmd, &[&PATH], "/"));
     let counter = timed_counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_runtime::run(&mut vm, &mut host).unwrap());
-    let count = Counts::read(&Some(counter)).instructions;
+    let count = counts::read(&Some(counter)).instructions;
     let Count::Counted(instructions) = count else { panic!("the guest's instructions: {count:?}") };
     Some((outcome(&host.source, exit).0, instructions))
 }

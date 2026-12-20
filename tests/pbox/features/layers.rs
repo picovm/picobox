@@ -1174,7 +1174,7 @@ fn started(image: &str) -> String {
 fn a_large_stdin_leaves_its_server_no_bigger() {
     let id = started(&reference("busybox"));
     pbox(&["exec", &id, "true"]);
-    let env = picobox_runtime::env::Env::open(tests_common::data(), &id).unwrap();
+    let env = picobox::Env::open(tests_common::data(), &id).unwrap();
     let pid = env.status().unwrap().pid;
     let own = || {
         let (mut kb, mut guest) = (0, false);

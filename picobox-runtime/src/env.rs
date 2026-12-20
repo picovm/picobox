@@ -19,30 +19,17 @@
 
 mod address;
 mod branch;
-mod client;
-mod list;
-mod protocol;
 mod serve;
 mod start;
-pub(crate) mod transfer;
-
-pub use client::{Env, ExecOptions, Snapshot, Source, open};
-pub use list::sweep;
-pub use list::{Listing, list};
-pub use protocol::Exited;
+use picobox_client::registry::{self, name_of};
+use picobox_client::{Env, Snapshot, is_readable};
 pub use serve::{Server, exit_before_teardown, serve};
 pub use start::{Options, Saved, journal, plan, run};
-pub use transfer::{Failed, Packed};
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
-
-/// The name of the environment or snapshot whose API socket is `socket`.
-fn name_of(socket: &Path) -> &str {
-    socket.file_stem().unwrap().to_str().unwrap()
-}
 
 /// Random hex, for ids.
 fn random_hex(bytes: usize) -> io::Result<String> {
@@ -60,14 +47,6 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     }
     // SAFETY: a new fd, owned by nothing else.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-}
-
-/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
-/// as it takes; false if a signal cut the wait short).
-pub fn is_readable(fd: i32, ms: i32) -> bool {
-    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one pollfd, `ready`.
-    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
 }
 
 /// A new file at `path` (EEXIST if one is there) that only its owner

@@ -285,7 +285,7 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
 /// without write permission is filled first. A device or fifo is skipped,
 /// an error naming it once the rest is written. Nothing goes outside
 /// `dest`: a name with `..`, or through a symlink, fails.
-pub(crate) fn unpack(tar: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
+fn unpack(tar: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
     let mut tar = Archive::new(BufReader::new(tar));
     let (mut dirs, mut skipped) = (Vec::new(), Vec::new());
     // Whether it is a directory's tar, from its first entry.

@@ -2,7 +2,6 @@
 //! their API sockets: made, listed (`pbox ps`), and removed, a dead
 //! server's too (`sweep`).
 
-use super::name_of;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -11,6 +10,20 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The name of the environment or snapshot whose API socket is `socket`.
+pub fn name_of(socket: &Path) -> &str {
+    socket.file_stem().unwrap().to_str().unwrap()
+}
+
+/// `result`, with None for a file that isn't there.
+pub fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 /// An API socket listening at `path`, a new name: bound (and listening)
 /// under a name of its own first, then linked there, so it is never at
@@ -99,7 +112,7 @@ fn write_record(
 
 /// The API socket at `path` (`listen`), its record written first
 /// (`write_record`), so a socket always has one: removed if the bind fails.
-pub(super) fn listen_with_record(
+pub fn listen_with_record(
     path: &Path,
     image: &str,
     parent: Option<Parent>,
@@ -122,7 +135,7 @@ fn lock(run: &Path) -> io::Result<File> {
 
 /// Remove this server's own API socket `socket` and its record: left for a
 /// `sweep` if the lock can't be opened (EMFILE).
-pub(super) fn remove_own(socket: &Path) {
+pub fn remove_own(socket: &Path) {
     if let Ok(_lock) = lock(socket.parent().unwrap()) {
         remove_with_record(socket);
     }
@@ -130,7 +143,7 @@ pub(super) fn remove_own(socket: &Path) {
 
 /// Remove the API socket `socket` and its record (or the record alone, given
 /// its path) if their server has gone (`listed`).
-pub(super) fn remove_gone(socket: &Path) -> io::Result<()> {
+pub fn remove_gone(socket: &Path) -> io::Result<()> {
     let _lock = lock(socket.parent().unwrap())?;
     if listed(&socket.with_extension("json")).is_none() {
         remove_with_record(socket);
@@ -162,7 +175,7 @@ pub fn sweep(data: &Path) -> io::Result<Vec<PathBuf>> {
 /// once the files of those that have gone are removed (`sweep`).
 pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
     sweep(data)?;
-    let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
+    let Some(entries) = if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
     let mut all = Vec::new();
@@ -180,7 +193,7 @@ pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
 /// The records in the data directory `data` whose servers have gone
 /// (`listed`), and the API sockets beside such a record or none.
 fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
-    let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
+    let Some(entries) = if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
     };
     let mut files = Vec::new();

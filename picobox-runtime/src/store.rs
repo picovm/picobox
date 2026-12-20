@@ -57,19 +57,11 @@ use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
+pub use picobox_client::{data_dir, registry::if_there};
+
 /// How long `gc` leaves a file no name reaches after it was last written:
 /// a build, pull or load stores blobs before naming them (images.md).
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
-
-/// Where images live: one place whatever directory `pbox` runs in, as docker's;
-/// `$XDG_DATA_HOME/picobox`, else `~/.local/share/picobox`.
-pub fn data_dir() -> PathBuf {
-    let share = match std::env::var_os("XDG_DATA_HOME") {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share"),
-    };
-    share.join("picobox")
-}
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
 /// `gc` leaves while it is young (`GRACE`: each write keeps it so) or
@@ -292,7 +284,7 @@ pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn E
     }
     // Environments' and snapshots' files whose servers have gone.
     if images.is_empty() {
-        gone.extend(crate::env::sweep(data)?.into_iter().map(|path| (path, 0)));
+        gone.extend(picobox_client::registry::sweep(data)?.into_iter().map(|path| (path, 0)));
     }
     Ok(gone)
 }
@@ -364,15 +356,6 @@ fn disk_size(path: &Path) -> io::Result<u64> {
         }
     }
     Ok(size)
-}
-
-/// `result`, with None for a file that isn't there.
-pub fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
-    match result {
-        Ok(t) => Ok(Some(t)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 #[cfg(test)]

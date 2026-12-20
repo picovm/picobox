@@ -2,13 +2,13 @@
 //! or write a checkpoint (`Fork::run`).
 
 use super::address::reserve_address;
-use super::list::{Parent, listen_with_record, remove_own};
-use super::protocol::{Ask, Fork, message, reply};
-use super::serve::{Outside, Server, exit, exit_before_teardown, next_ask, serve};
+use super::registry::{Parent, listen_with_record, remove_own};
+use super::serve::{Ask, Fork, Outside, Server, exit, exit_before_teardown, next_ask, serve};
 use super::{is_readable, name_of, private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::{Header, Prefix};
 use crate::record::Recorder;
+use picobox_client::protocol::{message, reply};
 use picobox_vmm::live::{Live, Net};
 use picobox_vmm::{Vm, VmState};
 use std::error::Error;

@@ -1,0 +1,20 @@
+[package]
+name = "picobox-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+[lib]
+name = "picobox_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+picobox-client.workspace = true
+pyo3 = { version = "0.30.1", features = ["abi3-py39"] }
+
+[lints]
+workspace = true

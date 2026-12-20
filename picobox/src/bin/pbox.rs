@@ -14,8 +14,9 @@ mod envs;
 mod exec;
 mod run;
 
+use picobox::{Env, Source};
 use picobox_runtime::counts;
-use picobox_runtime::env::{self, Env, Saved, Source};
+use picobox_runtime::env::Saved;
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::{io, process};
@@ -45,10 +46,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
-        ["api", flags @ ..] => {
-            api::serve(data, flags);
-            Ok(())
-        }
+        ["api", flags @ ..] => api::request(data, envs::end_with(flags)?),
         ["--version"] => {
             println!("pbox {}", COMMIT);
             Ok(())
@@ -60,12 +58,12 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         // Environments
         ["run", rest @ ..] => run::run_command(data, rest),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
-        ["stop", name] | ["rm", "-f", name] => Ok(env::open(data, name)?.stop()?),
+        ["stop", name] | ["rm", "-f", name] => Ok(picobox::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps" | "ls"] => envs::ps(data),
         // Snapshots and branches
         ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.name()),
-        ["branch", name] if let Ok(source) = env::open(data, name) => {
+        ["branch", name] if let Ok(source) = picobox::open(data, name) => {
             envs::print_copy(&source.branch()?)
         }
         ["branch", journal, "--at", n, owner @ ..] => {
@@ -77,7 +75,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             envs::print_copy(&Saved::Checkpoint(file).branch(data, envs::end_with(owner)?)?)
         }
         ["checkpoint", name, checkpoint] => {
-            println!("{}", env::open(data, name)?.checkpoint(checkpoint)?.display());
+            println!("{}", picobox::open(data, name)?.checkpoint(checkpoint)?.display());
             Ok(())
         }
         ["restore", file, owner @ ..] => {

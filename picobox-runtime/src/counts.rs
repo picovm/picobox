@@ -9,8 +9,9 @@
 
 use crate::trace::{PERF_COUNT_HW_BRANCH_INSTRUCTIONS, PERF_COUNT_HW_INSTRUCTIONS, open};
 use picobox_abi::*;
+pub use picobox_client::{Count, Counts};
 use picobox_vmm::{Answer, Responder};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::time::Instant;
@@ -64,25 +65,6 @@ fn started_unix_us(started: Instant) -> u64 {
     (now - started.elapsed()).as_micros() as u64
 }
 
-/// A field's value, or why a guest counter's has none (text's word for
-/// JSON's null): this host lacks the counter, or it shared the PMU.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Count {
-    Counted(u64),
-    Unavailable,
-    Multiplexed,
-}
-
-impl Count {
-    /// Its value, if it has one.
-    pub fn value(self) -> Option<u64> {
-        match self {
-            Count::Counted(value) => Some(value),
-            _ => None,
-        }
-    }
-}
-
 /// A JSON object of `--stat`'s fields, in their order, null where a
 /// field has no value.
 struct InOrder<'a>(&'a [(&'static str, Count)]);
@@ -93,19 +75,10 @@ impl Serialize for InOrder<'_> {
     }
 }
 
-/// A counted run's or command's guest counts (`TimedCounter`'s).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Counts {
-    pub instructions: Count,
-    pub branches: Count,
-}
-
-impl Counts {
-    /// What `counter` (a `timed_counter`, if this host has one) counted.
-    pub fn read(counter: &Option<TimedCounter>) -> Counts {
-        let unavailable = Counts { instructions: Count::Unavailable, branches: Count::Unavailable };
-        counter.as_ref().and_then(timed_count).unwrap_or(unavailable)
-    }
+/// What `counter` (a `timed_counter`, if this host has one) counted.
+pub fn read(counter: &Option<TimedCounter>) -> Counts {
+    let unavailable = Counts { instructions: Count::Unavailable, branches: Count::Unavailable };
+    counter.as_ref().and_then(timed_count).unwrap_or(unavailable)
 }
 
 /// This thread's guest instructions and branches, one perf group whose
@@ -192,7 +165,7 @@ impl Stat {
     /// (`Counting`'s). A count that can't be read is unavailable: the run's
     /// exit stays the guest's.
     pub fn print(self, calls: &Calls) -> io::Result<()> {
-        let counts = Counts::read(&self.counter);
+        let counts = read(&self.counter);
         let mut fields = vec![
             ("instructions", counts.instructions),
             ("wall_us", Count::Counted(self.started.elapsed().as_micros() as u64)),

@@ -3,8 +3,8 @@
 
 use super::args::{usage, value};
 use super::stat_form;
-use picobox_runtime::env::{Env, ExecOptions};
-use picobox_runtime::{Exec, counts};
+use picobox::{Env, Exec, ExecOptions};
+use picobox_runtime::counts;
 use std::error::Error;
 use std::fs;
 use std::io::{self, Read};
@@ -44,7 +44,8 @@ pub(super) fn exec_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Err
     // Each key sent as it is typed, the guest's terminal echoing.
     let raw = (tty && interactive).then(Raw::new).transpose()?;
     let stdin = interactive.then(|| Box::new(io::stdin()) as Box<dyn Read + Send>);
-    let options = ExecOptions { terminal: tty, stat: stat.is_some(), stdin, check: None };
+    let options =
+        ExecOptions { terminal: tty, stat: stat.is_some(), stdin, ..ExecOptions::default() };
     let ran = env.exec(&command, options, &mut io::stdout(), &mut io::stderr());
     drop(raw);
     let ran = ran?;

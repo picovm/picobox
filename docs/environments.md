@@ -37,14 +37,21 @@ With `--console`, kernel console output goes to `run/<name>.console`.
 
 ### Client API and command execution
 
-The `picobox` crate exposes the Rust client. Its `Run::start`,
-`branch(path, at)` and `snapshot(path, at)` start detached servers via
-`pbox api` on PATH. Pass `None` for a checkpoint or `Some(index)` for a
-journal. Use `Source::stop` to end the server. Dropping a Rust handle
-only releases its socket file. The crate reuses the socket handles and
-`Exec` from `picobox-runtime`, so building the Rust library also builds
-the runtime. Inside a single-threaded server, `picobox_runtime::env`
-supplies the lower-level operations:
+The Rust SDK (`picobox`) and Python extension (`picobox-py`) share
+`picobox-client`. It owns socket handles, framing, command I/O, file
+transfers and the registry of local servers. The guest, KVM and image
+tools live in separate processes. Rust callers can use `picobox-client`
+directly or depend on `picobox` with `default-features = false` to skip
+building those tools. The default `cli` feature builds both binaries.
+
+`Run::start`, `branch(path, at)` and `snapshot(path, at)` start detached
+servers via `pbox api` on PATH. Pass `None` for a checkpoint or
+`Some(index)` for a journal. Use `Source::stop` to end the server.
+Dropping a Rust handle only releases its socket file.
+
+The server side lives in `picobox_runtime::env`. It boots, records,
+forks and resumes VMs. A single-threaded launcher starts these servers
+and returns client handles.
 
 - `run` (`pbox run -d`) starts an `Env`. A `Saved::Checkpoint` or
   `Saved::Journal` starts an `Env` with `branch` or a `Snapshot` with
@@ -203,26 +210,20 @@ detached child even with an owner. Read its name and wait for the launcher.
 |---|---|---|
 | `run` | `image` and optionally `args`, `memory` (string), `publish`, `journal`, `name`, `entrypoint`, `console` | live name |
 | `branch`, `snapshot` | checkpoint `path`, or journal `path` and `at` | live or snapshot name |
-| `read`, `write` | live `name`, held socket file's `inode`, guest `path` | file bytes or write index |
-| `upload`, `download` | same and host path `local` | upload index or empty |
 | `digest`, `gc` | `image` | digest (empty if absent) or bytes reclaimed |
 | `version` | none | package version and build label |
-| `sweep` | none | empty, cleans up records after a forced stop |
 
-Text replies end in a newline. For `write`, send file bytes immediately
-after the JSON line. Keep the socket file open while passing its inode
-and use the same data directory. The helper checks the inode on the
-handle it uses for the transfer. On failure check the exit status and
-stderr. Request errors end in a JSON line containing `error`, optional
-errno (`errno`, null if absent) and `ended` for a missing handle.
-The request schema lives in `picobox/src/lib.rs`.
+Replies end in a newline. On failure check the exit status and
+stderr. The
+request schema lives in `picobox-client/src/lib.rs`. Once a server is
+running, use its socket directly, including for [file transfers](running.md#files-in-and-out-pbox-cp-and-transfer-apis).
 
 ## The API socket (`run/<name>.sock`)
 
 Clients talk to a live environment over its Unix stream socket at
 `run/<name>.sock` in the data directory (or `run/<name>.snap` for a snapshot).
 This socket speaks **the VM API**—the second of [design.md](design.md)'s three
-interfaces—using the same length-prefixed framing as init (`env/protocol.rs`).
+interfaces—using the same length-prefixed framing as init (`picobox-client/src/protocol.rs`).
 A message type's letter means one thing in both: `x` is EXEC and `e` EXITED in
 either, and the API's other letters are none of init's.
 
@@ -280,7 +281,7 @@ Each JSON record contains:
   ([network.md](network.md)); `pbox branch` prints these to stderr.
 - `memory`: `0` on disk; populated with `VmRSS` in bytes when listed.
 
-`picobox_runtime::env::list` (`pbox ps`, `pbox ls`) reads
+`picobox_client::list` (`pbox ps`, `pbox ls`) reads
 `run/*.json` and `/proc` directly without ever connecting to an API socket.
 Connecting to a live socket would wake an idle guest and append events to its
 journal, shifting journal indexes. Records whose pid no longer matches

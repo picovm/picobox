@@ -158,7 +158,7 @@ cargo install --locked --path picobox --target x86_64-unknown-linux-musl   # pbo
 
 ### Python (and Rust)
 
-Install the Python client (Python 3.9+, Linux x86-64) with
+Install the Python client (Python 3.9+, Linux x86-64 with glibc) with
 `python3 -m venv .venv && .venv/bin/pip install picovm`:
 
 ```python
@@ -177,8 +177,10 @@ that may hang in a branch, `b.exec(argv, timeout=60)`, so a timeout loses only
 the branch.
 
 See the [Python API](docs/running.md#python-picobox-py). Rust callers can
-use the `picobox` crate with `pbox` on PATH. A new VM runs in a separate
-process. Stop it explicitly when done.
+use the `picobox` crate with `pbox` on PATH. Set `default-features = false`
+to build only the SDK. It uses the same `picobox-client` library as the
+Python binding. A new VM runs in a separate process. Stop it explicitly
+when done.
 
 ```rust
 use picobox::{Run, Source};

@@ -1,9 +1,9 @@
 //! The client: requests on an environment's or a snapshot's API
 //! socket.
 
-use super::list::{Listing, listed, remove_gone};
+use super::is_readable;
 use super::protocol::{self, Exited, message, read_message, reply, request};
-use super::{is_readable, name_of};
+use super::registry::{Listing, listed, name_of, remove_gone};
 use crate::Exec;
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::ffi::CString;
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// socket, `<name>.sock`.
 #[derive(Clone)]
 pub struct Env {
-    pub(super) socket: Socket,
+    socket: Socket,
 }
 
 /// A state held read-only in memory, copy-on-write: a live environment's
@@ -28,7 +28,7 @@ pub struct Env {
 /// (`replay`). It runs nothing, and makes environments (`branch`) and
 /// checkpoints until it is stopped. Its API socket is `<name>.snap`.
 pub struct Snapshot {
-    pub(super) socket: Socket,
+    socket: Socket,
 }
 
 /// An API socket, held open (O_PATH), so every request is to the server it
@@ -38,11 +38,11 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct Socket {
     path: PathBuf,
-    file: Arc<std::fs::File>,
+    file: Arc<OwnedFd>,
 }
 
 impl Socket {
-    pub(super) fn open(path: PathBuf) -> io::Result<Socket> {
+    fn open(path: PathBuf) -> io::Result<Socket> {
         let name = CString::new(path.as_os_str().as_bytes())?;
         // Not `File`'s open: musl counts O_PATH in O_ACCMODE, which its
         // `custom_flags` leaves out.
@@ -53,7 +53,7 @@ impl Socket {
             return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
         }
         // SAFETY: a new fd, owned by nothing else.
-        let file = Arc::new(unsafe { std::fs::File::from_raw_fd(fd) });
+        let file = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
         Ok(Socket { path, file })
     }
 
@@ -86,9 +86,10 @@ pub struct ExecOptions<'a> {
     pub stat: bool,
     /// Its input, sent as it is read.
     pub stdin: Option<Box<dyn Read + Send>>,
-    /// Run at least every `CHECK_EVERY` while the command runs (a caller's
-    /// deadline, its signals); its error ends the exec, hanging up, which
-    /// kills the command.
+    /// Stop waiting at this instant, even while sending argv or streaming output.
+    pub deadline: Option<Instant>,
+    /// Check for cancellation (for example a Python signal) while waiting.
+    /// An error ends the exec and hangs up on the command.
     pub check: Option<&'a mut dyn FnMut() -> io::Result<()>>,
 }
 
@@ -97,17 +98,6 @@ impl Env {
     /// snapshot's name is none).
     pub fn open(data: &Path, name: &str) -> io::Result<Env> {
         Ok(Env { socket: socket(data, name, "sock")? })
-    }
-
-    /// Reopen a client handle passed to another process. While the caller
-    /// holds the socket file open its inode cannot be reused in this store.
-    pub fn reopen(data: &Path, name: &str, inode: u64) -> io::Result<Env> {
-        use std::os::unix::fs::MetadataExt;
-        let env = Self::open(data, name)?;
-        if env.socket.file.metadata()?.ino() != inode {
-            return Err(missing(&env.socket.path));
-        }
-        Ok(env)
     }
 
     /// Its record (`pbox ps`'s), if its server is there.
@@ -123,7 +113,10 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
-        let ExecOptions { terminal, stat, stdin, check } = options;
+        let ExecOptions { terminal, stat, stdin, deadline, check } = options;
+        if deadline.is_some_and(|at| at <= Instant::now()) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let mut s = self.socket.connect()?;
         command.validate()?;
         let tty = if terminal { TERMINAL } else { 0 };
@@ -134,13 +127,29 @@ impl Env {
         if stdin.is_none() {
             request.extend_from_slice(&head(STDIN, 0));
         }
-        s.write_all(&request)?;
-        // Its stdin, on a thread of its own, so its output never waits for
-        // it, in STDIN messages, an empty one last; it ends early once the
-        // connection does (the command ended without reading it all).
-        if let Some(mut stdin) = stdin {
+        // Keep the first write on this thread. A busy server may leave
+        // part of a large EXEC queued behind another command. Send that
+        // tail with stdin so the caller can still cancel while it waits.
+        let sent = if deadline.is_some() || check.is_some() {
+            s.set_nonblocking(true)?;
+            let n = match s.write(&request) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+                wrote => wrote?,
+            };
+            s.set_nonblocking(false)?;
+            n
+        } else {
+            s.write_all(&request)?;
+            request.len()
+        };
+        if sent < request.len() || stdin.is_some() {
             let mut to = s.try_clone()?;
-            std::thread::spawn(move || {
+            std::thread::Builder::new().spawn(move || {
+                if to.write_all(&request[sent..]).is_err() {
+                    return;
+                }
+                drop(request);
+                let Some(mut stdin) = stdin else { return };
                 let mut buf = vec![0; HEAD + MOST_STDIN];
                 loop {
                     // A read that fails ends the input, as its end does.
@@ -155,9 +164,9 @@ impl Env {
                         break;
                     }
                 }
-            });
+            })?;
         }
-        let ran = replies(&mut s, out, err, check);
+        let ran = replies(&mut s, out, err, deadline, check);
         let _ = s.shutdown(std::net::Shutdown::Both);
         ran
     }
@@ -292,21 +301,31 @@ fn replies(
     s: &mut UnixStream,
     out: &mut dyn Write,
     err: &mut dyn Write,
+    deadline: Option<Instant>,
     mut check: Option<&mut dyn FnMut() -> io::Result<()>>,
 ) -> io::Result<Exited> {
-    let mut checked = Instant::now();
+    let mut next_check = Instant::now() + CHECK_EVERY;
     loop {
-        // Waited for a whole message at a time, as the server writes one,
-        // and checked each `CHECK_EVERY`, replies or not: a command that
-        // never stops writing (`yes`) always has one to read.
-        if let Some(check) = check.as_deref_mut() {
-            loop {
-                let is_ready = is_readable(s.as_raw_fd(), CHECK_EVERY.as_millis() as i32);
-                if is_ready && checked.elapsed() < CHECK_EVERY {
-                    break;
+        // Check even when stdout never runs dry. Do not round a short
+        // deadline up to the signal polling interval.
+        if deadline.is_some() || check.is_some() {
+            let now = Instant::now();
+            if deadline.is_some_and(|at| at <= now) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if now >= next_check {
+                if let Some(check) = check.as_deref_mut() {
+                    check()?;
                 }
-                check()?;
-                checked = Instant::now();
+                next_check = now + CHECK_EVERY;
+            }
+            let until = deadline.map_or(next_check, |at| at.min(next_check));
+            let wait = (until - now).as_micros().div_ceil(1000) as i32;
+            if !is_readable(s.as_raw_fd(), wait) {
+                continue;
+            }
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err(io::ErrorKind::TimedOut.into());
             }
         }
         // Of kind UnexpectedEof, as the environment's end is.
@@ -407,4 +426,33 @@ fn kill(pidfd: &OwnedFd) {
     let fd = pidfd.as_raw_fd();
     // SAFETY: no memory involved (no siginfo).
     unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, no_info, 0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    // A previous command still owns the server. A second command's
+    // arguments alone can fill the socket before it can wait for replies.
+    #[test]
+    fn deadline_while_sending_exec() {
+        let path = std::env::temp_dir().join(format!("busy-client-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let env = Env { socket: Socket::open(path.clone()).unwrap() };
+        let (done, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+            drop(listener);
+        });
+        let argv = vec!["x".repeat(120_000); 12];
+        let command = Exec { argv, ..Exec::default() };
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let opts = ExecOptions { deadline: Some(deadline), ..ExecOptions::default() };
+        let result = env.exec(&command, opts, &mut io::sink(), &mut io::sink());
+        let _ = done.send(());
+        server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
 }

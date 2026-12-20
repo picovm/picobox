@@ -1,6 +1,6 @@
 //! `pbox` as a command: a module a topic, and here what several share.
 
-use picobox_runtime::env::Source;
+use picobox::Source;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
@@ -196,9 +196,9 @@ fn checkpoint(file: &str) -> picobox_runtime::checkpoint::Checkpoint {
 }
 
 /// `pbox run -d args` (`detached`): a new environment.
-fn start(args: &[&str]) -> picobox_runtime::env::Env {
+fn start(args: &[&str]) -> picobox::Env {
     let name = served(&mut detached(args));
-    picobox_runtime::env::Env::open(tests_common::data(), &name).unwrap()
+    picobox::Env::open(tests_common::data(), &name).unwrap()
 }
 
 /// Held by the tests whose `pbox ps` sweeps run/.

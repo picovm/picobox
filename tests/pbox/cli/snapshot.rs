@@ -7,7 +7,7 @@ use super::*;
 /// no command, and once stopped is gone.
 #[test]
 fn snapshot_and_branch() {
-    use picobox_runtime::env::{Env, ExecOptions};
+    use picobox::{Env, ExecOptions};
     let data = tests_common::data();
     let env = start(&[&reference("busybox")]);
     let _env = Stopping(env.name().to_owned());
@@ -52,10 +52,7 @@ fn snapshot_and_branch() {
     drop(_copies);
 
     snapshot.stop().unwrap();
-    assert!(
-        picobox_runtime::env::Snapshot::open(data, snapshot.name()).is_err(),
-        "the snapshot is left"
-    );
+    assert!(picobox::Snapshot::open(data, snapshot.name()).is_err(), "the snapshot is left");
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
@@ -105,7 +102,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
         let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
         tick(14) + tick(15)
     };
-    let again = picobox_runtime::env::Snapshot::open(data, snapshot.name()).unwrap();
+    let again = picobox::Snapshot::open(data, snapshot.name()).unwrap();
     let branching = std::thread::spawn(move || again.branch());
     std::thread::sleep(std::time::Duration::from_millis(200));
     let before = cpu();
@@ -119,7 +116,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
 
 /// `pbox ps` (and `ls`) lists environments and snapshots a line each, a
 /// copy with its source and the index it was copied at, as the records
-/// `picobox_runtime::env::list` reads hold them. Copies still name a
+/// `picobox::list` reads hold them. Copies still name a
 /// stopped source.
 #[test]
 fn ps_lists_each_with_its_source() {
@@ -133,8 +130,8 @@ fn ps_lists_each_with_its_source() {
     let started = pbox(&["branch", &snapshot]).trim().to_owned();
     let _copies = [branch.clone(), snapshot.clone(), started.clone()].map(Stopping);
     // Ours, by name: other tests' run beside.
-    let records = || -> std::collections::HashMap<String, picobox_runtime::env::Listing> {
-        let all = picobox_runtime::env::list(tests_common::data()).unwrap();
+    let records = || -> std::collections::HashMap<String, picobox::Listing> {
+        let all = picobox::list(tests_common::data()).unwrap();
         all.into_iter().map(|listing| (listing.name.clone(), listing)).collect()
     };
     let listed = records();

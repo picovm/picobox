@@ -18,7 +18,7 @@ blocks in the host page cache across all images.
 ## Store layout and format versions
 
 Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
-`~/.local/share/picobox` (`store::data_dir`).
+`~/.local/share/picobox` (`picobox_client::data_dir`).
 
 | Path | Contents |
 |---|---|

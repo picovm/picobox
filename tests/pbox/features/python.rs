@@ -302,6 +302,36 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
+/// Socket calls must still work when the launcher is unavailable.
+#[test]
+fn live_operations_use_the_shared_client() {
+    let script = r#"
+import os, subprocess, sys, picobox
+image, root = sys.argv[1:]
+local = os.path.join(root, "file")
+with picobox.run(image, journal=os.path.join(root, "journal")) as vm:
+    def unexpected(*args, **kwargs):
+        raise AssertionError("spawned a helper for a live request")
+    subprocess.Popen = unexpected
+    vm.write("/a", b"hello")
+    vm.download("/a", local)
+    vm.upload(local, "/b")
+    with vm.snapshot() as state, state.branch() as child:
+        assert child.read("/b") == b"hello"
+        assert child.exec(["cat", "/a"]).stdout == b"hello"
+        assert os.path.isfile(child.checkpoint("test"))
+    try:
+        vm.exec(["true"], timeout=0)
+        raise AssertionError("an expired command ran")
+    except picobox.Timeout as e:
+        assert e.stdout == e.stderr == b""
+"#;
+    let dir = scratch("socket");
+    let ran = python().args(["-c", script, &reference("busybox")]).arg(&dir).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// A Python process that started an environment and is killed leaves no
 /// `pbox` running: its server ends with it (PR_SET_PDEATHSIG), even
 /// mid-command, and so do its branches, snapshots, and restores. The
@@ -778,15 +808,19 @@ fn is_running(pid: u32) -> bool {
 fn python() -> Command {
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
     let module = MODULE.get_or_init(|| {
-        let module = scratch("module");
+        let dir = scratch("module");
+        let module = dir.join("picobox");
+        fs::create_dir(&module).unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let client = root.join("../../picobox-py/python/picobox/__init__.py");
-        fs::copy(client, module.join("picobox.py")).unwrap();
+        fs::copy(client, module.join("__init__.py")).unwrap();
+        let extension = env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py");
+        fs::copy(extension, module.join("_client.so")).unwrap();
         let pbox = tests_common::pbox();
         for name in ["pbox", "pbox-oci"] {
             fs::hard_link(pbox.with_file_name(name), module.join(name)).unwrap();
         }
-        module
+        dir
     });
     let mut python = tests_common::command("python3");
     python.env("PYTHONPATH", module);

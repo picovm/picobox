@@ -2,22 +2,48 @@
 //! are (picobox-abi's `control`: a type byte, a u32 length, then the payload,
 //! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
-use crate::counts::Counts;
 use picobox_abi::control::{HEAD, head, payload_len};
+use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
 /// command's guest instructions and branches, counted until it exits,
 /// follow its `EXITED`.
-pub(super) const COUNTED: u8 = 1 << 7;
+pub const COUNTED: u8 = 1 << 7;
 
 /// Whether the EXEC whose payload is `payload` is counted, `COUNTED`
 /// then taken off, so a counted command's journal is an uncounted one's.
-pub(super) fn uncounted(payload: &mut [u8]) -> bool {
+pub fn uncounted(payload: &mut [u8]) -> bool {
     let Some(flags) = payload.first_mut() else { return false };
     let counted = *flags & COUNTED != 0;
     *flags &= !COUNTED;
     counted
+}
+
+/// A field's value, or why a guest counter's has none (text's word for
+/// JSON's null): this host lacks the counter, or it shared the PMU.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Count {
+    Counted(u64),
+    Unavailable,
+    Multiplexed,
+}
+
+impl Count {
+    /// Its value, if it has one.
+    pub fn value(self) -> Option<u64> {
+        match self {
+            Count::Counted(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// A counted run's or command's guest counts.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Counts {
+    pub instructions: Count,
+    pub branches: Count,
 }
 
 /// What an `EXITED` says of a command.
@@ -34,13 +60,13 @@ pub struct Exited {
 /// `EXITED`'s payload: `code`, init's (an i32, the guest's bytes), the
 /// index, then the counts as JSON if the command was counted (nothing if
 /// not).
-pub(super) fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8> {
+pub fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8> {
     let counts = counts.map_or_default(|c| serde_json::to_vec(&c).unwrap());
     [code, &index.to_le_bytes(), &counts].concat()
 }
 
 /// An `EXITED`'s payload (`exited`) read back; None if it is cut short.
-pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
+pub fn read_exited(payload: &[u8]) -> Option<Exited> {
     let (code, rest) = payload.split_first_chunk()?;
     let (index, rest) = rest.split_first_chunk()?;
     let counts = match rest {
@@ -52,7 +78,7 @@ pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
 }
 
 /// A message of `kind` and `payload`.
-pub(super) fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
+pub fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
     [&head(kind, payload.len())[..], payload].concat()
 }
 
@@ -63,7 +89,7 @@ const MOST_PAYLOAD: usize = 4 << 20;
 
 /// The next message from `from`, its type and payload; one past
 /// `MOST_PAYLOAD` is an error.
-pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+pub fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; HEAD];
     from.read_exact(&mut head)?;
     let len = payload_len(&head);
@@ -80,47 +106,12 @@ pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 /// A letter means one thing across the API and init's messages
 /// (picobox-abi's `control`): an exec's is init's EXEC, and no other is
 /// one of init's.
-pub(super) mod request {
-    pub(in crate::env) use picobox_abi::control::EXEC;
-    pub(in crate::env) const BRANCH: u8 = b'b';
-    pub(in crate::env) const SNAPSHOT: u8 = b'n';
-    pub(in crate::env) const CHECKPOINT: u8 = b'c';
-    pub(in crate::env) const STOP: u8 = b's';
-}
-
-/// A client's ask, read whole.
-pub(super) enum Ask {
-    /// Run a command: its EXEC's payload (`Exec::message`).
-    Exec(Vec<u8>),
-    Fork(Fork),
-    /// A stop, the client told `TAKEN`.
-    Stop,
-}
-
-/// A request answered in a forked child with a frozen VM.
-pub(super) enum Fork {
-    /// Copies of the environment or snapshot, so many (the payload's u32).
-    Branch(u32),
-    Snapshot,
-    /// Write a checkpoint (a recorded environment's) to a new file beside
-    /// its journal, named by the payload (`Source::checkpoint`).
-    Checkpoint(Vec<u8>),
-}
-
-impl Ask {
-    /// The ask a message of `kind` and `payload` is, if any a server takes.
-    pub(super) fn read(kind: u8, payload: Vec<u8>) -> Option<Ask> {
-        Some(match kind {
-            request::EXEC => Ask::Exec(payload),
-            request::BRANCH => {
-                Ask::Fork(Fork::Branch(u32::from_le_bytes(payload.try_into().ok()?)))
-            }
-            request::SNAPSHOT => Ask::Fork(Fork::Snapshot),
-            request::CHECKPOINT => Ask::Fork(Fork::Checkpoint(payload)),
-            request::STOP => Ask::Stop,
-            _ => return None,
-        })
-    }
+pub mod request {
+    pub use picobox_abi::control::EXEC;
+    pub const BRANCH: u8 = b'b';
+    pub const SNAPSHOT: u8 = b'n';
+    pub const CHECKPOINT: u8 = b'c';
+    pub const STOP: u8 = b's';
 }
 
 /// The server's replies' types: a command's output as it comes, `STDOUT`
@@ -131,20 +122,19 @@ impl Ask {
 /// or else why not (`STDERR`). As a request's, a letter means one thing
 /// across the API and init's messages: `EXITED` is init's, its payload
 /// init's code and more.
-pub(super) mod reply {
-    pub(in crate::env) use picobox_abi::control::EXITED;
-    pub(in crate::env) const STDOUT: u8 = b'o';
-    pub(in crate::env) const STDERR: u8 = b'r';
-    pub(in crate::env) const TAKEN: u8 = b't';
-    pub(in crate::env) const STOPPED: u8 = b's';
-    pub(in crate::env) const MADE: u8 = b'm';
+pub mod reply {
+    pub use picobox_abi::control::EXITED;
+    pub const STDOUT: u8 = b'o';
+    pub const STDERR: u8 = b'r';
+    pub const TAKEN: u8 = b't';
+    pub const STOPPED: u8 = b's';
+    pub const MADE: u8 = b'm';
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Exec;
-    use crate::counts::Count;
 
     /// An `EXITED` reads back as written, each count or none; one cut
     /// short, or with bytes after its counts, is none.

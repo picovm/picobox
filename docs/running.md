@@ -11,7 +11,7 @@
 
 Built for musl, neither binary loads a shared library, so they run on any x86-64 Linux host; both are linked non-PIE (`.cargo/config.toml`), so a start applies no relocations, and their addresses are not randomized. `pbox-oci` looks up a registry's name with musl's resolver, which reads `/etc/hosts` and the nameservers in `/etc/resolv.conf` (systemd-resolved's stub among them), not the host's NSS modules.
 
-A build from the repository compiles the guest kernel and init with a pinned nightly (Cargo's artifact dependencies). `.github/package.sh` stages the crates a registry takes (`picobox-abi`, `picobox-vmm`, `picobox-runtime`, `picobox-oci`, `picobox`) with `picobox-runtime`'s package carrying the kernel, init and the commit already built, in `prebuilt/`, which its `build.rs` reads in their place. A build from those packages needs stable Rust alone and no git, and links dynamically without `--target` (the panic setting, abort, is carried in `picobox`'s own manifest); the script checks that it embeds the same kernel, init and commit, and that `cargo install picobox` installs both commands.
+A build from the repository compiles the guest kernel and init with a pinned nightly (Cargo's artifact dependencies). `.github/package.sh` stages the crates a registry takes (`picobox-abi`, `picobox-client`, `picobox-vmm`, `picobox-runtime`, `picobox-oci`, `picobox`) with `picobox-runtime`'s package carrying the kernel, init and the commit already built, in `prebuilt/`, which its `build.rs` reads in their place. A build from those packages needs stable Rust alone and no git, and links dynamically without `--target` (the panic setting, abort, is carried in `picobox`'s own manifest); the script checks that it embeds the same kernel, init and commit, and that `cargo install picobox` installs both commands.
 
 ## Running an image
 
@@ -87,12 +87,11 @@ Syscalls that never return (such as `exit_group`) emit no line, and blocking sys
 
 ## Python (`picobox-py`)
 
-The `picobox` module uses the Python standard library (3.9+). It talks to
-the same [executable and sockets](environments.md#starting-from-another-language)
-as other clients. Commands, branches of live environments or snapshots,
-snapshots, checkpoints and stops use sockets directly. Transfers start
-a helper per call to reuse the Rust file code. For a command that works
-with bytes on stdin or stdout, `exec` avoids that extra process.
+The `picobox` module (Python 3.9+) manages process ownership and context
+managers in Python. Its private PyO3 extension uses the same Rust client
+as the CLI. The [launcher](environments.md#starting-from-another-language)
+starts a VM in a separate process. Each command, copy, file transfer and
+stop goes directly over the VM socket. No helper starts per file.
 
 ### Module functions
 
@@ -118,7 +117,7 @@ with bytes on stdin or stdout, `exec` avoids that extra process.
 ### Timeouts and errors
 
 - `picobox.Error` (subclass of `RuntimeError`): raised for failed starts, a checkpoint name already taken, a stop the server didn't take, failed `gc`, and file transfer errors without an errno (a FIFO not uploaded, a path naming no file).
-- `picobox.Ended` (subclass of `picobox.Error`): the environment or snapshot is not there (`"no such environment"`: stopped, past a timeout, ended on its own, or never started) or ended mid-command (`"the command ended unfinished"`). One that ends during another call (a `branch`, a `snapshot`, a `download`) raises `picobox.Error`.
+- `picobox.Ended` (subclass of `picobox.Error`): the environment or snapshot is not there (`"no such environment"`: stopped, past a timeout, ended on its own, or never started) or ended mid-command (`"the command ended unfinished"`). A lost connection during another operation can also raise `Ended`. Catch `picobox.Error` to include server-reported failures.
 - `picobox.Timeout` (subclass of `picobox.Error`): raised when startup or `exec` exceeds `timeout` seconds. An `exec` timeout stops the whole environment, not just the command: a command spinning without syscalls never returns to the guest kernel, so only stopping the VM ends it. For a command that may hang, snapshot or branch first and run it in the branch (`with env.branch() as b: b.exec(argv, timeout=60)`), so a timeout loses only the branch. Timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
 - `OSError`: raised with the errno for the file calls' errors in the guest (`env.read` of a missing file raises `FileNotFoundError`, an upload into a path under a file `NotADirectoryError`), a host file `upload` can't read, and other socket errors; `download`'s host-side errors are `picobox.Error`.
 - A signal's exception (Ctrl-C's `KeyboardInterrupt`) interrupts a waiting `exec`: it hangs up, which kills the command (unless it spins without syscalls) but leaves the environment running, and raises it with `.stdout` and `.stderr` as far as they came. Python runs signal handlers on its main thread only, so an `exec` on another thread (`asyncio.to_thread`) is ended by stopping its environment instead.
@@ -137,11 +136,12 @@ Because Linux delivers parent-death signals when the spawning *thread* exits, `r
 
 Install with `pip install picovm`: a release's wheel carries `pbox` and
 `pbox-oci` beside the module. From a clone, `pip install ./picobox-py`
-installs only the Python code. Put the matching `pbox` and `pbox-oci` on PATH.
+builds the Python package and its extension using maturin. Put the matching
+`pbox` and `pbox-oci` on PATH when installing from source.
 
 ## Files in and out (`pbox cp` and transfer APIs)
 
-File transfers run over the command channel with no host mounts (`picobox-runtime/src/env/transfer.rs`). They invoke Picobox's init binary (`/pbox-init`) directly in its tool modes (`dump` and `load`, which write and read GNU tar, `picobox-init/src/tar.rs`, which the host reads and writes with the `tar` crate), so transfers work even in minimal images without `sh`, `cat`, or `tar`.
+File transfers run over the command channel with no host mounts (`picobox-client/src/transfer.rs`). They invoke Picobox's init binary (`/pbox-init`) directly in its tool modes (`dump` and `load`, which write and read GNU tar, `picobox-init/src/tar.rs`, which the host reads and writes with the `tar` crate), so transfers work even in minimal images without `sh`, `cat`, or `tar`.
 
 Because transfers are ordinary `exec` requests, uploads travel over stdin and are recorded in the journal (large uploads produce large journals), whereas downloads travel over stdout and are not stored in the journal. Transfers run as root (UID 0), so images without `/etc/passwd` are supported.
 
@@ -171,7 +171,7 @@ Each logical line is one instruction (backslash continuations joined, comments s
 ### Supported instructions
 
 - **`FROM <image> [AS <name>]`**: starts a new build stage (numbered from `0`, each with its own image state, `ARG`s, and `WORKDIR`). Only `ARG` may appear before the first `FROM`; duplicate stage names are rejected. `<image>` may reference an earlier stage (case-insensitive; the new stage starts with that stage's `ARG`s and `WORKDIR`s), `scratch`, or an image from the store (pulled if missing). Images with `ONBUILD` triggers are rejected. Every stage is built in order, and the final stage becomes the output image.
-- **`RUN <command>`**: supports shell form (`/bin/sh -c`) and exec form. Starts the current stage image in a VM with `-m` RAM (default `pbox run` RAM), current `WORKDIR` (created if missing), `USER`, `ARG`s, and `ENV`. The VM is an environment of the `pbox` beside `pbox-oci` (`pbox run -d --end-with`), so `pbox-oci` itself boots no VM, and a build killed mid-`RUN` takes the environment with it; a lost cached layer is remade the same way, from `pbox branch <journal> --at`. Guest RAM also holds written files, so large installs (such as `apt-get install`) may need a larger `-m` to avoid `ENOSPC`. After the command exits, only what it changed (from the kernel's `/proc/diff`: new, modified and renamed entries, and whiteouts for removed ones) is packaged into a new layer ([files.md](files.md), [images.md](images.md)). File timestamps come from the build clock, so two uncached builds differ in mtimes as in Docker.
+- **`RUN <command>`**: supports shell form (`/bin/sh -c`) and exec form. Starts the current stage image in a VM with `-m` RAM (default `pbox run` RAM), current `WORKDIR` (created if missing), `USER`, `ARG`s, and `ENV`. The VM is an environment of the `pbox` beside `pbox-oci` (`pbox api --end-with`), so `pbox-oci` itself boots no VM, and a build killed mid-`RUN` takes the environment with it; a lost cached layer is remade with the same launcher and a journal branch request. Guest RAM also holds written files, so large installs (such as `apt-get install`) may need a larger `-m` to avoid `ENOSPC`. After the command exits, only what it changed (from the kernel's `/proc/diff`: new, modified and renamed entries, and whiteouts for removed ones) is packaged into a new layer ([files.md](files.md), [images.md](images.md)). File timestamps come from the build clock, so two uncached builds differ in mtimes as in Docker.
 - **`COPY <src>... <dest>`**: on a cache miss, starts the current stage image in a VM as `RUN` does, uploads each source there (`Env::upload`), and makes the layer from what changed, as a `RUN`'s. Multiple sources require a trailing `/` on `<dest>`; a file goes inside `<dest>` if it ends in `/` or `.`, is a `WORKDIR`, or is a directory of the image. Relative destinations are from `WORKDIR`, and the guest's kernel follows the image's symlinks on the way, so a `COPY` writes through them as Docker's does. Copied entries are owned by root with host modes and mtimes (whole seconds); symlinks inside copied directories remain symlinks; a device, FIFO or socket among the sources fails the step; sources must resolve inside `<context>`.
 - **`COPY --from=<source> <src>... <dest>`**: copies from an earlier stage (by name or index) or an external image (pulled if missing), started in a second VM: each source is dumped there (`Env::copy_to`, the source's kernel following its symlinks) and loaded into the first. Sources are relative to the source image's root (not `WORKDIR`), and preserve owners, modes, mtimes, hard links, and symlinks under them; devices and FIFOs are left out. Paths containing `..` or touching init-layer paths (`/dev`, `/proc`, `/etc/hosts`, `/etc/resolv.conf`, the CPU lists in `/sys/devices/system/cpu`, `/pbox-init`, or parent directories containing them such as `/etc`, `/sys` or `/`) are rejected; the rest of `/sys` is the image's to copy.
 - **`ENV K=V...`**, **`ARG K[=V]...`**, **`WORKDIR`**, **`USER`**, **`ENTRYPOINT`**: update image configuration following Docker semantics. Global `ARG`s before the first `FROM` are visible on `FROM` lines and enter a stage only when redeclared there; an `ARG` declared again with no default keeps its value unless a global gives one. `ENTRYPOINT` clears any inherited `CMD`.
