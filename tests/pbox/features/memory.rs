@@ -19,7 +19,7 @@ const FREE: &str = "def free():
     return int(m['MemFree:']) - int(m['Slab:'])
 ";
 
-/// A timed-out poll can leave a stale waiter after its slot is gone.
+/// A timed-out poll can leave a stale waiter after its thread is gone.
 #[test]
 fn a_pipe_outlives_its_waiter() {
     let out = python(

@@ -284,11 +284,6 @@ fn switch(regs: &mut Regs, next: usize) {
     }
     if me.can_run() {
         tasks.enqueue(left);
-    } else if !me.is_live() {
-        // Only the tail can go. Live threads and queued slots keep their indices.
-        while tasks.threads.last().is_some_and(Thread::can_reuse) {
-            tasks.threads.pop();
-        }
     }
     // This comes after the table's last borrow, because a fault while
     // writing the program's memory enters the table. At a bad address the

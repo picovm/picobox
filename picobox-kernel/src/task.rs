@@ -85,10 +85,6 @@ impl Thread {
         self.process.get().pid
     }
 
-    pub(crate) fn can_reuse(&self) -> bool {
-        !self.is_live() && !self.queued
-    }
-
     pub(crate) fn is_live(&self) -> bool {
         !matches!(self.run, Run::Exited)
     }
@@ -294,7 +290,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // The first exited thread's slot not in the run queue (one there would
     // be queued twice), or a new one.
     let len = tasks.threads.len();
-    let slot = tasks.threads.iter().position(Thread::can_reuse).unwrap_or(len);
+    let slot = tasks.threads.iter().position(|t| !t.is_live() && !t.queued).unwrap_or(len);
     if slot < len {
         tasks.threads[slot] = t;
     } else {

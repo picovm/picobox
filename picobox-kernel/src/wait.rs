@@ -274,7 +274,7 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
 /// Whether `w` is still its thread's wait: the same wait number, and the
 /// thread still `Waiting`.
 fn is_live(threads: &[Thread], w: &Waiter) -> bool {
-    let Some(t) = threads.get(w.slot) else { return false };
+    let t = &threads[w.slot];
     t.wait_id == w.wait_id && matches!(t.run, Run::Waiting { .. })
 }
 
