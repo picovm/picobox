@@ -7,9 +7,11 @@ use super::registry::{Listing, listed, name_of, remove_gone};
 use crate::Exec;
 use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::ffi::CString;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +40,7 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct Socket {
     path: PathBuf,
-    file: Arc<OwnedFd>,
+    file: Arc<File>,
 }
 
 impl Socket {
@@ -53,7 +55,7 @@ impl Socket {
             return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
         }
         // SAFETY: a new fd, owned by nothing else.
-        let file = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        let file = Arc::new(unsafe { File::from_raw_fd(fd) });
         Ok(Socket { path, file })
     }
 
@@ -102,7 +104,11 @@ impl Env {
 
     /// Its record (`pbox ps`'s), if its server is there.
     pub fn status(&self) -> Option<Listing> {
-        listed(&self.socket.path.with_extension("json"))
+        let status = listed(&self.socket.path.with_extension("json"))?;
+        // Check after reading the record, in case another server took the name.
+        let held = self.socket.file.metadata().ok()?;
+        let named = std::fs::metadata(&self.socket.path).ok()?;
+        ((held.dev(), held.ino()) == (named.dev(), named.ino())).then_some(status)
     }
 
     /// Run `command`, its output to `out` and errors to `err` as they come.

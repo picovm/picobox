@@ -356,6 +356,9 @@ mod tests {
         fs::create_dir_all(data.join("run")).unwrap();
         let socket = data.join("run/own.sock");
         let _listener = listen_with_record(&socket, "busybox", None, None, &[]).unwrap();
+        let handle = crate::Env::open(&data, "own").unwrap();
+        fs::hard_link(&socket, socket.with_extension("new")).unwrap();
+        assert!(handle.status().is_some());
         let held = lock(&data.join("run")).unwrap();
         std::thread::scope(|scope| {
             let stopping = scope.spawn(|| remove_own(&socket));
@@ -366,6 +369,8 @@ mod tests {
             assert!(is_whole, "removed while another held the lock");
         });
         assert!(!socket.exists() && !socket.with_extension("json").exists());
+        let _new = listen_with_record(&socket, "busybox", None, None, &[]).unwrap();
+        assert!(handle.status().is_none(), "old handle saw the new server");
         fs::remove_dir_all(&data).unwrap();
     }
 }
