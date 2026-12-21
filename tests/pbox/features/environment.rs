@@ -11,8 +11,10 @@ use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -1119,6 +1121,34 @@ fn a_tree_goes_in_and_out_the_same() {
     assert_eq!(target, Path::new(&format!("sub/{long}")));
     let mode = fs::metadata(back.join("sub")).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o700);
+    served.stop();
+}
+
+/// An upload past what a pipe holds, its tar made as it is sent, arrives
+/// whole and with its times. One whose `load` fails says why, not that its tar
+/// was cut short, and the environment takes the next.
+#[test]
+fn a_large_upload() {
+    let served = Served::start("large-up");
+    let env = &served.env;
+    let from = served.dir.join("from");
+    let data: Vec<u8> = (0..1_000_000u32).flat_map(u32::to_le_bytes).collect();
+    fs::write(&from, &data).unwrap();
+    let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options().write(true).open(&from).unwrap().set_modified(mtime).unwrap();
+    env.write("/a", b"a file").unwrap();
+    let why = env.upload(Packed::of(&from).unwrap(), "/a/x").unwrap_err().to_string();
+    assert!(why.contains("/a: errno 20"), "{why}");
+    env.upload(Packed::of(&from).unwrap(), "/large").unwrap();
+    assert!(env.read("/large").unwrap() == data);
+    let back = served.dir.join("back");
+    env.download("/large", &back).unwrap();
+    assert_eq!(fs::metadata(&back).unwrap().modified().unwrap(), mtime);
+    // A name the tar crate can't write (cut to its valid UTF-8, none here)
+    // fails the upload.
+    let unnamed = served.dir.join(OsStr::from_bytes(&[0xff; 120]));
+    fs::write(&unnamed, "x").unwrap();
+    env.upload(Packed::of(&unnamed).unwrap(), "/unnamed").unwrap_err();
     served.stop();
 }
 

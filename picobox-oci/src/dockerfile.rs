@@ -12,17 +12,18 @@
 mod parse;
 
 use crate::layer::{Manifest, changes_then_stop, name_stored};
-use crate::sha256;
+use crate::{Hashed, hex, sha256};
 use parse::{Instruction, command, instructions, words};
 use picobox_client::{Env, Exec, ExecOptions, Exited, Packed, Request, Run, Source};
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
 use picobox_runtime::store::{aside, step_cache};
+use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
@@ -512,7 +513,8 @@ impl Building<'_> {
         // Cached as BuildKit caches it: by the image so far, the files'
         // names, modes and contents, not their times, so a new checkout of
         // the same files is a hit, and where they go.
-        let mut key = format!("{}\n{target}\n", self.image.hex()?).into_bytes();
+        let mut key = Hashed { inner: io::sink(), hash: Context::new(&SHA256) };
+        write!(key, "{}\n{target}\n", self.image.hex()?)?;
         let mut packs = Vec::new();
         for src in sources {
             let path = self.context.join(src.trim_start_matches('/'));
@@ -521,10 +523,10 @@ impl Building<'_> {
                 return Err(format!("{src}: outside the context").into());
             }
             let packed = Packed::of(&path).map_err(|e| format!("{src}: {e}"))?;
-            key.extend(packed.key().map_err(|e| format!("{src}: {e}"))?);
+            packed.key(&mut key).map_err(|e| format!("{src}: {e}"))?;
             packs.push(packed);
         }
-        let key = sha256(&key);
+        let key = hex(key.hash.finish());
         self.in_vm(line, &key, |_, env| {
             let mut at = 0;
             for packed in packs {

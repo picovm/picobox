@@ -11,10 +11,11 @@
 
 use super::{Env, ExecOptions, Exited};
 use crate::Exec;
+use picobox_abi::control::MOST_STDIN;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -38,8 +39,19 @@ impl Env {
     /// device, fifo or socket is skipped, an error naming it once the rest
     /// is in. The journal's index after it.
     pub fn upload(&self, packed: Packed, path: &str) -> Result<u64, Box<dyn Error>> {
-        let at = self.load(path, Box::new(io::Cursor::new(packed.tar(true)?)))?;
-        none_skipped(&packed.skipped)?;
+        let Packed { entries, skipped } = packed;
+        let (tar, out) = io::pipe()?;
+        // Made as it is sent, so no second copy of the files is held. A
+        // `load` that fails stops reading, which ends this thread.
+        let made = std::thread::Builder::new().spawn(move || write_tar(&entries, true, out))?;
+        let at = self.load(path, Box::new(tar))?;
+        // `load` may exit before it has read the tar's last block. Any
+        // other error left the tar short, though the crate still ends it.
+        match made.join().unwrap() {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
+            _ => {}
+        }
+        none_skipped(&skipped)?;
         Ok(at)
     }
 
@@ -187,7 +199,7 @@ fn header(kind: EntryType, mode: u32, mtime: u64) -> Header {
 /// An entry to `tar`: `header`, named `name`, and `data`, a symlink's or
 /// hard link's target as its link.
 fn append(
-    tar: &mut Builder<Vec<u8>>,
+    tar: &mut Builder<impl Write>,
     mut header: Header,
     name: &[u8],
     data: &[u8],
@@ -201,10 +213,26 @@ fn append(
     }
 }
 
-/// A host's file or directory as the tar `upload` sends.
+/// A tar's entry: its header, name, and data (a symlink's target).
+type Entry = (Header, Vec<u8>, Vec<u8>);
+
+/// The tar of `entries` to `out`, each mtime 0 but `with_mtimes`.
+fn write_tar(entries: &[Entry], with_mtimes: bool, out: impl Write) -> io::Result<()> {
+    let mut tar = Builder::new(BufWriter::with_capacity(MOST_STDIN, out));
+    for (header, name, data) in entries {
+        let mut header = header.clone();
+        if !with_mtimes {
+            header.set_mtime(0);
+        }
+        append(&mut tar, header, name, data)?;
+    }
+    tar.into_inner()?.flush()
+}
+
+/// A host's file or directory, read whole before any of it is sent, so one
+/// that can't be read leaves nothing half copied.
 pub struct Packed {
-    /// Each entry: its header, name, and data (a symlink's target).
-    entries: Vec<(Header, Vec<u8>, Vec<u8>)>,
+    entries: Vec<Entry>,
     /// What `pack` left out.
     skipped: Vec<String>,
 }
@@ -221,24 +249,11 @@ impl Packed {
         Ok(packed)
     }
 
-    /// Its tar, each mtime 0 but `with_mtimes`: the same for the same
-    /// files however checked out (a COPY's cache key); an error if it
-    /// skipped any.
-    pub fn key(&self) -> Result<Vec<u8>, Box<dyn Error>> {
+    /// Its tar to `out`, each mtime 0: the same for the same files however
+    /// checked out (a COPY's cache key); an error if it skipped any.
+    pub fn key(&self, out: impl Write) -> Result<(), Box<dyn Error>> {
         none_skipped(&self.skipped)?;
-        Ok(self.tar(false)?)
-    }
-
-    fn tar(&self, with_mtimes: bool) -> io::Result<Vec<u8>> {
-        let mut tar = Builder::new(Vec::new());
-        for (header, name, data) in &self.entries {
-            let mut header = header.clone();
-            if !with_mtimes {
-                header.set_mtime(0);
-            }
-            append(&mut tar, header, name, data)?;
-        }
-        tar.into_inner()
+        Ok(write_tar(&self.entries, false, out)?)
     }
 
     /// The host's `local` as `name`: a directory as each of its entries
