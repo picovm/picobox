@@ -610,7 +610,7 @@ print("ok")
 #[test]
 fn a_start_needs_no_child_to_reap() {
     let script = r#"
-import os, signal, sys, picobox
+import os, signal, sys, time, picobox
 signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 image, dir = sys.argv[1:]
 with picobox.run(image, journal=os.path.join(dir, "journal")) as env:
@@ -628,6 +628,18 @@ try:
     raise AssertionError("accepted invalid memory")
 except picobox.Error as e:
     assert type(e) is picobox.Error and "not a size" in str(e), type(e)
+# A pull can print progress before stalling.
+launcher = os.path.join(dir, "pbox")
+with open(launcher, "w") as f:
+    f.write('#!/bin/sh\nread request\necho pulling >&2\nexec sleep 2\n')
+os.chmod(launcher, 0o700)
+picobox._pbox = lambda: launcher
+started = time.monotonic()
+try:
+    picobox.run(image, timeout=0.2)
+    raise AssertionError("started")
+except picobox.Timeout:
+    assert time.monotonic() - started < 1.5
 picobox._pbox = lambda: "/nowhere/pbox"
 try:
     picobox.run(image)

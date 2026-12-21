@@ -4,7 +4,7 @@
 use crate::{Check, Env, Snapshot, Source, Waiting, data_dir};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
@@ -45,6 +45,22 @@ pub enum Request {
 /// How a kind of server is opened by name: `Env::open`, `Snapshot::open`.
 type Open<S> = fn(&Path, &str) -> io::Result<S>;
 
+// A pull can print progress and then stall. Keep the deadline and signal
+// checks active until EOF, even after the first diagnostic.
+fn read_pipe(mut pipe: impl Read + AsRawFd, wait: &mut Waiting<'_>) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        wait.readable(pipe.as_raw_fd())?;
+        match pipe.read(&mut buf) {
+            Ok(0) => return String::from_utf8(bytes).map_err(io::Error::other),
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl Request {
     pub fn start<S: Source>(
         self,
@@ -59,7 +75,13 @@ impl Request {
         // before the child closes stdout, so drain stderr first.
         let stderr = child.stderr.take().unwrap();
         let stdout = child.stdout.take().unwrap();
-        let ready = Waiting::new(deadline, check).readable(stderr.as_raw_fd()).map_err(|why| {
+        let mut wait = Waiting::new(deadline, check);
+        let reply = || {
+            let why = read_pipe(stderr, &mut wait)?;
+            let name = read_pipe(stdout, &mut wait)?;
+            Ok((name, why))
+        };
+        let reply = reply().map_err(|why: io::Error| {
             if why.kind() == io::ErrorKind::TimedOut
                 && let Some(limit) = limit
             {
@@ -68,11 +90,6 @@ impl Request {
                 return io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}"));
             }
             why
-        });
-        let reply = ready.and_then(|()| {
-            let why = io::read_to_string(stderr)?;
-            let name = io::read_to_string(stdout)?;
-            Ok((name, why))
         });
         if let Ok((name, why)) = &reply
             && name.is_empty()
