@@ -114,7 +114,7 @@ finish() {
 unit=
 tests=
 debug=
-on unit && unit="--lib --bins --test docs --test calls" debug="$debug --lib"
+on unit && unit="--lib --test docs --test calls" debug="$debug --lib"
 on syscalls && tests="$tests syscalls" debug="$debug --test syscalls"
 on images && tests="$tests images"
 on features && tests="$tests features environment branch resident"

@@ -10,7 +10,7 @@
 # prebuilt/); the kernel and init are not published. Then the staged build
 # is checked against the repository's: the same flat kernel, symbols,
 # digest, init and commit, and `cargo install picobox` installing both
-# commands. Needs jq, rustup's stable toolchain and a clean tree.
+# commands. Needs musl-gcc, jq, rustup's stable toolchain and a clean tree.
 # release.yml publishes the staged workspace with `cargo publish --workspace`.
 set -e
 dir=${1:-$(mktemp -d)}
@@ -31,7 +31,7 @@ crates="picobox-abi picobox-client picobox-vmm picobox-runtime picobox-oci picob
 # The commands as the repository builds them; cargo's messages name the
 # kernel's and init's files and give the runtime's build script's out dir
 # and environment.
-cargo build --release --locked -p picobox --bins --message-format=json >"$dir/repo.json"
+cargo build-pbox --message-format=json >"$dir/repo.json"
 artifact() { # name, in the repository's build
 	jq -r "select(.reason == \"compiler-artifact\" and .target.name == \"$1\") | .executable" "$dir/repo.json"
 }

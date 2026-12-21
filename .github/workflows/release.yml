@@ -16,9 +16,8 @@ jobs:
       # The wheel's version is Cargo's: the tag must name it.
       - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # rustup reads rust-toolchain.toml and installs the pinned nightly.
-      # The commands for musl, static; musl-gcc for ring's C in pbox-oci.
+      # package.sh builds both static commands. ring in pbox-oci needs musl-gcc.
       - run: sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p picobox --bins --target x86_64-unknown-linux-musl
       # The crates as a registry takes them, built from their packages on
       # stable with the kernel and init prebuilt (.github/package.sh), their
       # staged workspace kept for the publish job, without its build.

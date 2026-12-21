@@ -206,7 +206,7 @@ For a one-off stack trace on a branch, add a stack walk to `trace::report`, rebu
 
 ```bash
 CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS="-Cforce-frame-pointers=yes -Crelocation-model=static -Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe" \
-  cargo build --release
+  cargo build-pbox
 ```
 
 Note that this variable, like plain `RUSTFLAGS`, replaces the bare-metal flags in `.cargo/config.toml`, so it repeats the ones the kernel needs. The built kernel ELF is located under the target directory at `x86_64-unknown-none/release/build/picobox-kernel/*/artifact/bin/picobox_kernel`.

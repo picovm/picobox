@@ -13,7 +13,9 @@ Built for musl, neither binary loads a shared library, so they run on any x86-64
 
 A build from the repository compiles the guest kernel and init with a pinned nightly (Cargo's artifact dependencies). `.github/package.sh` stages the crates a registry takes (`picobox-abi`, `picobox-client`, `picobox-vmm`, `picobox-runtime`, `picobox-oci`, `picobox`) with `picobox-runtime`'s package carrying the kernel, init and the commit already built, in `prebuilt/`, which its `build.rs` reads in their place. A build from those packages needs stable Rust alone and no git, and links dynamically without `--target` (the panic setting, abort, is carried in `picobox`'s own manifest); the script checks that it embeds the same kernel, init and commit, and that `cargo install picobox` installs both commands.
 
-For a checkout with prepared local images, `cargo build -p picobox --no-default-features --features cli --bin pbox` skips the OCI build. Pulling an image or regenerating its files after an init or format change requires the matching `pbox-oci`. Keep both default features (`cli` and `oci`) for a full installation.
+From the repository root, `cargo build-pbox` builds the same static commands as the release in `target/x86_64-unknown-linux-musl/release/`. This leaves the Rust SDK and Python extension on the host target.
+
+For a checkout with prepared local images, `cargo build --release --target x86_64-unknown-linux-musl -p picobox --no-default-features --features cli --bin pbox` skips the OCI build. Pulling an image or regenerating its files after an init or format change requires the matching `pbox-oci`. Keep both default features (`cli` and `oci`) for a full installation.
 
 ## Running an image
 
