@@ -13,6 +13,7 @@ use crate::pipe::PipeEnds;
 use crate::poll::{Epoll, EventFd};
 use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
+use crate::task::process;
 use crate::time::SEC;
 use crate::wait::would_block;
 use crate::{Result, socket, uaccess};
@@ -326,13 +327,13 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64, beneath: bool) -> Re
     let flags = flags as u32;
     let path = uaccess::path(path)?;
     // The fd first: an open with none (EMFILE) creates and truncates nothing.
-    let fd = fd::lowest_free(0)?;
+    let fd = process().files().lowest_free(0)?;
     let vnode = find_or_create(dirfd, path, flags, mode as u32, beneath)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
     let file = open_file(opened(&vnode, flags)?, kept);
-    fd::install_at(fd, file, flags & O_CLOEXEC != 0);
+    drop(process().files().install_at(fd, file, flags & O_CLOEXEC != 0));
     Ok(fd as u64)
 }
 

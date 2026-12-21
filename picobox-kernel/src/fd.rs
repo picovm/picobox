@@ -25,7 +25,7 @@ pub const MAX_FDS: usize = 524_288;
 const SOFT_FDS: usize = 1024;
 
 #[derive(Clone)]
-struct Fd {
+pub struct Fd {
     file: OpenFileRef,
     cloexec: bool,
 }
@@ -50,6 +50,21 @@ impl Files {
     /// Each open fd and its file, in order (/proc/self/fd's entries).
     pub fn open_fds(&self) -> impl Iterator<Item = (usize, &OpenFileRef)> + Clone {
         self.fds.iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
+    }
+
+    /// The lowest free fd from `min`, or EMFILE if it is past the limit. `min`
+    /// is an int (F_DUPFD's), so the search can't overflow.
+    pub fn lowest_free(&self, min: usize) -> Result<usize> {
+        let fd = (min..).find(|&i| self.fds.get(i).is_none_or(Option::is_none)).unwrap();
+        if fd >= self.nofile { Err(EMFILE) } else { Ok(fd) }
+    }
+
+    /// Return the displaced entry so it drops after the table borrow ends.
+    /// Pty::drop may walk /proc/self/fd/N and must see the new file.
+    pub fn install_at(&mut self, fd: usize, file: OpenFileRef, cloexec: bool) -> Option<Fd> {
+        let fds = &mut self.fds;
+        fds.resize(fds.len().max(fd + 1), None);
+        fds[fd].replace(Fd { file, cloexec })
     }
 
     pub fn fork(&mut self) -> Self {
@@ -97,15 +112,16 @@ pub fn close_range(first: u32, last: u32) {
 }
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
-    let file = hold(fd)?;
+    let files = process().files();
+    let file = files.slot(fd)?.file.clone();
     let new = number(new);
-    if new >= process().files().nofile {
+    if new >= files.nofile {
         return Err(EBADF);
     }
     if number(fd) == new {
         return Err(EINVAL);
     }
-    install_at(new, file, flags as u32 & O_CLOEXEC != 0);
+    drop(files.install_at(new, file, flags as u32 & O_CLOEXEC != 0));
     Ok(new as u64)
 }
 
@@ -124,17 +140,10 @@ pub fn hold(fd: u64) -> Result<OpenFileRef> {
 
 /// Put `file` at the lowest free fd >= `min`, if below the limit.
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
-    let fd = lowest_free(min)?;
-    install_at(fd, file, cloexec);
+    let files = process().files();
+    let fd = files.lowest_free(min)?;
+    drop(files.install_at(fd, file, cloexec));
     Ok(fd as u64)
-}
-
-/// The lowest free fd from `min`, or EMFILE if it is past the limit. `min`
-/// is an int (F_DUPFD's), so the search can't overflow.
-pub fn lowest_free(min: usize) -> Result<usize> {
-    let Files { fds, nofile, .. } = process().files();
-    let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
-    if fd >= *nofile { Err(EMFILE) } else { Ok(fd) }
 }
 
 /// Install both of `ends` with `install`, in turn, and write the two fds as
@@ -165,15 +174,6 @@ pub fn close_on_exec() {
 /// upper half is ignored (Chromium's shared memory leaves garbage there).
 fn number(fd: u64) -> usize {
     fd as u32 as usize
-}
-
-/// Put `file` at `fd`, growing the table.
-pub fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
-    let fds = &mut process().files().fds;
-    fds.resize(fds.len().max(fd + 1), None);
-    // The old file drops only once it is out of its slot, because its drop
-    // may walk /proc/self/fd/N (`Pty::drop`), which must find the new one.
-    drop(fds[fd].replace(Fd { file, cloexec }));
 }
 
 // ## The working directory, root, and umask
