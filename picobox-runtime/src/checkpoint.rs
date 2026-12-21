@@ -44,7 +44,7 @@ pub(crate) fn write(
     snapshot: &VmState,
 ) -> io::Result<()> {
     let memory = snapshot.memory.guest_bytes();
-    let extents = extents(memory, &snapshot.memory.mapped)?;
+    let extents = extents(&snapshot.memory)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::frame(&journal.branch()))?;
     out.write_all(&journal::frame(&Origin::Boot(header.clone())))?;
@@ -132,7 +132,9 @@ fn u64_of(input: &mut dyn Read) -> io::Result<u64> {
 /// PAGEMAP_SCAN finds present or swapped pages, excluding the shared zero
 /// page and file pages. Include the ranges mapped by a restore too, since
 /// their untouched file pages still hold guest data.
-fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize>>> {
+fn extents(guest: &Memory) -> io::Result<Vec<Range<usize>>> {
+    let memory = guest.guest_bytes();
+    let records = guest.huge_pages();
     let pagemap = File::open("/proc/self/pagemap")?;
     let base = memory.as_ptr() as u64;
     let end = base + memory.len() as u64;
@@ -166,7 +168,7 @@ fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize
         scanned.extend(found.map(|r| offset(r.start)..offset(r.end)));
         start = arg.walk_end;
     }
-    scanned.extend_from_slice(mapped);
+    scanned.extend_from_slice(&guest.mapped);
     // A written page of a restore appears in both lists. Visit each page once.
     scanned.sort_unstable_by_key(|range| range.start);
     let mut covered = 0;
@@ -179,7 +181,7 @@ fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize
     for page in pages {
         // A restored mapping can still show the old file after MADV_DONTNEED.
         if let Some(offset) = page.checked_sub(RAM_START as usize)
-            && allocated_frames(memory, offset / HUGE_PAGE_SIZE as usize) == 0
+            && records[offset / HUGE_PAGE_SIZE as usize].allocated == 0
         {
             continue;
         }

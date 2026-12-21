@@ -138,7 +138,7 @@ Every guest-supplied number that indexes or addresses host memory is bounds-chec
 | `live.rs` `recv` | `arg` (max bytes) | `decode`: `<= MAX_RECV` (fits in response area after datagram sender). |
 | `live.rs` `poll` | `(channel, events)` pairs | `decode`: whole pairs, `1..=MAX_CHANNELS`, each `CONTROL` or `Channel`. |
 | `Memory::give_back` | `HugePage` records (`HUGE_PAGES`) | `free_ranges`: checks only `allocated == 0`; computes host address from index within RAM (never the kernel's first GiB). |
-| `Memory::give_back_top` | Top 2 MiB page free list (`head`, `FRAMES` links) | Walks at most 512 links, validating each index is within the top 2 MiB page and stopping on the first out-of-range link. |
+| `Memory::give_back_top` | Top 2 MiB page free list (`head`, `FRAMES` links) | Walks at most 512 links, checking each full 32-bit link before following it within the top page. |
 | `picobox-runtime/src/trace.rs` `kernel_word` | Kernel-half virtual address | Checked against `Vm`'s memory (`guest_bytes`); returns `None` if out of range. |
 
 **Verification**: `picobox-vmm/fuzz` provides two `cargo-fuzz` targets (`./test.sh fuzz-vmm`): `vmm` fuzzes `hypercall` against a mock `Responder` to verify no panics and no writes outside the response area, and `calls` fuzzes guest call sequences against `Live` without KVM (`picobox-vmm/fuzz/harness.rs`, regressions replayed in `picobox-vmm/tests/calls.rs`). Kani proves `decode` memory safety and `encode`/`decode` round-tripping for requests up to 64 bytes (`picobox-abi/src/proofs.rs`, `./test.sh kani`).

@@ -488,7 +488,6 @@ fn staleawait() {
 /// `HUGE_PAGES`) as a run without one, and writes nothing.
 #[test]
 fn freedfault() {
-    use picobox_abi::{HUGE_PAGE_BYTES, HUGE_PAGE_SIZE, HUGE_PAGES};
     // Free 2 MiB pages after a run, and what it wrote.
     let all_free = |args: &[&str]| {
         let run = test_run(&[&["/freedfault"], args].concat(), &[], "/");
@@ -496,11 +495,7 @@ fn freedfault() {
         let mut host = Live::new(Captured::default());
         let ran = picobox_runtime::run(&mut vm, &mut host).unwrap();
         assert_eq!(tests_common::exited(ran), Exit::Code(0));
-        let len = (picobox_runtime::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_PAGE_BYTES) as usize;
-        let bytes = &vm.memory.guest_bytes()[HUGE_PAGES.0 as usize..][..len];
-        // Each record's first u16 is its count (abi's `HugePage`).
-        let (records, _) = bytes.as_chunks::<{ HUGE_PAGE_BYTES as usize }>();
-        let free = records.iter().filter(|r| u16::from_le_bytes([r[0], r[1]]) == 0);
+        let free = vm.memory.huge_pages().iter().filter(|page| page.allocated == 0);
         (free.count(), host.source.output)
     };
     let (without, written) = all_free(&[]);

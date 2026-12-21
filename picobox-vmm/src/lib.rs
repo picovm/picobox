@@ -25,7 +25,7 @@ pub use {cpu::*, memory::*};
 use kvm_bindings::*;
 use kvm_ioctls::*;
 use picobox_abi::*;
-use std::{error::Error, io, mem, ops::Range, os::fd::RawFd, ptr, slice};
+use std::{error::Error, io, ops::Range, os::fd::RawFd, ptr, slice};
 
 // ## Policy
 //
@@ -61,17 +61,14 @@ fn end(rax: u64) -> Exit {
 /// counts of frames allocated (the guest's words) are 0: whole pages of
 /// RAM, whatever the counts. RAM never touched counts 0, so most of a large
 /// VM is one run.
-fn free_ranges(allocated: &[u16]) -> Vec<Range<usize>> {
+fn free_ranges(pages: &[HugePage]) -> impl Iterator<Item = Range<usize>> {
     let huge = HUGE_PAGE_SIZE as usize;
-    let mut ranges = Vec::new();
-    let mut page = 0;
-    for run in allocated.chunk_by(|a, b| (*a == 0) == (*b == 0)) {
-        if run[0] == 0 {
-            ranges.push(page * huge..(page + run.len()) * huge);
-        }
-        page += run.len();
-    }
-    ranges
+    let mut left = 0..pages.len();
+    std::iter::from_fn(move || {
+        let start = left.find(|&i| pages[i].allocated == 0)?;
+        let end = left.find(|&i| pages[i].allocated != 0).unwrap_or(pages.len());
+        Some(start * huge..end * huge)
+    })
 }
 
 // ## The responder and the run loop
@@ -260,8 +257,9 @@ mod tests {
         for free in 0..1u32 << PAGES {
             let is_free = |page: usize| free & (1 << page) != 0;
             let count = |page: usize| if is_free(page) { 0 } else { others[page % 4] };
-            let counts: Vec<u16> = (0..PAGES).map(count).collect();
-            let ranges = free_ranges(&counts);
+            let pages: [_; PAGES] =
+                std::array::from_fn(|i| HugePage { allocated: count(i), ..HugePage::default() });
+            let ranges: Vec<_> = free_ranges(&pages).collect();
             for range in &ranges {
                 let whole = range.start.is_multiple_of(huge) && range.end.is_multiple_of(huge);
                 assert!(whole && range.start < range.end && range.end <= PAGES * huge);
@@ -280,13 +278,12 @@ mod tests {
     fn free_ranges_of_runs() {
         let huge = HUGE_PAGE_SIZE as usize;
         let most = (RAM_MAX / HUGE_PAGE_SIZE) as usize;
-        let mut counts = vec![0; most];
+        let mut records = vec![HugePage::default(); most];
         for page in [0, 3, 4, most - 1] {
-            counts[page] = 1;
+            records[page].allocated = 1;
         }
-        let ranges = free_ranges(&counts);
         let pages: Vec<_> =
-            ranges.iter().map(|range| (range.start / huge, range.end / huge)).collect();
+            free_ranges(&records).map(|range| (range.start / huge, range.end / huge)).collect();
         assert_eq!(pages, [(1, 3), (5, most - 1)]);
     }
 }

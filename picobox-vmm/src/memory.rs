@@ -77,6 +77,7 @@ impl Memory {
     /// `map` as guest memory, the kernel's part and then `ram` bytes of
     /// RAM, and `image` from META. The one way to make a Memory.
     pub fn from_map(map: Mmap, ram: u64, image: Mmap) -> Self {
+        assert!(ram <= RAM_MAX);
         assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
         Memory { map, ram, image, mapped: Vec::new() }
     }
@@ -94,10 +95,14 @@ impl Memory {
         &self.map[..(RAM_START + self.ram) as usize]
     }
 
-    /// The guest's u16 at `at` in its kernel's part.
-    fn guest_u16(&self, at: usize) -> u16 {
-        let words = self.guest_bytes();
-        u16::from_le_bytes([words[at], words[at + 1]])
+    /// The guest's frame counts and lists while stopped. Borrow only the
+    /// records, disjoint from both the call area and RAM being reclaimed.
+    pub fn huge_pages(&self) -> &[HugePage] {
+        let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
+        let table = self.map.ptr.wrapping_add(HUGE_PAGES.0 as usize);
+        // SAFETY: page-aligned, within HUGE_PAGES by from_map. HugePage
+        // contains only u16s, valid for any contents on this x86 host.
+        unsafe { slice::from_raw_parts(table.cast(), pages) }
     }
 
     /// Give the host back each 2 MiB page of RAM whose frames are all free,
@@ -110,10 +115,7 @@ impl Memory {
     /// a fork). MADV_FREE refuses a restore's file-mapped pages, which then
     /// go at once. Then RAM's top page's freed frames (`give_back_top`).
     pub fn give_back(&mut self, advice: libc::c_int) {
-        let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
-        let memory = self.guest_bytes();
-        let allocated: Vec<_> = (0..pages).map(|page| allocated_frames(memory, page)).collect();
-        for range in free_ranges(&allocated) {
+        for range in free_ranges(self.huge_pages()) {
             let to = self.map.ptr.wrapping_add(RAM_START as usize + range.start).cast();
             // SAFETY: the range is RAM's (`free_ranges`), the guest's to give
             // up; no reference of ours reads it after.
@@ -133,24 +135,27 @@ impl Memory {
     /// frames and stops at a place past the page, so a bad list gives back
     /// only frames of the guest's own top page.
     fn give_back_top(&mut self) {
-        let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
-        let record = HUGE_PAGES.0 as usize + top * HUGE_PAGE_BYTES as usize;
-        // A place is a frame's offset in the page plus one, 0 ending the list.
-        let mut place = self.guest_u16(record + mem::offset_of!(HugePage, head)) as usize;
+        let pages = self.huge_pages();
+        let Some(page) = pages.last() else { return };
+        let top = (pages.len() - 1) * HUGE_PAGE_FRAMES;
+        let table = self.map.ptr.wrapping_add(FRAMES.0 as usize);
+        // SAFETY: page-aligned u32s, within FRAMES by from_map. Only the
+        // top page's links, disjoint from the frames and the call area.
+        let links =
+            unsafe { slice::from_raw_parts(table.cast::<u32>().add(top), HUGE_PAGE_FRAMES) };
+        let mut place = page.head as usize;
         for _ in 0..HUGE_PAGE_FRAMES {
-            // The list's end, or a place past the page (a bad list's).
-            if place == 0 || place > HUGE_PAGE_FRAMES {
+            // Places are one-based, zero ends the list.
+            if !(1..=HUGE_PAGE_FRAMES).contains(&place) {
                 break;
             }
-            let index = top * HUGE_PAGE_FRAMES + (place - 1);
+            let index = top + (place - 1);
             let at = RAM_START as usize + index * PAGE_SIZE as usize;
             let frame = self.map.ptr.wrapping_add(at).cast();
             // SAFETY: a frame of RAM's top page (`place` is within it), the
             // guest's to give up.
             unsafe { libc::madvise(frame, PAGE_SIZE as usize, libc::MADV_DONTNEED) };
-            // A freed frame's count is its link, the next place: the low
-            // half of its u32, all of any link up to HUGE_PAGE_FRAMES.
-            place = self.guest_u16(FRAMES.0 as usize + index * FRAME_BYTES as usize) as usize;
+            place = links[place - 1] as usize;
         }
     }
 
@@ -248,6 +253,7 @@ impl Drop for Mmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem;
 
     /// No Memory has RAM past its mapping, which RAM's size alone would
     /// fit, as the kernel's part comes first: `give_back`'s madvise would
@@ -353,7 +359,7 @@ mod tests {
         assert_eq!(walk(&mut memory, &[(1, 3), (3, 512), (512, 0)]), [0, 2, 511]);
         // A cycle, then a link past the page.
         assert_eq!(walk(&mut memory, &[(5, 6), (6, 5)]), [4, 5]);
-        assert_eq!(walk(&mut memory, &[(7, 8), (8, u32::MAX)]), [6, 7]);
+        assert_eq!(walk(&mut memory, &[(7, 8), (8, 0x1_0001)]), [6, 7]);
         assert_eq!(walk(&mut memory, &[(513, 1)]), []);
     }
 }

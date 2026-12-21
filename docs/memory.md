@@ -87,7 +87,7 @@ As the kernel allocates and frees RAM frames, it updates each 2 MiB page's `allo
 2. **Whole 2 MiB pages vs. top 2 MiB**: Most of RAM is reclaimed only in whole 2 MiB pages so host huge pages are never split into 4 KiB EPT faults. RAM's top 2 MiB (backed by 4 KiB host pages) is reclaimed per 4 KiB frame (`Memory::give_back_top`).
 3. **Lazy vs. immediate drop**: Anonymous RAM pages are advised with `madvise(MADV_FREE)` so the host only reclaims them under memory pressure and reusing them avoids fault-in overhead. Because `MADV_FREE` pages may later read as stale data or zero, the kernel zeroes reused frames unless they are immediately overwritten whole (COW copies, private image copies, file copies). Checkpoint-backed file mappings ([environments.md](environments.md)) cannot use `MADV_FREE` and are dropped immediately with `MADV_DONTNEED`.
 
-Because `give_back` runs only while the vCPU is stopped in `POLL` (holding `&mut Memory`), the kernel is never mid-allocation. The VMM derives host addresses strictly from the `HUGE_PAGES` index within RAM, never trusting guest pointers or touching the kernel's first GiB.
+`Memory::huge_pages` borrows the guest's allocation records directly while the vCPU is stopped. Both checkpoint filtering and give-back read this table. The VMM walks free runs without copying counts or collecting ranges. It computes every address from an index within RAM, so it never reclaims the kernel's first GiB.
 
 ### Branching and snapshots
 
