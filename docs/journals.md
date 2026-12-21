@@ -145,10 +145,13 @@ event—even mid-command.
 snapshot of the environment as it stood after `<index>` events, even long after
 the environment itself has stopped, and prints the snapshot's name:
 
-1. It scans beside the journal for checkpoints named
-   `<journal>.<anything>.checkpoint` that point at this journal (ignoring
-   checkpoints belonging to other branches) and picks the one with the highest
-   index at or before `<index>`, or boots from scratch if none qualify.
+1. It scans for `<journal>.<name>.checkpoint` files beside the journal
+   and picks the latest checkpoint at or before
+   `<index>` on this history. A branch can reuse a checkpoint of any
+   ancestor up to the earliest byte offset where the intervening branches
+   forked. This matters when a branch rewinds before its parent's fork.
+   The journal named inside each checkpoint identifies its owner. If no
+   checkpoint qualifies, replay starts at boot.
 2. It replays events up to `<index>` (`Replay::from_events`, `Replay::until`)
    and stops as a snapshot. Index `0` boots and replays nothing.
 3. Branches created from the snapshot journal to `<root>.<name>`, branching

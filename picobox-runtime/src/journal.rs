@@ -88,7 +88,7 @@ fn framed(bytes: &[u8]) -> Vec<u8> {
 
 /// The journal at `path` whole, as one file holding it all would: a
 /// branch's is its parent's up to its end (read so in turn), then the
-/// responses in its file. The one reader of a journal's file.
+/// responses in its file.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(read_from(path, 0)?.bytes)
 }

@@ -177,6 +177,42 @@ fn replay_at_a_checkpoint() {
     }
 }
 
+/// The parent's checkpoint at the cut can supply a grandchild's whole
+/// prefix. Even a later checkpoint below the requested index is outside it.
+#[test]
+fn replay_inherits_only_shared_checkpoints() {
+    let (root, journal) = recorded("inherited");
+    pbox(&["exec", &root, "sh", "-c", "echo root > /f"]);
+    let shared = pbox(&["checkpoint", &root, "shared"]);
+    let fork = checkpoint(shared.trim()).index;
+    pbox(&["exec", &root, "sh", "-c", "echo wrong > /f"]);
+    let later = pbox(&["checkpoint", &root, "later"]);
+    pbox(&["stop", &root]);
+    let child = Stopping::start(&["branch", later.trim()]);
+    let parent = format!("{journal}.{}", &*child);
+    // Rewind to before the child's fork, then pass the later checkpoint's index.
+    let leaf = Stopping::start(&["branch", &parent, "--at", &fork.to_string()]);
+    pbox(&["stop", &child]);
+    pbox(&["exec", &leaf, "sh", "-c", "echo leaf >> /f"]);
+    pbox(&["exec", &leaf, "true"]);
+    let path = format!("{journal}.{}", &*leaf);
+    let at = index(&path);
+    pbox(&["stop", &leaf]);
+    assert!(at as u64 > checkpoint(later.trim()).index);
+    // Only the checkpoint and the two branch journals are needed.
+    std::fs::remove_file(&journal).unwrap();
+    for (n, expected) in [(fork, "root\n"), (at as u64, "root\nleaf\n")] {
+        let copy = Stopping::start(&["branch", &path, "--at", &n.to_string()]);
+        assert_eq!(pbox(&["exec", &copy, "cat", "/f"]), expected);
+        let bytes = std::fs::read(format!("{journal}.{}", &*copy)).unwrap();
+        let len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        assert!(bytes[4..4 + len].ends_with(leaf.as_bytes()));
+    }
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
+    }
+}
+
 /// A checkpoint is there whole or not at all: one whose writer dies
 /// midway (a file size limit), its client gone too, leaves no file that
 /// `pbox replay --at` would take and fail to read.
