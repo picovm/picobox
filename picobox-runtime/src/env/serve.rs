@@ -30,9 +30,9 @@ pub struct Server {
     /// The API socket's path, removed when the environment is gone;
     /// a forked child gives up the inherited path before dropping it.
     pub(super) path: Option<PathBuf>,
-    /// The messages the guest is given, and how far it has read them: an
+    /// The message the guest is given, and how far it has read it: an
     /// offset, so a long message is copied out once, not moved up by each
-    /// read.
+    /// read. The next goes in only once this is read whole (`stdin`).
     request: Vec<u8>,
     given: usize,
     /// What came from the command's client and is no whole message yet.
