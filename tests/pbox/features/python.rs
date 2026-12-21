@@ -34,12 +34,32 @@ def pbox_stop(name):
 "#;
 
 #[test]
+fn run_to_completion() {
+    let script = r#"
+import sys, picobox
+image = sys.argv[1]
+r = picobox.run(image, ["sh", "-c", "cat; echo err >&2; exit 7"], stdin=b"in\x00put")
+assert isinstance(r, picobox.Result)
+assert (r.exit_code, r.stdout, r.stderr, r.index) == (7, b"in\x00put", b"err\n", None), r
+assert picobox.run(image).exit_code == 0
+try:
+    picobox.run(image, ["sh", "-c", "echo ready; while :; do :; done"], timeout=0.5)
+    raise AssertionError("spin returned")
+except picobox.Timeout as e:
+    assert e.stdout == b"ready\n" and e.stderr == b"", e
+assert not open("/proc/thread-self/children").read().strip()
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+#[test]
 fn each_call_on_a_live_environment() {
     let script = r#"
 import os, sys, picobox
 image, dir, forged, counter = sys.argv[1:]
 journal = os.path.join(dir, "journal")
-env = picobox.run(image, journal=journal)
+env = picobox.create(image, journal=journal)
 assert picobox.__version__
 assert record(env.name)["digest"] == image.split("@")[1]
 open(os.path.join(dir, "uploaded"), "wb").close()
@@ -147,7 +167,7 @@ for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
             assert copy.exec(["test", "-f", "/uploaded"]).exit_code == uploaded, index
         back.stop()  # Context exit after an explicit stop.
 
-with picobox.run(image) as env:
+with picobox.create(image) as env:
     try:
         env.exec(["sh", "-c", "echo out; echo err >&2; while :; do :; done"], timeout=1)
         raise AssertionError("no timeout")
@@ -160,10 +180,10 @@ with picobox.run(image) as env:
         assert "no such environment" in str(e), e
 
 # Each stop path releases the name before Python drops the handle.
-with picobox.run(image, name=env.name) as old:
+with picobox.create(image, name=env.name) as old:
     del env
     assert old.exec(["true"]).exit_code == 0
-new = picobox.run(image, name=old.name)
+new = picobox.create(image, name=old.name)
 assert new.exec(["true"]).exit_code == 0
 try:
     old.write("/stale", b"x")
@@ -172,7 +192,7 @@ except picobox.Ended:
     pass
 del old
 new.stop()
-with picobox.run(image, name=new.name) as replacement:
+with picobox.create(image, name=new.name) as replacement:
     del new
     assert replacement.exec(["true"]).exit_code == 0
 
@@ -180,14 +200,14 @@ with picobox.run(image, name=new.name) as replacement:
 # ended: stopped, or killed with its files left for the next start's sweep.
 import signal
 for kill in [False, True]:
-    old = picobox.run(image)
+    old = picobox.create(image)
     borrowed = picobox.Env.open(old.name)
     if kill:
         os.kill(record(old.name)["pid"], signal.SIGKILL)
         os.waitid(os.P_PID, record(old.name)["pid"], os.WEXITED | os.WNOWAIT)
     else:
         old.stop()
-    with picobox.run(image, name=old.name) as new:
+    with picobox.create(image, name=old.name) as new:
         for ask in [lambda: old.exec(["true"]), lambda: borrowed.exec(["true"]),
                     old.branch, old.snapshot, lambda: borrowed.write("/stale", b"x"), old.stop]:
             try:
@@ -201,8 +221,8 @@ for kill in [False, True]:
 # Two threads leave one handle's block at once: the one whose stop comes
 # second finds it gone, as a later one does.
 import threading
-with picobox.run(image) as source:
-    for env in source.branches(8) + [picobox.run(image) for _ in range(4)]:
+with picobox.create(image) as source:
+    for env in source.branches(8) + [picobox.create(image) for _ in range(4)]:
         raised = []
         def leave():
             both.wait()
@@ -234,26 +254,26 @@ with picobox.run(image) as source:
 
 # memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
-    with picobox.run(image, memory=memory) as env:
+    with picobox.create(image, memory=memory) as env:
         assert env.exec(["true"]).exit_code == 0
 try:
-    picobox.run(image, memory="32m")
+    picobox.create(image, memory="32m")
     raise AssertionError("ran below minimum RAM")
 except picobox.Error as e:
     assert "64 MiB or more" in str(e), e
 # publish: a free address by default, in the record; False for none (`--no-publish`).
-with picobox.run(image) as free, picobox.run(image, publish=False) as none:
+with picobox.create(image) as free, picobox.create(image, publish=False) as none:
     listed = {n: record(n) for n in [free.name, none.name]}
     assert listed[free.name]["addr"].startswith("127."), listed[free.name]
     assert listed[none.name]["addr"] is None, listed[none.name]
 try:
-    picobox.run(image, memory="lots")
+    picobox.create(image, memory="lots")
     raise AssertionError("ran with memory='lots'")
 except picobox.Error as e:
     assert "not a size" in str(e), e
 
 # An open handle and all its copies stay in their original store.
-with picobox.run(image) as vm:
+with picobox.create(image) as vm:
     home = os.environ["XDG_DATA_HOME"]
     os.environ["XDG_DATA_HOME"] = dir
     try:
@@ -265,7 +285,7 @@ with picobox.run(image) as vm:
         os.environ["XDG_DATA_HOME"] = home
 
 # stdin must progress while stdout fills, and end early when ignored.
-with picobox.run(image) as vm:
+with picobox.create(image) as vm:
     large = bytes(range(256)) * 4096
     assert vm.exec(["cat"], stdin=large, timeout=5).stdout == large
     assert vm.exec(["true"], stdin=large, timeout=5).exit_code == 0
@@ -274,7 +294,7 @@ with picobox.run(image) as vm:
 # its starter, this process, does.
 import threading
 started = []
-starter = threading.Thread(target=lambda: started.append(picobox.run(image)))
+starter = threading.Thread(target=lambda: started.append(picobox.create(image)))
 starter.start()
 starter.join()
 with started[0] as env:
@@ -282,7 +302,7 @@ with started[0] as env:
 
 # Copies outlive what they were copied from: the step back (branch the
 # snapshot, stop the old environment).
-env = picobox.run(image)
+env = picobox.create(image)
 copy, snapshot = env.branch(), env.snapshot()
 env.stop()
 assert copy.exec(["true"]).exit_code == 0
@@ -313,7 +333,7 @@ fn live_operations_use_the_shared_client() {
 import os, subprocess, sys, picobox
 image, root = sys.argv[1:]
 local = os.path.join(root, "file")
-with picobox.run(image, journal=os.path.join(root, "journal")) as vm:
+with picobox.create(image, journal=os.path.join(root, "journal")) as vm:
     def unexpected(*args, **kwargs):
         raise AssertionError("spawned a helper for a live request")
     subprocess.Popen = unexpected
@@ -344,7 +364,7 @@ fn an_environment_ends_with_its_starter() {
 import os, sys, time, picobox
 threads = len(os.listdir("/proc/self/task"))
 journal = os.path.join(sys.argv[3], "journal")
-env = picobox.run(sys.argv[1], journal=journal)
+env = picobox.create(sys.argv[1], journal=journal)
 names = [env.name]
 if sys.argv[2] == "copies":
     copies = [env.branch(), env.snapshot()]
@@ -424,7 +444,7 @@ fn a_dropped_handle_stops_what_it_made() {
 import gc, os, sys, picobox
 image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
-env = picobox.run(image, journal=journal)
+env = picobox.create(image, journal=journal)
 at = env.exec(["true"]).index
 made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.snapshot(journal, at=at)]
 made.append(made[-1].branch())
@@ -449,7 +469,7 @@ print("ok")
 fn a_forked_child_leaves_its_parent_s_environments() {
     let script = r#"
 import os, sys, picobox
-env = picobox.run(sys.argv[1])
+env = picobox.create(sys.argv[1])
 snapshot = env.snapshot()
 child = os.fork()
 if child == 0:
@@ -484,10 +504,10 @@ print("ok")
 fn a_forked_child_starts_an_environment() {
     let script = r#"
 import os, sys, picobox
-env = picobox.run(sys.argv[1])
+env = picobox.create(sys.argv[1])
 child = os.fork()
 if child == 0:
-    with picobox.run(sys.argv[1], timeout=60) as own:
+    with picobox.create(sys.argv[1], timeout=60) as own:
         assert own.exec(["true"]).exit_code == 0
     os._exit(0)
 assert os.waitpid(child, 0)[1] == 0
@@ -505,7 +525,7 @@ print("ok")
 fn an_environment_outlives_the_main_thread() {
     let script = r#"
 import sys, threading, time, picobox
-env = picobox.run(sys.argv[1])
+env = picobox.create(sys.argv[1])
 def work():
     threading.main_thread().join()
     time.sleep(0.2)
@@ -524,7 +544,7 @@ fn an_interrupted_start_leaves_no_server() {
 import os, signal, sys, threading, time, picobox
 image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
-env = picobox.run(image, journal=journal)
+env = picobox.create(image, journal=journal)
 at = env.exec(["true"]).index
 checkpoint = env.checkpoint("kept")
 # A replay past the loop runs it, far longer than a start waits between
@@ -549,7 +569,7 @@ class Stop(Exception): pass
 def stop(*_): raise Stop
 signal.signal(signal.SIGALRM, stop)
 starts = {
-    "run": lambda: picobox.run(image),
+    "create": lambda: picobox.create(image),
     "branch": env.branch,
     "branches": lambda: env.branches(3),
     "snapshot": env.snapshot,
@@ -580,19 +600,19 @@ except Stop:
 fifo = os.path.join(dir, "fifo")
 os.mkfifo(fifo)
 try:
-    picobox.run(image, journal=fifo, timeout=0.2)
+    picobox.create(image, journal=fifo, timeout=0.2)
     raise AssertionError("no timeout")
 except picobox.Timeout:
     only_env_is_left("a start past its timeout")
 signal.setitimer(signal.ITIMER_REAL, 0.05)
 try:
-    picobox.run(image, journal=fifo)
+    picobox.create(image, journal=fifo)
 except Stop:
     only_env_is_left("an interrupted run")
 os.setpgid(0, 0)
 threading.Timer(0.05, os.killpg, (0, signal.SIGINT)).start()
 try:
-    picobox.run(image, journal=fifo)
+    picobox.create(image, journal=fifo)
 except KeyboardInterrupt:
     only_env_is_left("a run interrupted from the terminal")
 assert env.exec(["true"]).exit_code == 0
@@ -613,18 +633,23 @@ fn a_start_needs_no_child_to_reap() {
 import os, signal, sys, time, picobox
 signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 image, dir = sys.argv[1:]
-with picobox.run(image, journal=os.path.join(dir, "journal")) as env:
+try:
+    picobox.run(image, ["false"])
+    raise AssertionError("exit status unavailable")
+except picobox.Error as e:
+    assert "SIGCHLD" in str(e), e
+with picobox.create(image, journal=os.path.join(dir, "journal")) as env:
     checkpoint = env.checkpoint("kept")
 with picobox.branch(checkpoint) as env:
     assert env.exec(["true"]).exit_code == 0
 try:
-    picobox.run("not an image")
+    picobox.create("not an image")
     raise AssertionError("started")
 except picobox.Error as e:
     assert "not an image" in str(e), e
 # A diagnostic larger than the stderr pipe must reach the caller.
 try:
-    picobox.run(image, memory="x" * 1_000_000, timeout=3)
+    picobox.create(image, memory="x" * 1_000_000, timeout=3)
     raise AssertionError("accepted invalid memory")
 except picobox.Error as e:
     assert type(e) is picobox.Error and "not a size" in str(e), type(e)
@@ -636,13 +661,13 @@ os.chmod(launcher, 0o700)
 picobox._pbox = lambda: launcher
 started = time.monotonic()
 try:
-    picobox.run(image, timeout=0.2)
+    picobox.create(image, timeout=0.2)
     raise AssertionError("started")
 except picobox.Timeout:
     assert time.monotonic() - started < 1.5
 picobox._pbox = lambda: "/nowhere/pbox"
 try:
-    picobox.run(image)
+    picobox.create(image)
     raise AssertionError("started")
 except picobox.Error as e:
     assert type(e) is picobox.Error and "No such file" in str(e), repr(e)
@@ -663,7 +688,7 @@ print("ok")
 fn a_signal_ends_a_command() {
     let script = r#"
 import os, signal, sys, threading, time, picobox
-with picobox.run(sys.argv[1]) as env:
+with picobox.create(sys.argv[1]) as env:
     for kw in [{}, {"timeout": 60}]:
         threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
         start = time.monotonic()
@@ -705,11 +730,11 @@ with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f"FROM {image} AS bb\nFROM scratch\nCOPY --from=bb /bin/busybox /busybox\n")
 pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
-none = picobox.run(made)
+none = picobox.create(made, start=True)
 idle = picobox.create(image, publish=False)
 # The image's command (busybox's sh, its stdin closed) ended, pid 2, the
 # environment up after it: this command pid 3.
-with picobox.run(image) as env:
+with picobox.create(image, start=True) as env:
     time.sleep(0.2)
     pids = env.exec(["ls", "/proc"]).stdout.split()
     assert [p for p in pids if p.isdigit()] == [b"1", b"3"], pids
@@ -721,6 +746,14 @@ for env, ls in [(none, ["/busybox", "ls", "/proc"]), (idle, ["ls", "/proc"])]:
         # processes would not tell).
         pids = env.exec(ls).stdout.split()
         assert [p for p in pids if p.isdigit()] == [b"1", b"2"], pids
+# A service can use the image entrypoint with caller-supplied arguments.
+with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
+    dockerfile.write(f'FROM {image}\nENTRYPOINT ["/bin/sh", "-c"]\n')
+subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
+assert picobox.run(made, ["echo foreground"]).stdout == b"foreground\n"
+with picobox.create(made, start=["echo service > /started"]) as env:
+    r = env.exec(["sh", "-c", "until test -f /started; do sleep 0.1; done; cat /started"], timeout=3)
+    assert r.stdout == b"service\n", r
 print("ok")
 "#;
     let dir = scratch("idle");
@@ -766,7 +799,7 @@ os.symlink("sub/x", os.path.join(src, "deep"))
 os.mkfifo(os.path.join(src, "fifo"))
 one = os.path.join(dir, "one")
 made(one, "one", 0o600)
-with picobox.run(image) as env:
+with picobox.create(image) as env:
     assert env.exec(["rm", "/bin/sh", "/bin/cat", "/bin/tar"]).exit_code == 0
     assert env.exec(["sh", "-c", "true"]).exit_code == 127
     for _ in range(2):  # the second into the directories the first made
@@ -863,7 +896,7 @@ print("gone")
 #[test]
 fn a_failed_stop_reaps_its_server() {
     let script = r#"
-env = picobox.run(sys.argv[1])
+env = picobox.create(sys.argv[1])
 pid = record(env.name)["pid"]
 pbox_stop(env.name)
 try:
@@ -883,7 +916,7 @@ fn a_timeout_whose_stop_fails_kills_its_server() {
     let script = r#"
 import threading
 signal.alarm(60)  # a wait for the server never ends
-env = picobox.run(sys.argv[1])
+env = picobox.create(sys.argv[1])
 pid = record(env.name)["pid"]
 threading.Timer(0.5, os.unlink, [os.path.join(RUN, env.name + ".sock")]).start()
 try:
@@ -902,7 +935,7 @@ except picobox.Timeout:
 fn a_failed_stop_at_a_with_s_end_reaps_its_server() {
     let script = r#"
 try:
-    with picobox.run(sys.argv[1]) as env:
+    with picobox.create(sys.argv[1]) as env:
         pid = record(env.name)["pid"]
         os.kill(pid, signal.SIGSTOP)
     raise AssertionError("a stop not taken succeeded")

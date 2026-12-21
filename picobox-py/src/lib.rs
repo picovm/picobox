@@ -71,7 +71,7 @@ fn limit(timeout: Option<f64>) -> PyResult<Option<Duration>> {
 #[pyclass(frozen, get_all, module = "picobox", name = "Result")]
 struct Output {
     exit_code: i32,
-    index: u64,
+    index: Option<u64>,
     stdout: Py<PyBytes>,
     stderr: Py<PyBytes>,
     instructions: Option<u64>,
@@ -79,6 +79,11 @@ struct Output {
 
 #[pymethods]
 impl Output {
+    #[new]
+    fn new(exit_code: i32, stdout: Py<PyBytes>, stderr: Py<PyBytes>) -> Self {
+        Self { exit_code, stdout, stderr, index: None, instructions: None }
+    }
+
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         let preview = |data: &Py<PyBytes>| -> PyResult<String> {
             let bytes = data.bind(py).as_bytes();
@@ -89,7 +94,7 @@ impl Output {
         Ok(format!(
             "picobox.Result(exit_code={}, index={}, stdout={}, stderr={})",
             self.exit_code,
-            self.index,
+            self.index.map_or_else(|| "None".into(), |i| i.to_string()),
             preview(&self.stdout)?,
             preview(&self.stderr)?
         ))
@@ -236,7 +241,7 @@ source!(
         match ran {
             Ok(r) => Ok(Output {
                 exit_code: r.code & 255,
-                index: r.index,
+                index: Some(r.index),
                 stdout: stdout.unbind(),
                 stderr: stderr.unbind(),
                 instructions: r.counts.and_then(|c| c.instructions.value()),
@@ -267,7 +272,7 @@ fn start<S: Source + Send>(
 
 #[pyfunction]
 #[expect(clippy::too_many_arguments, reason = "Python keyword arguments")]
-fn run(
+fn create(
     py: Python<'_>,
     pbox: PathBuf,
     image: String,
@@ -307,7 +312,7 @@ fn snapshot(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> P
 #[pymodule]
 mod _client {
     #[pymodule_export]
-    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, run, snapshot};
+    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, create, snapshot};
 
     #[pymodule_export]
     const VERSION: &str = env!("CARGO_PKG_VERSION");

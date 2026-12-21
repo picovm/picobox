@@ -95,20 +95,18 @@ Syscalls that never return (such as `exit_group`) emit no line, and blocking sys
 
 ## Python (`picobox-py`)
 
-The `picobox` module (Python 3.9+) binds the Rust client's `Env` and
-`Snapshot` directly with PyO3. The client starts servers and stops those
-this process made. Each VM runs in a separate process. Each command, copy, file transfer and
-stop goes directly over the VM socket. No helper starts per file.
+For one command use `picobox.run`. For repeated commands, file transfers
+or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 
 ### Module functions
 
-- `picobox.create(image, *, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment for agent commands. It skips the image entrypoint and default command. The environment stays alive between calls to `exec` without a placeholder process.
-- `picobox.run(image, args=(), *, entrypoint=None, ...)` starts the image as `pbox run -d` would. Use it for services or to supply a command. It takes the same options as `create` plus `args` and `entrypoint`.
+- `picobox.run(image, args=(), *, stdin=None, memory=None, journal=None, entrypoint=None, timeout=None) -> Result` runs the foreground `pbox run` command. It uses the image defaults unless overridden. Pass arguments as a sequence and stdin as bytes. The result has `exit_code`, `stdout` and `stderr`, including CLI diagnostics on startup failure. `index` and `instructions` are `None`. A timeout covers the entire run and raises `picobox.Timeout` with partial output.
+- `picobox.create(image, *, start=False, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment. Use `start=True` (or an empty argument list) to run the image defaults or `start=["sleep", "infinity"]` to supply arguments to the image entrypoint. The environment stays alive after its initial command exits. The timeout covers startup only.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
 
-Both `create` and `run` return an environment owned by this Python process. `memory` accepts bytes or size strings like `"8g"`. By default each environment gets its own loopback address. Pass `publish=False` for `--no-publish`. If startup exceeds `timeout` seconds, Picobox kills the spawned `pbox` process and raises `picobox.Timeout`.
+`run` and `create` accept `memory` in bytes or as a size string like `"8g"`. By default `create` gives the environment its own loopback address. Pass `publish=False` for `--no-publish`. If startup exceeds `timeout` seconds, Picobox kills the spawned `pbox` process and raises `picobox.Timeout`.
 
 ### `Env` and `Snapshot`
 
@@ -123,16 +121,20 @@ Both `create` and `run` return an environment owned by this Python process. `mem
 
 ### Timeouts and errors
 
-- `picobox.Error` (subclass of `RuntimeError`): raised for failed starts, a checkpoint name already taken, a stop the server didn't take, and file transfer errors without an errno (a FIFO not uploaded, a path naming no file).
+- `picobox.Error` (subclass of `RuntimeError`): raised when `run` cannot collect an exit status because Python ignores `SIGCHLD`, for failed environment starts, a checkpoint name already taken, a stop the server didn't take, and file transfer errors without an errno (a FIFO not uploaded, a path naming no file).
 - `picobox.Ended` (subclass of `picobox.Error`): the environment or snapshot is not there (`"no such environment"`: stopped, past a timeout, ended on its own, or never started) or ended mid-command (`"the command ended unfinished"`). A lost connection during another operation can also raise `Ended`. Catch `picobox.Error` to include server-reported failures.
-- `picobox.Timeout` (subclass of `picobox.Error`): raised when startup or `exec` exceeds `timeout` seconds. An `exec` timeout stops the whole environment, not just the command: a command spinning without syscalls never returns to the guest kernel, so only stopping the VM ends it. For a command that may hang, snapshot or branch first and run it in the branch (`with env.branch() as b: b.exec(argv, timeout=60)`), so a timeout loses only the branch. Timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
-- `OSError`: raised with the errno for the file calls' errors in the guest (`env.read` of a missing file raises `FileNotFoundError`, an upload into a path under a file `NotADirectoryError`), a host file `upload` can't read, and other socket errors; `download`'s host-side errors are `picobox.Error`.
+- `picobox.Timeout` (subclass of `picobox.Error`): raised when `run`, startup or `exec` exceeds `timeout` seconds. An `exec` timeout stops the whole environment, not just the command: a command spinning without syscalls never returns to the guest kernel, so only stopping the VM ends it. For a command that may hang, snapshot or branch first and run it in the branch (`with env.branch() as b: b.exec(argv, timeout=60)`), so a timeout loses only the branch. Environment timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
+- `OSError`: raised when Python cannot spawn `pbox` for `run`, or with the errno for the file calls' errors in the guest (`env.read` of a missing file raises `FileNotFoundError`, an upload into a path under a file `NotADirectoryError`), a host file `upload` can't read, and other socket errors; `download`'s host-side errors are `picobox.Error`.
 - A signal's exception (Ctrl-C's `KeyboardInterrupt`) interrupts a waiting `exec`: it hangs up, which kills the command (unless it spins without syscalls) but leaves the environment running, and raises it with `.stdout` and `.stderr` as far as they came. Python runs signal handlers on its main thread only, so an `exec` on another thread (`asyncio.to_thread`) is ended by stopping its environment instead.
 - Any `picobox.Error` (including `Timeout`) raised by `exec` carries `.stdout` and `.stderr` (`bytes`) with all output produced up to the failure.
 
 ### Lifecycle and installation
 
-Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including branches and snapshots from files) pass `--end-with` to watch the Python process through a pidfd. Branches can outlive their source. Owner exit wakes servers waiting for requests or command input. A blocked startup or a guest that never returns to the control channel can outlive the owner. See [server lifecycle](environments.md#server-lifecycle-and-ownership). A handle from `create`, `run`, `branch`, `branches` or `snapshot` also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
+`run` uses the host command line, including its argument size limits. Use
+`stdin` for large input. A foreground process can outlive Python if Python
+is killed before it can clean up.
+
+The Python binding uses the Rust client for live environments and snapshots. Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including branches and snapshots from files) pass `--end-with` to watch the Python process through a pidfd. Branches can outlive their source. Owner exit wakes servers waiting for requests or command input. A blocked startup or a guest that never returns to the control channel can outlive the owner. See [server lifecycle](environments.md#server-lifecycle-and-ownership). A handle from `create`, `branch`, `branches` or `snapshot` also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
 
 A forked child can run commands on an inherited handle. Passing `timeout`
 to its `exec` raises `ValueError` before submission because a timeout

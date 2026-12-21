@@ -1,4 +1,4 @@
-"""Run and branch Picobox environments via the local VM service."""
+"""Run commands and branch local Picobox environments."""
 import os
 
 from . import _client
@@ -26,16 +26,43 @@ def snapshot(path, *, at=None):
     return _client.snapshot(_pbox(), os.fspath(path), at)
 
 
-def run(image, args=(), *, memory=None, publish=True, journal=None, name=None,
-        entrypoint=None, console=False, timeout=None):
-    """Start the image with its default command or a supplied command."""
-    return _client.run(_pbox(), image, args, None if memory is None else str(memory),
-                       publish, None if journal is None else os.fspath(journal),
-                       name, entrypoint, console, timeout)
+def run(image, args=(), *, stdin=None, memory=None, journal=None, entrypoint=None, timeout=None):
+    """Run one command to completion and return its exit code and output."""
+    import signal
+    import subprocess
+
+    # subprocess reports success when the kernel discards the child status.
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        raise Error("run requires an exit status; SIGCHLD is ignored")
+
+    if not isinstance(image, str) or image.startswith("-"):
+        raise ValueError("expected an image name")
+    if isinstance(args, (str, bytes)):
+        raise TypeError("args must be a sequence of arguments")
+    cmd = [_pbox(), "run"]
+    if stdin is not None:
+        cmd.append("-i")
+    if memory is not None:
+        cmd.extend(["-m", str(memory)])
+    if journal is not None:
+        cmd.extend(["--journal", os.fspath(journal)])
+    if entrypoint is not None:
+        cmd.extend(["--entrypoint", entrypoint])
+    try:
+        ran = subprocess.run([*cmd, image, *args], input=stdin, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        error = Timeout(f"Command timed out after {timeout} seconds")
+        error.stdout = e.stdout or b""
+        error.stderr = e.stderr or b""
+        raise error from None
+    return Result(ran.returncode, ran.stdout, ran.stderr)
 
 
-def create(image, *, memory=None, publish=True, journal=None, name=None,
+def create(image, *, start=False, memory=None, publish=True, journal=None, name=None,
            console=False, timeout=None):
-    """Start an idle environment without running the image entrypoint or command."""
-    return run(image, entrypoint="", memory=memory, publish=publish, journal=journal,
-               name=name, console=console, timeout=timeout)
+    """Create an idle environment. Pass start=True or command arguments to start the image."""
+    args = () if isinstance(start, bool) else start
+    entrypoint = "" if start is False else None
+    return _client.create(_pbox(), image, args, None if memory is None else str(memory),
+                          publish, None if journal is None else os.fspath(journal),
+                          name, entrypoint, console, timeout)

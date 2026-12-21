@@ -42,6 +42,10 @@ With `--console`, kernel console output goes to `run/<name>.console`.
 
 ### Client API and command execution
 
+Python's `picobox.run` captures the foreground `pbox run` process directly.
+It creates no server or control socket. For persistent environments,
+`picobox.create` uses the Rust client through PyO3.
+
 The Rust SDK (`picobox`) and Python extension (`picobox-py`) share
 `picobox-client`. It owns socket handles, framing, command I/O, file
 transfers and the registry of local servers. The guest, KVM and image
@@ -116,7 +120,7 @@ An environment stays alive until `pbox stop`, regardless of whether its initial
 command exits. Unlike Docker, no dummy `sleep` process is needed: `pbox run -d
 python:3-slim` stays up even though `python3` exits immediately. With
 `--entrypoint ''` and no arguments (or a distroless image with no entrypoint),
-init starts no initial command. Python's `picobox.create(image)` uses the same
+init starts no initial command. Python's default `picobox.create(image)` uses the same
 `run` request with an empty entrypoint and no arguments.
 
 Commands execute one at a time in arrival order:

@@ -164,6 +164,8 @@ Install the Python client (Python 3.9+, Linux x86-64 with glibc) with
 ```python
 import picobox
 
+print(picobox.run("python:3-slim", ["python3", "-V"]).stdout)
+
 with picobox.create("python:3-slim") as env:
     env.exec(["pip", "install", "requests"])
     env.write("/app/main.py", b"import requests\nprint(requests.__version__)\n")
