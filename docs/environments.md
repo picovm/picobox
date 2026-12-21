@@ -114,7 +114,8 @@ An environment stays alive until `pbox stop`, regardless of whether its initial
 command exits. Unlike Docker, no dummy `sleep` process is needed: `pbox run -d
 python:3-slim` stays up even though `python3` exits immediately. With
 `--entrypoint ''` and no arguments (or a distroless image with no entrypoint),
-init starts no initial command.
+init starts no initial command. Python's `picobox.create(image)` uses the same
+`run` request with an empty entrypoint and no arguments.
 
 Commands execute one at a time in arrival order:
 

@@ -677,7 +677,7 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// An environment with no command (`entrypoint=""`, `--entrypoint ''`,
+/// An environment with no command (`picobox.create`, `--entrypoint ''`,
 /// or an image with none: FROM scratch, busybox's binary alone, no shell
 /// or sleep) runs nothing and is up until stopped; so is one whose
 /// command has ended.
@@ -694,14 +694,14 @@ with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
 pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 none = picobox.run(made)
-cleared = picobox.run(image, entrypoint="")
+idle = picobox.create(image, publish=False)
 # The image's command (busybox's sh, its stdin closed) ended, pid 2, the
 # environment up after it: this command pid 3.
 with picobox.run(image) as env:
     time.sleep(0.2)
     pids = env.exec(["ls", "/proc"]).stdout.split()
     assert [p for p in pids if p.isdigit()] == [b"1", b"3"], pids
-for env, ls in [(none, ["/busybox", "ls", "/proc"]), (cleared, ["ls", "/proc"])]:
+for env, ls in [(none, ["/busybox", "ls", "/proc"]), (idle, ["ls", "/proc"])]:
     with env:
         time.sleep(0.2)  # an entrypoint, had there been one, has ended
         # Init and this command alone, pid 2: an entrypoint, even one that

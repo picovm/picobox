@@ -103,10 +103,13 @@ stop goes directly over the VM socket. No helper starts per file.
 
 ### Module functions
 
-- `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, timeout=None) -> Env`: starts an environment (mirroring `pbox run -d`) owned by this Python process. `memory` accepts bytes or size strings like `"8g"`. `publish=False` is `--no-publish`; by default the environment gets a loopback address of its own. With no arguments, `entrypoint=""` skips both the image entrypoint and its default command. Use this for an agent that only calls `exec`. The environment stays alive without a placeholder process such as `sleep infinity`. If startup exceeds `timeout` seconds, the spawned `pbox` process is killed and `picobox.Timeout` is raised.
+- `picobox.create(image, *, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment for agent commands. It skips the image entrypoint and default command. The environment stays alive between calls to `exec` without a placeholder process.
+- `picobox.run(image, args=(), *, entrypoint=None, ...)` starts the image as `pbox run -d` would. Use it for services or to supply a command. It takes the same options as `create` plus `args` and `entrypoint`.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
+
+Both `create` and `run` return an environment owned by this Python process. `memory` accepts bytes or size strings like `"8g"`. By default each environment gets its own loopback address. Pass `publish=False` for `--no-publish`. If startup exceeds `timeout` seconds, Picobox kills the spawned `pbox` process and raises `picobox.Timeout`.
 
 ### `Env` and `Snapshot`
 
@@ -130,7 +133,7 @@ stop goes directly over the VM socket. No helper starts per file.
 
 ### Lifecycle and installation
 
-Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including branches and snapshots from files) pass `--end-with` to watch the Python process through a pidfd. Branches can outlive their source. Owner exit wakes servers waiting for requests or command input. A blocked startup or a guest that never returns to the control channel can outlive the owner. See [server lifecycle](environments.md#server-lifecycle-and-ownership). A handle from `run`, `branch`, `branches` or `snapshot` also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
+Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including branches and snapshots from files) pass `--end-with` to watch the Python process through a pidfd. Branches can outlive their source. Owner exit wakes servers waiting for requests or command input. A blocked startup or a guest that never returns to the control channel can outlive the owner. See [server lifecycle](environments.md#server-lifecycle-and-ownership). A handle from `create`, `run`, `branch`, `branches` or `snapshot` also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
 
 A forked child can run commands on an inherited handle. Passing `timeout`
 to its `exec` raises `ValueError` before submission because a timeout

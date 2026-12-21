@@ -7,7 +7,7 @@ from ._client import Env, Snapshot, Result, Ended, Error, Timeout, VERSION as __
 
 __all__ = [
     "Env", "Snapshot", "Result", "Error", "Ended", "Timeout",
-    "run", "branch", "snapshot",
+    "create", "run", "branch", "snapshot",
 ]
 
 
@@ -28,7 +28,14 @@ def snapshot(path, *, at=None):
 
 def run(image, args=(), *, memory=None, publish=True, journal=None, name=None,
         entrypoint=None, console=False, timeout=None):
-    """Start a VM owned by this Python process."""
+    """Start the image with its default command or a supplied command."""
     return _client.run(_pbox(), image, args, None if memory is None else str(memory),
                        publish, None if journal is None else os.fspath(journal),
                        name, entrypoint, console, timeout)
+
+
+def create(image, *, memory=None, publish=True, journal=None, name=None,
+           console=False, timeout=None):
+    """Start an idle environment without running the image entrypoint or command."""
+    return run(image, entrypoint="", memory=memory, publish=publish, journal=journal,
+               name=name, console=console, timeout=timeout)
