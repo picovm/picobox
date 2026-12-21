@@ -54,10 +54,10 @@ pub(crate) fn entries<W: Write>(
 
         // GNU tar's sparse files in pax form (`--format=posix -S`): a
         // regular entry holding the sparse map, refused as `GNUSparse` is.
-        let mut extensions = entry.pax_extensions()?.into_iter().flatten().filter_map(Result::ok);
-        let sparse = extensions.any(|e| e.key_bytes().starts_with(b"GNU.sparse."));
-        if sparse {
-            return Err(format!("sparse file at {path}").into());
+        for extension in entry.pax_extensions()?.into_iter().flatten() {
+            if extension?.key_bytes().starts_with(b"GNU.sparse.") {
+                return Err(format!("sparse file at {path}").into());
+            }
         }
         let header = entry.header();
         let (mode, uid, gid) = (header.mode()?, header.uid()?, header.gid()?);
@@ -650,12 +650,16 @@ mod tests {
     /// (`--format=posix`), taking its sparse map for its data.
     #[test]
     fn sparse_files_fail() {
-        let pax = tar_layer(|t| {
-            let record = b"22 GNU.sparse.major=1\n";
-            let mut h = header(tar::EntryType::XHeader, record.len(), 0o644);
-            t.append_data(&mut h, "PaxHeaders/s", &record[..]).unwrap();
-            file(t, "s", b"1\n0\n512\n");
-        });
+        let layer = |record: &[u8]| {
+            tar_layer(|t| {
+                let mut h = header(tar::EntryType::XHeader, record.len(), 0o644);
+                t.append_data(&mut h, "PaxHeaders/s", record).unwrap();
+                file(t, "s", b"1\n0\n512\n");
+            })
+        };
+        let bad = layer(b"99 GNU.sparse.major=1\n");
+        assert!(build("bad-pax", GZIP, &[bad]).is_err());
+        let pax = layer(b"22 GNU.sparse.major=1\n");
         let err = build("pax-sparse", GZIP, &[pax]).err().unwrap();
         assert!(err.contains("sparse file at s"), "{err}");
         let layer = tar_layer(sparse);

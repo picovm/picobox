@@ -423,8 +423,14 @@ impl Building<'_> {
         cached: &Path,
         journal: &Path,
     ) -> Result<Option<(String, u64)>, Box<dyn Error>> {
-        let entry = fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache);
-        let Some(entry) = entry else { return Ok(None) };
+        if self.no_cache {
+            return Ok(None);
+        }
+        let entry = match fs::read_to_string(cached.join("entry")) {
+            Ok(entry) => entry,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
         let fields: Vec<&str> = entry.split(' ').collect();
         let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
         let at: usize = at.parse()?;
@@ -665,6 +671,15 @@ mod tests {
             memory: None,
             name: "localhost/pbox-build/test".into(),
         }
+    }
+
+    #[test]
+    fn cache_read_error_is_not_a_miss() {
+        let file = Path::new("Cargo.toml");
+        let mut build = building(file);
+        assert!(build.cached(file, file).is_err());
+        build.no_cache = true;
+        assert!(build.cached(file, file).unwrap().is_none());
     }
 
     /// `text`'s instructions, each a step of `b`; the first error, with its keyword.

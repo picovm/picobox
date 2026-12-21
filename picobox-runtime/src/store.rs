@@ -501,7 +501,7 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "5ab3ebb4d28a7888"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "1476129a1dc00b53"));
         assert_eq!((META, digest(&meta).as_str()), (41, "9d16cb4fcca4a1d3"));
     }
 }
