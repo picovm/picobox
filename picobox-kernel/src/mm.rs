@@ -211,22 +211,6 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
     vmas.get(at).filter(|vma| vma.start <= addr)
 }
 
-/// Whether the `len` bytes from `addr` are covered by VMAs with no gap,
-/// each allowing any of `prot`'s bits (0 accepts any mapping). This is
-/// where a page fault would map the pages.
-fn is_covered(addr: u64, len: u64, prot: u32) -> bool {
-    let vmas = &process().mm().vmas;
-    let end = addr.saturating_add(len);
-    let mut at = addr;
-    while at < end {
-        match vma_at(vmas, at) {
-            Some(vma) if prot == 0 || vma.prot & prot != 0 => at = vma.end,
-            _ => return false,
-        }
-    }
-    true
-}
-
 // ## The mapping syscalls: `brk`, `mmap`, `munmap`, `mremap`, `mprotect`, `madvise`, `mincore`
 
 pub fn brk(addr: u64) -> u64 {
@@ -382,8 +366,10 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 /// ENOMEM if any isn't mapped (GNU grep finds the stack's end this way).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
-    if !is_covered(addr, end - addr, 0) {
-        return Err(ENOMEM);
+    let vmas = &process().mm().vmas;
+    let mut at = addr;
+    while at < end {
+        at = vma_at(vmas, at).ok_or(ENOMEM)?.end;
     }
     let n = (end - addr) / PAGE_SIZE;
     let out = uaccess::bytes_mut(vec, n as usize)?;
