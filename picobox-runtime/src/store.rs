@@ -217,19 +217,27 @@ mod tests {
         let hex = sha256(&bytes);
         fs::write(blob(&data, &hex), &bytes).unwrap();
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
-        let run = picobox_client::Run { image: "localhost/half".into(), ..Default::default() };
+        let mut run = picobox_client::Run {
+            image: "localhost/half".into(),
+            entrypoint: Some("echo".into()),
+            args: vec!["ok".into()],
+            workdir: Some("/tmp".into()),
+            ..Default::default()
+        };
         assert!(layer_files(&data, &manifest).unwrap().is_none());
-        assert!(crate::env::plan(&data, &run).unwrap().is_none());
+        assert!(crate::env::plan(&data, &mut run).unwrap().is_none());
         let error = local_image(&data, &hex).err().unwrap().to_string();
         assert!(error.contains("files for this pbox build are missing: pbox pull it"), "{error}");
         // Its layers all converted, its metadata isn't written here.
         fs::write(layer_path(&data, &blob_hex), b"blocks").unwrap();
         assert!(layer_files(&data, &manifest).unwrap().is_some());
-        assert!(crate::env::plan(&data, &run).unwrap().is_none());
+        assert!(crate::env::plan(&data, &mut run).unwrap().is_none());
         assert!(!meta_path(&data, &hex).exists());
         fs::write(meta_path(&data, &hex), b"meta").unwrap();
-        let (_, header) = crate::env::plan(&data, &run).unwrap().unwrap();
+        let (_, header) = crate::env::plan(&data, &mut run).unwrap().unwrap();
         assert_eq!(header.run.boot_time_ns, 1_893_456_000_000_000_000);
+        assert_eq!(header.run.exec.argv, ["echo", "ok"]);
+        assert_eq!(header.run.exec.cwd, "/tmp");
         fs::remove_dir_all(&data).unwrap();
     }
 

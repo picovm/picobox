@@ -83,9 +83,9 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
     launch(data, env, &vars, mode)
 }
 
-fn launch(data: &Path, env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dyn Error>> {
+fn launch(data: &Path, mut env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
-    let (image, mut header) = if let Some(plan) = env::plan(data, &env)? {
+    let (image, mut header) = if let Some(plan) = env::plan(data, &mut env)? {
         plan
     } else {
         // Pull a missing image or rebuild its files with the current init.
@@ -93,7 +93,7 @@ fn launch(data: &Path, env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dy
         if !status.success() {
             process::exit(status.code().unwrap_or(1));
         }
-        env::plan(data, &env)?.ok_or("the image made local is gone")?
+        env::plan(data, &mut env)?.ok_or("the image made local is gone")?
     };
     // An environment (-d) with none runs none; a run needs one.
     if header.run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {

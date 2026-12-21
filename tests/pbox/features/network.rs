@@ -168,11 +168,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         }
     }
     let reference = reference("python");
-    let run = tests_common::config(tests_common::data(), &reference).run(vec![
-        "python3".into(),
-        "-c".into(),
-        script,
-    ]);
+    let cmd = vec!["python3".into(), "-c".into(), script];
+    let run = tests_common::config(tests_common::data(), &reference).run(cmd, Some(String::new()));
     let mut counts = [0; 2];
     let counting = Waits(picobox_vmm::live::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
@@ -220,11 +217,8 @@ print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
         s
     });
     let reference = reference("python");
-    let run = tests_common::config(tests_common::data(), &reference).run(vec![
-        "python3".into(),
-        "-c".into(),
-        script,
-    ]);
+    let cmd = vec!["python3".into(), "-c".into(), script];
+    let run = tests_common::config(tests_common::data(), &reference).run(cmd, Some(String::new()));
     let header = Header { image: String::new(), run };
     let (got, journal) = record(image(&reference), &header, Captured::default(), true);
     drop(serving.join().unwrap());
@@ -273,11 +267,8 @@ except OSError as e: print(type(e).__name__)",
         host_address()
     );
     let reference = reference("python");
-    let run = tests_common::config(tests_common::data(), &reference).run(vec![
-        "python3".into(),
-        "-c".into(),
-        script,
-    ]);
+    let cmd = vec!["python3".into(), "-c".into(), script];
+    let run = tests_common::config(tests_common::data(), &reference).run(cmd, Some(String::new()));
     let host = Undialed(picobox_vmm::live::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
@@ -1036,7 +1027,8 @@ fn record_all<const N: usize>(
                     let reference = reference(name);
                     image(&reference); // pulled first
                     let config = tests_common::config(tests_common::data(), &reference);
-                    let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
+                    let args = cmd.iter().map(|s| s.to_string()).collect();
+                    let run = config.run(args, Some(String::new()));
                     let header = Header { image: reference, run };
                     let ((got, log), journal) =
                         record(image(&header.image), &header, Captured::default(), true);

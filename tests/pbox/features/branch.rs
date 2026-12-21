@@ -136,7 +136,7 @@ for _ in range(3):
     });
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
-    let run = config(data(), &python).run(cmd);
+    let run = config(data(), &python).run(cmd, Some(String::new()));
     let mut vm = boot(image(&python), &run);
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);

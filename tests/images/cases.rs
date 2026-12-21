@@ -109,8 +109,8 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let data = tests_common::data();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
     let (args, entrypoint) = (case.cmd.clone(), case.entrypoint.clone());
-    let opts = Run { image: case.reference.clone(), args, entrypoint, ..Run::default() };
-    let (mapped, header) = plan(data, &opts).unwrap().unwrap();
+    let mut opts = Run { image: case.reference.clone(), args, entrypoint, ..Run::default() };
+    let (mapped, header) = plan(data, &mut opts).unwrap().unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
     let (got, log) = vm_header(&mapped, &header, stdin);
     let missing = tests_common::missing(&log);

@@ -29,15 +29,15 @@ pub(super) type Planned = (Image, Header);
 
 /// Plan a run from local files, or return None if pbox-oci needs to
 /// pull the image or rebuild its layers. An environment may have no command.
-pub fn plan(data: &Path, opts: &Run) -> Result<Option<Planned>, Box<dyn Error>> {
+/// Takes the command and working directory only after finding the image.
+pub fn plan(data: &Path, opts: &mut Run) -> Result<Option<Planned>, Box<dyn Error>> {
     let Some(hex) = image::resolve(data, &opts.image)? else { return Ok(None) };
     let manifest = image::read_json(data, &hex)?;
     let Some(image) = Image::open(data, &hex, &manifest)? else { return Ok(None) };
     let config = image::config(data, &manifest)?;
-    let cmd = config.argv(&opts.args, opts.entrypoint.as_deref());
-    let mut run = config.run(cmd);
-    if let Some(dir) = &opts.workdir {
-        run.exec.cwd.clone_from(dir);
+    let mut run = config.run(std::mem::take(&mut opts.args), opts.entrypoint.take());
+    if let Some(dir) = opts.workdir.take() {
+        run.exec.cwd = dir;
     }
     if let Some(size) = &opts.memory {
         // Whole 2 MiB pages, the host's unit of RAM (`Memory::new`).

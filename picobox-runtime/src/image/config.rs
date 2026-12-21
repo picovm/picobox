@@ -27,26 +27,19 @@ impl Config {
     /// The command to run, as `docker run [--entrypoint E] IMAGE [ARGS]`
     /// decides it: the entrypoint, then the arguments or else the image's
     /// command (which an `--entrypoint` drops; `--entrypoint ''` is none).
-    pub fn argv(&self, args: &[impl ToString], entrypoint: Option<&str>) -> Vec<String> {
-        let mut argv = match entrypoint {
-            Some("") => Vec::new(),
-            Some(e) => vec![e.to_owned()],
-            None => self.entrypoint.clone(),
-        };
-        if !args.is_empty() {
-            argv.extend(args.iter().map(|a| a.to_string()));
-        } else if entrypoint.is_none() {
-            argv.extend(self.cmd.iter().cloned());
-        }
-        argv
-    }
-
-    /// `cmd` (`argv`'s) as `docker run` runs it on this image: in its
-    /// environment and directory, as its user, the wall clock at boot when it was made,
-    /// with the usual RAM.
-    pub fn run(self, cmd: Vec<String>) -> BootConfig {
+    pub fn run(self, mut args: Vec<String>, entrypoint: Option<String>) -> BootConfig {
         let Config { env, cwd, user, created, .. } = self;
-        let exec = Exec { cwd, user, argv: cmd, env };
+        if args.is_empty() && entrypoint.is_none() {
+            args = self.cmd;
+        }
+        match entrypoint {
+            Some(program) if program.is_empty() => {}
+            Some(program) => args.insert(0, program),
+            None => {
+                args.splice(..0, self.entrypoint);
+            }
+        }
+        let exec = Exec { cwd, user, argv: args, env };
         BootConfig { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
     }
 }
