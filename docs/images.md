@@ -32,7 +32,10 @@ Images live in the data directory: `$XDG_DATA_HOME/picobox`, defaulting to
 | `run/` | Live environment sockets and JSON records, the lock for changing them (`lock`), and console logs ([environments.md](environments.md)) |
 
 Image commands run in `pbox-oci`, a binary apart from `pbox` ([running.md](running.md#binaries));
-`pbox` reads the store through `picobox-runtime` (`image.rs`, `store.rs`).
+`pbox` reads the store through `picobox-runtime`.
+`image.rs` resolves OCI references and reads manifests and configs.
+`store.rs` defines the layout and installs files. `store/mapped.rs` opens
+the converted image and kernel for the VM. `store/gc.rs` removes unused files.
 
 ### Streaming conversion and format versions
 

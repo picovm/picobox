@@ -985,7 +985,7 @@ fn the_kernel_is_mapped_not_copied() {
 
 /// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
 /// memory in its mappings of the image's files (smaps' header lines with
-/// a path), not the kernel's (`picobox_runtime::kernel`), whose writes are RAM's.
+/// a path), not the kernel's (`store/mapped.rs`), whose writes are RAM's.
 fn image_copies(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     let mut file = false;
@@ -1025,7 +1025,7 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
 }
 
 /// Whether `line` (an smaps header's, or its path) ends in the kernel's
-/// file (`picobox_runtime::kernel`), mapped into its slot.
+/// file (`store/mapped.rs`), mapped into its slot.
 fn is_kernel_file(line: &str) -> bool {
     line.ends_with(&format!("/kernel/{}", picobox_runtime::KERNEL_DIGEST))
 }

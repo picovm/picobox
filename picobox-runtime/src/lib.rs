@@ -14,6 +14,7 @@
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
 pub use picobox_client::Exec;
+pub use store::mapped::{Image, ImageFile};
 pub mod checkpoint;
 pub mod counts;
 pub mod env;
@@ -26,13 +27,10 @@ pub mod trace;
 
 use counts::{Calls, Counting};
 use picobox_abi::*;
-use picobox_vmm::{Exit, Mmap, Ran, Responder, Vm};
+use picobox_vmm::{Exit, Ran, Responder, Vm};
 use std::error::Error;
-use std::fs::File;
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, RawFd};
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::io::Write;
+use std::path::Path;
 use trace::Trace;
 
 /// The build commit printed by `pbox --version`, with `-dirty` for local changes.
@@ -114,7 +112,7 @@ pub fn boot(
     run: &BootConfig,
     console: bool,
 ) -> Result<Vm, Box<dyn Error>> {
-    within_limits(run.ram, files_end(&image.layers), image.meta.len() as u64)?;
+    within_limits(run.ram, image.layers_end(), image.meta.len() as u64)?;
     run.exec.validate()?;
     let boot = run.boot_block(console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
@@ -159,88 +157,6 @@ fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
         return Err("an image's layers are 128 GiB at most, and its metadata 1 GiB");
     }
     Ok(())
-}
-
-/// Where an image's `files` end in its disk, each from a 2 MiB boundary (the
-/// VMM's `map_image`).
-fn files_end(files: &[ImageFile]) -> u64 {
-    files.iter().fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
-}
-
-/// KERNEL's length in its file, page-padded.
-const KERNEL_LEN: usize = KERNEL.len().next_multiple_of(PAGE_SIZE as usize);
-
-/// KERNEL in a file of its own, KERNEL_LEN long, which each VM maps
-/// copy-on-write into its slot (`Memory::new`): written once per kernel
-/// (its digest) into the data directory `data`, opened once per process
-/// (the first call's `data`).
-fn kernel(data: &Path) -> io::Result<(RawFd, usize)> {
-    static FILE: OnceLock<File> = OnceLock::new();
-    if let Some(file) = FILE.get() {
-        return Ok((file.as_raw_fd(), KERNEL_LEN));
-    }
-    let file = kernel_file(data)?;
-    Ok((FILE.get_or_init(|| file).as_raw_fd(), KERNEL_LEN))
-}
-
-/// `kernel`'s file, written unless there (aside, synced, then linked
-/// unless one is there: `store::install`).
-fn kernel_file(data: &Path) -> io::Result<File> {
-    let path = store::kernel_path(data);
-    if let Ok(file) = File::open(&path) {
-        return Ok(file);
-    }
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    let padded = [KERNEL, &[0; KERNEL_LEN - KERNEL.len()]].concat();
-    // Synced before the link: a crash leaves the whole file or none,
-    // never a short one that every boot would then map.
-    let write = |f: &mut File| {
-        f.write_all(&padded)?;
-        Ok(f.sync_all()?)
-    };
-    let written = store::write_aside(&path, write);
-    written.map_err(|e| io::Error::other(e.to_string()))?;
-    File::open(&path)
-}
-
-/// An image's file (a layer, or its metadata), open and mapped read-only,
-/// rounded up to whole pages: each VM maps it again into its disk.
-pub struct ImageFile {
-    map: Mmap,
-    file: File,
-    /// Where it was opened: a layer's changeset is beside its blocks.
-    pub path: PathBuf,
-}
-
-impl ImageFile {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len() as usize;
-        let map = Mmap::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
-        Ok(ImageFile { map, file, path: path.into() })
-    }
-}
-
-impl std::ops::Deref for ImageFile {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.map
-    }
-}
-
-/// Converted layer blocks, oldest first, and their merged metadata.
-pub struct Image {
-    pub layers: Vec<ImageFile>,
-    pub meta: ImageFile,
-}
-
-impl Image {
-    /// The descriptors the VM maps, including the kernel in `data`.
-    pub fn for_vm(&self, data: &Path) -> io::Result<picobox_vmm::ImageFiles> {
-        let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
-        let layers = self.layers.iter().map(file).collect();
-        Ok(picobox_vmm::ImageFiles { layers, meta: file(&self.meta), kernel: kernel(data)? })
-    }
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
