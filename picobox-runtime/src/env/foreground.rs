@@ -37,7 +37,7 @@ impl Foreground {
         let vm = boot(data, image, &header.run, opts.console)?;
         let terminal = Terminal { console: opts.console, stdin: self.stdin };
         let out = start::journal(opts.journal.as_deref())?;
-        let record = Recorder::new(Live::new(terminal), out, &header, opts.journal)?;
+        let record = start::record(Live::new(terminal), header, out)?;
         self.run_to_exit(vm, record, started, Recorder::finish)
     }
 

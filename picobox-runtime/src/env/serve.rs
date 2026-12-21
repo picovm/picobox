@@ -439,7 +439,7 @@ impl Drop for Server {
 
 /// Everything outside a live environment's VM that it answers to: its
 /// journal's writer, the host's sockets, and its server's clients.
-pub(super) type Outside = Recorder<Live<Server>, Box<dyn Write>>;
+pub(super) type Outside = Recorder<Live<Server>, File>;
 
 /// Run the VM between requests to fork branches, snapshots or checkpoint
 /// writers. A branch journals from the point where the VM paused. Returns

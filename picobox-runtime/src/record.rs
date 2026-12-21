@@ -11,7 +11,7 @@ use std::io::{self, IoSlice, Write};
 /// a journal is whole up to the last event even if the run dies.
 pub struct Recorder<H, W: Write> {
     pub(crate) host: H,
-    pub(crate) out: W,
+    pub(crate) out: Option<W>,
     /// The run, from boot (a branch's too: its chain's), which a
     /// checkpoint keeps.
     pub(crate) header: Header,
@@ -27,7 +27,7 @@ impl<H: Responder, W: Write> Recorder<H, W> {
         let boot = header.boot_frame();
         out.write_all(&boot)?;
         let journal = journal.map(|name| Prefix { name, end: boot.len() as u64, is_branch: false });
-        Ok(Recorder { host, out, header: header.clone(), journal })
+        Ok(Recorder { host, out: Some(out), header: header.clone(), journal })
     }
 
     /// Record to `out` from now on, a forked copy's own journal, `name`,
@@ -36,7 +36,7 @@ impl<H: Responder, W: Write> Recorder<H, W> {
     pub(crate) fn branch(&mut self, mut out: W, name: String) -> io::Result<()> {
         let journal = self.journal.as_mut().expect("a recorded run");
         out.write_all(&journal.branch_frame())?;
-        self.out = out;
+        self.out = Some(out);
         journal.name = name;
         journal.is_branch = true;
         Ok(())
@@ -44,7 +44,9 @@ impl<H: Responder, W: Write> Recorder<H, W> {
 
     /// The run ended; returns the responder it wrapped.
     pub fn finish(mut self) -> io::Result<H> {
-        self.out.flush()?;
+        if let Some(out) = self.out.as_mut() {
+            out.flush()?;
+        }
         Ok(self.host)
     }
 }
@@ -64,6 +66,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         give_back: &mut dyn FnMut(),
     ) -> io::Result<Answer> {
         let answer = self.host.respond(call, data, give_back)?;
+        let Some(out) = &mut self.out else { return Ok(answer) };
         let data = &data[..answer.len];
         let mut head = [0; RESPONSE_HEAD];
         answer.response.write(&mut head);
@@ -82,7 +85,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
             [IoSlice::new(&len), IoSlice::new(written_head), IoSlice::new(written_data)];
         let mut parts = &mut event[..];
         while !parts.is_empty() {
-            let written = match self.out.write_vectored(parts) {
+            let written = match out.write_vectored(parts) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 written => written?,
             };

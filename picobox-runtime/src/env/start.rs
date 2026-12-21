@@ -124,7 +124,7 @@ pub fn run(
         }
         let vm = crate::boot(data, &image, &header.run, opts.console)?;
         drop(image); // Only the VM mappings should survive into its branches.
-        Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
+        Ok((vm, record(env, header, out)?))
     };
     let ready = |owner| -> Result<(Vm, Outside), Box<dyn Error>> {
         // A journal this start opens it made (`journal` makes only new
@@ -353,13 +353,21 @@ fn is_fifo(path: &str) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo())
 }
 
-/// Where an environment's journal goes: `--journal`'s file, or nowhere
-/// (one is recorded either way, so both run the same code).
-pub(super) fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
-    match file {
-        // A FIFO the caller made, to read the journal as it is written.
-        Some(file) if is_fifo(file) => Ok(Box::new(File::options().write(true).open(file)?)),
-        Some(file) => Ok(Box::new(private_file(file)?)),
-        None => Ok(Box::new(io::sink())),
+pub(super) fn journal(file: Option<&str>) -> io::Result<Option<(File, &str)>> {
+    let Some(name) = file else { return Ok(None) };
+    // A FIFO the caller made, to read the journal as it is written.
+    let out =
+        if is_fifo(name) { File::options().write(true).open(name)? } else { private_file(name)? };
+    Ok(Some((out, name)))
+}
+
+pub(super) fn record<H: picobox_vmm::Responder>(
+    host: H,
+    header: Header,
+    journal: Option<(File, &str)>,
+) -> io::Result<Recorder<H, File>> {
+    match journal {
+        Some((out, name)) => Recorder::new(host, out, &header, Some(name.to_owned())),
+        None => Ok(Recorder { host, header, out: None, journal: None }),
     }
 }

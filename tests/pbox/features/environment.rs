@@ -959,7 +959,7 @@ impl Served {
                 if listening {
                     env.net.listen_at = Some(LISTEN_AT);
                 }
-                let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
+                let journal = File::create(&record).unwrap();
                 let host = Recorder::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),

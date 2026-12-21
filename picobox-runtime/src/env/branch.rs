@@ -202,8 +202,7 @@ impl Launch {
         server.index = index;
         let mut live = Live::new(server);
         live.net = net;
-        let mut outside: Outside =
-            Recorder { host: live, out: Box::new(io::sink()), header, journal };
+        let mut outside: Outside = Recorder { host: live, out: None, header, journal };
         if let Some(original) = &outside.journal {
             let mut path = PathBuf::from(&original.name);
             if original.is_branch {
@@ -212,7 +211,7 @@ impl Launch {
                 path.add_extension(&name);
             }
             let journal = path.into_os_string().into_string().unwrap();
-            outside.branch(Box::new(private_file(&journal)?), journal)?;
+            outside.branch(private_file(&journal)?, journal)?;
         }
         Ok((vm, outside))
     }

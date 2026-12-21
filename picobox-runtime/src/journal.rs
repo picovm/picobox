@@ -530,13 +530,12 @@ mod tests {
             }
             let end = replay.end();
             let name = parent.to_str().unwrap().to_owned();
-            let out: Box<dyn Write> = Box::new(io::sink());
             let host = Live::new(Fake::default());
             let there = Some(Prefix { name, end, is_branch: false });
-            let mut rec = Recorder { host, out, header: header(), journal: there };
+            let mut rec = Recorder { host, out: None, header: header(), journal: there };
             let branch = dir.join(format!("p.{at}"));
             let name = branch.to_str().unwrap().to_owned();
-            rec.branch(Box::new(File::create(&branch).unwrap()), name).unwrap();
+            rec.branch(File::create(&branch).unwrap(), name).unwrap();
             assert_eq!(events(&own(&branch)).count(), 0);
             let read = read(&branch).unwrap();
             assert!(journal.starts_with(&read));

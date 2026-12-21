@@ -84,8 +84,8 @@ $ pbox run python:3-slim python3 -c 'from threading import *; b=Barrier(8); [Thr
 habcefgd
 ```
 
-All external I/O (including network responses and GUI/VNC input) is recorded
-into a compact journal, so runs replay identically offline:
+With `--journal`, Picobox records external inputs (including network responses
+and GUI/VNC input) so runs replay identically offline.
 
 ```console
 $ url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'

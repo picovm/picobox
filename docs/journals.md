@@ -56,7 +56,8 @@ truncated; if the host crashes, unwritten page-cache data may be lost.
 
 Journals and checkpoints are created with mode `0600` (owner-only, ignoring
 umask) because they contain all inputs sent to the guest. Runs without
-`--journal` execute the same code path targeting a no-op sink.
+`--journal` skip encoding the header and events. The server still counts
+responses for the index returned by each command.
 
 Journals are tied to the build that recorded them: there are no format versions
 or compatibility checks across ABI changes.
