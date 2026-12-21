@@ -161,14 +161,24 @@ fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
 /// it (`Ran::Signal`: a terminal's Ctrl-Z and `fg`, say) is run on from.
+/// On a kernel panic, guest violation or host error, report where the
+/// guest stopped before returning.
 pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
-    Ok(run_with(vm, host, None)?.0)
+    loop {
+        let ran = vm.run(host);
+        let failed =
+            matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Violation(_))));
+        if failed && let Ok(report) = trace::report(vm) {
+            eprint!("pbox: where the guest was:\n{report}");
+        }
+        if !matches!(ran, Ok(Ran::Signal)) {
+            return ran;
+        }
+    }
 }
 
-/// `run`, traced to `trace` if it is given (trace.rs's `Trace`). If the
-/// kernel panics, the guest is refused, or the run ends in an error (a
-/// replay's divergence), where the guest was goes to stderr first
-/// (`trace::report`). Returns how it ran and what `host` saw of its calls.
+/// Count responses and first stdout for statistics. A trace also uses the
+/// response count to label each hit.
 pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Responder,
@@ -177,20 +187,13 @@ pub fn run_with(
     let mut trace = trace.map(|out| Trace::start(vm, out)).transpose()?;
     let mut host = Counting { host, calls: Calls::default() };
     loop {
-        let ran = vm.run(&mut host);
-        let failed =
-            matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Violation(_))));
-        if failed && let Ok(report) = trace::report(vm) {
-            eprint!("pbox: where the guest was:\n{report}");
-        }
-        match ran {
-            Ok(Ran::Debug { pc, dr6 }) if let Some(trace) = &mut trace => {
+        match run(vm, &mut host)? {
+            Ran::Debug { pc, dr6 } if let Some(trace) = &mut trace => {
                 if let Some(at) = trace::debugged(vm, pc, dr6)? {
                     trace.hit(vm, at, host.calls.responses as usize)?;
                 }
             }
-            Ok(Ran::Signal) => {}
-            ran => return Ok((ran?, host.calls)),
+            ran => return Ok((ran, host.calls)),
         }
     }
 }
