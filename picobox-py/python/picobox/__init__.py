@@ -7,8 +7,12 @@ from ._client import Env, Snapshot, Result, Ended, Error, Timeout, VERSION as __
 
 __all__ = [
     "Env", "Snapshot", "Result", "Error", "Ended", "Timeout",
-    "create", "run", "branch", "snapshot",
+    "IMAGE_CMD", "create", "run", "branch", "snapshot",
 ]
+
+
+# No argument override: let the image supply its CMD.
+IMAGE_CMD = ()
 
 
 def _pbox():
@@ -58,11 +62,13 @@ def run(image, args=(), *, stdin=None, memory=None, journal=None, entrypoint=Non
     return Result(ran.returncode, ran.stdout, ran.stderr)
 
 
-def create(image, *, start=False, memory=None, publish=True, journal=None, name=None,
+def create(image, *, command=None, memory=None, publish=True, journal=None, name=None,
            console=False, timeout=None):
-    """Create an idle environment. Pass start=True or command arguments to start the image."""
-    args = () if isinstance(start, bool) else start
-    entrypoint = "" if start is False else None
-    return _client.create(_pbox(), image, args, None if memory is None else str(memory),
+    """Create an idle environment by default.
+
+    An empty sequence (IMAGE_CMD) runs the image defaults. A nonempty
+    sequence replaces CMD and preserves the image entrypoint.
+    """
+    return _client.create(_pbox(), image, command, None if memory is None else str(memory),
                           publish, None if journal is None else os.fspath(journal),
-                          name, entrypoint, console, timeout)
+                          name, console, timeout)

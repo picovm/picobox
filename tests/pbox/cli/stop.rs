@@ -13,7 +13,7 @@ fn a_stop_waits_for_no_entrypoint() {
     let script = "trap '' TERM; while :; do echo > /dev/null; done";
     let name = format!("spinning-{}", std::process::id());
     let name =
-        Stopping::start(&["run", "-d", "--name", &name, &reference("busybox"), "sh", "-c", script]);
+        Stopping::start(&["create", "--name", &name, &reference("busybox"), "sh", "-c", script]);
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
     let [pid] = tests_common::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
     // SAFETY: pidfd_open takes no pointers.
@@ -26,7 +26,7 @@ fn a_stop_waits_for_no_entrypoint() {
             break status;
         }
         if start.elapsed().as_secs() >= 5 {
-            pbox(&["rm", "-f", &name]);
+            pbox(&["stop", &name]);
             panic!("the stop waits on the entrypoint");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -120,7 +120,8 @@ fn a_failed_stop_fails() {
     mkfifo(&fifo);
     let out = std::fs::File::create(&read).unwrap();
     let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
-    let name = Stopping::start(&["run", "-d", "--journal", &fifo, &reference("busybox")]);
+    let name =
+        Stopping::start(&["create", "--image-cmd", "--journal", &fifo, &reference("busybox")]);
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
     // With the reader stopped and the FIFO full, the stop is taken and its
     // next record waits until the reader is gone.
@@ -156,7 +157,7 @@ fn a_killed_stop_fails() {
     std::fs::remove_file(&fifo).unwrap();
 }
 
-/// A killed stop still fails as cut short when another `pbox ls` or start
+/// A killed stop still fails as cut short when another `pbox ps` or start
 /// swept the dead server's socket first. The test removes the socket once
 /// the stop holds its server's pidfd, so the race lands every time.
 #[test]
@@ -234,7 +235,8 @@ fn recording_to_a_fifo(fifo: &str) -> (Stopping, std::fs::File, Vec<u8>) {
     mkfifo(fifo);
     let mut ends = std::fs::File::options();
     let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
-    let name = Stopping::start(&["run", "-d", "--journal", fifo, &reference("busybox")]);
+    let name =
+        Stopping::start(&["create", "--image-cmd", "--journal", fifo, &reference("busybox")]);
     let journal = until_waiting(|journal| drain(&pipe, journal));
     (name, pipe, journal)
 }

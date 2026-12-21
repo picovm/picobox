@@ -11,7 +11,7 @@ fn a_server_is_not_in_its_starters_group() {
     use std::os::unix::process::CommandExt;
     // Forked: `--end-with`'s server is its starter's process.
     let mut run = pbox_command();
-    run.args(["run", "-d", &reference("busybox")]).process_group(0).stdout(Stdio::piped());
+    run.args(["create", &reference("busybox")]).process_group(0).stdout(Stdio::piped());
     let mut starter = run.spawn().unwrap();
     let group = starter.id() as i32;
     let mut name = String::new();
@@ -61,7 +61,7 @@ fn inbound_only_at_an_environments_own_addr() {
         let id = format!("{name}-{pid}");
         let flags: &[&str] = if publish { &[] } else { &["--no-publish"] };
         let image = reference("python");
-        let args = [&["run", "-d", "--name", &id][..], flags, &[&image]].concat();
+        let args = [&["create", "--name", &id][..], flags, &[&image]].concat();
         let out = pbox_command().args(args).output().unwrap();
         (id, out.status.success(), String::from_utf8(out.stderr).unwrap())
     };
@@ -116,7 +116,7 @@ for at in ('127.0.0.1', '{b_at}', '{bridge}'):
     pbox(&["stop", &a]);
     let held_stopped = held(&a_at);
     for id in [&none, &b] {
-        pbox(&["rm", "-f", id]);
+        pbox(&["stop", id]);
     }
     assert_eq!(inside.trim(), none);
     assert_eq!(at_localhost, "connection refused");
@@ -147,7 +147,7 @@ while True:
 fn environments_get_addresses_of_their_own() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let image = reference("python");
-    let envs = [(); 2].map(|_| Stopping::start(&["run", "-d", &image]));
+    let envs = [(); 2].map(|_| Stopping::start(&["create", &image]));
     let addr = |name: &str| {
         let record = record(name);
         record["addr"].as_str().unwrap_or_else(|| panic!("no addr: {record}")).to_owned()
@@ -174,7 +174,7 @@ fn environments_get_addresses_of_their_own() {
 #[test]
 fn a_copy_whose_port_is_taken_serves_it_guest_only_and_says_why() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let env = Stopping::start(&["run", "-d", &reference("python")]);
+    let env = Stopping::start(&["create", &reference("python")]);
     serve_in(&env, port, "guest");
     let ask = format!(
         "import socket, time

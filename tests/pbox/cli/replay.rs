@@ -24,7 +24,7 @@ fn exec_at(name: &str, cmd: &str) -> String {
 /// environment there: branched after the first of two commands, the copy
 /// has what that one left, and its journal replays the first command and
 /// its own. `pbox exec --index` reports such an index. Past the last event
-/// is an error, and a `pbox run` without -d can't go on live.
+/// is an error, and a foreground `pbox run` can't go on live.
 #[test]
 fn replay_a_recording_at() {
     let (name, journal) = recorded("branch");
@@ -79,7 +79,7 @@ fn replay_a_recording_at() {
     assert_eq!(branches_of(&journal), before);
     let huge = pbox_command().args(["replay", &journal, "--at", &usize::MAX.to_string()]).output();
     assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no event"));
-    // The journal of a `pbox run` without -d can't go on live.
+    // The journal of a foreground `pbox run` can't go on live.
     let run = format!("{journal}.run");
     fresh(&run);
     pbox(&["run", "--journal", &run, &reference("busybox"), "echo", "hi"]);
@@ -194,14 +194,14 @@ fn replay_inherits_only_shared_checkpoints() {
     let leaf = Stopping::start(&["branch", &parent, "--at", &fork.to_string()]);
     pbox(&["stop", &child]);
     pbox(&["exec", &leaf, "sh", "-c", "echo leaf >> /f"]);
-    pbox(&["exec", &leaf, "true"]);
+    pbox(&["exec", &leaf, "echo", "past the cut"]);
     let path = format!("{journal}.{}", &*leaf);
-    let at = index(&path);
+    let at = index(&path) as u64;
     pbox(&["stop", &leaf]);
-    assert!(at as u64 > checkpoint(later.trim()).index);
+    assert!(at > checkpoint(later.trim()).index);
     // Only the checkpoint and the two branch journals are needed.
     std::fs::remove_file(&journal).unwrap();
-    for (n, expected) in [(fork, "root\n"), (at as u64, "root\nleaf\n")] {
+    for (n, expected) in [(fork, "root\n"), (at, "root\nleaf\n")] {
         let copy = Stopping::start(&["branch", &path, "--at", &n.to_string()]);
         assert_eq!(pbox(&["exec", &copy, "cat", "/f"]), expected);
         let bytes = std::fs::read(format!("{journal}.{}", &*copy)).unwrap();

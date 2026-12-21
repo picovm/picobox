@@ -13,7 +13,7 @@ use crate::image;
 use crate::journal::Header;
 use crate::record::Recorder;
 use picobox_abi::HUGE_PAGE_SIZE;
-use picobox_client::Run;
+use picobox_client::EnvConfig;
 use picobox_vmm::Vm;
 use picobox_vmm::live::Live;
 use std::error::Error;
@@ -30,12 +30,12 @@ pub(super) type Planned = (Image, Header);
 /// Plan a run from local files, or return None if pbox-oci needs to
 /// pull the image or rebuild its layers. An environment may have no command.
 /// Takes the command and working directory only after finding the image.
-pub fn plan(data: &Path, opts: &mut Run) -> Result<Option<Planned>, Box<dyn Error>> {
+pub fn plan(data: &Path, opts: &mut EnvConfig) -> Result<Option<Planned>, Box<dyn Error>> {
     let Some(hex) = image::resolve(data, &opts.image)? else { return Ok(None) };
     let manifest = image::read_json(data, &hex)?;
     let Some(image) = Image::open(data, &hex, &manifest)? else { return Ok(None) };
     let config = image::config(data, &manifest)?;
-    let mut run = config.run(std::mem::take(&mut opts.args), opts.entrypoint.take());
+    let mut run = config.run(std::mem::take(&mut opts.command));
     if let Some(dir) = opts.workdir.take() {
         run.exec.cwd = dir;
     }
@@ -76,12 +76,12 @@ pub fn run(
     data: &Path,
     image: Image,
     mut header: Header,
-    opts: Run,
+    opts: EnvConfig,
     start: ServerMode,
 ) -> Result<(), Box<dyn Error>> {
     header.run.serve = true;
     let name = opts.name.map_or_else(random_name, Ok)?;
-    // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
+    // `pbox create` prints the name as a line, read back trimmed (`$(...)`)
     // and empty for a failed start.
     let is_name = !name.is_empty() && name.trim() == name && !name.contains('/');
     if !is_name {
@@ -93,12 +93,11 @@ pub fn run(
     let path = dir.join(format!("{name}.sock"));
     remove_gone(&path)?;
     if path.with_extension("json").exists() {
-        return Err(format!("{name} exists (pbox rm -f {name})").into());
+        return Err(format!("{name} exists (pbox stop {name})").into());
     }
     let journal = opts.journal.as_deref().map(absolute).transpose()?;
     // Held here, so with none free it fails before the fork; the child keeps it.
-    let published = opts.publish != Some(false);
-    let place = published.then(reserve_address).transpose()?;
+    let place = (!opts.no_publish).then(reserve_address).transpose()?;
     let addr = place.as_ref().map(|&(address, _)| address);
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and

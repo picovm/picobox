@@ -557,7 +557,7 @@ fn a_dockerfile_builds() {
     // Each layer the build made kept once, named by its own files (its
     // blocks and changeset); the image runs from those alone, all there.
     let data = tests_common::data();
-    let mut run = picobox::Run { image: image.clone(), ..Default::default() };
+    let mut run = picobox::EnvConfig { image: image.clone(), ..Default::default() };
     assert!(picobox_runtime::env::plan(data, &mut run).unwrap().is_some(), "named incomplete");
     let base = picobox_runtime::image::resolve(data, &reference("busybox")).unwrap().unwrap();
     let base = layer_hexes(&base);
@@ -1124,7 +1124,7 @@ fn pbox(args: &[&str]) -> String {
     out
 }
 
-/// The environment `pbox run -d` starts of `image`, ending with this
+/// The environment `pbox create` starts of `image`, ending with this
 /// process (`--end-with`), so a test run killed leaves none.
 fn started(image: &str) -> String {
     served(&mut tests_common::detached(&[image]))

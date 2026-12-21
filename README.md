@@ -48,7 +48,7 @@ A tiny Rust kernel (7.9k lines) and VMM (0.8k) that run unmodified container ima
 Hub or any OCI registry:
 
 ```console
-$ pbox run -d selenium/standalone-chrome    # GUI Chrome over noVNC (port 7900)
+$ pbox create --image-cmd selenium/standalone-chrome    # GUI Chrome over noVNC (port 7900)
 $ pbox run python:3-slim python3 -V
 Python 3.15.3
 $ pbox run node:22-slim node -p process.version
@@ -149,7 +149,7 @@ cargo install --locked --path picobox --target x86_64-unknown-linux-musl   # pbo
 
 | Command | Action |
 |---|---|
-| `pbox run -d <image>`, `pbox exec <env> <cmd>` | Start a live environment and run commands in it |
+| `pbox create <image>`, `pbox exec <env> <cmd>` | Start a live environment and run commands in it |
 | `pbox branch <env>` | Fork a running copy (processes and files) |
 | `pbox snapshot <env>`, `pbox checkpoint`, `pbox restore` | Freeze in memory, save to disk, and restore |
 | `pbox run --journal <file>`, `pbox replay <file>` | Record external inputs and replay offline |
@@ -185,10 +185,10 @@ Python binding. A new VM runs in a separate process, stopped when its
 handle is dropped.
 
 ```rust
-use picobox::{Run, Source};
+use picobox::{EnvConfig, Source};
 
 fn main() -> std::io::Result<()> {
-    let vm = Run { image: "busybox".into(), ..Run::default() }.start()?;
+    let vm = EnvConfig { image: "busybox".into(), ..EnvConfig::default() }.start()?;
     let copy = vm.branch()?;
     copy.stop()?;
     vm.stop()

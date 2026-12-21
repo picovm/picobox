@@ -1,8 +1,6 @@
 //! The `pbox` command (`args::USAGE`; the README's Commands table says what
 //! each does, `docs/running.md` how), but for the commands of images,
-//! which it execs `pbox-oci` for (pbox-oci.rs). It takes docker's
-//! arguments for `run`, `run -d`, `exec`, `stop`, and `rm -f`, so harnesses
-//! that drive docker's command line can drive this one.
+//! which it execs `pbox-oci` for (pbox-oci.rs).
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
@@ -55,11 +53,14 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         // Environments
-        ["run", rest @ ..] => run::run_command(data, rest),
+        ["run", rest @ ..] => {
+            run::run_command(data, rest, run::Mode::Foreground(Default::default()))
+        }
+        ["create", rest @ ..] => run::run_command(data, rest, run::Mode::Serve(Detached(None))),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
-        ["stop", name] | ["rm", "-f", name] => Ok(picobox::open(data, name)?.stop()?),
+        ["stop", name] => Ok(picobox::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
-        ["ps" | "ls"] => envs::ps(data),
+        ["ps"] => envs::ps(data),
         // Snapshots and branches
         ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.keep()?.name()),
         ["branch", name] if let Ok(source) = picobox::open(data, name) => {
@@ -119,7 +120,7 @@ fn pid(n: &str) -> Result<u32, Box<dyn Error>> {
     Ok(n.parse().map_err(|_| format!("{n}: not a process id"))?)
 }
 
-/// A new environment's or snapshot's name, printed (as `pbox run -d`'s is).
+/// A new environment's or snapshot's name, printed (as `pbox create`'s is).
 fn print_name(name: &str) -> Result<(), Box<dyn Error>> {
     println!("{name}");
     Ok(())

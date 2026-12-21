@@ -7,18 +7,14 @@ usage and flags, see [running.md](running.md).
 
 ## Live environments (`picobox-runtime/src/env/`)
 
-Agent harnesses typically start a long-lived container and run a sequence of
-commands in it, much like `docker run -d` and `docker exec`. `pbox` mirrors
-those flags (`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`).
-
-`pbox run`, `pbox run -d` and client requests share image lookup, pull on demand and command preparation in `picobox/src/bin/run.rs`. The CLI checks flag combinations before image lookup. A foreground run connects the VM to the terminal and exits with the guest. Detached and client launches share the server startup path in `picobox-runtime/src/env/start.rs`.
+`pbox run`, `pbox create` and client requests share image lookup, pull on demand and command preparation in `picobox/src/bin/run.rs`. The CLI checks flag combinations before image lookup. A foreground run connects the VM to the terminal and exits with the guest. Detached and client launches share the server startup path in `picobox-runtime/src/env/start.rs`.
 
 ### Server lifecycle and ownership
 
-`pbox run -d` forks a serving process that boots the VM, binds its API socket
+`pbox create` forks a serving process that boots the VM, binds its API socket
 at `run/<name>.sock` in the data directory, and prints the environment name
 once the VM is ready. The server detaches immediately so callers reading
-`pbox run -d`'s stdout see EOF right away:
+`pbox create`'s stdout see EOF right away:
 
 - Its stdio is redirected to `/dev/null`.
 - It runs in its own process group, so `Ctrl-C` to the caller's group does not
@@ -53,7 +49,7 @@ tools live in separate processes. Rust callers can use `picobox-client`
 directly or depend on `picobox` with `default-features = false` to skip
 building those tools. The default features build both binaries.
 
-`Run::start`, `branch(path, at)` and `snapshot(path, at)` spawn `pbox` from
+`EnvConfig::start`, `branch(path, at)` and `snapshot(path, at)` spawn `pbox` from
 PATH as a direct child. For file starts, pass `None` for a checkpoint or
 `Some(index)` for a journal. The client sends one internal request over
 stdin (`picobox-client/src/start.rs`). The child becomes the server and
@@ -81,7 +77,7 @@ itself (`ServerMode::Child`) or fork a background server
 (`ServerMode::Detached`). Both print the name on readiness. Only a client
 that needs a handle opens the socket by name.
 
-- `run` (`pbox run -d`) starts an `Env`. A `Saved` identifies a checkpoint
+- `run` (`pbox create`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`
   directly. Its `snapshot` keeps a frozen server for repeated branches
   (`pbox restore` or `pbox replay --at`).
@@ -116,12 +112,9 @@ any other run, and `pbox replay` replays them without a server
 
 ### Idle behavior, background jobs, and stopping
 
-An environment stays alive until `pbox stop`, regardless of whether its initial
-command exits. Unlike Docker, no dummy `sleep` process is needed: `pbox run -d
-python:3-slim` stays up even though `python3` exits immediately. With
-`--entrypoint ''` and no arguments (or a distroless image with no entrypoint),
-init starts no initial command. Python's default `picobox.create(image)` uses the same
-`run` request with an empty entrypoint and no arguments.
+By default `pbox create` and `picobox.create` start only init. An explicit
+image command runs in the background. The environment accepts commands
+even after that program exits. It needs no placeholder process.
 
 Commands execute one at a time in arrival order:
 
@@ -178,7 +171,7 @@ module, which init and the host both use).
 ### Startup
 
 The host's first message on `CONTROL` is the entrypoint `EXEC`, carrying flags
-(`BACKGROUND` for `pbox run -d`), command, resolved environment variables,
+(`BACKGROUND` for `pbox create`), command, resolved environment variables,
 working directory, and user (`USER` or `--user`; empty means root). The
 host writes it with `control::Command::message`. Both init and the journal
 reader use `control::Command::read` to read the flags, argument and environment
@@ -197,7 +190,7 @@ user's `HOME`, `HOSTNAME` (`picobox`), and on a terminal `TERM=xterm`.
 - **Foreground (`pbox run`):** Init execs the command directly as pid 1. The
   remainder of `CONTROL` becomes its read-only stdin (writes fail with
   `EBADF`).
-- **Background (`pbox run -d`):** Init spawns the entrypoint (if any) with
+- **Background (`pbox create`):** Init spawns the entrypoint (if any) with
   stdio redirected to `/dev/null` and enters its command-serving loop.
 
 ### Serving commands
@@ -297,7 +290,7 @@ Each JSON record contains:
   ([network.md](network.md)); `pbox branch` prints these to stderr.
 - `memory`: `0` on disk; populated with `VmRSS` in bytes when listed.
 
-`picobox_client::list` (`pbox ps`, `pbox ls`) reads
+`picobox_client::list` (`pbox ps`) reads
 `run/*.json` and `/proc` directly without ever connecting to an API socket.
 Connecting to a live socket would wake an idle guest and append events to its
 journal, shifting journal indexes. Records whose pid no longer matches
@@ -313,7 +306,7 @@ and `from <source> at <index>` for copies).
 
 ## Branch (`Env::branch`, `pbox branch`)
 
-A new environment comes either from an image (`pbox run -d`) or from branching
+A new environment comes either from an image (`pbox create`) or from branching
 a live environment, a snapshot, a checkpoint (`pbox branch <file>`), or a
 journal at an index (`pbox branch <journal> --at <index>`). The last two
 load the saved state directly into the new server. A branch from a
@@ -321,7 +314,7 @@ checkpoint resumes the frozen CPU. A branch that replays events keeps
 the KVM VM that reached the requested index and continues recording
 from there. Only a retained snapshot needs to freeze the replayed VM.
 
-Names are random hex strings unless specified via `pbox run -d --name` (names
+Names are random hex strings unless specified via `pbox create --name` (names
 empty, containing `/`, or with whitespace at either end are rejected). Picobox
 does not restore environments in place; instead, stop the old environment and
 branch from a snapshot.

@@ -2,6 +2,7 @@
 
 use super::config_blob;
 use crate::{BootConfig, Exec, RAM_SIZE};
+use picobox_client::InitialCommand;
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
@@ -24,22 +25,18 @@ pub struct Config {
 pub const EARLIEST: u64 = 1_767_225_600_000_000_000;
 
 impl Config {
-    /// The command to run, as `docker run [--entrypoint E] IMAGE [ARGS]`
-    /// decides it: the entrypoint, then the arguments or else the image's
-    /// command (which an `--entrypoint` drops; `--entrypoint ''` is none).
-    pub fn run(self, mut args: Vec<String>, entrypoint: Option<String>) -> BootConfig {
+    pub fn run(self, command: InitialCommand) -> BootConfig {
         let Config { env, cwd, user, created, .. } = self;
-        if args.is_empty() && entrypoint.is_none() {
-            args = self.cmd;
-        }
-        match entrypoint {
-            Some(program) if program.is_empty() => {}
-            Some(program) => args.insert(0, program),
-            None => {
-                args.splice(..0, self.entrypoint);
+        let argv = match command {
+            InitialCommand::Idle => Vec::new(),
+            InitialCommand::Exec(argv) => argv,
+            InitialCommand::Image(args) => {
+                let mut argv = self.entrypoint;
+                argv.extend(if args.is_empty() { self.cmd } else { args });
+                argv
             }
-        }
-        let exec = Exec { cwd, user, argv: args, env };
+        };
+        let exec = Exec { cwd, user, argv, env };
         BootConfig { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
     }
 }

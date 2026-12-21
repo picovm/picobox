@@ -1,4 +1,4 @@
-//! A live environment, as `pbox run -d`, `pbox exec`, and `pbox branch`
+//! A live environment, as `pbox create`, `pbox exec`, and `pbox branch`
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 

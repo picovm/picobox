@@ -14,7 +14,7 @@ mod parse;
 use crate::layer::{Manifest, changes_then_stop, name_stored};
 use crate::{Hashed, hex, sha256};
 use parse::{Instruction, command, instructions, words};
-use picobox_client::{Env, Exec, ExecOptions, Exited, Packed, Request, Run, Source};
+use picobox_client::{Env, EnvConfig, Exec, ExecOptions, Exited, Packed, Request, Source};
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
 use picobox_runtime::store::{aside, step_cache};
@@ -448,14 +448,13 @@ impl Building<'_> {
     /// `store_named` names it), journaled to `journal` if given, with the
     /// build's `-m`.
     fn start(&self, image: &str, journal: Option<&str>) -> Result<Env, Box<dyn Error>> {
-        let run = Run {
+        let config = EnvConfig {
             image: image.into(),
-            entrypoint: Some("true".into()),
             journal: journal.map(String::from),
             memory: self.memory.map(|bytes| bytes.to_string()),
-            ..Run::default()
+            ..EnvConfig::default()
         };
-        pbox(Request::Run(run))
+        pbox(Request::Create(config))
     }
 
     /// COPY `[--from=<source>] <src>... <dest>`, put in an environment of

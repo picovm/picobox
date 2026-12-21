@@ -10,19 +10,40 @@ use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Settings for a live environment. The image supplies omitted defaults.
+/// The command init starts before accepting exec requests.
 #[derive(Default, Deserialize, Serialize)]
-pub struct Run {
+pub enum InitialCommand {
+    #[default]
+    Idle,
+    /// Keep the image entrypoint. Empty arguments use its CMD.
+    Image(Vec<String>),
+    /// Ignore the image entrypoint and CMD.
+    Exec(Vec<String>),
+}
+
+impl InitialCommand {
+    /// Apply an explicit entrypoint before sending the command to the VM.
+    pub fn from_image(mut args: Vec<String>, entrypoint: Option<String>) -> Self {
+        let Some(program) = entrypoint else { return Self::Image(args) };
+        if !program.is_empty() {
+            args.insert(0, program);
+        }
+        Self::Exec(args)
+    }
+}
+
+/// Settings for an environment. By default only init runs.
+#[derive(Default, Deserialize, Serialize)]
+pub struct EnvConfig {
     pub image: String,
-    pub args: Vec<String>,
+    pub command: InitialCommand,
     /// RAM's size, as docker's `-m` takes it (`memory_size`).
     pub memory: Option<String>,
-    /// False: the guest's servers its own, at no address on the host.
-    pub publish: Option<bool>,
+    /// Keep guest servers off the host network.
+    pub no_publish: bool,
     pub journal: Option<String>,
     /// None: a random one.
     pub name: Option<String>,
-    pub entrypoint: Option<String>,
     pub workdir: Option<String>,
     /// The kernel's console, in `run/<name>.console` (a foreground run's:
     /// on stderr).
@@ -33,7 +54,7 @@ pub struct Run {
 #[doc(hidden)]
 #[derive(Deserialize, Serialize)]
 pub enum Request {
-    Run(Run),
+    Create(EnvConfig),
     Branch { path: String, at: Option<usize> },
     Snapshot { path: String, at: Option<usize> },
 }
@@ -116,11 +137,11 @@ impl Request {
     }
 }
 
-impl Run {
+impl EnvConfig {
     /// Start an environment with the `pbox` on PATH, stopped when dropped.
     /// The server watches this process at control waits.
     pub fn start(self) -> io::Result<Env> {
-        Request::Run(self).start(Path::new("pbox"), None, None, Env::open)
+        Request::Create(self).start(Path::new("pbox"), None, None, Env::open)
     }
 }
 

@@ -3,7 +3,8 @@
 
 use picobox_client as client;
 use picobox_client::{
-    Check, Exec, ExecOptions, Failed, Packed, Request, Run, Source, Stdin, data_dir,
+    Check, EnvConfig, Exec, ExecOptions, Failed, InitialCommand, Packed, Request, Source, Stdin,
+    data_dir,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -276,27 +277,25 @@ fn create(
     py: Python<'_>,
     pbox: PathBuf,
     image: String,
-    args: Vec<String>,
+    command: Option<Vec<String>>,
     memory: Option<String>,
     publish: bool,
     journal: Option<String>,
     name: Option<String>,
-    entrypoint: Option<String>,
     console: bool,
     timeout: Option<f64>,
 ) -> PyResult<Env> {
-    let run = Run {
+    let config = EnvConfig {
         image,
-        args,
+        command: command.map_or(InitialCommand::Idle, InitialCommand::Image),
         memory,
-        publish: Some(publish),
+        no_publish: !publish,
         journal,
         name,
-        entrypoint,
         console,
         workdir: None,
     };
-    start(py, pbox, Request::Run(run), timeout, client::Env::open).map(Env)
+    start(py, pbox, Request::Create(config), timeout, client::Env::open).map(Env)
 }
 
 #[pyfunction]

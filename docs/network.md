@@ -141,10 +141,10 @@ address):
 
 ### Addresses on the host
 
-Each `pbox run -d` and each branch claims an unused address in
+Each `pbox create` and each branch claims an unused address in
 `127.0.81.1`–`127.0.255.255` (`reserve_address`), trying first one its
 process's pid picks, so about one bind whatever the environments
-listening; `pbox ls` and the environment's record say which. The
+listening; `pbox ps` and the environment's record say which. The
 environment process reserves its address by holding a host UDP socket on port
 `65535`, which is released automatically on exit.
 

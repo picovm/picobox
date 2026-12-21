@@ -87,7 +87,7 @@ if os.fork() == 0:
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
 }
 
-/// `pbox run -d` lets go of the fds its caller left open, or a launcher's
+/// `pbox create` lets go of the fds its caller left open, or a launcher's
 /// lock would stay held as long as the environment lives. The check reads
 /// the server's fd table, not the lock, which anything else could hold.
 #[test]
@@ -375,8 +375,7 @@ fn pid_1_is_our_init() {
     let name = format!("init-{}", std::process::id());
     let entrypoint = "echo out; echo err >&2; echo started > /tmp/e";
     let _env = Stopping::start(&[
-        "run",
-        "-d",
+        "create",
         "--name",
         &name,
         &reference("busybox"),
@@ -390,7 +389,7 @@ fn pid_1_is_our_init() {
     let out = String::from_utf8_lossy(&shown.stdout);
     assert_eq!(out, "/pbox-init\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
-    let none = Stopping::start(&["run", "-d", &reference("busybox"), "nosuch"]);
+    let none = Stopping::start(&["create", &reference("busybox"), "nosuch"]);
     let next = pbox_command().args(["exec", &none, "echo", "next"]).output().unwrap();
     assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
 }

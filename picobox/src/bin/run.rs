@@ -1,7 +1,7 @@
 //! CLI and client starts meet at launch, before image resolution.
 use super::args::{reference, usage, value};
 use super::{pbox_oci, pid, stat_form};
-use picobox::Run;
+use picobox::{EnvConfig, InitialCommand};
 use picobox_client::Request;
 use picobox_runtime::env::{self, Foreground, Saved, ServerMode};
 use picobox_runtime::journal;
@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process;
 use std::time::Instant;
 
-enum Mode {
+pub(super) enum Mode {
     Serve(ServerMode),
     Foreground(Foreground),
 }
@@ -22,64 +22,57 @@ pub(super) fn request(data: &Path, owner: u32) -> Result<(), Box<dyn Error>> {
     io::stdin().read_line(&mut line)?;
     let start = ServerMode::Child(owner);
     match serde_json::from_str(&line)? {
-        Request::Run(env) => launch(data, env, &[], Mode::Serve(start)),
+        Request::Create(env) => launch(data, env, &[], Mode::Serve(start)),
         Request::Branch { path, at } => Saved { file: &path, at }.branch(data, start),
         Request::Snapshot { path, at } => Saved { file: &path, at }.snapshot(data, start),
     }
 }
 
-/// `pbox run`: its flags up to the image, the rest the command's.
-pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Error>> {
-    let mut env = Run::default();
-    let mut foreground = Foreground::default();
-    let mut detach = false;
-    let mut owner = None;
+/// Shared flags precede the image. Only run reads stdin or collects stats.
+pub(super) fn run_command(
+    data: &Path,
+    rest: &[&str],
+    mut mode: Mode,
+) -> Result<(), Box<dyn Error>> {
+    let mut env = EnvConfig::default();
+    let mut entrypoint = None;
+    let mut image_cmd = matches!(mode, Mode::Foreground(_));
     let mut vars = Vec::new();
     let mut args = rest.iter().copied();
     env.image = loop {
-        match args.next() {
-            Some("-i") => foreground.stdin = true,
-            Some("-d") => detach = true,
-            Some("--console") => env.console = true,
-            Some("--trace") => foreground.trace = true,
-            Some(flag) if let Some(form) = stat_form(flag) => {
-                foreground.stat = Some(form);
+        let arg = args.next().unwrap_or_else(|| usage());
+        match (arg, &mut mode) {
+            ("-i", Mode::Foreground(f)) => f.stdin = true,
+            ("--trace", Mode::Foreground(f)) => f.trace = true,
+            (flag, Mode::Foreground(f)) if let Some(form) = stat_form(flag) => f.stat = Some(form),
+            ("--entrypoint", Mode::Foreground(_)) => entrypoint = Some(value(&mut args).into()),
+            ("--image-cmd", Mode::Serve(_)) => image_cmd = true,
+            ("--name", Mode::Serve(_)) => env.name = Some(value(&mut args).into()),
+            ("--no-publish", Mode::Serve(_)) => env.no_publish = true,
+            ("--end-with", Mode::Serve(start)) => {
+                *start = ServerMode::Child(pid(value(&mut args))?);
             }
-            Some("--rm") => {} // an environment leaves nothing
-            Some("--journal") => env.journal = Some(value(&mut args).into()),
-            Some("--entrypoint") => env.entrypoint = Some(value(&mut args).into()),
-            Some("--name") => env.name = Some(value(&mut args).into()),
-            Some("--no-publish") => env.publish = Some(false),
-            Some("-w") => env.workdir = Some(value(&mut args).into()),
-            Some("-e") => vars.push(value(&mut args)),
-            Some("-m") => env.memory = Some(value(&mut args).into()),
-            Some("--end-with") => owner = Some(pid(value(&mut args))?),
-            Some(image) => break reference(image).into(),
-            None => usage(),
+            ("--console", _) => env.console = true,
+            ("--journal", _) => env.journal = Some(value(&mut args).into()),
+            ("-w", _) => env.workdir = Some(value(&mut args).into()),
+            ("-e", _) => vars.push(value(&mut args)),
+            ("-m", _) => env.memory = Some(value(&mut args).into()),
+            (image, _) => break reference(image).into(),
         }
     };
-    env.args = args.map(String::from).collect();
-    let mode = if detach {
-        if foreground.trace {
-            return Err("--trace traces a run, not an environment (-d)".into());
-        }
-        if foreground.stat.is_some() {
-            return Err("--stat counts a run, not an environment (-d)".into());
-        }
-        Mode::Serve(owner.map_or(ServerMode::Detached(None), ServerMode::Child))
-    } else {
-        if env.publish == Some(false) {
-            return Err("--no-publish is for an environment (-d)".into());
-        }
-        if owner.is_some() {
-            return Err("--end-with is for an environment (-d)".into());
-        }
-        Mode::Foreground(foreground)
-    };
+    let args: Vec<_> = args.map(String::from).collect();
+    if image_cmd || !args.is_empty() {
+        env.command = InitialCommand::from_image(args, entrypoint);
+    }
     launch(data, env, &vars, mode)
 }
 
-fn launch(data: &Path, mut env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dyn Error>> {
+fn launch(
+    data: &Path,
+    mut env: EnvConfig,
+    vars: &[&str],
+    mode: Mode,
+) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let (image, mut header) = if let Some(plan) = env::plan(data, &mut env)? {
         plan
@@ -91,7 +84,6 @@ fn launch(data: &Path, mut env: Run, vars: &[&str], mode: Mode) -> Result<(), Bo
         }
         env::plan(data, &mut env)?.ok_or("the image made local is gone")?
     };
-    // An environment (-d) with none runs none; a run needs one.
     if header.run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {
         eprintln!("pbox: the image has no command; give one");
         process::exit(2);

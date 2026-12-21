@@ -217,10 +217,9 @@ mod tests {
         let hex = sha256(&bytes);
         fs::write(blob(&data, &hex), &bytes).unwrap();
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
-        let mut run = picobox_client::Run {
+        let mut run = picobox_client::EnvConfig {
             image: "localhost/half".into(),
-            entrypoint: Some("echo".into()),
-            args: vec!["ok".into()],
+            command: picobox_client::InitialCommand::Exec(vec!["echo".into(), "ok".into()]),
             workdir: Some("/tmp".into()),
             ..Default::default()
         };

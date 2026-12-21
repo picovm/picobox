@@ -18,7 +18,7 @@ pub use protocol::{Count, Counts, Exited};
 pub use registry::{Listing, list};
 #[doc(hidden)]
 pub use start::Request;
-pub use start::{Run, branch, snapshot};
+pub use start::{EnvConfig, InitialCommand, branch, snapshot};
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

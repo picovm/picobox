@@ -7,14 +7,15 @@ use std::process;
 pub const USAGE: &str = "usage: pbox <command> (docs/running.md and environments.md say more)
 
 Environments:
-  pbox run [-i] [-d] [--name <name>] [-e K=V]... [-w <dir>] [-m <size>]
-           [--no-publish] [--entrypoint <cmd>] [--journal <file>]
-           [--console] [--trace] [--stat[=json]] <image> [args]...
+  pbox run [-i] [--entrypoint <cmd>] [-e K=V]... [-w <dir>] [-m <size>]
+           [--journal <file>] [--console] [--trace] [--stat[=json]] <image> [args]...
+  pbox create [--name <name>] [--no-publish] [-e K=V]... [-w <dir>] [-m <size>]
+              [--journal <file>] [--console] <image> [args]... | --image-cmd <image>
   pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>]
             [--stat[=json]] <name> <cmd>...
   pbox cp <name>:<path> <dest> | pbox cp <src> <name>:<path>
-  pbox stop <name> | pbox rm -f <name>
-  pbox ps                               (or ls)
+  pbox stop <name>
+  pbox ps
 
 Snapshots and branches:
   pbox snapshot <name>                  a live environment, frozen in memory

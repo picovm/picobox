@@ -3,6 +3,11 @@
 
 use super::*;
 use std::io::Read;
+#[test]
+fn create_starts_only_init_by_default() {
+    let env = Stopping::run(&[&reference("busybox")]);
+    assert_eq!(pbox(&["exec", &env, "sh", "-c", "echo $$"]), "2\n");
+}
 
 /// `pbox run -i`'s guest waits for stdin in POLL, not in a RECV on
 /// CONTROL: while a reader waits, another process still runs and writes.
@@ -98,7 +103,7 @@ fn replay_console() {
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
 
-/// A run (no `-d`) needs a command: `--entrypoint ''` with no args is
+/// A foreground run needs a command: `--entrypoint ''` with no args is
 /// none, refused (an environment's is not: tests/pbox/features/python.rs).
 #[test]
 fn a_run_needs_a_command() {
@@ -129,7 +134,7 @@ fn help_succeeds_and_a_misuse_is_two() {
 /// them, so even a pbox that pulled would reach no network.
 #[test]
 fn an_unknown_option_is_no_image() {
-    for args in [&["run", "--bogus"][..], &["run", "-d", "--bogus", "true"], &["pull", "-x"]] {
+    for args in [&["run", "--bogus"][..], &["create", "--bogus", "true"], &["pull", "-x"]] {
         let mut pbox = pbox_command();
         pbox.args(args).env("ALL_PROXY", "http://127.0.0.1:9");
         let ran = pbox.output().unwrap();

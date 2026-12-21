@@ -1,4 +1,4 @@
-//! `pbox run -d`'s pid 1: the commands, their stdin, terminals and
+//! `pbox create`'s pid 1: the commands, their stdin, terminals and
 //! signals, and the orphans' reaping.
 
 use crate::spawn::*;
@@ -22,7 +22,7 @@ struct Child {
     master: Option<usize>,
 }
 
-/// `pbox run -d`'s pid 1: the entrypoint (if any) in the background, then each
+/// `pbox create`'s pid 1: the entrypoint (if any) in the background, then each
 /// EXEC's command, its end said on CONTROL, STDIN messages fed to it;
 /// orphans reaped; at CONTROL's end (a stop), the VM's end at once.
 pub fn serve(memory: &mut Memory) -> ! {

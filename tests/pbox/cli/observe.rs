@@ -18,7 +18,7 @@ fn console_only_when_asked() {
 
 /// `--trace` prints a line per syscall, which `--console` doesn't, and a
 /// journal recorded without it replays with it (the syscalls tier's `signals_traced`);
-/// an environment (`-d`) refuses it.
+/// `create` refuses it.
 #[test]
 fn trace_only_when_asked() {
     let image = reference("busybox");
@@ -32,12 +32,12 @@ fn trace_only_when_asked() {
     );
     assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["replay", "--trace", journal]).contains(write));
-    let detached = pbox_command().args(["run", "-d", "--trace", &image]).output().unwrap();
+    let detached = pbox_command().args(["create", "--trace", &image]).output().unwrap();
     if detached.status.success() {
         pbox(&["stop", String::from_utf8_lossy(&detached.stdout).trim()]);
     }
     let why = String::from_utf8_lossy(&detached.stderr);
-    assert!(why.contains("--trace traces a run, not an environment (-d)"), "{why}");
+    assert!(why.contains("--trace: unknown option"), "{why}");
 }
 
 /// A trace line carries its journal index (cat's two sendfiles are events
@@ -82,7 +82,7 @@ fn a_trace_line_joins_its_journal() {
 /// `--stat` prints its fields on stderr, a line each or (`--stat=json`) one
 /// JSON line, leaving stdout and the exit code to the program. A run and
 /// its replay count the same instructions. Where the host has no counter
-/// (perf_event_paranoid, no PMU) they are null. `-d` refuses it.
+/// (perf_event_paranoid, no PMU) they are null. `create` refuses it.
 #[test]
 fn stat_counts_a_run_from_the_host() {
     let image = reference("busybox");
@@ -139,12 +139,12 @@ fn stat_counts_a_run_from_the_host() {
     let replay = pbox_command().args(["replay", "--stat=json", journal]).output().unwrap();
     assert_eq!(replay.status.code(), Some(3));
     let replayed = parsed(&String::from_utf8(replay.stderr).unwrap());
-    let detached = pbox_command().args(["run", "-d", "--stat", &image]).output().unwrap();
+    let detached = pbox_command().args(["create", "--stat", &image]).output().unwrap();
     if detached.status.success() {
         pbox(&["stop", String::from_utf8_lossy(&detached.stdout).trim()]);
     }
     let why = String::from_utf8_lossy(&detached.stderr);
-    assert!(why.contains("--stat counts a run, not an environment (-d)"), "{why}");
+    assert!(why.contains("--stat: unknown option"), "{why}");
     let instructions = &recorded["instructions"];
     if instructions.is_null() {
         assert_eq!(field("instructions"), Some("unavailable"));

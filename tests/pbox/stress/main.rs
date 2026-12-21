@@ -42,7 +42,7 @@ fn stress() {
     let journal = dir.join("run.pbox");
     let _ = fs::remove_file(&journal);
     let recorded = journal.to_str().unwrap();
-    let mut run = detached(&["--console", "--journal", recorded, "--entrypoint", "", IMAGE]);
+    let mut run = detached(&["--console", "--journal", recorded, IMAGE]);
     let env = Env::open(data(), &served(&mut run)).unwrap();
     let mut argv = vec!["stress-ng".to_string()];
     for stressor in STRESSORS {

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
-/// socket, `<name>.sock`. One this process made (`Run::start`, a branch)
+/// socket, `<name>.sock`. One this process made (`EnvConfig::start`, a branch)
 /// stops when its last clone is dropped. A branch can be kept
 /// (`Source::keep`). One found by name (`Env::open`) runs on.
 #[derive(Clone)]

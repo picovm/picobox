@@ -78,12 +78,12 @@ fn pbox(args: &[&str]) -> String {
 struct Stopping(String);
 
 impl Stopping {
-    /// The one `pbox <args>` starts (`run -d`, `branch`, `snapshot`).
+    /// The one `pbox <args>` starts (`create`, `branch`, `snapshot`).
     fn start(args: &[&str]) -> Stopping {
         Stopping(pbox(args).trim().to_owned())
     }
 
-    /// The environment `pbox run -d <args>` starts, ending with this process.
+    /// The environment `pbox create <args>` starts, ending with this process.
     fn run(args: &[&str]) -> Stopping {
         Stopping(served(&mut detached(args)))
     }
@@ -195,7 +195,7 @@ fn checkpoint(file: &str) -> picobox_runtime::checkpoint::Checkpoint {
     picobox_runtime::checkpoint::Checkpoint::open(file).unwrap()
 }
 
-/// `pbox run -d args` (`detached`): a new environment.
+/// `pbox create args` (`detached`): a new environment.
 fn start(args: &[&str]) -> picobox::Env {
     let name = served(&mut detached(args));
     picobox::Env::open(tests_common::data(), &name).unwrap()

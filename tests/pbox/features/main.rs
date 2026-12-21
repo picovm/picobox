@@ -10,7 +10,7 @@ mod python;
 /// Run the SDK with the installed command on PATH, in the test store.
 #[test]
 fn rust_client() {
-    use picobox::{Exec, Run, Source};
+    use picobox::{EnvConfig, Exec, Source};
     use tests_common::{command, pbox, reference};
     if std::env::var_os("PBOX_SDK_CHILD").is_none() {
         let status = command(std::env::current_exe().unwrap())
@@ -23,16 +23,16 @@ fn rust_client() {
         return;
     }
     let dir = picobox::data_dir();
-    let direct = Run { image: reference("busybox"), ..Run::default() }.start().unwrap();
+    let direct = EnvConfig { image: reference("busybox"), ..EnvConfig::default() }.start().unwrap();
     let pid = direct.status().unwrap().pid;
     assert!(direct.keep().is_err());
     assert!(tests_common::stat_fields(pid).is_none(), "direct child not reaped");
     let journal = dir.join("sdk").to_str().unwrap().to_owned();
-    let vm = Run {
+    let vm = EnvConfig {
         image: reference("busybox"),
         journal: Some(journal.clone()),
         workdir: Some("/tmp".into()),
-        ..Run::default()
+        ..EnvConfig::default()
     }
     .start()
     .unwrap();

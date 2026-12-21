@@ -139,11 +139,6 @@ fn ps_lists_each_with_its_source() {
         assert!(parent.index > 0, "{copy}");
     }
     let lines = pbox(&["ps"]);
-    let ls = pbox(&["ls"]);
-    // ls lists ours too (a line's memory may have moved since).
-    for name in [&env, &branch, &snapshot, &started] {
-        line_of(&ls, name);
-    }
     assert!(line_of(&lines, &env).starts_with(&format!("{env}  {image}  ")), "{lines}");
     for (copy, source) in copies {
         let index = listed[copy].parent.as_ref().unwrap().index;

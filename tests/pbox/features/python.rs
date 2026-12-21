@@ -714,7 +714,7 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// An environment with no command (`picobox.create`, `--entrypoint ''`,
+/// An environment with no command (`picobox.create`, `pbox create`,
 /// or an image with none: FROM scratch, busybox's binary alone, no shell
 /// or sleep) runs nothing and is up until stopped; so is one whose
 /// command has ended.
@@ -730,11 +730,11 @@ with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f"FROM {image} AS bb\nFROM scratch\nCOPY --from=bb /bin/busybox /busybox\n")
 pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
-none = picobox.create(made, start=True)
+none = picobox.create(made, command=picobox.IMAGE_CMD)
 idle = picobox.create(image, publish=False)
 # The image's command (busybox's sh, its stdin closed) ended, pid 2, the
 # environment up after it: this command pid 3.
-with picobox.create(image, start=True) as env:
+with picobox.create(image, command=picobox.IMAGE_CMD) as env:
     time.sleep(0.2)
     pids = env.exec(["ls", "/proc"]).stdout.split()
     assert [p for p in pids if p.isdigit()] == [b"1", b"3"], pids
@@ -751,7 +751,7 @@ with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f'FROM {image}\nENTRYPOINT ["/bin/sh", "-c"]\n')
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 assert picobox.run(made, ["echo foreground"]).stdout == b"foreground\n"
-with picobox.create(made, start=["echo service > /started"]) as env:
+with picobox.create(made, command=["echo service > /started"]) as env:
     r = env.exec(["sh", "-c", "until test -f /started; do sleep 0.1; done; cat /started"], timeout=3)
     assert r.stdout == b"service\n", r
 print("ok")

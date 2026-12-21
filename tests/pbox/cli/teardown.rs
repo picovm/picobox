@@ -67,7 +67,7 @@ fn a_server_exits_before_its_teardown() {
         let ran = command.current_dir(tests_common::root()).args(args).output().unwrap();
         assert!(ran.status.success(), "pbox {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
     };
-    pbox(&["run", "-d", "--name", &name, busybox]);
+    pbox(&["create", "--name", &name, busybox]);
     // The server, its starter gone: ours.
     let [server] = children()[..] else { panic!("our children {:?}", children()) };
     pbox(&["stop", &name]);

@@ -25,7 +25,7 @@ pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Erro
     Env::open(data, env)?.download(path, &dest)
 }
 
-/// `pbox ps` (or `ls`): the environments and snapshots there are
+/// `pbox ps`: the environments and snapshots there are
 /// (`picobox::list`), oldest first, a line each: its name,
 /// image, memory, address, and the source it was copied from and at what
 /// index.

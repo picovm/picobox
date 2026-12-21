@@ -12,7 +12,7 @@ Standard containers fall short in three ways:
 - **Offline replay.** You want a record of what happened that can be rerun and verified long after the external network that answered is gone.
 - **Fast branching.** Undoing an assistant step, best-of-N search, tree search, and RL rollouts all need to copy a live environment between steps and try different actions from the same state, cheaply and repeatedly.
 
-At the same time, the sandbox has to run existing images and harnesses as they are—such as SWE-bench images and `docker run -d` / `docker exec` workflows.
+At the same time, the sandbox has to run unmodified images such as SWE-bench images and let harnesses execute commands in a persistent environment.
 
 ## What Picobox is
 
@@ -20,7 +20,7 @@ At the same time, the sandbox has to run existing images and harnesses as they a
 
 Inside the VM, execution is deterministic: one vCPU, cooperative thread switching at system calls, virtual time, and randomness from a fixed seed. Everything the guest receives from outside—stdin, network traffic, and host timestamps—arrives in hypercall responses. Recording those responses in a journal is enough to replay the run bit-for-bit.
 
-`pbox run` creates an **environment**: the VM together with the host process serving it. A detached environment (`-d`) serves commands until stopped; a foreground run ends with its program. The journal belongs to the environment, and a live environment can be branched copy-on-write in milliseconds.
+`pbox run` ends with its program. `pbox create` creates an **environment**, a VM and its host process serving commands until stopped. The journal belongs to the environment, and a live environment can be branched copy-on-write in milliseconds.
 
 Three interfaces cross the system's boundaries:
 
@@ -146,7 +146,7 @@ As a result, startup does no per-file work, environments share common layers on 
 
 ### Docker's interface, kept outside the kernel
 
-Existing harnesses invoke `docker run -d` and `docker exec`, and `pbox` mirrors those flags. A live environment runs Picobox's init (`/pbox-init`), which receives commands over `CONTROL` via the exec protocol; `pbox exec` talks to the environment's server over its API socket.
+Harnesses use `pbox create` and `pbox exec` to share one VM across commands. A live environment runs Picobox's init (`/pbox-init`), which receives commands over `CONTROL` via the exec protocol; `pbox exec` talks to the environment's server over its API socket.
 
 The guest kernel knows nothing about environments or `exec`. An entire agent session is a single VM run—journaled, replayable, and branchable end to end. Each command is a discrete request with a clear boundary where snapshots, branches, and journal indices fall. Interactive terminals (`pbox exec -t`) follow the same model (with a fixed 24x80 terminal size). Inside the guest, programs can also create pseudo-terminals (for example, an agent driving `tmux` via `send-keys` and `capture-pane`), and the VM continues running background work between commands.
 

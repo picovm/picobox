@@ -26,7 +26,7 @@ For a checkout with prepared local images, `cargo build --release --target x86_6
 - `-e K=V` adds or overrides environment variables (init also sets Docker's defaults; see [environments.md](environments.md#init)).
 - The configured working directory is passed via the boot block and created if missing.
 
-VM teardown takes a few milliseconds, so `pbox run` exits as soon as the guest finishes and hands VM cleanup to a child process. This lets harnesses reading stdout/stderr proceed without waiting for teardown. A `pbox run -d` environment's server does the same once it has answered a stop.
+VM teardown takes a few milliseconds, so `pbox run` exits as soon as the guest finishes and hands VM cleanup to a child process. This lets harnesses reading stdout/stderr proceed without waiting for teardown. A `pbox create` environment's server does the same once it has answered a stop.
 
 To remove images from the store, run `pbox gc <image>`. This forgets the image name and sweeps any unreferenced files (including older format versions; see [images.md](images.md)).
 
@@ -34,7 +34,10 @@ Run `pbox --help` for the full command list, and `pbox --version` for the build 
 
 ## Commands in an environment (`pbox exec`)
 
-`pbox run -d` starts a detached environment and prints its name. The environment stays alive after the image's initial command finishes; pass `--entrypoint ''` to start without running the image's command (for example, to skip a default server).
+`pbox create IMAGE` prints the name of a new idle environment. Use
+`pbox create --image-cmd IMAGE` to run its default command in the background.
+Arguments after the image replace its CMD and keep its ENTRYPOINT. The
+environment stays alive after that command exits.
 
 Run commands in a live environment with `pbox exec <name> <command>...`. Stdout and stderr are streamed separately, and `pbox exec` exits with the command's exit code.
 
@@ -42,7 +45,7 @@ For many short commands, keep an `Env` in Python or Rust. Each `exec` connects d
 
 For a fixed sequence that needs only one result, use a single guest shell, e.g. `pbox exec "$name" sh -c 'pwd && git status --short'`. The shell stops at the first failure and the CLI reports one exit status and one `--index` value for the sequence.
 
-`pbox run -d` refuses `--stat` and `--trace`: count one command with `pbox exec --stat`, or record a journal and replay it with either flag.
+`pbox create` refuses `--stat` and `--trace`: count one command with `pbox exec --stat`, or record a journal and replay it with either flag.
 
 Supported flags mirror `docker exec`:
 
@@ -101,7 +104,7 @@ or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 ### Module functions
 
 - `picobox.run(image, args=(), *, stdin=None, memory=None, journal=None, entrypoint=None, timeout=None) -> Result` runs the foreground `pbox run` command. It uses the image defaults unless overridden. Pass arguments as a sequence and stdin as bytes. The result has `exit_code`, `stdout` and `stderr`, including CLI diagnostics on startup failure. `index` and `instructions` are `None`. A timeout covers the entire run and raises `picobox.Timeout` with partial output.
-- `picobox.create(image, *, start=False, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment. Use `start=True` (or an empty argument list) to run the image defaults or `start=["sleep", "infinity"]` to supply arguments to the image entrypoint. The environment stays alive after its initial command exits. The timeout covers startup only.
+- `picobox.create(image, *, command=None, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment. Use `command=picobox.IMAGE_CMD` (an empty tuple) to run the image defaults or `command=["sleep", "infinity"]` to supply arguments to the image entrypoint. The environment stays alive after its initial command exits. The timeout covers startup only.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
@@ -110,7 +113,7 @@ or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 
 ### `Env` and `Snapshot`
 
-- `.name`: its name, which `pbox exec`, `pbox stop` and the other CLI commands take. Use `pbox run -d` for an environment that outlives Python.
+- `.name`: its name, which `pbox exec`, `pbox stop` and the other CLI commands take. Use `pbox create` for an environment that outlives Python.
 - `picobox.Env.open(name)` and `picobox.Snapshot.open(name)` borrow an existing server by name. Its `stop()`, context exit and drop leave the server running. As with inherited handles, `exec` rejects a timeout. A new branch has its own handle and inherits the server's process lifetime limit.
 - `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a string, as docker's `--user`: a name, a uid, or `uid:gid`) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
 - `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only, its record's `unreachable` saying why ([environments.md](environments.md)).
@@ -210,7 +213,7 @@ The following are rejected with an error message: `FROM` flags (`--platform`), `
 
 GUI applications run inside the guest using an X server and a VNC server in the image. Because each guest TCP listener is also bound on the host at the environment's loopback address ([network.md](network.md)), you can view it from a remote machine via SSH port forwarding.
 
-Find the environment's address with `pbox ls` (for example, `127.0.81.1`), forward the VNC port, and connect your VNC client to `localhost:5900`:
+Find the environment's address with `pbox ps` (for example, `127.0.81.1`), forward the VNC port, and connect your VNC client to `localhost:5900`:
 
 ```bash
 ssh -L 5900:127.0.81.1:5900 <dev-machine>
