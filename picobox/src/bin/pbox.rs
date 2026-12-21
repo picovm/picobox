@@ -45,7 +45,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
-        ["api", flags @ ..] => run::request(data, envs::end_with(flags)?),
+        ["--launch", "--end-with", owner] => run::request(data, pid(owner)?),
         ["--version"] => {
             println!("pbox {}", COMMIT);
             Ok(())

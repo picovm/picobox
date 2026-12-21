@@ -25,7 +25,7 @@ Inside the VM, execution is deterministic: one vCPU, cooperative thread switchin
 Three interfaces cross the system's boundaries:
 
 - **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
-- **The VM API** ([environments.md](environments.md)) starts a server with `pbox api` and uses its Unix socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
+- **The VM API** ([environments.md](environments.md)) uses each server's Unix socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
 - **The exec protocol** (`picobox-abi`'s `control`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
 The VM socket and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.

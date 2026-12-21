@@ -12,10 +12,8 @@ use std::time::{Duration, Instant};
 
 /// Settings for a live environment. The image supplies omitted defaults.
 #[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Run {
     pub image: String,
-    #[serde(default)]
     pub args: Vec<String>,
     /// RAM's size, as docker's `-m` takes it (`memory_size`).
     pub memory: Option<String>,
@@ -28,14 +26,12 @@ pub struct Run {
     pub workdir: Option<String>,
     /// The kernel's console, in `run/<name>.console` (a foreground run's:
     /// on stderr).
-    #[serde(default)]
     pub console: bool,
 }
 
-/// The executable protocol. Live servers use the socket API.
+/// Internal startup request for a child server. Live servers use the socket API.
 #[doc(hidden)]
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Request {
     Run(Run),
     Branch { path: String, at: Option<usize> },
@@ -110,7 +106,7 @@ impl Request {
     /// `pbox` spawned and sent this.
     fn launch(self, mut pbox: Command) -> io::Result<Child> {
         let request = serde_json::to_string(&self)?;
-        pbox.args(["api", "--end-with"]).arg(process::id().to_string());
+        pbox.args(["--launch", "--end-with"]).arg(process::id().to_string());
         pbox.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let failed = |e| io::Error::other(format!("pbox not started: {e}"));
         let mut child = pbox.spawn().map_err(failed)?;

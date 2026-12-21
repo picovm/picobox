@@ -11,7 +11,7 @@ Agent harnesses typically start a long-lived container and run a sequence of
 commands in it, much like `docker run -d` and `docker exec`. `pbox` mirrors
 those flags (`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`).
 
-`pbox run`, `pbox run -d` and API run requests share image lookup, pull on demand and command preparation in `picobox/src/bin/run.rs`. The CLI checks flag combinations before image lookup. A foreground run connects the VM to the terminal and exits with the guest. Detached and API launches share the server startup path in `picobox-runtime/src/env/start.rs`.
+`pbox run`, `pbox run -d` and client requests share image lookup, pull on demand and command preparation in `picobox/src/bin/run.rs`. The CLI checks flag combinations before image lookup. A foreground run connects the VM to the terminal and exits with the guest. Detached and client launches share the server startup path in `picobox-runtime/src/env/start.rs`.
 
 ### Server lifecycle and ownership
 
@@ -49,9 +49,11 @@ tools live in separate processes. Rust callers can use `picobox-client`
 directly or depend on `picobox` with `default-features = false` to skip
 building those tools. The default features build both binaries.
 
-`Run::start`, `branch(path, at)` and `snapshot(path, at)` start servers
-via `pbox api` on PATH with this process as owner. Pass `None` for a
-checkpoint or `Some(index)` for a journal.
+`Run::start`, `branch(path, at)` and `snapshot(path, at)` spawn `pbox` from
+PATH as a direct child. For file starts, pass `None` for a checkpoint or
+`Some(index)` for a journal. The client sends one internal request over
+stdin (`picobox-client/src/start.rs`). The child becomes the server and
+prints its name when ready.
 
 A handle knows whether its process made the server. One from a start, a
 branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
@@ -225,35 +227,6 @@ command's process group; if the client disconnects while a command is running
 (e.g., harness timeout or killed `pbox exec`), the server sends `SIGKILL` and
 the environment continues. When `CONTROL` closes on stop, init exits
 immediately, terminating the VM like `docker kill`.
-
-## Starting from another language
-
-Run `pbox api` with one UTF-8 JSON line on stdin and close the input.
-The Python extension passes typed launch options to the Rust client,
-which encodes them for this interface.
-For example, to start a detached server and print its name:
-
-```sh
-echo '{"op":"run","image":"busybox","memory":"256m"}' | pbox api
-```
-
-Use `pbox api --end-with <pid>` with the calling parent's PID to own
-the server. For `run`, `branch` and `snapshot`, that child becomes the
-server. Read its name from stdout, keep the process handle and wait for
-it after stopping. This also applies when restoring a checkpoint or
-replaying a journal. Without `--end-with`, the launcher exits once the
-detached server is ready. Standalone CLI file commands still detach
-even when asked to watch another process.
-
-| Operation | Fields | stdout |
-|---|---|---|
-| `run` | `image` and optionally `args`, `memory` (string), `publish`, `journal`, `name`, `entrypoint`, `workdir`, `console` | live name |
-| `branch`, `snapshot` | checkpoint `path`, or journal `path` and `at` | live or snapshot name |
-
-Replies end in a newline. On failure check the exit status and
-stderr. The
-request schema lives in `picobox-client/src/start.rs`. Once a server is
-running, use its socket directly, including for [file transfers](running.md#files-in-and-out-pbox-cp-and-transfer-apis).
 
 ## The API socket (`run/<name>.sock`)
 
