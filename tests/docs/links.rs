@@ -127,11 +127,10 @@ fn docs_name_what_exists() {
                     || [".rs", ".md", ".sh", ".json", ".toml", ".py"]
                         .iter()
                         .any(|e| q.ends_with(e)));
-            // Ours: under a top-level directory of the repo (not data/, made at
-            // run time), or a source file; other projects' paths are not.
+            // Check source paths, excluding generated build and runtime files.
             let first = q.split('/').next().unwrap();
             let ours = if q.contains('/') {
-                first != "data" && root.join(first).is_dir()
+                !["target", "data"].contains(&first) && root.join(first).is_dir()
             } else {
                 q.ends_with(".rs") || root.join(q).exists()
             };
