@@ -1,7 +1,7 @@
 //! Journals: what a run took in, to replay it: the abi's messages to the
 //! guest in order, and nothing from it.
 //!
-//! First a header, its `Origin` (`frame`), a length (u32) and the bytes: a
+//! First a header, its `Origin`, a length (u32) and the bytes: a
 //! run from boot's `BOOT`, the image's name, NUL-ended, and the boot block
 //! the guest is handed first. A branch has its parent's kind, end (a
 //! u64) and filename. Then the events, each a response from outside
@@ -41,15 +41,6 @@ pub struct Prefix {
     pub(crate) is_branch: bool,
 }
 
-impl Prefix {
-    /// The origin of a branch from here, a file beside the journal: it
-    /// by its file name, so that a directory moved whole still reads.
-    pub(crate) fn branch(&self) -> Origin {
-        let name = Path::new(&self.name).file_name().unwrap().to_string_lossy().into_owned();
-        Origin::Branch(Prefix { name, ..*self })
-    }
-}
-
 /// Where a journal starts: a run from boot, or a branch of its parent
 /// (its image and run its chain's first journal's, so not repeated).
 pub(crate) enum Origin {
@@ -62,22 +53,23 @@ const BOOT: u8 = 0;
 const BRANCH: u8 = 1;
 const NESTED: u8 = 2;
 
-/// `origin` as a journal's first frame, framed by its length (u32):
-/// `BOOT`, the image, NUL-ended, then the boot block (`BootConfig::boot_block`),
-/// its console flag 0, as a replay writes its console as it asks; or
-/// `BRANCH` (`NESTED` for a parent itself a branch), its end and its name.
-pub(crate) fn frame(origin: &Origin) -> Vec<u8> {
-    let bytes = match origin {
-        Origin::Boot(header) => {
-            let boot = header.run.boot_block(false);
-            [&[BOOT], header.image.as_bytes(), &[0], &boot].concat()
-        }
-        Origin::Branch(parent) => {
-            let tag = if parent.is_branch { NESTED } else { BRANCH };
-            [&[tag], &parent.end.to_le_bytes()[..], parent.name.as_bytes()].concat()
-        }
-    };
-    framed(&bytes)
+impl Header {
+    /// Image and boot block, with the console off for replay.
+    pub(crate) fn boot_frame(&self) -> Vec<u8> {
+        let boot = self.run.boot_block(false);
+        framed(&[&[BOOT], self.image.as_bytes(), &[0], &boot].concat())
+    }
+}
+
+impl Prefix {
+    /// A branch or checkpoint names its parent by filename so the
+    /// directory can move as a whole.
+    pub(crate) fn branch_frame(&self) -> Vec<u8> {
+        let tag = if self.is_branch { NESTED } else { BRANCH };
+        let name = Path::new(&self.name).file_name().unwrap();
+        let end = self.end.to_le_bytes();
+        framed(&[&[tag], &end[..], name.as_encoded_bytes()].concat())
+    }
 }
 
 /// `bytes` framed as a journal's events are (its header too):
@@ -368,11 +360,6 @@ mod tests {
         Header { image: "ab".into(), run }
     }
 
-    /// The header of a journal of `header()` from boot.
-    fn boot_frame() -> Vec<u8> {
-        frame(&Origin::Boot(header()))
-    }
-
     /// A run of `guest`.
     fn record() -> Vec<u8> {
         let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
@@ -422,7 +409,7 @@ mod tests {
     /// Any console byte reads (a replay writes its console as it asks).
     #[test]
     fn a_header_of_any_console_reads() {
-        let frame = boot_frame();
+        let frame = header().boot_frame();
         let boot = frame.iter().skip(5).position(|&b| b == 0).unwrap() + 5 + 1;
         let mut console = frame.clone();
         let console_at = size_of::<u64>() + size_of::<u32>(); // after the clock and the length
@@ -601,7 +588,7 @@ mod tests {
         take_input(&mut rec);
         let file = fs::read(&a).unwrap();
         let parent = Prefix { name: "p".into(), end, is_branch: false };
-        assert!(file.starts_with(&frame(&Origin::Branch(parent))));
+        assert!(file.starts_with(&parent.branch_frame()));
         let boot = header().run.boot_block(false);
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
         copy.extend(own(&a));
@@ -618,7 +605,7 @@ mod tests {
         assert_eq!(chained, copy);
         assert_eq!(events(&own(&b)).count(), 1);
         // Flattening keeps the boot header and needs no parent after the move.
-        assert!(chained.starts_with(&boot_frame()));
+        assert!(chained.starts_with(&header().boot_frame()));
         let (found, rest) = parse(&chained).unwrap();
         assert_eq!(found, header());
         assert_eq!(events(rest).count(), 3);
@@ -628,7 +615,7 @@ mod tests {
         // Rewinding b into the root skips both intervening tails.
         let early = Prefix { name: name(&b), end, is_branch: true };
         let child = moved.join("p.c");
-        fs::write(&child, frame(&early.branch())).unwrap();
+        fs::write(&child, early.branch_frame()).unwrap();
         assert_eq!(read(&child).unwrap(), chained[..end as usize]);
         let flat = moved.join("flat");
         fs::write(&flat, &chained).unwrap();
@@ -663,7 +650,7 @@ mod tests {
     #[test]
     fn an_accept_on_another_channel_is_caught() {
         let journal = [
-            boot_frame(),
+            header().boot_frame(),
             response(LISTEN, 5, 0, 0, b""),
             response(ACCEPT, 5, 7, 1, &[0; SOCKADDR_IN6_SIZE]),
         ]
@@ -685,7 +672,7 @@ mod tests {
     fn a_journal_shows() {
         let s = 1_000_000_000;
         let journal = [
-            boot_frame(),
+            header().boot_frame(),
             response(RECV, CONTROL, 3, s, b"ls\n"),
             response(POLL, 0, 0, 2 * s, &[1, 0, 0, 0]),
         ]
@@ -756,7 +743,7 @@ mod tests {
     /// for a POLL awaiting another count of channels, is caught.
     #[test]
     fn a_timeout_replayed_for_another_call_is_caught() {
-        let journal = [boot_frame(), framed(&1u32.to_le_bytes())].concat();
+        let journal = [header().boot_frame(), framed(&1u32.to_le_bytes())].concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, 64).unwrap_err();
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";

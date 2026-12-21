@@ -1,7 +1,7 @@
 //! Recording a run: each response it is given, written to its journal
 //! as it comes (the format is journal.rs's).
 
-use crate::journal::{Header, Origin, Prefix, frame};
+use crate::journal::{Header, Prefix};
 use picobox_abi::*;
 use picobox_vmm::live::is_timed_out;
 use picobox_vmm::{Answer, Responder};
@@ -24,7 +24,7 @@ pub struct Recorder<H, W: Write> {
 impl<H: Responder, W: Write> Recorder<H, W> {
     /// A recording to `out`, the file `journal` names, if any.
     pub fn new(host: H, mut out: W, header: &Header, journal: Option<String>) -> io::Result<Self> {
-        let boot = frame(&Origin::Boot(header.clone()));
+        let boot = header.boot_frame();
         out.write_all(&boot)?;
         let journal = journal.map(|name| Prefix { name, end: boot.len() as u64, is_branch: false });
         Ok(Recorder { host, out, header: header.clone(), journal })
@@ -35,7 +35,7 @@ impl<H: Responder, W: Write> Recorder<H, W> {
     /// it is now, then the responses from here. Only a recorded run's.
     pub(crate) fn branch(&mut self, mut out: W, name: String) -> io::Result<()> {
         let journal = self.journal.as_mut().expect("a recorded run");
-        out.write_all(&frame(&journal.branch()))?;
+        out.write_all(&journal.branch_frame())?;
         self.out = out;
         journal.name = name;
         journal.is_branch = true;
