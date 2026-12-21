@@ -38,10 +38,12 @@ the image extent and clears the tail of a retained partial page so regrowth
 cannot reveal discarded image bytes.
 
 An unchanged file stores just its starting image page. New and modified
-files use one `PageMap`. Its `dense` vector indexes pages from zero.
-A write beyond that prefix creates a `sparse` tree keyed by page number.
-Filling a gap moves existing frames into the vector as writes reach them.
-Both indexes refer to the same file. Rewriting a page reuses its frame.
+files use one `PageMap`. Its `frames` vector has a slot for each page from
+zero up to the last one written, empty for a page with no RAM frame, so a
+gap costs 8 bytes for each of its pages. A write so far past the data that
+its slots could use up the kernel heap's room (past about 50 GiB with the
+heap mostly unused, sooner as it fills) is `ENOSPC`. Rewriting a page
+reuses its frame.
 
 The first `image_pages` pages fall back to the image at `image_start`.
 For a new file that count is zero. A page of zeros written by a program

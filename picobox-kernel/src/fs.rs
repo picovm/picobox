@@ -226,21 +226,17 @@ pub enum Pages {
 }
 
 /// A RAM frame overrides its image page. Missing pages beyond the retained
-/// image extent read as zeros. Sequential writes need only the vector.
+/// image extent read as zeros.
 pub struct PageMap {
     image_start: u32 = 0,
     image_pages: u32 = 0,
-    dense: Vec<Option<NonZeroU64>> = Vec::new(),
-    #[expect(clippy::box_collection, reason = "an inline tree moves every vnode past 128 bytes")]
-    sparse: Option<Box<BTreeMap<u64, u64>>> = None,
+    /// Each page's RAM frame, if it has one, up to the last page written.
+    frames: Vec<Option<NonZeroU64>> = Vec::new(),
 }
 
 impl Drop for PageMap {
     fn drop(&mut self) {
-        self.dense.iter().flatten().for_each(|f| frame::release(f.get()));
-        if let Some(sparse) = &self.sparse {
-            sparse.values().copied().for_each(frame::release);
-        }
+        self.frames.iter().flatten().for_each(|f| frame::release(f.get()));
     }
 }
 
@@ -555,29 +551,16 @@ impl Vnode {
             let frame = self.page_for_write(index, 0).ok_or(ENOSPC)?;
             frame::bytes(frame)[tail..].fill(0);
         }
+        let pages = self.pages_mut();
+        pages.image_pages = end.min(pages.image_pages as u64) as u32;
         // Keep mapped frames in place so their mappings see later regrowth.
-        let keep = |frame| {
+        for slot in pages.frames.iter_mut().skip(end as usize) {
+            let Some(frame) = slot.map(NonZeroU64::get) else { continue };
             if frame::has_other_holders(frame) {
                 frame::bytes(frame).fill(0);
-                true
             } else {
-                frame::release(frame);
-                false
-            }
-        };
-        let pages = self.pages_mut();
-        for slot in pages.dense.iter_mut().skip(end as usize) {
-            if slot.is_some_and(|f| !keep(f.get())) {
                 *slot = None;
-            }
-        }
-        pages.image_pages = end.min(pages.image_pages as u64) as u32;
-        if let Some(sparse) = &mut pages.sparse {
-            if sparse.last_key_value().is_some_and(|(&i, _)| i >= end) {
-                sparse.retain(|&i, f| i < end || keep(*f));
-            }
-            if sparse.is_empty() {
-                pages.sparse = None;
+                frame::release(frame);
             }
         }
         self.stat.size = len;
@@ -591,15 +574,21 @@ impl Vnode {
         let i = index as usize;
         let src = self.pages()(index);
         if let Some(frame) = src.filter(|f| !frame::is_in_image(*f)) {
-            // Move only the page reached, even if a long run follows the gap.
-            if let Pages::Mutable(pages) = self.data_mut()
-                && i == pages.dense.len()
-                && let Some(sparse) = &mut pages.sparse
-            {
-                sparse.remove(&index);
-                pages.dense.push(NonZeroU64::new(frame));
-            }
             return Some(frame);
+        }
+        // The slots up to the page are on the heap, whose room used up ends
+        // the run: a write so far past the data that they could take what is
+        // left is ENOSPC. They could take eight times their size: the vector's
+        // doubling, its block's class and the block's alignment each up to
+        // double it.
+        let slots = match self.data() {
+            Pages::Mutable(pages) => pages.frames.capacity(),
+            Pages::Image(_) => 0,
+        };
+        let may_take = (index + 1) * 8 * size_of::<u64>() as u64;
+        if i >= slots && may_take > crate::heap::left() {
+            missing!("a sparse file's slots past the heap's room (ENOSPC)");
+            return None;
         }
         // ENOSPC must leave even the first write out of /proc/diff.
         let preserve = replaced < PAGE_SIZE as usize;
@@ -607,14 +596,11 @@ impl Vnode {
         if preserve && let Some(src) = src {
             frame::bytes(frame).copy_from_slice(frame::bytes(src));
         }
-        let pages = self.pages_mut();
-        if i == pages.dense.len() {
-            pages.dense.push(NonZeroU64::new(frame));
-        } else if let Some(slot) = pages.dense.get_mut(i) {
-            *slot = NonZeroU64::new(frame);
-        } else {
-            pages.sparse.get_or_insert_default().insert(index, frame);
+        let frames = &mut self.pages_mut().frames;
+        if i >= frames.len() {
+            frames.resize(i + 1, None);
         }
+        frames[i] = NonZeroU64::new(frame);
         Some(frame)
     }
 
@@ -635,11 +621,8 @@ impl Vnode {
                 (index * PAGE_SIZE < size).then(|| frame::image_page(first, index))
             }
             Pages::Mutable(ref pages) => {
-                if let Some(Some(frame)) = pages.dense.get(index as usize) {
+                if let Some(Some(frame)) = pages.frames.get(index as usize) {
                     return Some(frame.get());
-                }
-                if let Some(frame) = pages.sparse.as_ref().and_then(|s| s.get(&index)) {
-                    return Some(*frame);
                 }
                 (index < pages.image_pages as u64)
                     .then(|| frame::image_page(pages.image_start, index))

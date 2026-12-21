@@ -462,13 +462,16 @@ print(m[0], open('/usr/local/bin/python3', 'rb').read(1)[0])";
     assert_eq!((out.output.as_str(), out.exit), ("127\n1 127\n", Exit::Code(0)));
 }
 
-/// Writing beyond a hole reserves only the written pages, even in a
-/// file much larger than RAM. A mapping keeps its frame as the gap fills.
+/// Writing beyond a hole reserves only the written pages, in a file larger
+/// than RAM. A mapping keeps its frame as the gap fills. A write so far
+/// past the data that its slots could use up the kernel heap's room is
+/// ENOSPC, and the run goes on: at 300 GiB, where the slots would fit but
+/// not their block, and at 1 TiB, in a file already that long.
 #[test]
 fn sparse_writes() {
-    let script = "import mmap, os
+    let script = "import errno, mmap, os
 fd = os.open('/tmp/sparse', os.O_CREAT | os.O_RDWR)
-far = 1 << 40
+far = 10 << 30
 os.pwrite(fd, b'x', far)
 assert os.pread(fd, 4, far - 3) == bytes(3) + b'x'
 os.pwrite(fd, b'ab', 8192)
@@ -482,6 +485,18 @@ assert os.pread(fd, 1, far) == bytes(1)
 assert m[8193] == 0
 os.pwrite(fd, b'y', 8193)
 assert m[8193] == 121
+
+def is_full(at):
+    try:
+        os.pwrite(fd, b'x', at)
+    except OSError as e:
+        return e.errno == errno.ENOSPC
+assert is_full(300 << 30)
+assert os.fstat(fd).st_size == far + 1
+os.ftruncate(fd, 1 << 40)
+assert is_full((1 << 40) - 1)
+os.pwrite(fd, b'z', 4096)
+assert os.pread(fd, 1, 4096) == b'z'
 
 fd = os.open('/usr/local/lib/libpython3.15.so.1.0', os.O_RDWR)
 base = os.pread(fd, 12288, 0)
