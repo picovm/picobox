@@ -128,7 +128,7 @@ pub fn run(
             image: opts.image,
             console: None,
         };
-        let mut server = dest.bind(addr, &[])?;
+        let mut server = dest.bind(&header.image, addr, &[])?;
         if opts.console {
             server.console = Some(File::create(path.with_extension("console"))?);
         }
@@ -228,8 +228,8 @@ impl Saved<'_> {
                 }
                 Loaded::Frozen(state) => state,
             };
-            let snapshot = branch::Snapshot { state, source };
-            Ok((snapshot, dest.bind(None, &[])?))
+            let server = dest.bind(&source.header.image, None, &[])?;
+            Ok((branch::Snapshot { state, source }, server))
         };
         start_server(&path, start, ready, |(snapshot, server)| -> ! {
             exit(serve_snapshot(snapshot, server))

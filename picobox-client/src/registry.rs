@@ -63,6 +63,8 @@ pub struct Listing {
     /// replay or a restore (all a journal or checkpoint names); a copy's
     /// is its source's.
     pub image: String,
+    /// The manifest the VM actually booted, even if the name has moved.
+    pub digest: Option<String>,
     /// Its server's process, and when that process started, in clock
     /// ticks since boot (`pid_start`): one given the pid since has another.
     pub pid: u32,
@@ -90,6 +92,7 @@ pub struct Listing {
 fn write_record(
     socket: &Path,
     image: &str,
+    hex: &str,
     parent: Option<Parent>,
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
@@ -98,6 +101,7 @@ fn write_record(
     let status = Listing {
         name: name_of(socket).to_owned(),
         image: image.to_owned(),
+        digest: Some(format!("sha256:{hex}")),
         pid,
         pid_start: pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?,
         started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
@@ -116,12 +120,13 @@ fn write_record(
 pub fn listen_with_record(
     path: &Path,
     image: &str,
+    hex: &str,
     parent: Option<Parent>,
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
 ) -> io::Result<UnixListener> {
     let _lock = lock(path.parent().unwrap())?;
-    write_record(path, image, parent, addr, unreachable)?;
+    write_record(path, image, hex, parent, addr, unreachable)?;
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
@@ -248,7 +253,7 @@ mod tests {
         let addr = Some(Ipv4Addr::new(127, 0, 81, 9));
         let unreachable = ["port 80 isn't reachable in the copy: taken".to_owned()];
         let parent = Some(Parent { name: "parent".into(), index: 7 });
-        write_record(&socket, "busybox", parent.clone(), addr, &unreachable).unwrap();
+        write_record(&socket, "busybox", "abc", parent.clone(), addr, &unreachable).unwrap();
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(
@@ -259,6 +264,9 @@ mod tests {
         assert_eq!(ours.unreachable, unreachable);
         assert!(ours.memory > 0);
         let mut json: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("digest");
+        fs::write(&record, json.to_string()).unwrap();
+        assert!(listed(&record).is_some(), "an unknown digest cannot make a live server stale");
         json["pid_start"] = (ours.pid_start + 1).into();
         fs::write(&record, json.to_string()).unwrap();
         assert!(listed(&record).is_none(), "a pid reused since");
@@ -281,7 +289,7 @@ mod tests {
         let _ = fs::remove_dir_all(&data);
         fs::create_dir_all(data.join("run")).unwrap();
         let live = data.join("run/live.sock");
-        let listener = listen_with_record(&live, "busybox", None, None, &[]).unwrap();
+        let listener = listen_with_record(&live, "busybox", "abc", None, None, &[]).unwrap();
         listener.set_nonblocking(true).unwrap();
         let dead = data.join("run/dead.sock");
         drop(listen(&dead).unwrap()); // a socket with no record: its server killed
@@ -306,10 +314,10 @@ mod tests {
         // Others to look at: a sweep's time between its look and its removal.
         for other in 0..50 {
             let other = data.join(format!("run/other{other}.sock"));
-            write_record(&other, "busybox", None, None, &[]).unwrap();
+            write_record(&other, "busybox", "abc", None, None, &[]).unwrap();
         }
         let again = data.join("run/again.sock");
-        let start = || listen_with_record(&again, "busybox", None, None, &[]);
+        let start = || listen_with_record(&again, "busybox", "abc", None, None, &[]);
         let lost = std::thread::scope(|scope| {
             let restarts = scope.spawn(|| {
                 let mut _listener = start().unwrap();
@@ -339,7 +347,7 @@ mod tests {
         let _ = fs::remove_dir_all(&data);
         fs::create_dir_all(data.join("run/lock")).unwrap(); // a directory: no lock opens
         let socket = data.join("run/own.sock");
-        write_record(&socket, "busybox", None, None, &[]).unwrap();
+        write_record(&socket, "busybox", "abc", None, None, &[]).unwrap();
         let _listener = listen(&socket).unwrap();
         remove_own(&socket);
         assert!(socket.exists() && socket.with_extension("json").exists());
@@ -355,7 +363,7 @@ mod tests {
         let _ = fs::remove_dir_all(&data);
         fs::create_dir_all(data.join("run")).unwrap();
         let socket = data.join("run/own.sock");
-        let _listener = listen_with_record(&socket, "busybox", None, None, &[]).unwrap();
+        let _listener = listen_with_record(&socket, "busybox", "abc", None, None, &[]).unwrap();
         let held = lock(&data.join("run")).unwrap();
         std::thread::scope(|scope| {
             let stopping = scope.spawn(|| remove_own(&socket));

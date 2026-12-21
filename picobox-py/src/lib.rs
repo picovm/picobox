@@ -304,34 +304,11 @@ fn snapshot(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> P
     start(py, pbox, Request::Snapshot { path, at }, None, client::Snapshot::open).map(Snapshot)
 }
 
-#[pyfunction]
-fn digest(py: Python<'_>, image: &str) -> PyResult<Option<String>> {
-    py.detach(|| {
-        picobox_runtime::image::resolve(&data_dir(), image)
-            .map(|hex| hex.map(|value| format!("sha256:{value}")))
-            .map_err(|e| Error::new_err(e.to_string()))
-    })
-}
-
-#[pyfunction]
-fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
-    py.detach(|| {
-        picobox_runtime::store::gc(&data_dir(), &[image])
-            .map(|gone| gone.iter().map(|(_, size)| size).sum())
-            .map_err(|e| Error::new_err(e.to_string()))
-    })
-}
-
 #[pymodule]
 mod _client {
     #[pymodule_export]
-    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, digest, gc, run, snapshot};
+    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, run, snapshot};
 
-    #[pymodule_init]
-    fn init(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
-        use pyo3::prelude::*;
-        let commit = picobox_runtime::COMMIT;
-        let dirty = if commit.ends_with("-dirty") { ".dirty" } else { "" };
-        m.add("__version__", format!("{}+g{}{dirty}", env!("CARGO_PKG_VERSION"), &commit[..7]))
-    }
+    #[pymodule_export]
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
 }

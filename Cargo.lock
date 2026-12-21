@@ -227,7 +227,6 @@ name = "picobox-py"
 version = "0.1.1"
 dependencies = [
  "picobox-client",
- "picobox-runtime",
  "pyo3",
 ]
 

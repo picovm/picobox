@@ -120,7 +120,7 @@ with picobox.run("python:3-slim", journal="session.pbox") as env:
     step1 = env.exec(["sh", "-c", "echo v1 > /tmp/config"]).index
     env.exec(["rm", "/tmp/config"])
 
-with picobox.replay("session.pbox", at=step1) as at, at.branch() as env:
+with picobox.branch("session.pbox", at=step1) as env:
     print(env.exec(["cat", "/tmp/config"]).stdout)         # b'v1\n'
 ```
 

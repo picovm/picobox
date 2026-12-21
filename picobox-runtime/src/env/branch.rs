@@ -110,7 +110,8 @@ impl Fork {
                 serve(vm, outside).map(exit_before_teardown)
             }
             Self::Snapshot => {
-                let made = launch("snap").and_then(|dest| dest.bind(None, &[]));
+                let made = launch("snap")
+                    .and_then(|dest| dest.bind(&snapshot.source.header.image, None, &[]));
                 tell(client, made.as_ref().map(Server::name));
                 drop(named);
                 serve_snapshot(snapshot, made?)
@@ -174,8 +175,14 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub fn bind(self, addr: Option<Ipv4Addr>, unreachable: &[String]) -> io::Result<Server> {
-        let listener = listen_with_record(&self.path, &self.image, self.parent, addr, unreachable)?;
+    pub fn bind(
+        self,
+        hex: &str,
+        addr: Option<Ipv4Addr>,
+        unreachable: &[String],
+    ) -> io::Result<Server> {
+        let listener =
+            listen_with_record(&self.path, &self.image, hex, self.parent, addr, unreachable)?;
         Server::new(listener, self.path.clone(), self.console, self.owner, self.image)
             .inspect_err(|_| remove_own(&self.path))
     }
@@ -187,7 +194,7 @@ impl Launch {
         let (held, unreachable) = listen_again(&mut net, listeners);
         let name = name_of(&self.path).to_owned();
         let console = self.path.with_extension("console");
-        let mut server = self.bind(net.listen_at, &unreachable)?;
+        let mut server = self.bind(&header.image, net.listen_at, &unreachable)?;
         if server.console.is_some() {
             server.console = Some(File::create(console)?);
         }

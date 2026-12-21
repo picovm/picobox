@@ -215,8 +215,7 @@ immediately, terminating the VM like `docker kill`.
 
 Run `pbox api` with one UTF-8 JSON line on stdin and close the input.
 The Python extension passes typed launch options to the Rust client,
-which encodes them for this interface. Version, digest and garbage
-collection are local library operations.
+which encodes them for this interface.
 For example, to start a detached server and print its name:
 
 ```sh
@@ -282,6 +281,7 @@ Each JSON record contains:
 {
   "name": "...",
   "image": "...",
+  "digest": "sha256:...",
   "pid": 12345,
   "pid_start": 67890,
   "started": 1700000000,
@@ -294,6 +294,7 @@ Each JSON record contains:
 
 - `image`: the image reference passed to `pbox run`, or `sha256:<digest>` for
   restored or replayed environments.
+- `digest`: the manifest digest at boot when known, retained across branches and snapshots.
 - `pid` / `pid_start`: server pid and process start ticks from
   `/proc/<pid>/stat` (to detect pid reuse).
 - `started`: Unix timestamp in seconds.

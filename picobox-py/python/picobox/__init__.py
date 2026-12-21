@@ -2,12 +2,12 @@
 import os
 
 from . import _client
-from ._client import Env, Snapshot, Result, Ended, Error, Timeout, digest, gc, __version__
+from ._client import Env, Snapshot, Result, Ended, Error, Timeout, VERSION as __version__
 
 
 __all__ = [
     "Env", "Snapshot", "Result", "Error", "Ended", "Timeout",
-    "run", "branch", "restore", "replay", "digest", "gc",
+    "run", "branch", "snapshot",
 ]
 
 
@@ -21,12 +21,9 @@ def branch(path, *, at=None):
     return _client.branch(_pbox(), os.fspath(path), at)
 
 
-def restore(path):
-    return _client.snapshot(_pbox(), os.fspath(path), None)
-
-
-def replay(journal, *, at):
-    return _client.snapshot(_pbox(), os.fspath(journal), at)
+def snapshot(path, *, at=None):
+    """Keep a checkpoint or journal position frozen for repeated branches."""
+    return _client.snapshot(_pbox(), os.fspath(path), at)
 
 
 def run(image, args=(), *, memory=None, publish=True, journal=None, name=None,

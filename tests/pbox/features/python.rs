@@ -40,6 +40,8 @@ import os, sys, picobox
 image, dir, forged, counter = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.run(image, journal=journal)
+assert picobox.__version__
+assert record(env.name)["digest"] == image.split("@")[1]
 open(os.path.join(dir, "uploaded"), "wb").close()
 at = []
 def ran(argv, **kw):
@@ -116,12 +118,13 @@ with picobox.branch(checkpoint) as direct:
     assert direct.exec(["test", "-f", "/made"]).exit_code == 1
     direct.exec(["touch", "/made"])
 assert direct.name not in up()
-restored = picobox.restore(checkpoint)
+restored = picobox.snapshot(checkpoint)
 with restored.branch() as branched:
+    assert record(branched.name)["digest"] == record(env.name)["digest"]
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
 again = restored.checkpoint("again")
 restored.stop()
-restored = picobox.restore(again)
+restored = picobox.snapshot(again)
 with restored.branch() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
 restored.stop()
@@ -134,11 +137,11 @@ env.stop()
 for index, made in [(at[0], 1), (at[1], 0)]:
     with picobox.branch(journal, at=index) as direct:
         assert direct.exec(["test", "-f", "/made"]).exit_code == made, index
-    with picobox.replay(journal, at=index) as snapshot, snapshot.branch() as back:
+    with picobox.snapshot(journal, at=index) as snapshot, snapshot.branch() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
     assert snapshot.name not in up()
 for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
-    with picobox.replay(journal, at=index) as back:
+    with picobox.snapshot(journal, at=index) as back:
         with back.branch() as copy:
             assert copy.exec(["test", "-f", "/written"]).exit_code == 0
             assert copy.exec(["test", "-f", "/uploaded"]).exit_code == uploaded, index
@@ -352,7 +355,7 @@ if sys.argv[2] == "restored":
     index = env.exec(["true"]).index
     checkpoint = env.checkpoint("kept")
     env.stop()
-    restored, replayed = picobox.restore(checkpoint), picobox.replay(journal, at=index)
+    restored, replayed = picobox.snapshot(checkpoint), picobox.snapshot(journal, at=index)
     copies = [restored, restored.branch(), replayed, replayed.branch()]
     copies.extend([picobox.branch(checkpoint), picobox.branch(journal, at=index)])
     names = [copy.name for copy in copies]
@@ -411,7 +414,7 @@ image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.run(image, journal=journal)
 at = env.exec(["true"]).index
-made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.replay(journal, at=at)]
+made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.snapshot(journal, at=at)]
 made.append(made[-1].branch())
 gone = [m.name for m in made]
 del env, made
@@ -538,8 +541,8 @@ starts = {
     "branch": env.branch,
     "branches": lambda: env.branches(3),
     "snapshot": env.snapshot,
-    "restore": lambda: picobox.restore(checkpoint),
-    "replay": lambda: picobox.replay(journal, at=at),
+    "restore": lambda: picobox.snapshot(checkpoint),
+    "replay": lambda: picobox.snapshot(journal, at=at),
 }
 for what, start in starts.items():
     interrupted = 0
@@ -658,62 +661,6 @@ with picobox.run(sys.argv[1]) as env:
 print("ok")
 "#;
     let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
-}
-
-/// What a harness asks the CLI for: the version (`pbox --version`'s
-/// commit, as a PEP 440 local label), files copied out (`download`, as
-/// `pbox cp`), and an image built and removed
-/// (`pbox gc`), in a store of the test's own so its gc takes no other's.
-#[test]
-fn version_download_and_gc() {
-    let script = r#"
-import os, re, subprocess, sys, picobox
-image, dir, commit, package = sys.argv[1:]
-made = f"localhost/py-gc-{os.getpid()}"
-with picobox.run(image) as env:
-    env.exec(["sh", "-c", "mkdir -p /out/d && echo one > /out/a && echo two > /out/d/b"])
-    env.download("/out/a", os.path.join(dir, "a"))
-    env.download("/out", os.path.join(dir, "out"))
-    try:
-        env.download("/nosuch", os.path.join(dir, "x"))
-        raise AssertionError("copied a path not there")
-    except FileNotFoundError:
-        pass
-context = os.path.join(dir, "context")
-os.mkdir(context)
-with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
-    dockerfile.write(f"FROM {image}\nRUN echo made > /made\n")
-pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
-subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
-assert open(os.path.join(dir, "a")).read() == "one\n"
-assert open(os.path.join(dir, "out", "d", "b")).read() == "two\n"
-# Local store operations and version lookup need no VM launcher.
-picobox._pbox = lambda: "/nowhere/pbox"
-v = picobox.__version__
-form = re.fullmatch(r"(\d+\.\d+\.\d+)(\+g([0-9a-f]{7})(\.dirty)?)?", v)
-assert form and form[1] == package, v
-assert form[2] is None or (commit.startswith(form[3]) and commit.endswith("-dirty") == bool(form[4])), v
-assert picobox.digest(made) is not None
-assert picobox.gc(made) > 0, "nothing removed"
-assert picobox.digest(made) is None, "its name is left"
-assert picobox.digest(image) is not None, "the image it was made from forgotten"
-print("ok")
-"#;
-    let dir = scratch("cp");
-    let busybox = reference("busybox");
-    let store = store_of("gc", &busybox);
-    let mut python = python();
-    python
-        .env("XDG_DATA_HOME", store.parent().unwrap())
-        .args(["-c", script])
-        .arg(&busybox)
-        .arg(&dir);
-    python.args([picobox_runtime::COMMIT, env!("CARGO_PKG_VERSION")]);
-    let ran = python.output().unwrap();
-    let _ = fs::remove_dir_all(&dir);
-    let _ = fs::remove_dir_all(store.parent().unwrap());
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
@@ -844,6 +791,11 @@ with picobox.run(image) as env:
     stat = env.exec(["stat", "-c", "%n %a %u %g", *paths]).stdout.decode()
     times = env.exec(["stat", "-c", "%Y", "/up/sub/x", "/up/sub"]).stdout.split()
     link = env.exec(["readlink", "/up/link"]).stdout
+    try:
+        env.download("/nosuch", os.path.join(dir, "missing"))
+        raise AssertionError("downloaded a missing file")
+    except FileNotFoundError:
+        pass
     env.download("/up", os.path.join(dir, "down"))
     env.download("/up/one", os.path.join(dir, "copy"))
 want = "/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n/w/bytes 644 0 0\n"
