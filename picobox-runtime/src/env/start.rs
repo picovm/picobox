@@ -324,10 +324,9 @@ fn end_with(starter: u32) -> io::Result<()> {
 /// jailer closes them too. Inherited fds are the ones without
 /// close-on-exec: every fd we open has it (std's, and KVM's own).
 fn close_inherited() -> io::Result<()> {
-    let fds: Vec<i32> = fs::read_dir("/proc/self/fd")?
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .collect();
-    for fd in fds.into_iter().filter(|&fd| fd > 2) {
+    let fds = fs::read_dir("/proc/self/fd")?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok());
+    for fd in fds.filter(|&fd| fd > 2) {
         // SAFETY: a query on an fd number, open or not.
         if unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0 {
             // SAFETY: inherited (no close-on-exec, which all of ours have),
