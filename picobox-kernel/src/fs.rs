@@ -491,11 +491,6 @@ impl Vnode {
         data
     }
 
-    fn data_mut(&mut self) -> &mut Pages {
-        let Body::File(data) = &mut self.body else { unreachable!("not a file") };
-        data
-    }
-
     /// Copy what is at `off` into `out`, up to the end; how much.
     /// For both reads and writes, uaccess probes a program's buffer before
     /// the vnode is borrowed: the buffer may map this very file.
@@ -535,10 +530,12 @@ impl Vnode {
     /// Keep the image as the source for pages that have no RAM frame.
     fn pages_mut(&mut self) -> &mut PageMap {
         self.pin();
-        if let Some((image_start, image_pages)) = self.image_extent() {
-            *self.data_mut() = Pages::Mutable(PageMap { image_start, image_pages, .. });
+        let extent = self.image_extent();
+        let Body::File(data) = &mut self.body else { unreachable!("not a file") };
+        if let Some((image_start, image_pages)) = extent {
+            *data = Pages::Mutable(PageMap { image_start, image_pages, .. });
         }
-        let Pages::Mutable(pages) = self.data_mut() else { unreachable!() };
+        let Pages::Mutable(pages) = data else { unreachable!() };
         pages
     }
 
