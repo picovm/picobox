@@ -97,7 +97,7 @@ $ pbox replay r.pbox                        # offline: the recorded one
 
 ### Branching
 
-Use `picobox.create` for agent commands. It skips the image's startup command and stays alive between calls to `exec`. Use `picobox.run` when you want the image to start a service.
+Try a change in a branch without touching the original environment.
 
 ```python
 import picobox
