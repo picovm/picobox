@@ -132,9 +132,9 @@ All branches resume a frozen state. A direct branch from a checkpoint or journal
 
 | Pair | Save | Use | Host (`picobox-client` and `picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
-| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch`, `Saved::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; `VmState::resume` |
-| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `env::Saved::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
-| Record & replay | Automatic (`--journal` keeps it) | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `env::Saved::snapshot` → `Snapshot` | None |
+| Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch`, `picobox_client::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; `VmState::resume` |
+| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `picobox_client::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
+| Record & replay | Automatic (`--journal` keeps it) | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `picobox_client::snapshot` → `Snapshot` | None |
 
 ### Images mapped in place
 

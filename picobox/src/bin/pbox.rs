@@ -68,23 +68,23 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["branch", journal, "--at", n, owner @ ..] => {
             let start = Detached(envs::end_with(owner)?);
             let saved = Saved { file: journal, at: Some(envs::at(n)?) };
-            print_name(saved.branch(data, start)?.name())
+            saved.branch(data, start)
         }
-        ["branch", file, owner @ ..] => print_name(
-            Saved { file, at: None }.branch(data, Detached(envs::end_with(owner)?))?.name(),
-        ),
+        ["branch", file, owner @ ..] => {
+            Saved { file, at: None }.branch(data, Detached(envs::end_with(owner)?))
+        }
         ["checkpoint", name, checkpoint] => {
             println!("{}", picobox::open(data, name)?.checkpoint(checkpoint)?.display());
             Ok(())
         }
-        ["restore", file, owner @ ..] => print_name(
-            Saved { file, at: None }.snapshot(data, Detached(envs::end_with(owner)?))?.name(),
-        ),
+        ["restore", file, owner @ ..] => {
+            Saved { file, at: None }.snapshot(data, Detached(envs::end_with(owner)?))
+        }
         // Journals
         ["replay", journal, "--at", n, owner @ ..] => {
             let start = Detached(envs::end_with(owner)?);
             let saved = Saved { file: journal, at: Some(envs::at(n)?) };
-            print_name(saved.snapshot(data, start)?.name())
+            saved.snapshot(data, start)
         }
         ["replay", flags @ .., file] => run::replay(data, flags, file),
         ["journal", file] => run::journal(file),

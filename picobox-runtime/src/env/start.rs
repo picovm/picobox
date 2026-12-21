@@ -3,12 +3,11 @@
 //! a checkpoint.
 
 use super::address::reserve_address;
-use super::branch::{Launch, Snapshot as Frozen, serve_snapshot};
+use super::branch::{Launch, Snapshot, serve_snapshot};
 use super::registry::{Parent, remove_gone};
 use super::restore::{Loaded, Saved};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
-use super::{Env, Snapshot, name_of};
-use super::{absolute, pidfd, private_file, random_hex};
+use super::{absolute, name_of, pidfd, private_file, random_hex};
 use crate::Image;
 use crate::journal::Header;
 use crate::record::Recorder;
@@ -83,7 +82,7 @@ pub fn run(
     mut header: Header,
     opts: Run,
     start: ServerMode,
-) -> Result<Env, Box<dyn Error>> {
+) -> Result<(), Box<dyn Error>> {
     header.run.serve = true;
     let name = opts.name.map_or_else(|| random_hex(6), Ok)?;
     // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
@@ -134,16 +133,16 @@ pub fn run(
         let out = self::journal(journal.as_deref())?;
         booted(out, owner).inspect_err(|_| _ = made.map(fs::remove_file))
     };
-    start_server(&path, start, ready, serve_live)?;
-    Ok(Env::open(data, name_of(&path))?)
+    start_server(&path, start, ready, serve_live)
 }
 
 fn serve_live((vm, host): (Vm, Outside)) -> ! {
     exit(serve(vm, host).map(exit_before_teardown))
 }
 
-/// A client keeps its child. A detached launch returns a handle instead,
-/// optionally tying the server to another process.
+/// Both modes print the server name once ready. Child serves in the
+/// launcher and ends with its parent. Detached forks a background server
+/// that can optionally follow another process.
 pub enum ServerMode {
     Child(u32),
     Detached(Option<u32>),
@@ -157,7 +156,7 @@ impl ServerMode {
 
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
-    pub fn branch(self, data: &Path, start: ServerMode) -> Result<Env, Box<dyn Error>> {
+    pub fn branch(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {
         let path = saved_socket(data, "sock")?;
         let ready = |owner| {
             let (loaded, source) = self.load(data)?;
@@ -178,12 +177,11 @@ impl Saved<'_> {
             let dest = Launch::restored(&path, owner, &source.header, Some(parent));
             dest.branch(vm, source)
         };
-        start_server(&path, start, ready, serve_live)?;
-        Ok(Env::open(data, name_of(&path))?)
+        start_server(&path, start, ready, serve_live)
     }
 
     /// Keep a frozen server for repeated branches.
-    pub fn snapshot(self, data: &Path, start: ServerMode) -> Result<Snapshot, Box<dyn Error>> {
+    pub fn snapshot(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {
         let path = saved_socket(data, "snap")?;
         let ready = |owner| {
             let (loaded, source) = self.load(data)?;
@@ -196,12 +194,11 @@ impl Saved<'_> {
             };
             let dest = Launch::restored(&path, owner, &source.header, None);
             let server = dest.bind(&source.header.image, None, &[])?;
-            Ok((Frozen { state, source }, server))
+            Ok((Snapshot { state, source }, server))
         };
         start_server(&path, start, ready, |(snapshot, server)| -> ! {
             exit(serve_snapshot(snapshot, server))
-        })?;
-        Ok(Snapshot::open(data, name_of(&path))?)
+        })
     }
 }
 
@@ -287,9 +284,14 @@ fn start_server<T>(
     let mut status = String::new();
     from_child.read_to_string(&mut status)?;
     match status.as_str() {
-        "up" => Ok(()),
+        "up" => Ok(announce(name_of(path))?),
         why => Err(format!("the environment didn't start: {why}").into()),
     }
+}
+
+fn announce(name: &str) -> io::Result<()> {
+    writeln!(io::stdout(), "{name}")?;
+    io::stdout().flush()
 }
 
 /// A server lets go of its starter's terminal: a process group of its
@@ -303,8 +305,7 @@ fn let_go(name: Option<&str>) -> io::Result<()> {
     unsafe { libc::setpgid(0, 0) };
     let null = File::options().read(true).write(true).open("/dev/null")?;
     if let Some(name) = name {
-        writeln!(io::stdout(), "{name}")?;
-        io::stdout().flush()?;
+        announce(name)?;
     }
     for fd in 0..3 {
         // SAFETY: stdio's fds, which std's handles go on using: now

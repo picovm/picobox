@@ -65,7 +65,9 @@ and reaps the server on timeout or interruption, including during replay.
 
 The server side lives in `picobox_runtime::env`. It boots, records,
 forks and resumes VMs. A single-threaded launcher can serve the VM
-itself or start a detached server and return a handle.
+itself (`ServerMode::Child`) or fork a background server
+(`ServerMode::Detached`). Both print the name on readiness. Only a client
+that needs a handle opens the socket by name.
 
 - `run` (`pbox run -d`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`

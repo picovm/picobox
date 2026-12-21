@@ -1,7 +1,7 @@
 //! CLI flags and API requests meet at launch, before image resolution.
 use super::args::{reference, usage, value};
-use super::{pbox_oci, pid, print_name, stat_form};
-use picobox::{Run, Source};
+use super::{pbox_oci, pid, stat_form};
+use picobox::Run;
 use picobox_client::Request;
 use picobox_runtime::env::{self, Foreground, Saved, ServerMode};
 use picobox_runtime::{journal, store};
@@ -23,12 +23,8 @@ pub(super) fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Err
     let start = ServerMode::api(owner);
     match serde_json::from_str(&line)? {
         Request::Run(env) => launch(data, env, &[], Mode::Serve(start)),
-        Request::Branch { path, at } => {
-            print_name(Saved { file: &path, at }.branch(data, start)?.name())
-        }
-        Request::Snapshot { path, at } => {
-            print_name(Saved { file: &path, at }.snapshot(data, start)?.name())
-        }
+        Request::Branch { path, at } => Saved { file: &path, at }.branch(data, start),
+        Request::Snapshot { path, at } => Saved { file: &path, at }.snapshot(data, start),
     }
 }
 
@@ -108,7 +104,7 @@ fn launch(data: &Path, env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dy
         picobox_runtime::set_var(&mut header.run.exec.env, name, value);
     }
     match mode {
-        Mode::Serve(start) => print_name(env::run(data, &image, header, env, start)?.name()),
+        Mode::Serve(start) => env::run(data, &image, header, env, start),
         Mode::Foreground(foreground) => foreground.run(data, &image, header, env, started),
     }
 }
