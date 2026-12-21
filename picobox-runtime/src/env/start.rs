@@ -7,7 +7,7 @@ use super::branch::{Launch, Snapshot, serve_snapshot};
 use super::registry::{Parent, remove_gone};
 use super::restore::{Loaded, Saved};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
-use super::{absolute, name_of, pidfd, private_file, random_hex};
+use super::{absolute, name_of, pidfd, private_file, random_name};
 use crate::Image;
 use crate::image;
 use crate::journal::Header;
@@ -80,7 +80,7 @@ pub fn run(
     start: ServerMode,
 ) -> Result<(), Box<dyn Error>> {
     header.run.serve = true;
-    let name = opts.name.map_or_else(|| random_hex(6), Ok)?;
+    let name = opts.name.map_or_else(random_name, Ok)?;
     // `pbox run -d` prints the name as a line, read back trimmed (`$(...)`)
     // and empty for a failed start.
     let is_name = !name.is_empty() && name.trim() == name && !name.contains('/');
@@ -208,7 +208,7 @@ impl Launch {
 fn saved_socket(data: &Path, kind: &str) -> io::Result<std::path::PathBuf> {
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!("{}.{kind}", random_hex(6)?)))
+    Ok(dir.join(format!("{}.{kind}", random_name()?)))
 }
 
 /// A child serves in this process. Only a detached start forks and

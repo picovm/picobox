@@ -35,11 +35,16 @@ use std::io::{self, Read};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 
-/// Random hex, for ids.
-fn random_hex(bytes: usize) -> io::Result<String> {
-    let mut buf = vec![0; bytes];
-    File::open("/dev/urandom")?.read_exact(&mut buf)?;
-    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+/// Six random bytes in hex for an environment or snapshot name.
+fn random_name() -> io::Result<String> {
+    use std::fmt::Write;
+    let mut bytes = [0; 6];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut name = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    Ok(name)
 }
 
 /// A pidfd of process `pid`: readable once it has ended.

@@ -4,7 +4,7 @@
 use super::address::reserve_address;
 use super::registry::{Parent, listen_with_record, remove_own};
 use super::serve::{Ask, Fork, Outside, Server, exit, exit_before_teardown, next_ask, serve};
-use super::{is_readable, name_of, private_file, random_hex};
+use super::{is_readable, name_of, private_file, random_name};
 use crate::checkpoint;
 use crate::journal::{Header, Prefix};
 use crate::record::Recorder;
@@ -89,14 +89,15 @@ impl Fork {
         named: Option<io::PipeWriter>,
     ) -> Result<(), Box<dyn Error>> {
         // No child may remove the parent's socket, even on a failed start.
-        let path = server.path.take().unwrap();
+        let mut path = server.path.take().unwrap();
         let owner = server.owner.take();
         let image = std::mem::take(&mut server.image);
         let console = server.console.take();
         drop(server);
         let launch = |kind| -> io::Result<Launch> {
             let parent = Parent { name: name_of(&path).to_owned(), index: snapshot.source.index };
-            let path = path.with_file_name(format!("{}.{kind}", random_hex(6)?));
+            path.set_file_name(random_name()?);
+            path.set_extension(kind);
             Ok(Launch { path, parent: Some(parent), image, owner, console })
         };
         match self {
@@ -192,10 +193,9 @@ impl Launch {
         let BranchState { header, journal, index, listeners } = source;
         let mut net = Net::default();
         let (held, unreachable) = listen_again(&mut net, listeners);
-        let name = name_of(&self.path).to_owned();
-        let console = self.path.with_extension("console");
+        let console = self.console.is_some().then(|| self.path.with_extension("console"));
         let mut server = self.bind(&header.image, net.listen_at, &unreachable)?;
-        if server.console.is_some() {
+        if let Some(console) = console {
             server.console = Some(File::create(console)?);
         }
         server.held = held;
@@ -203,11 +203,12 @@ impl Launch {
         let live = Live { source: server, net };
         let mut outside: Outside = Recorder { host: live, out: None, header, journal };
         if let Some(original) = &outside.journal {
+            let name = outside.host.source.name();
             let mut path = PathBuf::from(&original.name);
             if original.is_branch {
-                path.set_extension(&name);
+                path.set_extension(name);
             } else {
-                path.add_extension(&name);
+                path.add_extension(name);
             }
             let journal = path.into_os_string().into_string().unwrap();
             outside.branch(private_file(&journal)?, journal)?;
