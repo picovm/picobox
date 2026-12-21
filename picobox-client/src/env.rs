@@ -18,8 +18,8 @@ use std::time::Duration;
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
 /// socket, `<name>.sock`. One this process made (`Run::start`, a branch)
-/// is stopped when its last clone is dropped, unless kept
-/// (`Source::keep`); one found by name (`Env::open`) runs on.
+/// stops when its last clone is dropped. A branch can be kept
+/// (`Source::keep`). One found by name (`Env::open`) runs on.
 #[derive(Clone)]
 pub struct Env {
     socket: Arc<Socket>,
@@ -51,7 +51,7 @@ enum Ownership {
     /// Another's: found by name, or kept running.
     Borrowed,
     /// A copy forked by a live environment or a snapshot.
-    Detached,
+    Copy,
     /// This process's child, to reap too.
     Child(Child),
     Stopped,
@@ -99,7 +99,7 @@ impl Socket {
         match owner.unwrap_or(Ownership::Borrowed) {
             Ownership::Stopped => Err(missing(&self.path)),
             Ownership::Borrowed if owned_only => Ok(()),
-            Ownership::Borrowed | Ownership::Detached => self.ask_stop(),
+            Ownership::Borrowed | Ownership::Copy => self.ask_stop(),
             Ownership::Child(mut child) => {
                 let stopped = self.ask_stop();
                 if stopped.is_err() {
@@ -187,7 +187,7 @@ impl Env {
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
         let path = self.socket.path.with_file_name(format!("{name}.snap"));
-        Ok(Snapshot { socket: Socket::open(path, Ownership::Detached)? })
+        Ok(Snapshot { socket: Socket::open(path, Ownership::Copy)? })
     }
 }
 
@@ -233,7 +233,7 @@ pub trait Source {
         let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
         let copy = |name: &String| {
             let path = self.socket().path.with_file_name(format!("{name}.sock"));
-            Ok(Env { socket: Socket::open(path, Ownership::Detached)?.into() })
+            Ok(Env { socket: Socket::open(path, Ownership::Copy)?.into() })
         };
         let opened: io::Result<Vec<Env>> = names.iter().map(copy).collect();
         let why = match opened {
@@ -266,26 +266,19 @@ pub trait Source {
         self.socket().stop(true)
     }
 
-    /// Leave it running when dropped. Its owner pidfd stays the same.
-    /// Fails if a direct child's waiter thread cannot start.
+    /// Leave an in-memory branch or snapshot running when dropped.
+    /// A kept copy still watches its original owner. An error consumes
+    /// the handle too. Dropping the last handle stops and reaps a direct child.
     fn keep(self) -> io::Result<Self>
     where
         Self: Sized,
     {
-        if let Some(mut owner) = self.socket().owned() {
-            if let Ownership::Child(child) = &*owner {
-                // Keep ownership until a waiter exists. A pidfd alone cannot reap a child.
-                let pid = child.id() as libc::pid_t;
-                std::thread::Builder::new().spawn(move || {
-                    // SAFETY: wait only for this child, without a status buffer.
-                    while unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) } == -1 {
-                        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                            break;
-                        }
-                    }
-                })?;
-            }
+        if let Some(mut owner) = self.socket().owned()
+            && matches!(*owner, Ownership::Copy)
+        {
             *owner = Ownership::Borrowed;
+        } else {
+            return Err(io::Error::other("only an owned in-memory branch or snapshot can be kept"));
         }
         Ok(self)
     }

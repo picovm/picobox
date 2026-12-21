@@ -23,15 +23,10 @@ fn rust_client() {
         return;
     }
     let dir = picobox::data_dir();
-    let kept =
-        Run { image: reference("busybox"), ..Run::default() }.start().unwrap().keep().unwrap();
-    let pid = kept.status().unwrap().pid;
-    let name = kept.name().to_owned();
-    drop(kept);
-    picobox::Env::open(&dir, &name).unwrap().stop().unwrap();
-    tests_common::wait_for("kept child reaped", || {
-        tests_common::stat_fields(pid).is_none().then_some(())
-    });
+    let direct = Run { image: reference("busybox"), ..Run::default() }.start().unwrap();
+    let pid = direct.status().unwrap().pid;
+    assert!(direct.keep().is_err());
+    assert!(tests_common::stat_fields(pid).is_none(), "direct child not reaped");
     let journal = dir.join("sdk").to_str().unwrap().to_owned();
     let vm = Run {
         image: reference("busybox"),
@@ -67,6 +62,7 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     use tests_common::{data, detached, reference, served};
     let name = served(&mut detached(&[&reference("busybox")]));
     let found = Env::open(data(), &name).unwrap();
+    assert!(found.clone().keep().is_err());
     let dropped = found.branch().unwrap().name().to_owned();
     let snapshot = found.snapshot().unwrap().name().to_owned();
     let kept = found.branch().unwrap().keep().unwrap().name().to_owned();

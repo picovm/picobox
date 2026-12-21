@@ -105,7 +105,7 @@ impl Request {
 
 impl Run {
     /// Start an environment with the `pbox` on PATH, stopped when dropped.
-    /// The server watches this process at control waits, even after `keep`.
+    /// The server watches this process at control waits.
     pub fn start(self) -> io::Result<Env> {
         Request::Run(self).start(Path::new("pbox"), None, None, Env::open)
     }

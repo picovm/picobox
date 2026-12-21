@@ -56,11 +56,14 @@ checkpoint or `Some(index)` for a journal.
 A handle knows whether its process made the server. One from a start, a
 branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
 it if it doesn't take the stop, and reaping it if it is a child. In a
-process forked from the maker it stops nothing. `Source::keep` leaves the
-server running instead, as `pbox branch` and `pbox snapshot` do. A kept
-direct child gets a waiter thread at `keep` to reap it on exit. This
-operation returns an error if the waiter cannot start. A handle
-found by name (`Env::open`) stops its server only by `Source::stop`.
+process forked from the maker it stops nothing. A handle found by name
+(`Env::open`) stops its server only by `Source::stop`.
+
+`Source::keep` lets an owned in-memory branch or snapshot run after the
+handle drops, as `pbox branch` and `pbox snapshot` do. It consumes the
+handle and returns an error for any other source. Keep the handle itself
+for a direct child (including a server started from a file) so the client
+can reap it.
 
 The calling thread spawns the server directly and can return or exit
 while the environment runs. The client kills and reaps the child on
