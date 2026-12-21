@@ -44,7 +44,8 @@ woken only by their specific event, a deadline, or a signal:
 | `pause`, `rt_sigsuspend`, masked waits (`ppoll`, `pselect6`, `epoll_pwait`), or any interruptible wait | Any unblocked signal, via `signal::send` |
 | `clock_nanosleep`, or polling nothing / always-ready files for other events | Its deadline |
 
-A non-last thread's exit wakes only its `CLONE_CHILD_CLEARTID` futex joiner.
+Any exiting thread can wake its `CLONE_CHILD_CLEARTID` futex joiner and
+its `vfork` parent, even if other threads keep the process alive.
 
 ### Deadlines and idle time
 
@@ -70,7 +71,7 @@ that duration so incoming replies can arrive.
 ## Processes, threads, and CPU state (`task.rs`, `arch.rs`)
 
 A `Process` holds state shared across its threads: PID (its first thread's TID),
-parent, process group, signal handlers, `alarm` timer, address space, and file
+parent, process group, signal handlers, address space, and file
 table (`fd`, `cwd`, `umask`). Once all threads exit, this live state is replaced
 by the wait status (`State::Live` to `State::Zombie`) until reaped.
 
@@ -289,7 +290,7 @@ clears the CPU direction flag so kernel memory copies run forward.
 ### Timers
 
 `alarm` and `setitimer(ITIMER_REAL)` set a single one-shot virtual-time deadline
-per process that sends `SIGALRM` when reached (recurring intervals are logged as
+per process, tracked by PID in `time.rs`, that sends `SIGALRM` when reached (recurring intervals are logged as
 missing). When all threads are idle, the scheduler jumps virtual time to the
 alarm ([time.md](time.md)). CPU-time timers (`ITIMER_VIRTUAL`, `ITIMER_PROF`)
 return `EINVAL`; `getitimer` and `timer_create` are not implemented. `pause`

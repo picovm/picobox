@@ -2,7 +2,7 @@
 //! usage, and settings, and whom a process acts as.
 //!
 //! A `Process` is what its threads share: its pid (its first thread's
-//! tid), parent, group, handlers, alarm timer, address space, and files,
+//! tid), parent, group, handlers, address space, and files,
 //! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, waiting, or exited.
 
@@ -341,7 +341,7 @@ pub fn exit(code: u64) -> Result<u64> {
         // At a bad address, the tid stays, as on Linux.
         let _ = uaccess::write_struct(clear, &0u32);
         futex_wake(futex_key(clear, 0), 1);
-        // Its joiner waits on that futex; nothing else waits for it.
+        // Its joiner waits on that futex.
     }
     let me = current();
     let pid = me.pid();
