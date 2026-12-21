@@ -31,9 +31,8 @@ pub struct Boot {
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
     let Boot { boot_time_ns, console, ram } = head;
     let len = control.len() as u32;
-    let fields =
-        [&boot_time_ns.to_le_bytes()[..], &len.to_le_bytes(), &[console as u8], &ram.to_le_bytes()];
-    [&fields.concat()[..], control].concat()
+    let time = boot_time_ns.to_le_bytes();
+    [&time[..], &len.to_le_bytes(), &[console as u8], &ram.to_le_bytes(), control].concat()
 }
 
 /// A boot block's head and CONTROL's first message.
