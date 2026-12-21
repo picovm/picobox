@@ -15,18 +15,20 @@
 //! An in-memory branch or snapshot is made with the VM stopped between commands, in
 //! a forked child that serves an API socket of its own (`branch.rs`), a
 //! snapshot's `<name>.snap`. A saved state starts either server
-//! directly (`start.rs`).
+//! directly (`restore.rs` recovers its state, `start.rs` launches it).
 
 mod address;
 mod branch;
 mod foreground;
+mod restore;
 mod serve;
 mod start;
 pub use foreground::Foreground;
 use picobox_client::registry::{self, name_of};
 use picobox_client::{Env, Snapshot, is_readable};
+pub use restore::Saved;
 pub use serve::{Server, serve};
-pub use start::{Saved, Start, memory_size, plan, run};
+pub use start::{Start, memory_size, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -57,4 +59,10 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
 fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     File::options().write(true).create_new(true).mode(0o600).open(path)
+}
+
+/// `path` in full: an environment's journal is named so, as its
+/// branches' and checkpoints' files are named after it.
+fn absolute(path: &str) -> io::Result<String> {
+    Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }

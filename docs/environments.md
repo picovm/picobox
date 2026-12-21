@@ -487,5 +487,7 @@ branches to an owner process.
 
 ## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox replay <journal> --at <index>`)
 
+`picobox-runtime/src/env/restore.rs` finds the nearest usable checkpoint and replays any remaining events. The launcher in `start.rs` decides whether to run the resulting VM or keep it frozen for repeated branches.
+
 Replaying a journal to an index starts a snapshot of the environment as it
 stood then ([journals.md](journals.md#indexes-and-replaying-to-an-index)).
