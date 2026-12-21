@@ -97,12 +97,12 @@ $ pbox replay r.pbox                        # offline: the recorded one
 
 ### Branching
 
-Fork a live environment copy-on-write and let the two diverge:
+Start an environment for agent commands. Use `entrypoint=""` to skip the image's default Python interpreter. The environment stays alive between commands. Fork it copy-on-write and let the two diverge.
 
 ```python
 import picobox
 
-with picobox.run("python:3-slim") as base:
+with picobox.run("python:3-slim", entrypoint="") as base:
     base.exec(["sh", "-c", "echo v1 > /tmp/config"])
     with base.branch() as branch:
         branch.exec(["sh", "-c", "echo v2 > /tmp/config"])
@@ -116,7 +116,7 @@ environment has stopped:
 ```python
 import picobox
 
-with picobox.run("python:3-slim", journal="session.pbox") as env:
+with picobox.run("python:3-slim", entrypoint="", journal="session.pbox") as env:
     step1 = env.exec(["sh", "-c", "echo v1 > /tmp/config"]).index
     env.exec(["rm", "/tmp/config"])
 
@@ -164,7 +164,7 @@ Install the Python client (Python 3.9+, Linux x86-64 with glibc) with
 ```python
 import picobox
 
-with picobox.run("python:3-slim") as env:
+with picobox.run("python:3-slim", entrypoint="") as env:
     env.exec(["pip", "install", "requests"])
     env.write("/app/main.py", b"import requests\nprint(requests.__version__)\n")
     branches = env.branches(64)              # 64 running branches of that state

@@ -103,7 +103,7 @@ stop goes directly over the VM socket. No helper starts per file.
 
 ### Module functions
 
-- `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, timeout=None) -> Env`: starts an environment (mirroring `pbox run -d`) that ends with this Python process. `memory` accepts bytes or size strings like `"8g"`. `publish=False` is `--no-publish`; by default the environment gets a loopback address of its own. Pass `entrypoint=""` to skip the image's default command. If startup exceeds `timeout` seconds, the spawned `pbox` process is killed and `picobox.Timeout` is raised.
+- `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, timeout=None) -> Env`: starts an environment (mirroring `pbox run -d`) that ends with this Python process. `memory` accepts bytes or size strings like `"8g"`. `publish=False` is `--no-publish`; by default the environment gets a loopback address of its own. With no arguments, `entrypoint=""` skips both the image entrypoint and its default command. Use this for an agent that only calls `exec`. The environment stays alive without a placeholder process such as `sleep infinity`. If startup exceeds `timeout` seconds, the spawned `pbox` process is killed and `picobox.Timeout` is raised.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
