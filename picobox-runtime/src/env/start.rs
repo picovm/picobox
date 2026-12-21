@@ -78,7 +78,7 @@ pub fn memory_size(size: &str) -> Result<u64, Box<dyn Error>> {
 /// forked from a single-threaded launcher (`ServerMode`).
 pub fn run(
     data: &Path,
-    image: &Image,
+    image: Image,
     mut header: Header,
     opts: Run,
     start: ServerMode,
@@ -122,7 +122,8 @@ pub fn run(
             env.net.listen_at = Some(address);
             env.source.held = Some(socket);
         }
-        let vm = crate::boot(data, image, &header.run, opts.console)?;
+        let vm = crate::boot(data, &image, &header.run, opts.console)?;
+        drop(image); // Only the VM mappings should survive into its branches.
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
     let ready = |owner| -> Result<(Vm, Outside), Box<dyn Error>> {

@@ -1,4 +1,4 @@
-//! What the tests share: the images (pulled and mapped as `pbox run`
+//! What the tests share: the images (pulled and opened as `pbox run`
 //! does), running a VM in-process with a host that feeds it input and
 //! keeps its output (`Captured`).
 
@@ -113,21 +113,21 @@ pub fn pbox() -> &'static Path {
 /// The config of `reference` in the data directory `data` (the tests'
 /// `data()`, or a caller's own), pulled first if it isn't (as `image`).
 pub fn config(data: &Path, reference: &str) -> picobox_runtime::image::Config {
-    mapped(data, reference);
+    cached_image(data, reference);
     let hex = picobox_runtime::image::resolve(data, reference).unwrap().unwrap();
     picobox_runtime::image::config(data, &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into the tests' store on first use, its layers
-/// converted and merged into its metadata, and mapped, as `pbox run`
+/// converted and merged into its metadata, and opened, as `pbox run`
 /// does; once per process.
 pub fn image(reference: &str) -> &'static Image {
-    mapped(data(), reference)
+    cached_image(data(), reference)
 }
 
 /// `image` from the data directory `data`, once per process.
-fn mapped(data: &Path, reference: &str) -> &'static Image {
+fn cached_image(data: &Path, reference: &str) -> &'static Image {
     type Cache = BTreeMap<(PathBuf, String), &'static Image>;
     static CACHE: Mutex<Cache> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
@@ -532,7 +532,7 @@ fn images() -> PathBuf {
 }
 
 /// A layer of `files` (each its path, and what it is), its blocks at
-/// `target`'s images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
+/// `target`'s images/<BUILD>/<name>.layer (opened as `pbox run` opens a layer)
 /// and its changeset beside them, written `aside` and renamed over
 /// the last, as another copy of the test binary may have it mapped.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {

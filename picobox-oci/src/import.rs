@@ -95,12 +95,12 @@ pub(crate) fn entries<W: Write>(
 #[cfg(test)]
 mod tests {
     use crate::fixtures::{
-        CONFIG, GZIP, Mapped, docker_save, file, header, manifest, plain_layer, put_image, store,
+        CONFIG, GZIP, docker_save, file, header, manifest, plain_layer, put_image, store,
     };
-    use picobox_abi::PAGE_SIZE;
     use picobox_abi::image::{
         Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
     };
+    use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
     use picobox_runtime::image::{blob, resolve};
     use picobox_runtime::store::{layer_path, meta_path, stored_files};
     use picobox_runtime::{Image, ImageFile};
@@ -152,7 +152,7 @@ mod tests {
     fn build(name: &str, media_type: &str, layers: &[Vec<u8>]) -> Result<View, String> {
         let dir = store(&format!("import-{name}"));
         let view = put_image(&dir, layers, media_type)
-            .and_then(|manifest| crate::layers(&dir, &manifest).map(View));
+            .and_then(|manifest| crate::layers(&dir, &manifest).map(View::read));
         fs::remove_dir_all(&dir).unwrap();
         let view = view.map_err(|e| e.to_string())?;
         let mut names = HashMap::new();
@@ -167,15 +167,31 @@ mod tests {
     }
 
     /// An image's files: its layers' blocks and its metadata.
-    struct View(Image);
+    struct View {
+        layers: Vec<Vec<u8>>,
+        meta: Vec<u8>,
+    }
 
     impl View {
-        fn base(&self) -> Mapped<'_> {
-            Mapped::new(&self.0)
+        fn read(image: Image) -> Self {
+            let read = |file: ImageFile| fs::read(file.path).unwrap();
+            Self { layers: image.layers.into_iter().map(read).collect(), meta: read(image.meta) }
         }
 
         fn meta(&self) -> Meta<'_> {
-            self.base().meta
+            Meta::new(&self.meta)
+        }
+
+        // Each layer starts at a 2 MiB boundary on the VM disk.
+        fn at(&self, mut off: usize) -> &[u8] {
+            for layer in &self.layers {
+                let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
+                if off < span {
+                    return &layer[off..];
+                }
+                off -= span;
+            }
+            &[]
         }
 
         /// The metadata has directory `ino` as the kernel reads it, and
@@ -243,7 +259,7 @@ mod tests {
             let inode = &meta.inodes[ino as usize];
             match meta.mode(ino) & S_IFMT {
                 S_IFLNK => meta.target(inode),
-                _ => self.base().data(inode), // its bytes lie in one layer: it panics past them
+                _ => &self.at(inode.off as usize * PAGE)[..inode.stat.size as usize],
             }
         }
 
@@ -295,7 +311,7 @@ mod tests {
         let opened = || {
             let image = crate::layers(&dir, &manifest).unwrap();
             let read = |f: ImageFile| {
-                let bytes = f.to_vec();
+                let bytes = fs::read(&f.path).unwrap();
                 (f.path, bytes)
             };
             (image.layers.into_iter().map(read).collect::<Vec<_>>(), read(image.meta))
@@ -328,15 +344,8 @@ mod tests {
         let layers = [lower, upper];
         let img = build("layers", GZIP, &layers).unwrap();
         let again = build("layers-again", GZIP, &layers).unwrap();
-        let bytes = |files: &[ImageFile]| files.iter().map(|f| f.to_vec()).collect::<Vec<_>>();
-        assert!(
-            bytes(&img.0.layers) == bytes(&again.0.layers),
-            "converting twice gives different layers"
-        );
-        assert!(
-            img.0.meta[..] == again.0.meta[..],
-            "writing the metadata twice gives different metadata"
-        );
+        assert!(img.layers == again.layers, "converting twice gives different layers");
+        assert!(img.meta == again.meta, "writing the metadata twice gives different metadata");
         let root = ["bin", "dev", "etc", "opaque", "pbox-init", "proc", "sys"]; // and ours
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
@@ -355,7 +364,7 @@ mod tests {
         // guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
             let inode = img.meta().inodes[img.lookup(path) as usize];
-            let from = img.base().at(inode.off as usize * PAGE);
+            let from = img.at(inode.off as usize * PAGE);
             let end = inode.stat.size as usize;
             let rest = &from[end..end.next_multiple_of(PAGE)];
             assert!(rest.iter().all(|&b| b == 0), "{path:?} shares a page");
@@ -792,7 +801,7 @@ mod tests {
                 !blob(&dir, &layer_hex).exists(),
                 "{media_type}: a converted layer's blob kept"
             );
-            assert_eq!(View(crate::layers(&dir, &hex).unwrap()).data(&["a"]), b"x");
+            assert_eq!(View::read(crate::layers(&dir, &hex).unwrap()).data(&["a"]), b"x");
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -818,7 +827,7 @@ mod tests {
         let blobs = [&layer[..], CONFIG, &image, in_toto, &attestation, index.as_bytes()];
         crate::load(&dir, &docker_save(&blobs, None)[..], "localhost/attested").unwrap();
         assert_eq!(resolve(&dir, "localhost/attested").unwrap(), Some(hex.clone()));
-        assert_eq!(View(crate::layers(&dir, &hex).unwrap()).data(&["a"]), b"x");
+        assert_eq!(View::read(crate::layers(&dir, &hex).unwrap()).data(&["a"]), b"x");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -862,7 +871,7 @@ mod tests {
                 loaded.unwrap();
                 let files = stored_files(&dir, &hex).unwrap().expect("its files written");
                 if name == "old" {
-                    assert_eq!(View(files).data(&["a"]), b"x");
+                    assert_eq!(View::read(files).data(&["a"]), b"x");
                 }
                 continue;
             };

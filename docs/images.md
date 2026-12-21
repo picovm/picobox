@@ -36,6 +36,8 @@ Image commands run in `pbox-oci`, a binary apart from `pbox` ([running.md](runni
 `image.rs` resolves OCI references and reads manifests and configs.
 `store.rs` defines the layout and installs files. `store/mapped.rs` opens
 the converted image and kernel for the VM. `store/gc.rs` removes unused files.
+Only the VMM maps the image. The server closes the image files after boot.
+Branches inherit the VM’s read-only mappings.
 
 ### Streaming conversion and format versions
 

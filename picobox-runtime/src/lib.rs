@@ -112,7 +112,7 @@ pub fn boot(
     run: &BootConfig,
     console: bool,
 ) -> Result<Vm, Box<dyn Error>> {
-    within_limits(run.ram, image.layers_end(), image.meta.len() as u64)?;
+    within_limits(run.ram, image.layers_end(), image.meta.mapped_len() as u64)?;
     run.exec.validate()?;
     let boot = run.boot_block(console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {

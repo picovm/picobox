@@ -215,7 +215,7 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
     Ok((hex, image))
 }
 
-/// Our files of the image of manifest `hex`, mapped, as a VM boots from
+/// Our files of the image of manifest `hex`, open, as a VM boots from
 /// them (`store::stored_files`): its converted layers, which must be there,
 /// then our layer and its metadata, each written unless there. A pull, load
 /// or build writes them before it names the image, and `local` after a
@@ -248,7 +248,7 @@ pub fn write_meta(path: &Path, layers: &[ImageFile]) -> Result<(), Box<dyn Error
         Ok(serde_json::from_slice(&fs::read(changeset(&blocks.path))?)?)
     };
     let changesets = layers.iter().map(read).collect::<Result<Vec<_>, _>>()?;
-    let lens = layers.iter().map(|blocks| blocks.len() as u64);
+    let lens = layers.iter().map(|blocks| blocks.mapped_len() as u64);
     let layers: Vec<_> = lens.zip(&changesets).collect();
     write_aside(path, |f| Ok(merge::write(&layers, BufWriter::new(f))?))
 }
@@ -338,7 +338,7 @@ mod tests {
         put(&data, CONFIG);
         let (shared, own) = (b"shared".to_vec(), b"own".to_vec());
         for layer in [&shared, &own] {
-            fs::write(layer_path(&data, &sha256(layer)), b"blocks").unwrap(); // mapped: not empty
+            fs::write(layer_path(&data, &sha256(layer)), b"blocks").unwrap();
         }
         let hex = put(&data, &manifest(&[shared.clone(), own], TAR));
         fs::write(meta_path(&data, &hex), b"meta").unwrap();

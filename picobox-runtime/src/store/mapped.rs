@@ -4,7 +4,6 @@ use super::{if_there, kernel_path, layer_path, meta_path, ours_path, write_aside
 use crate::KERNEL;
 use crate::image::{digest, read_json, resolve, sha256_hex};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-use picobox_vmm::Mmap;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
@@ -12,10 +11,9 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// An image's file (a layer, or its metadata), open and mapped read-only,
-/// rounded up to whole pages: each VM maps it again into its disk.
+/// An open layer or metadata file, ready for the VM to map.
 pub struct ImageFile {
-    map: Mmap,
+    mapped_len: usize,
     file: File,
     /// Where it was opened: a layer's changeset is beside its blocks.
     pub path: PathBuf,
@@ -25,15 +23,16 @@ impl ImageFile {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
-        let map = Mmap::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
-        Ok(ImageFile { map, file, path: path.into() })
+        let mapped_len = len.next_multiple_of(PAGE_SIZE as usize);
+        Ok(ImageFile { mapped_len, file, path: path.into() })
     }
-}
 
-impl std::ops::Deref for ImageFile {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.map
+    pub fn mapping(&self) -> (RawFd, usize) {
+        (self.file.as_raw_fd(), self.mapped_len)
+    }
+
+    pub fn mapped_len(&self) -> usize {
+        self.mapped_len
     }
 }
 
@@ -48,19 +47,17 @@ impl Image {
     pub(crate) fn layers_end(&self) -> u64 {
         self.layers
             .iter()
-            .fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.len() as u64)
+            .fold(0u64, |end, f| end.next_multiple_of(HUGE_PAGE_SIZE) + f.mapped_len as u64)
     }
 
     /// The descriptors the VM maps, including the kernel in `data`.
     pub fn for_vm(&self, data: &Path) -> io::Result<picobox_vmm::ImageFiles> {
-        let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
-        let layers = self.layers.iter().map(file).collect();
-        Ok(picobox_vmm::ImageFiles { layers, meta: file(&self.meta), kernel: kernel(data)? })
+        let layers = self.layers.iter().map(ImageFile::mapping).collect();
+        Ok(picobox_vmm::ImageFiles { layers, meta: self.meta.mapping(), kernel: kernel(data)? })
     }
 }
 
-/// An image in the store: its manifest's digest (hex) and our files of
-/// it, mapped.
+/// An image in the store: its manifest's digest (hex) and its open files.
 pub type Stored = (String, Image);
 
 /// `image`, if `reference` is here with all our files of it
@@ -72,7 +69,7 @@ pub fn local(data: &Path, reference: &str) -> Result<Option<Stored>, Box<dyn Err
 }
 
 /// The layers of the image of manifest `hex` as its metadata merges them:
-/// its layers' blocks, oldest first, then ours (picobox-oci's `ours`), mapped;
+/// its layers' blocks, oldest first, then ours (picobox-oci's `ours`), open;
 /// None if one isn't here.
 pub fn layer_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let manifest = read_json(data, hex)?;

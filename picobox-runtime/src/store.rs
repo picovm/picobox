@@ -170,7 +170,7 @@ mod tests {
         fs::create_dir_all(layer_path(data, "")).unwrap();
         fs::create_dir_all(meta_path(data, "")).unwrap();
         fs::write(changeset(&ours_path(data)), b"").unwrap();
-        fs::write(ours_path(data), b"blocks").unwrap(); // mapped: not empty
+        fs::write(ours_path(data), b"blocks").unwrap();
     }
 
     /// FNV-1a of `bytes`.
@@ -207,7 +207,7 @@ mod tests {
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         ours(&data);
         let (converted_hex, blob_hex) = (sha256(b"converted"), sha256(b"blob"));
-        fs::write(layer_path(&data, &converted_hex), b"blocks").unwrap(); // mapped: not empty
+        fs::write(layer_path(&data, &converted_hex), b"blocks").unwrap();
         fs::write(blob(&data, &blob_hex), b"blob").unwrap();
         let bytes = serde_json::to_vec(&manifest(&[&converted_hex, &blob_hex], "")).unwrap();
         let hex = sha256(&bytes);
@@ -487,7 +487,7 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "41ecb3ac3194ee0d"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "5ab3ebb4d28a7888"));
         assert_eq!((META, digest(&meta).as_str()), (41, "a9de18b09f48e4ed"));
     }
 }

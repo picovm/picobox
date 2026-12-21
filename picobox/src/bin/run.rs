@@ -104,7 +104,7 @@ fn launch(data: &Path, env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dy
         picobox_runtime::set_var(&mut header.run.exec.env, name, value);
     }
     match mode {
-        Mode::Serve(start) => env::run(data, &image, header, env, start),
+        Mode::Serve(start) => env::run(data, image, header, env, start),
         Mode::Foreground(foreground) => foreground.run(data, &image, header, env, started),
     }
 }

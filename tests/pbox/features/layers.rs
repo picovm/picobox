@@ -114,7 +114,8 @@ fn layers_in_the_kernel() {
 #[test]
 fn busybox_files() {
     let Image { meta, layers } = busybox();
-    let meta = Meta::new(meta);
+    let bytes = fs::read(&meta.path).unwrap();
+    let meta = Meta::new(&bytes);
     // The image's top directories, the kernel's /proc among them.
     let root = meta.children(&meta.inodes[ROOT as usize]);
     let names: Vec<String> =
@@ -128,7 +129,8 @@ fn busybox_files() {
         meta.inode(&children[meta.search(children, name.as_bytes()).unwrap()])
     };
     let passwd = at(at(&meta.inodes[ROOT as usize], "etc"), "passwd");
-    let passwd = &layers[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
+    let layer = fs::read(&layers[0].path).unwrap();
+    let passwd = &layer[passwd.off as usize * 4096..][..passwd.stat.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
@@ -138,7 +140,8 @@ fn busybox_files() {
 /// glibc's readdir skips); small, as git keeps 32 bits of them.
 #[test]
 fn inode_numbers_are_meta_inodes() {
-    let meta = Meta::new(&busybox().meta);
+    let bytes = fs::read(&busybox().meta.path).unwrap();
+    let meta = Meta::new(&bytes);
     let at = |dir, name: &str| {
         let children = meta.children(dir);
         &children[meta.search(children, name.as_bytes()).unwrap()]
@@ -226,10 +229,15 @@ fn directories_list_by_name() {
 fn a_layer_made_again_leaves_the_mapped_one() {
     use tests_common::{Content::*, layer_of};
     let first = layer_of("made-again", &[("f", File(b"first", 0o644))]);
+    let map = |file: &picobox_runtime::ImageFile| {
+        let (fd, len) = file.mapping();
+        picobox_vmm::Mmap::new(len, libc::PROT_READ, libc::MAP_PRIVATE, fd).unwrap()
+    };
+    let first = map(&first);
     let bytes = first.to_vec();
     let again = layer_of("made-again", &[("f", File(b"other", 0o644))]);
     assert!(*first == *bytes, "the mapped layer changed");
-    assert!(*again != *bytes, "the layer made again is the first's");
+    assert!(*map(&again) != *bytes, "the layer made again is the first's");
 }
 
 /// The kernel's files, from our layer over the image's: /dev (hiding an

@@ -212,7 +212,16 @@ fn branches_point_at_their_parents() {
     // Each branch should have released both ends of its startup pipe.
     let fds = |name: &str| {
         let pid = record(name)["pid"].as_u64().unwrap();
-        std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count()
+        let data = tests_common::data();
+        let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+        fds.inspect(|entry| {
+            let path = std::fs::read_link(entry.as_ref().unwrap().path()).unwrap();
+            assert!(
+                !path.starts_with(data.join("layers")) && !path.starts_with(data.join("meta")),
+                "inherited {path:?}"
+            );
+        })
+        .count()
     };
     assert_eq!(fds(b), fds(a), "a branch inherited an extra fd");
     for env in [b, a, name] {
