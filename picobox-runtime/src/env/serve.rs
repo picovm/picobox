@@ -9,7 +9,7 @@ use super::registry::remove_own;
 use crate::counts::{self, TimedCounter};
 use crate::record::Recorder;
 use picobox_abi::Channel;
-use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, payload_len};
+use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, head, payload_len};
 use picobox_client::protocol::{self, message, read_message, reply, request};
 use picobox_vmm::live::{HostIo, Input, Live, epoll_of};
 use picobox_vmm::{Ran, Vm};
@@ -30,15 +30,11 @@ pub struct Server {
     /// The API socket's path, removed when the environment is gone;
     /// a forked child gives up the inherited path before dropping it.
     pub(super) path: Option<PathBuf>,
-    /// The message the guest is given, and how far it has read it: an
-    /// offset, so a long message is copied out once, not moved up by each
-    /// read. The next goes in only once this is read whole (`stdin`).
-    request: Vec<u8>,
-    given: usize,
-    /// What came from the command's client and is no whole message yet.
-    from_client: Vec<u8>,
-    /// What a read of the client takes, kept so that no call zeroes one.
-    chunk: Vec<u8>,
+    /// One frame at a time. Receive its header and payload, then pass the
+    /// complete message to init in pieces as it reads CONTROL.
+    input: Vec<u8>,
+    received: usize,
+    remaining: usize,
     /// The command running, if one is, and its client.
     command: Command,
     asked: Option<Asked>,
@@ -87,10 +83,9 @@ impl Server {
             owner,
             listener,
             path: Some(path),
-            request: Vec::new(),
-            given: 0,
-            from_client: Vec::new(),
-            chunk: vec![0; 1 << 16],
+            input: Vec::new(),
+            received: 0,
+            remaining: 0,
             command: Command::Idle,
             asked: None,
             console,
@@ -113,15 +108,21 @@ impl Server {
         }
     }
 
+    fn deliver(&mut self, kind: u8, bytes: &[u8]) {
+        self.input.clear();
+        self.input.reserve(HEAD + bytes.len());
+        self.input.extend(head(kind, bytes.len()));
+        self.input.extend_from_slice(bytes);
+        self.remaining = self.input.len();
+    }
+
     /// The command cancelled: a SIGKILL for the guest's next read (`now`),
     /// or once it reads (its client `Gone`), its client let go.
     fn cancel(&mut self, now: bool) {
-        let command = std::mem::replace(&mut self.command, Command::Idle);
-        let (Command::For { .. } | Command::Gone) = command else { return };
-        self.from_client.clear();
+        let (Command::For { .. } | Command::Gone) = self.command else { return };
         self.command = if now { Command::Cancelled } else { Command::Gone };
         if now {
-            self.request = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+            self.deliver(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
         }
     }
 
@@ -129,15 +130,11 @@ impl Server {
     /// output: its client's answer ends. What the guest hasn't read of
     /// CONTROL is dropped.
     fn exited(&mut self, exited: &[u8]) {
-        // Buffers a large stdin or EXEC grew go back to the host, not only
-        // to the heap; a small command's stay, as a trim each is costly.
-        let grown = self.from_client.capacity().max(self.request.capacity()) > MOST_STDIN;
-        self.request.clear();
-        self.given = 0;
-        self.from_client.clear();
-        if grown {
-            self.request.shrink_to_fit();
-            self.from_client.shrink_to_fit();
+        // Keep small buffers across commands. Release a large EXEC after use.
+        self.received = 0;
+        self.remaining = 0;
+        if self.input.capacity() > HEAD + MOST_STDIN {
+            self.input = Vec::new();
             // glibc keeps freed large blocks in its heap until trimmed;
             // musl's malloc (the release's) unmaps them as they are freed.
             #[cfg(target_env = "gnu")]
@@ -187,7 +184,7 @@ impl Server {
                         self.command = Command::Idle;
                         continue;
                     }
-                    self.request = message(request::EXEC, &payload);
+                    self.deliver(request::EXEC, &payload);
                     return Ok(None);
                 }
                 Ask::Stop => {
@@ -211,48 +208,59 @@ impl Server {
             let Command::For { client, writing, feeding, .. } = &mut self.command else {
                 unreachable!()
             };
-            if let Some(head) = self.from_client.first_chunk::<HEAD>() {
+            let end = if let Some(head) = self.input[..self.received].first_chunk::<HEAD>() {
                 let whole = HEAD + payload_len(head);
                 if whole > HEAD + MOST_STDIN {
                     self.cancel(true);
                     return Ok(None);
                 }
                 let stdin = head[0] == STDIN;
-                if self.from_client.len() >= whole && !(stdin && *feeding) {
-                    *feeding |= stdin;
+                // Keep reading signals while init feeds the previous STDIN.
+                // Only another STDIN must wait for its acknowledgement.
+                if stdin && *feeding {
                     self.watch(libc::EPOLL_CTL_MOD)?;
-                    self.request.extend(self.from_client.drain(..whole));
+                    break;
+                }
+                if self.received == whole {
+                    *feeding |= stdin;
+                    self.remaining = whole;
+                    self.received = 0;
                     return Ok(None);
                 }
+                whole
+            } else {
+                HEAD
+            };
+            if !*writing {
+                break;
             }
             if !is_readable(self.command_wait.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
-            // Watched for its hangup alone (`watch`): it hung up.
-            if !*writing || *feeding {
-                self.cancel(true);
-                return Ok(None);
-            }
-            match client.read(&mut self.chunk) {
+            self.input.resize(end, 0);
+            match client.read(&mut self.input[self.received..]) {
                 // Its writing ended, and its command's input with it, as an
                 // empty STDIN would end it; mid-message, the command is
                 // killed, as no more of that message can come.
-                Ok(0) => {
+                Ok(0) if self.received == 0 => {
                     *writing = false;
-                    if !self.from_client.is_empty() {
-                        self.cancel(true);
-                        return Ok(None);
-                    }
-                    self.from_client.extend(message(STDIN, &[]));
+                    self.input[..HEAD].copy_from_slice(&head(STDIN, 0));
+                    self.received = HEAD;
                     self.watch(libc::EPOLL_CTL_MOD)?;
                 }
-                Ok(n) => self.from_client.extend(&self.chunk[..n]),
-                Err(_) => {
+                Ok(0) | Err(_) => {
                     self.cancel(true);
                     return Ok(None);
                 }
+                Ok(n) => self.received += n,
             }
         }
+        // Watching for hangup alone while waiting for init or after EOF.
+        if is_readable(self.command_wait.as_raw_fd(), 0) {
+            self.cancel(true);
+            return Ok(None);
+        }
+        Ok(Some(Input::NoneYet))
     }
 
     /// Init has taken the STDIN it was given (its empty STDIN back): the
@@ -265,8 +273,8 @@ impl Server {
     }
 
     /// The command's client added to `command_wait`, or its entry changed
-    /// (`op`): watched for more while it writes and init can take more
-    /// (EPOLLIN), else for its hangup alone.
+    /// (`op`). Disable reads at EOF or on a second STDIN until init
+    /// acknowledges the first. Hangup is always reported.
     fn watch(&self, op: i32) -> io::Result<()> {
         let Command::For { client, writing, feeding, .. } = &self.command else { return Ok(()) };
         let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
@@ -342,8 +350,8 @@ pub(super) fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream
 }
 
 /// The command a live environment runs, if any, as its server sees it.
-/// Its client is watched (`command_wait`) for more while it is `writing`
-/// and init isn't `feeding`, else for its hangup, which kills the command.
+/// Its client is watched for input until EOF or a queued STDIN has to
+/// wait for init, and always for hangup, which kills the command.
 enum Command {
     Idle,
     /// Running, for `client`; `feeding`: init holds a STDIN of its client's
@@ -383,9 +391,7 @@ impl HostIo for Server {
     /// message, or a SIGKILL once its client has gone. With none, the guest
     /// runs on and waits (`stdin_fd`).
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        if self.given == self.request.len() {
-            self.request.clear();
-            self.given = 0;
+        if self.remaining == 0 {
             let next = match &self.command {
                 Command::Idle => self.ask()?,
                 Command::For { .. } => self.take_from_client()?,
@@ -399,10 +405,11 @@ impl HostIo for Server {
                 return Ok(input);
             }
         }
-        let rest = &self.request[self.given..];
+        let given = self.input.len() - self.remaining;
+        let rest = &self.input[given..];
         let n = buf.len().min(rest.len());
         buf[..n].copy_from_slice(&rest[..n]);
-        self.given += n;
+        self.remaining -= n;
         Ok(Input::Read(n))
     }
 
@@ -487,9 +494,12 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 /// idle wait polls, as the VMM's wait polls a single `stdin_fd`. Each copy
 /// makes its own (a fork shares an epoll with its original).
 fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
-    let owner = owner.map(|owner| owner.as_raw_fd());
-    let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
-    epoll(&fds, libc::EPOLLIN as u32)
+    let fd = listener.as_raw_fd();
+    let events = libc::EPOLLIN as u32;
+    match owner {
+        Some(owner) => epoll(&[fd, owner.as_raw_fd()], events),
+        None => epoll(&[fd], events),
+    }
 }
 
 /// `epoll_of`, its -errno an `io::Error`.
@@ -661,5 +671,21 @@ mod tests {
         }
         drop(server);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_signal_can_follow_full_stdin_before_init_takes_it() {
+        let path = std::env::temp_dir().join(format!("pbox-signal-{}.sock", process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        let mut server = Server::new(listener, path, None, None, String::new()).unwrap();
+        let mut buf = vec![0; HEAD + MOST_STDIN];
+        let stdin = message(STDIN, &vec![0; MOST_STDIN]);
+        let kill = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+        for frame in [crate::Exec::default().message(0), stdin, kill] {
+            client.write_all(&frame).unwrap();
+            let Input::Read(n) = server.stdin(&mut buf).unwrap() else { panic!("frame blocked") };
+            assert_eq!(&buf[..n], frame);
+        }
     }
 }

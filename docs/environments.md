@@ -92,6 +92,10 @@ either an environment or snapshot name). Python opens a connection per request t
 An `exec` request sends the command and reads output while feeding stdin.
 The client sends `Stdin::Bytes` up to one frame (64 KiB) with the request.
 Only a partial write, larger input or `Stdin::Stream` needs a sender thread.
+The server reuses one buffer for EXEC, stdin and signals. It reads the
+header first, then just that message. While init feeds stdin into a pipe,
+a following signal can still pass through. Another stdin payload waits for
+acknowledgement. The server releases oversized buffers at command exit.
 The reply carries stdout and stderr chunks in deterministic write order,
 followed by the exit code and the post-command journal index. Because commands arrive over
 VM stdin and return over VM output, `--journal` records live environments like
