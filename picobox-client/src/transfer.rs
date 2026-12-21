@@ -154,7 +154,8 @@ impl Env {
             [init].into_iter().chain(args.iter().map(|s| s.to_string())).collect();
         let command = Exec { cwd: "/".into(), user: user.into(), argv, env: Vec::new() };
         let mut err = Vec::new();
-        let options = ExecOptions { stdin, ..ExecOptions::default() };
+        let options =
+            ExecOptions { stdin: stdin.map(super::Stdin::Stream), ..ExecOptions::default() };
         match self.exec(&command, options, out, &mut err)? {
             Exited { code: 0, index, .. } => Ok(index),
             Exited { code, .. } => Err(failed(args[0], code, &err).into()),

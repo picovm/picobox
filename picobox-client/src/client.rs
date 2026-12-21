@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
@@ -46,7 +46,7 @@ pub struct Socket {
     file: OwnedFd,
     /// The process that opened it: one forked from it stops nothing it drops.
     opener: u32,
-    server: Mutex<Server>,
+    pub(crate) server: Mutex<Server>,
 }
 
 /// Whose a handle's server is to stop.
@@ -84,24 +84,23 @@ impl Socket {
         Ok(Socket { path, file, opener: process::id(), server: Mutex::new(server) })
     }
 
-    /// Its server is now `server`; what it was is returned.
-    pub(crate) fn hold(&self, server: Server) -> Server {
-        mem::replace(&mut *self.server.lock().unwrap(), server)
-    }
-
-    /// Whether this process made its server. In a forked one the lock,
-    /// perhaps held as it forked, isn't taken.
-    fn is_ours(&self) -> bool {
-        self.opener == process::id() && !matches!(*self.server.lock().unwrap(), Server::Borrowed)
-    }
-
-    /// `Source::stop`. Only the first stop of a server of ours reaches it.
-    fn stop(&self) -> io::Result<()> {
-        if !self.is_ours() {
-            return self.ask_stop();
+    /// A forked process borrows the server. Never take a lock inherited held.
+    fn owned(&self) -> Option<MutexGuard<'_, Server>> {
+        if self.opener != process::id() {
+            return None;
         }
-        match self.hold(Server::Stopped) {
+        let server = self.server.lock().unwrap();
+        (!matches!(*server, Server::Borrowed)).then_some(server)
+    }
+
+    fn release(&self, next: Server) -> Server {
+        self.owned().map_or(Server::Borrowed, |mut s| mem::replace(&mut *s, next))
+    }
+
+    fn stop(&self, owned_only: bool) -> io::Result<()> {
+        match self.release(Server::Stopped) {
             Server::Stopped => Err(missing(&self.path)),
+            Server::Borrowed if owned_only => Ok(()),
             Server::Borrowed | Server::Detached => self.ask_stop(),
             Server::Child(mut launched) => {
                 let stopped = self.ask_stop();
@@ -163,15 +162,19 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        if self.is_ours() {
-            let _ = self.stop();
-        }
+        let _ = self.stop(true);
     }
 }
 
 fn missing(socket: &Path) -> io::Error {
     let missing = format!("no such environment: {}", name_of(socket));
     io::Error::new(io::ErrorKind::NotFound, missing)
+}
+
+/// Input already in memory can travel with the command. A reader may block.
+pub enum Stdin<'a> {
+    Bytes(&'a [u8]),
+    Stream(Box<dyn Read + Send>),
 }
 
 /// How `Env::exec` runs a command.
@@ -182,7 +185,7 @@ pub struct ExecOptions<'a> {
     /// Return guest counters in `Exited` (`pbox exec --stat`).
     pub stat: bool,
     /// Its input, sent as it is read.
-    pub stdin: Option<Box<dyn Read + Send>>,
+    pub stdin: Option<Stdin<'a>>,
     /// Stop waiting at this instant, even while sending argv or streaming output.
     pub deadline: Option<Instant>,
     /// Check for cancellation (for example a Python signal) while waiting.
@@ -220,26 +223,27 @@ impl Env {
         let tty = if terminal { TERMINAL } else { 0 };
         let counts = if stat { protocol::COUNTED } else { 0 };
         let mut request = command.message(tty | counts);
-        // No input: its end, an empty STDIN, goes with the request, and the
-        // command runs on this thread alone, as a thread is costly.
-        if stdin.is_none() {
-            request.extend_from_slice(&head(STDIN, 0));
-        }
-        // Keep the first write on this thread. A busy server may leave
-        // part of a large EXEC queued behind another command. Send that
-        // tail with stdin so the caller can still cancel while it waits.
-        let sent = if deadline.is_some() || check.is_some() {
-            s.set_nonblocking(true)?;
-            let n = match s.write(&request) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
-                wrote => wrote?,
-            };
-            s.set_nonblocking(false)?;
-            n
-        } else {
-            s.write_all(&request)?;
-            request.len()
+        let stdin: Option<Box<dyn Read + Send>> = match stdin.unwrap_or(Stdin::Bytes(&[])) {
+            Stdin::Stream(reader) => Some(reader),
+            Stdin::Bytes(bytes) if bytes.len() > MOST_STDIN => {
+                Some(Box::new(io::Cursor::new(bytes.to_vec())))
+            }
+            Stdin::Bytes(bytes) => {
+                if !bytes.is_empty() {
+                    request.extend_from_slice(&head(STDIN, bytes.len()));
+                    request.extend_from_slice(bytes);
+                }
+                request.extend_from_slice(&head(STDIN, 0));
+                None
+            }
         };
+        // Never block a caller sending input while the command waits for it to read output.
+        s.set_nonblocking(true)?;
+        let sent = match s.write(&request) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+            wrote => wrote?,
+        };
+        s.set_nonblocking(false)?;
         if sent < request.len() || stdin.is_some() {
             let mut to = s.try_clone()?;
             std::thread::Builder::new().spawn(move || {
@@ -346,7 +350,12 @@ pub trait Source {
     /// without `STOPPED`.
     /// One this process made is stopped once, and reaped if its child.
     fn stop(&self) -> io::Result<()> {
-        self.socket().stop()
+        self.socket().stop(false)
+    }
+
+    #[doc(hidden)]
+    fn stop_owned(&self) -> io::Result<()> {
+        self.socket().stop(true)
     }
 
     /// It, left running when dropped. One `Run::start` started still ends
@@ -355,9 +364,7 @@ pub trait Source {
     where
         Self: Sized,
     {
-        if self.socket().opener == process::id()
-            && let Server::Child(launched) = self.socket().hold(Server::Borrowed)
-        {
+        if let Server::Child(launched) = self.socket().release(Server::Borrowed) {
             let _ = launched.spawner.send(launched.child);
         }
         self
@@ -366,15 +373,15 @@ pub trait Source {
     /// Whether this process made it, so stops it.
     #[doc(hidden)]
     fn is_ours(&self) -> bool {
-        self.socket().is_ours()
+        self.socket().owned().is_some()
     }
 
     /// What its server's threads are doing (`threads`), if it is this
     /// process's child.
     #[doc(hidden)]
     fn threads(&self) -> String {
-        match &*self.socket().server.lock().unwrap() {
-            Server::Child(launched) => threads(launched.child.id()),
+        match self.socket().owned().as_deref() {
+            Some(Server::Child(launched)) => threads(launched.child.id()),
             _ => String::new(),
         }
     }

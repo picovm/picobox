@@ -5,7 +5,7 @@ use crate::client::{Check, Env, Server, Snapshot, Source, Waiting};
 use crate::data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
@@ -61,68 +61,72 @@ pub(crate) struct Launched {
 type Open<S> = fn(&Path, &str) -> io::Result<S>;
 
 impl Request {
-    /// The environment or snapshot this asks for, started by `pbox` (a path
-    /// or a name on PATH) and stopped when dropped. A start that passes
-    /// `limit`, or that `check` ends, leaves none.
-    pub fn start<S: Source>(
-        self,
-        pbox: &Path,
-        limit: Option<Duration>,
-        check: Option<Check>,
-        open: Open<S>,
-    ) -> io::Result<S> {
-        let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
-        let mut launched = self.launch(Command::new(pbox))?;
-        let stdout = launched.child.stdout.as_ref().unwrap().as_raw_fd();
-        let ready = Waiting::new(deadline, check).readable(stdout).map_err(|why| {
-            if why.kind() == io::ErrorKind::TimedOut
-                && let Some(limit) = limit
-            {
-                let threads = threads(launched.child.id());
-                let limit = limit.as_secs_f64();
-                return io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}"));
-            }
-            why
-        });
-        let stderr = launched.child.stderr.take().unwrap();
-        let mut stdout = BufReader::new(launched.child.stdout.take().unwrap());
-        let mut name = String::new();
-        let reply = ready.and_then(|()| stdout.read_line(&mut name));
-        if matches!(reply, Ok(0)) {
-            let why = io::read_to_string(stderr);
-            // The caller may already have reaped the failed process.
-            let _ = launched.child.wait();
-            let why = why?;
-            let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
-            return Err(io::Error::other(why.to_owned()));
-        }
-        let source = reply.and_then(|_| open(&data_dir(), name.trim())).inspect_err(|_| {
-            let _ = launched.child.kill();
-            let _ = launched.child.wait();
-        })?;
-        source.socket().hold(Server::Child(launched));
-        Ok(source)
+    pub fn start<S: Source>(self, pbox: &Path, open: Open<S>) -> io::Result<S> {
+        start(&serde_json::to_string(&self)?, pbox, None, None, open)
     }
+}
 
-    /// `pbox` spawned and sent this.
-    fn launch(self, mut pbox: Command) -> io::Result<Launched> {
-        let request = serde_json::to_string(&self)?;
-        pbox.args(["api", "--end-with"]).arg(process::id().to_string());
-        pbox.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (spawned, child) = mpsc::channel();
-        let (spawner, kept) = mpsc::channel::<Child>();
-        thread::Builder::new().spawn(move || {
-            let _ = spawned.send(pbox.spawn());
-            if let Ok(mut child) = kept.recv() {
-                let _ = child.wait();
-            }
-        })?;
-        let failed = |e| io::Error::other(format!("pbox not started: {e}"));
-        let mut child = child.recv().unwrap().map_err(failed)?;
-        // One that has ended already says why on stderr.
-        let _ = writeln!(child.stdin.take().unwrap(), "{request}");
-        Ok(Launched { child, spawner })
+/// Launch an already encoded API request. On interruption, reap the child.
+pub fn start<S: Source>(
+    request: &str,
+    pbox: &Path,
+    limit: Option<Duration>,
+    check: Option<Check>,
+    open: Open<S>,
+) -> io::Result<S> {
+    let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
+    let mut launched = launch(request, Command::new(pbox))?;
+    // Only the socket name goes to stdout. A diagnostic can fill stderr
+    // before the child closes stdout, so drain stderr first.
+    let stderr = launched.child.stderr.take().unwrap();
+    let stdout = launched.child.stdout.take().unwrap();
+    let ready = Waiting::new(deadline, check).readable(stderr.as_raw_fd()).map_err(|why| {
+        if why.kind() == io::ErrorKind::TimedOut
+            && let Some(limit) = limit
+        {
+            let threads = threads(launched.child.id());
+            let limit = limit.as_secs_f64();
+            return io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}"));
+        }
+        why
+    });
+    let reply = ready.and_then(|()| {
+        let why = io::read_to_string(stderr)?;
+        let name = io::read_to_string(stdout)?;
+        Ok((name, why))
+    });
+    if let Ok((name, why)) = &reply
+        && name.is_empty()
+    {
+        let _ = launched.child.wait();
+        let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
+        return Err(io::Error::other(why.to_owned()));
     }
+    let source = reply.and_then(|(name, _)| open(&data_dir(), name.trim())).inspect_err(|_| {
+        let _ = launched.child.kill();
+        let _ = launched.child.wait();
+    })?;
+    *source.socket().server.lock().unwrap() = Server::Child(launched);
+    Ok(source)
+}
+
+/// `pbox` spawned and sent this.
+fn launch(request: &str, mut pbox: Command) -> io::Result<Launched> {
+    pbox.args(["api", "--end-with"]).arg(process::id().to_string());
+    pbox.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (spawned, child) = mpsc::channel();
+    let (spawner, kept) = mpsc::channel::<Child>();
+    thread::Builder::new().spawn(move || {
+        let _ = spawned.send(pbox.spawn());
+        if let Ok(mut child) = kept.recv() {
+            let _ = child.wait();
+        }
+    })?;
+    let failed = |e| io::Error::other(format!("pbox not started: {e}"));
+    let mut child = child.recv().unwrap().map_err(failed)?;
+    // One that has ended already says why on stderr.
+    let _ = writeln!(child.stdin.take().unwrap(), "{request}");
+    Ok(Launched { child, spawner })
 }
 
 impl Run {
@@ -130,19 +134,19 @@ impl Run {
     /// It ends with this process either way: `pbox run -d` starts one that
     /// doesn't.
     pub fn start(self) -> io::Result<Env> {
-        Request::Run(self).start(Path::new("pbox"), None, None, Env::open)
+        Request::Run(self).start(Path::new("pbox"), Env::open)
     }
 }
 
 /// A live branch of a checkpoint, or of a journal at an index.
 pub fn branch(path: &str, at: Option<usize>) -> io::Result<Env> {
-    Request::Branch { path: path.into(), at }.start(Path::new("pbox"), None, None, Env::open)
+    Request::Branch { path: path.into(), at }.start(Path::new("pbox"), Env::open)
 }
 
 /// A retained snapshot of a checkpoint, or of a journal at an index.
 pub fn snapshot(path: &str, at: Option<usize>) -> io::Result<Snapshot> {
     let request = Request::Snapshot { path: path.into(), at };
-    request.start(Path::new("pbox"), None, None, Snapshot::open)
+    request.start(Path::new("pbox"), Snapshot::open)
 }
 
 /// What each thread of process `pid` is doing, for a start or a command

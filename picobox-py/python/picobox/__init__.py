@@ -32,7 +32,8 @@ def _api(op, **fields):
 
 def _start(cls, op, timeout=None, **fields):
     """A server that ends with this process."""
-    return cls(_Handle.start(_pbox(), json.dumps(dict(op=op, **fields)), timeout))
+    request = json.dumps(dict(op=op, **fields))
+    return cls(_Handle.start(_pbox(), request, cls is Snapshot, timeout))
 
 
 def digest(image):
@@ -89,8 +90,7 @@ class _Source:
 
     def stop(self):
         """End it, if this process made it."""
-        if self._handle.owned:
-            self._handle.stop()
+        self._handle.stop()
 
     def __enter__(self):
         return self
@@ -109,8 +109,6 @@ class Env(_Source):
 
     def exec(self, argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False):
         """Run argv and collect both output streams. A timeout stops this environment."""
-        if timeout is not None and not self._handle.owned:
-            raise ValueError("timeout requires an environment owned by this process")
         if isinstance(argv, (str, bytes)):
             raise TypeError("argv must be a sequence of strings")
         variables = [k + "=" + v for k, v in sorted((env or {}).items())]

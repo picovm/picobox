@@ -2,7 +2,7 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
-use picobox::{Env, Exec, ExecOptions, Exited, Packed, Snapshot, Source};
+use picobox::{Env, Exec, ExecOptions, Exited, Packed, Snapshot, Source, Stdin};
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::Run;
 use picobox_runtime::checkpoint::Checkpoint;
@@ -857,7 +857,8 @@ fn a_copy_and_its_original_run_commands_at_once() {
         let copy = copy.clone();
         move || {
             let stdin: Box<dyn Read + Send> = Box::new(Slowly(10));
-            let options = ExecOptions { stdin: Some(stdin), ..ExecOptions::default() };
+            let options =
+                ExecOptions { stdin: Some(Stdin::Stream(stdin)), ..ExecOptions::default() };
             let mut out = Vec::new();
             copy.exec(&exec(&["cat"]), options, &mut out, &mut io::sink()).unwrap();
             out
@@ -1015,7 +1016,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (Vec<u8>, Strin
     let command = Exec { cwd: cwd.into(), ..exec(argv) };
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
+    let stdin = Some(Stdin::Bytes(stdin));
     let options = ExecOptions { stdin, ..ExecOptions::default() };
     let ran = env.exec(&command, options, &mut out, &mut err).unwrap();
     (out, String::from_utf8(err).unwrap(), ran.code)

@@ -85,9 +85,11 @@ gone, none: never a later one of the same name. It costs the client one fd.
 wrappers around these requests (`branch`, `checkpoint`, and `stop` accept
 either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
-An `exec` request sends the command and its stdin, then streams back stdout
-and stderr chunks tagged by stream in deterministic write order, followed by
-the exit code and the post-command journal index. Because commands arrive over
+An `exec` request sends the command and reads output while feeding stdin.
+The client sends `Stdin::Bytes` up to one frame (64 KiB) with the request.
+Only a partial write, larger input or `Stdin::Stream` needs a sender thread.
+The reply carries stdout and stderr chunks in deterministic write order,
+followed by the exit code and the post-command journal index. Because commands arrive over
 VM stdin and return over VM output, `--journal` records live environments like
 any other run, and `pbox replay` replays them without a server
 ([journals.md](journals.md)).
@@ -212,6 +214,7 @@ immediately, terminating the VM like `docker kill`.
 ## Starting from another language
 
 Run `pbox api` with one UTF-8 JSON line on stdin and close the input.
+Python passes that line through the Rust client directly to the launcher.
 For example, to start a detached server and print its name:
 
 ```sh

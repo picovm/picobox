@@ -49,7 +49,7 @@ def ran(argv, **kw):
 r = ran(["cat"], stdin=b"in\nput")
 assert (r.stdout, r.stderr, r.exit_code) == (b"in\nput", b"", 0), r
 assert r.instructions is None, r.instructions
-for kw in [{}, {"timeout": 10}]:  # the second on a thread (`exec_within`)
+for kw in [{}, {"timeout": 10}]:
     r = env.exec(["true"], stat=True, **kw)
     assert (r.instructions is None) == (counter == "none"), r.instructions
 ran(["touch", "/made"])
@@ -605,6 +605,12 @@ try:
     raise AssertionError("started")
 except picobox.Error as e:
     assert "not an image" in str(e), e
+# A diagnostic larger than the stderr pipe must reach the caller.
+try:
+    picobox.run(image, publish="x" * 1_000_000, timeout=3)
+    raise AssertionError("accepted invalid publish")
+except picobox.Error as e:
+    assert type(e) is picobox.Error and "boolean" in str(e), type(e)
 picobox._pbox = lambda: "/nowhere/pbox"
 try:
     picobox.run(image)

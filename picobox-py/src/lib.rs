@@ -2,7 +2,7 @@
 //! those this process made, and speaks their protocol.
 
 use picobox_client::{
-    Check, Env, Exec, ExecOptions, Failed, Packed, Request, Snapshot, Source, data_dir,
+    Check, Env, Exec, ExecOptions, Failed, Packed, Snapshot, Source, Stdin, data_dir,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -64,9 +64,7 @@ impl Handle {
 /// interpreter left to ask, `Env`'s drop stops it.
 impl Drop for Handle {
     fn drop(&mut self) {
-        if self.source().is_ours() {
-            Python::try_attach(|py| py.detach(|| _ = self.source().stop()));
-        }
+        Python::try_attach(|py| py.detach(|| _ = self.source().stop_owned()));
     }
 }
 
@@ -120,27 +118,28 @@ impl Handle {
 
     /// What the JSON `request` asks of the program `pbox`.
     #[staticmethod]
-    fn start(py: Python<'_>, pbox: PathBuf, request: &str, timeout: Option<f64>) -> PyResult<Self> {
+    fn start(
+        py: Python<'_>,
+        pbox: PathBuf,
+        request: &str,
+        frozen: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Self> {
         let limit = limit(timeout)?;
-        let request: Request =
-            serde_json::from_str(request).map_err(|e| Error::new_err(e.to_string()))?;
         let error = |e: io::Error| match e.kind() {
             io::ErrorKind::TimedOut => Timeout::new_err(e.to_string()),
             _ => client_error(e),
         };
-        interruptible(py, error, |check| match request {
-            Request::Snapshot { .. } => {
-                request.start(&pbox, limit, Some(check), Snapshot::open).map(Target::Frozen)
+        interruptible(py, error, |check| {
+            if frozen {
+                picobox_client::start(request, &pbox, limit, Some(check), Snapshot::open)
+                    .map(Target::Frozen)
+            } else {
+                picobox_client::start(request, &pbox, limit, Some(check), Env::open)
+                    .map(Target::Live)
             }
-            _ => request.start(&pbox, limit, Some(check), Env::open).map(Target::Live),
         })
         .map(Self)
-    }
-
-    /// Whether this process made it, so stops it.
-    #[getter]
-    fn owned(&self) -> bool {
-        self.source().is_ours()
     }
 
     #[getter]
@@ -158,7 +157,7 @@ impl Handle {
     }
 
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.source().stop()).map_err(client_error)
+        py.detach(|| self.source().stop_owned()).map_err(client_error)
     }
 
     fn snapshot(&self, py: Python<'_>) -> PyResult<Self> {
@@ -197,11 +196,15 @@ impl Handle {
         stat: bool,
     ) -> PyResult<Output<'py>> {
         let env = self.live()?;
+        if timeout.is_some() && !env.is_ours() {
+            return Err(PyValueError::new_err(
+                "timeout requires an environment owned by this process",
+            ));
+        }
         let (argv, cwd, user, env_vars) = command;
         let command = Exec { argv, cwd, user, env: env_vars };
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
-        let stdin =
-            stdin.filter(|s| !s.is_empty()).map(|s| Box::new(io::Cursor::new(s.to_vec())) as _);
+        let stdin = stdin.map(Stdin::Bytes);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let error = |e: io::Error| {
             if e.kind() != io::ErrorKind::TimedOut {

@@ -12,12 +12,12 @@ pub mod registry;
 mod start;
 mod transfer;
 
-pub use client::{Check, Env, ExecOptions, Snapshot, Source, open};
+pub use client::{Check, Env, ExecOptions, Snapshot, Source, Stdin, open};
 pub use exec::Exec;
 pub use protocol::{Count, Counts, Exited};
 pub use registry::{Listing, list};
 #[doc(hidden)]
-pub use start::Request;
+pub use start::{Request, start};
 pub use start::{Run, branch, snapshot};
 use std::path::PathBuf;
 pub use transfer::{Failed, Packed};
