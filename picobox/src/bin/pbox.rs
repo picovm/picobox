@@ -8,7 +8,6 @@
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-mod api;
 mod args;
 mod envs;
 mod exec;
@@ -46,7 +45,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
-        ["api", flags @ ..] => api::request(data, envs::end_with(flags)?),
+        ["api", flags @ ..] => run::request(data, envs::end_with(flags)?),
         ["--version"] => {
             println!("pbox {}", COMMIT);
             Ok(())

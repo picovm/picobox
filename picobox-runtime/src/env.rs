@@ -19,12 +19,14 @@
 
 mod address;
 mod branch;
+mod foreground;
 mod serve;
 mod start;
+pub use foreground::Foreground;
 use picobox_client::registry::{self, name_of};
 use picobox_client::{Env, Snapshot, is_readable};
-pub use serve::{Server, exit_before_teardown, serve};
-pub use start::{Saved, Start, journal, memory_size, plan, run};
+pub use serve::{Server, serve};
+pub use start::{Saved, Start, memory_size, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};

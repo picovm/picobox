@@ -32,15 +32,13 @@ required-features = ["oci"]
 [features]
 default = ["cli", "oci"]
 oci = ["dep:picobox-oci", "dep:picobox-runtime"]
-cli = ["dep:libc", "dep:serde_json", "dep:picobox-abi", "dep:picobox-runtime", "dep:picobox-vmm"]
+cli = ["dep:libc", "dep:serde_json", "dep:picobox-runtime"]
 
 [dependencies]
 picobox-client.workspace = true
 serde_json = {version = "1", optional = true}
 libc = {version = "0.2", optional = true}
-picobox-abi = {workspace = true, optional = true}
 picobox-runtime = {workspace = true, optional = true}
-picobox-vmm = {workspace = true, optional = true}
 picobox-oci = {workspace = true, optional = true}
 
 # `cargo binstall picobox`: a release's static binaries in place of a

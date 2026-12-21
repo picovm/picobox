@@ -76,22 +76,14 @@ pub fn memory_size(size: &str) -> Result<u64, Box<dyn Error>> {
     Ok(n.checked_mul(unit).ok_or(format!("{size}: too large"))?)
 }
 
-/// `pbox run -d`: a new environment of the run `header` (`plan`'s of
-/// `opts`), its command run in the background and the commands
-/// asked of it served by its kernel (`Run::serve`), its VM served by a
-/// process of its own until it is stopped. As `replay` and
-/// `restore`, it forks: the caller must have one thread.
-///
-/// With an `owner` (`--end-with`), the pid of this process's parent, it
-/// doesn't: this process serves the environment itself, printing its name
-/// once it is up, and is killed when the owner ends (`end_with`); its
-/// branches and snapshots end with the owner too (`Server::owner`).
+/// Serve a planned run in the background, either in this process or
+/// forked from a single-threaded launcher (`Start`).
 pub fn run(
     data: &Path,
     image: &Image,
     mut header: Header,
     opts: Run,
-    owner: Option<u32>,
+    start: Start,
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
     let name = opts.name.map_or_else(|| random_hex(6), Ok)?;
@@ -148,7 +140,7 @@ pub fn run(
         let out = self::journal(journal.as_deref())?;
         booted(out, owner).inspect_err(|_| _ = made.map(fs::remove_file))
     };
-    start_server(&path, Start::api(owner), ready, serve_live)?;
+    start_server(&path, start, ready, serve_live)?;
     Ok(Env::open(data, name_of(&path))?)
 }
 
@@ -516,7 +508,7 @@ fn is_fifo(path: &str) -> bool {
 
 /// Where an environment's journal goes: `--journal`'s file, or nowhere
 /// (one is recorded either way, so both run the same code).
-pub fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
+pub(super) fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
     match file {
         // A FIFO the caller made, to read the journal as it is written.
         Some(file) if is_fifo(file) => Ok(Box::new(File::options().write(true).open(file)?)),

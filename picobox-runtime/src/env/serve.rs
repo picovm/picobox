@@ -502,7 +502,7 @@ fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
 /// copy) holds the VM until every thread of ours, KVM's huge-page recovery
 /// thread among them, has exited, then exits.
 /// Our stdio is closed first: a harness reads output until it closes.
-pub fn exit_before_teardown(vm: Vm) {
+pub(super) fn exit_before_teardown(vm: Vm) {
     // SAFETY: stdio, flushed, which nothing writes again: the process
     // exits next.
     (0..3).for_each(|fd| _ = unsafe { libc::close(fd) });

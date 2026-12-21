@@ -11,6 +11,8 @@ Agent harnesses typically start a long-lived container and run a sequence of
 commands in it, much like `docker run -d` and `docker exec`. `pbox` mirrors
 those flags (`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`).
 
+`pbox run`, `pbox run -d` and API run requests share image lookup, pull on demand and command preparation in `picobox/src/bin/run.rs`. The CLI checks flag combinations before image lookup. A foreground run connects the VM to the terminal and exits with the guest. Detached and API launches share the server startup path in `picobox-runtime/src/env/start.rs`.
+
 ### Server lifecycle and ownership
 
 `pbox run -d` forks a serving process that boots the VM, binds its API socket
