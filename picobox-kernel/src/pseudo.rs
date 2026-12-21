@@ -188,14 +188,14 @@ pub fn proc_stat(file: ProcNode, st: &mut stat) {
     }
 }
 
-/// /proc/self/fd's entries: each open fd, as it is read, a link to its
-/// file (Chromium's crash reporter lists them).
+/// Chromium's crash reporter lists /proc/self/fd. Only a lookup needs
+/// a link's target, which may take a walk up the directory tree.
 fn fd_entries() -> Dir {
-    let files = task::process().files();
-    let fds = files
-        .open_fds()
-        .map(|(n, f)| (format!("{n}").into_bytes().into(), fd_link(f, &files.root)));
-    Dir::of(&[], fds)
+    let links = task::process().files().open_fds().map(|(fd, _)| {
+        let link = new_vnode(S_IFLNK | 0o777, Body::Symlink(Default::default()));
+        (format!("{fd}").into_bytes().into(), link)
+    });
+    Dir::of(&[], links)
 }
 
 /// Make /proc/self/maps' text at the first read of its open, turning the
@@ -350,7 +350,7 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 }
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
-/// readlink, a listing): a link to its file's path, or to "kind:[ino]" for
+/// readlink): a link to its file's path, or to "kind:[ino]" for
 /// a nameless file. Followed, it is the file itself, not its path walked.
 fn fd_link(file: &OpenFileRef, root: &VnodeRef) -> VnodeRef {
     let f = file.borrow();

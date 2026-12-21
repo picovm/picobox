@@ -257,7 +257,8 @@ files live in the init layer:
   15 bytes.
 - `fd/N`: following it opens fd `N`'s underlying file directly (returning `ENXIO`
   for sockets, eventfds, or epolls). `readlink` returns the file path or
-  `pipe:[ino]`, `socket:[ino]`, `anon_inode:[ino]`.
+  `pipe:[ino]`, `socket:[ino]`, `anon_inode:[ino]`. Listing `fd` skips resolving
+  these targets.
 - `task`: link count of `2 + thread_count`, with an empty directory per live
   TID (directory listing is empty).
 - `maps`: generated from the address space on first read.

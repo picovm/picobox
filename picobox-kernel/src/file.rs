@@ -661,8 +661,6 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
     // the listing borrows the directory (the root is its own parent).
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
-    // /proc's listings, made as it is read (`pseudo::listing`); /proc/self/fd's
-    // holds this fd, so it is made before the fd is borrowed for writing.
     let n = dir.borrow();
     let links = pseudo::listing(&n);
     let names = match (&links, &n.body) {
