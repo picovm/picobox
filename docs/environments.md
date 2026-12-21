@@ -356,8 +356,9 @@ State outside the VM is reconciled before the branch resumes:
   between commands rather than mid-download.
 - **Listening sockets** are rebound on the branch's own host address
   ([network.md](network.md)), unless `--no-publish` is active.
-- **Journals:** With `--journal`, the branch writes to `<file>.<name>`,
-  pointing back to the original journal at the branch index
+- **Journals:** With `--journal`, every branch writes to `<root>.<name>`,
+  where `root` is the initial journal's filename. Its header points to
+  its immediate parent at the branch index
   ([journals.md](journals.md)).
 
 ### Batch branching and costs
@@ -470,7 +471,7 @@ the underlying file unchanged while any snapshot or branch uses it.
 
 Restore verifies that the companion journal file exists beside the checkpoint
 without reading it; the checkpoint already stores the journal index and byte
-offset needed for new branch journals (`<journal>.<name>`). Branches resume
+offset needed for new branch journals (`<root>.<name>`). Branches resume
 with host connections reset and the original boot console setting (`--console`
 cannot be changed after boot). `--end-with <pid>` binds the snapshot and its
 branches to an owner process.

@@ -3,8 +3,8 @@
 //!
 //! First a header, its `Origin` (`frame`), a length (u32) and the bytes: a
 //! run from boot's `BOOT`, the image's name, NUL-ended, and the boot block
-//! the guest is handed first; a branch's `BRANCH`, its parent's end (a u64)
-//! and name. Then the events, each a response from outside
+//! the guest is handed first. A branch has its parent's kind, end (a
+//! u64) and filename. Then the events, each a response from outside
 //! (`Responder::respond`'s: stdin, the network, and the host's time where
 //! something came, `time.md`) as written into the call area, a length
 //! (u32) and those bytes; but a POLL's own timeout, which brings nothing,
@@ -17,7 +17,7 @@ use crate::{Exec, Run};
 use picobox_abi::*;
 use std::error::Error;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// What a journal ran: enough, with the image, to run it again.
@@ -36,6 +36,9 @@ pub struct Header {
 pub struct Prefix {
     pub name: String,
     pub end: u64,
+    /// Only a generated branch name has a suffix to replace. A user
+    /// can give a boot journal any extension, even another VM's name.
+    pub(crate) is_branch: bool,
 }
 
 impl Prefix {
@@ -43,7 +46,7 @@ impl Prefix {
     /// by its file name, so that a directory moved whole still reads.
     pub(crate) fn branch(&self) -> Origin {
         let name = Path::new(&self.name).file_name().unwrap().to_string_lossy().into_owned();
-        Origin::Branch(Prefix { name, end: self.end })
+        Origin::Branch(Prefix { name, ..*self })
     }
 }
 
@@ -57,11 +60,12 @@ pub(crate) enum Origin {
 /// An `Origin`'s tag, its frame's first byte.
 const BOOT: u8 = 0;
 const BRANCH: u8 = 1;
+const NESTED: u8 = 2;
 
 /// `origin` as a journal's first frame, framed by its length (u32):
 /// `BOOT`, the image, NUL-ended, then the boot block (`Run::boot_block`),
 /// its console flag 0, as a replay writes its console as it asks; or
-/// `BRANCH`, the parent's end, then its name.
+/// `BRANCH` (`NESTED` for a parent itself a branch), its end and its name.
 pub(crate) fn frame(origin: &Origin) -> Vec<u8> {
     let bytes = match origin {
         Origin::Boot(header) => {
@@ -69,7 +73,8 @@ pub(crate) fn frame(origin: &Origin) -> Vec<u8> {
             [&[BOOT], header.image.as_bytes(), &[0], &boot].concat()
         }
         Origin::Branch(parent) => {
-            [&[BRANCH], &parent.end.to_le_bytes()[..], parent.name.as_bytes()].concat()
+            let tag = if parent.is_branch { NESTED } else { BRANCH };
+            [&[tag], &parent.end.to_le_bytes()[..], parent.name.as_bytes()].concat()
         }
     };
     framed(&bytes)
@@ -85,18 +90,70 @@ fn framed(bytes: &[u8]) -> Vec<u8> {
 /// branch's is its parent's up to its end (read so in turn), then the
 /// responses in its file. The one reader of a journal's file.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut responses = &bytes[..];
-    let Origin::Branch(parent) = origin(field(&mut responses)?)? else { return Ok(bytes) };
-    // The parent's up to its end, beside this one if its name isn't a full
-    // path.
-    let mut journal = read(&path.parent().unwrap().join(&parent.name))?;
-    if journal.len() < parent.end as usize {
-        return Err(format!("{}: cut short", parent.name).into());
+    Ok(read_from(path, 0)?.bytes)
+}
+
+pub(crate) fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut len = [0; 4];
+    input.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    let mut bytes = Vec::new();
+    input.take(len as u64).read_to_end(&mut bytes)?;
+    if bytes.len() != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    journal.truncate(parent.end as usize);
-    journal.extend_from_slice(responses);
-    Ok(journal)
+    Ok(bytes)
+}
+
+pub(crate) struct Recording {
+    pub bytes: Vec<u8>,
+    pub is_branch: bool,
+}
+
+/// Walk back only as far as the requested logical offset. A branch's
+/// events start at its parent's cut, past the branch header on disk.
+pub(crate) fn read_from(path: &Path, start: u64) -> Result<Recording, Box<dyn Error>> {
+    let mut path = path.to_owned();
+    let mut bytes = Vec::new();
+    let mut end = None;
+    let mut is_branch = false;
+    loop {
+        let mut file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let meta = file.metadata()?;
+        if !meta.is_file() && start == 0 && end.is_none() {
+            // A journal streamed to stdin has a boot header and no parents.
+            file.read_to_end(&mut bytes)?;
+            break;
+        }
+        let header = read_field(&mut file)?;
+        let (parent, base, offset) = match origin(&header)? {
+            Origin::Boot(_) => (None, 0, 0),
+            Origin::Branch(p) => (Some(p.name), p.end, 4 + header.len() as u64),
+        };
+        let available = base + (meta.len() - offset);
+        let until = end.unwrap_or(available);
+        if until > available || start > until {
+            return Err(format!("{}: cut short", path.display()).into());
+        }
+        // The last file gives the final size. Fill the buffer backwards,
+        // skipping a parent's later writes and whole generations cut away.
+        if end.is_none() {
+            is_branch = parent.is_some();
+            bytes.resize((until - start) as usize, 0);
+        }
+        let from = base.max(start);
+        if from < until {
+            file.seek(SeekFrom::Start(offset + (from - base)))?;
+            let range = (from - start) as usize..(until - start) as usize;
+            file.read_exact(&mut bytes[range])?;
+        }
+        if start >= base {
+            break;
+        }
+        end = Some(until.min(base));
+        path.set_file_name(parent.unwrap());
+    }
+    Ok(Recording { bytes, is_branch })
 }
 
 /// Split a journal (as `read` gives it, starting with its chain's boot)
@@ -113,10 +170,14 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
     match bytes.split_first() {
         Some((&BOOT, boot)) => Ok(Origin::Boot(header(boot))),
-        Some((&BRANCH, branch)) => {
+        Some((&tag @ (BRANCH | NESTED), branch)) => {
             let (end, name) = branch.split_first_chunk::<8>().unwrap();
             let name = String::from_utf8(name.to_vec()).unwrap();
-            Ok(Origin::Branch(Prefix { name, end: u64::from_le_bytes(*end) }))
+            Ok(Origin::Branch(Prefix {
+                name,
+                end: u64::from_le_bytes(*end),
+                is_branch: tag == NESTED,
+            }))
         }
         _ => Err("not a journal".into()),
     }
@@ -218,7 +279,7 @@ fn take<'a>(events: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
 
 /// The next field of `events`: its length, then its bytes. One cut
 /// short is left in `events`, whole, so what is left still starts at it.
-pub(crate) fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
     let mut rest = *events;
     let n = u32::from_le_bytes(take(&mut rest, 4)?.try_into().unwrap());
     let bytes = take(&mut rest, n as usize)?;
@@ -482,12 +543,15 @@ mod tests {
         let parent = dir.join("p");
         fs::write(&parent, &journal).unwrap();
         for at in 0..=3 {
-            let end =
-                Replay::new(Fake::default(), &journal).unwrap().starting_at(at).unwrap().end();
+            let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+            for _ in 0..at {
+                take_input(&mut replay);
+            }
+            let end = replay.end();
             let name = parent.to_str().unwrap().to_owned();
             let out: Box<dyn Write> = Box::new(io::sink());
             let host = Live::new(Fake::default());
-            let there = Some(Prefix { name, end });
+            let there = Some(Prefix { name, end, is_branch: false });
             let mut rec = Recorder { host, out, header: header(), journal: there };
             let branch = dir.join(format!("p.{at}"));
             let name = branch.to_str().unwrap().to_owned();
@@ -521,7 +585,7 @@ mod tests {
     #[test]
     fn a_branch_reads_as_its_copy() {
         let dir = scratch("chain");
-        let [p, a, b] = ["p", "p.a", "p.a.b"].map(|name| dir.join(name));
+        let [p, a, b] = ["p", "p.a", "p.b"].map(|name| dir.join(name));
         let fake = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
         let name = |path: &Path| path.to_str().unwrap().to_owned();
         let out = File::create(&p).unwrap();
@@ -532,7 +596,7 @@ mod tests {
         rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
         take_input(&mut rec);
         let file = fs::read(&a).unwrap();
-        let parent = Prefix { name: "p".into(), end };
+        let parent = Prefix { name: "p".into(), end, is_branch: false };
         assert!(file.starts_with(&frame(&Origin::Branch(parent))));
         let boot = header().run.boot_block(false);
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
@@ -554,9 +618,21 @@ mod tests {
         let (found, rest) = parse(&chained).unwrap();
         assert_eq!(found, header());
         assert_eq!(events(rest).count(), 3);
+        for start in [0, end - 1, end, end + 1, chained.len() as u64] {
+            assert_eq!(read_from(&b, start).unwrap().bytes, chained[start as usize..]);
+        }
+        // Rewinding b into the root skips both intervening tails.
+        let early = Prefix { name: name(&b), end, is_branch: true };
+        let child = moved.join("p.c");
+        fs::write(&child, frame(&early.branch())).unwrap();
+        assert_eq!(read(&child).unwrap(), chained[..end as usize]);
         let flat = moved.join("flat");
         fs::write(&flat, &chained).unwrap();
+        File::options().write(true).open(&p).unwrap().set_len(end - 1).unwrap();
+        assert!(read(&child).unwrap_err().to_string().contains("cut short"));
         fs::remove_file(&p).unwrap();
+        // A checkpoint at the cut needs no earlier bytes.
+        assert_eq!(read_from(&b, end).unwrap().bytes, chained[end as usize..]);
         let err = read(&b).unwrap_err().to_string();
         assert!(err.starts_with(p.to_str().unwrap()), "{err}");
         assert_eq!(read(&flat).unwrap(), chained);

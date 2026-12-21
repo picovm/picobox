@@ -79,10 +79,10 @@ impl Checkpoint {
         let mut input = BufReader::new(file);
         // A checkpoint starts with both frames, a journal with one: one from
         // boot is refused here, a branch's at its first event.
-        let Origin::Branch(journal) = journal::origin(&read_field(&mut input)?)? else {
+        let Origin::Branch(journal) = journal::origin(&journal::read_field(&mut input)?)? else {
             return Err("not a checkpoint".into());
         };
-        let run = journal::origin(&read_field(&mut input)?)?;
+        let run = journal::origin(&journal::read_field(&mut input)?)?;
         let Origin::Boot(header) = run else { return Err("not a checkpoint".into()) };
         let index = u64_of(&mut input)?;
         Ok(Checkpoint { input, header, journal, index })
@@ -127,14 +127,6 @@ fn u64_of(input: &mut dyn Read) -> io::Result<u64> {
     let mut word = [0; 8];
     input.read_exact(&mut word)?;
     Ok(u64::from_le_bytes(word))
-}
-
-fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
-    let mut len = [0; 4];
-    input.read_exact(&mut len)?;
-    let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
 }
 
 /// PAGEMAP_SCAN finds present or swapped pages, excluding the shared zero

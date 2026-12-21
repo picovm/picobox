@@ -46,6 +46,7 @@ fn replay_a_recording_at() {
     let branch: &str = &branch;
     let branched = format!("{journal}.{branch}");
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
+    pbox(&["checkpoint", branch, "before-three"]);
     let three = exec_at(branch, "echo three >> /f");
     assert!(three.parse::<usize>().unwrap() > one.parse().unwrap(), "{three} after {one}");
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\nthree\n");
@@ -55,9 +56,13 @@ fn replay_a_recording_at() {
     let replayed = String::from_utf8(replay.stdout).unwrap();
     assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
     assert!(!replayed.contains("two"), "{replayed}");
-    // The copy's journal counts its events on from the recording's.
+    // The checkpoint covers the parent. Only the copy's suffix is needed.
+    let moved = format!("{journal}.away");
+    std::fs::rename(&journal, &moved).unwrap();
     let again = Stopping::start(&["branch", &branched, "--at", &three]);
+    std::fs::rename(&moved, &journal).unwrap();
     let again: &str = &again;
+    assert!(index(&format!("{journal}.{again}")) >= three.parse().unwrap());
     assert_eq!(pbox(&["exec", again, "cat", "/f"]), "one\nthree\n");
 
     let start = Stopping::start(&["branch", &journal, "--at", "0"]);

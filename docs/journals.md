@@ -24,7 +24,7 @@ of events:
      one host-local field, is zeroed: a replay writes its console as it
      asks. Checkpoints store this same record after a branch header
      pointing at their journal.
-   - **Branch header:** Points only to a parent journal and byte offset (see
+   - **Branch header:** Names the parent journal, its kind and byte offset (see
      [Branch journals](#branch-journals)). The image and boot parameters come
      from the root journal of the chain.
 2. **Events:** Each host response written into the hypercall buffer
@@ -98,10 +98,15 @@ the original run exactly.
 
 Branching an environment never copies its journal. A branch—whether from a live
 environment, a snapshot, `--at`, or a restored checkpoint—writes to
-`<parent>.<name>` beside its parent journal.
+`<root>.<name>` beside its parent journal. Here `root` is the filename given
+to `--journal` and `name` is the new environment's name. Branching
+`run.pbox.a` into `b` writes `run.pbox.b`, so the length of each name is
+independent of the number of generations.
 
 The branch file starts with a header containing:
 
+- Whether the parent is a branch, so a checkpoint can identify the root
+  part of the filename without opening the journal.
 - The parent's filename (relative, so moving a directory as a whole keeps the
   chain readable).
 - The parent's `end` byte offset where the branch diverged.
@@ -111,11 +116,11 @@ parent can keep growing without affecting any branch's prefix. Branch journals
 do not store an event count (it is computed when reading); checkpoints store
 both the parent header and the exact event index.
 
-`journal::read` stitches a chain transparently from the root boot header
-through every parent prefix up to the branch's own events. `pbox replay`,
-`--at`, and `pbox journal` all read through it. If a parent file is missing,
-reading fails naming the missing path; if a parent is shorter than the recorded
-offset, reading fails as truncated.
+Full replay and `pbox journal` follow the chain back to the boot header.
+Each file supplies only its part of the requested history. With a checkpoint,
+`--at` starts at its logical byte offset, skipping earlier events and ancestors
+it does not need. A missing file in the requested range fails with its path.
+A parent shorter than the required prefix fails as truncated.
 
 ### Immutability and cleanup
 
@@ -124,8 +129,9 @@ file, creating the journal only if it is new, so two starts naming one file
 cannot both write it (streaming to an existing FIFO is allowed, though a FIFO
 recording cannot be branched), and every branch uses a new filename.
 
-Deleting a parent journal breaks all branches and checkpoints that point to it,
-so removing a journal should remove its `<journal>.*` siblings as well. `pbox`
+Keep the whole recording together. Removing an intermediate journal can
+break replay of its descendants. To remove a recording, remove the root
+journal and its branches and checkpoints together. `pbox`
 never deletes journals itself except the one a failed start made (never a
 FIFO) and a failed branch's own file.
 
@@ -143,9 +149,9 @@ the environment itself has stopped, and prints the snapshot's name:
    `<journal>.<anything>.checkpoint` that point at this journal (ignoring
    checkpoints belonging to other branches) and picks the one with the highest
    index at or before `<index>`, or boots from scratch if none qualify.
-2. It replays events up to `<index>` (`Replay::starting_at`, `Replay::until`)
+2. It replays events up to `<index>` (`Replay::from_events`, `Replay::until`)
    and stops as a snapshot. Index `0` boots and replays nothing.
-3. Branches created from the snapshot journal to `<journal>.<name>`, branching
+3. Branches created from the snapshot journal to `<root>.<name>`, branching
    at the exact byte offset the VM reached (`Replay::end` or the checkpoint's
    offset), so they can be replayed and re-indexed in turn.
 

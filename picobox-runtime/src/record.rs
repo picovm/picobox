@@ -26,7 +26,7 @@ impl<H: Responder, W: Write> Recorder<H, W> {
     pub fn new(host: H, mut out: W, header: &Header, journal: Option<String>) -> io::Result<Self> {
         let boot = frame(&Origin::Boot(header.clone()));
         out.write_all(&boot)?;
-        let journal = journal.map(|name| Prefix { name, end: boot.len() as u64 });
+        let journal = journal.map(|name| Prefix { name, end: boot.len() as u64, is_branch: false });
         Ok(Recorder { host, out, header: header.clone(), journal })
     }
 
@@ -38,6 +38,7 @@ impl<H: Responder, W: Write> Recorder<H, W> {
         out.write_all(&frame(&journal.branch()))?;
         self.out = out;
         journal.name = name;
+        journal.is_branch = true;
         Ok(())
     }
 

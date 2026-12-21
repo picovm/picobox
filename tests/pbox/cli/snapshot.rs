@@ -218,7 +218,7 @@ fn branches_point_at_their_parents() {
     for env in [b, a, name] {
         pbox(&["stop", env]);
     }
-    let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{a}.{b}"));
+    let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{b}"));
     let flat = picobox_runtime::journal::read(chained.as_ref()).unwrap();
     let own = events(&std::fs::read(&chained).unwrap()).len();
     assert!(own < events(&flat).len(), "{own} responses of its own");
@@ -319,7 +319,7 @@ fn a_copys_checkpoint_is_of_its_journal() {
     pbox(&["exec", &copy, "echo", "after-it"]);
     let branch = Stopping::start(&["branch", &file]);
     pbox(&["stop", &branch]);
-    let replayed = pbox(&["replay", &format!("{journal}.{}.{}", &*copy, &*branch)]);
+    let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
     assert!(replayed.contains("before-it") && !replayed.contains("after-it"), "{replayed}");
     for branch in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();

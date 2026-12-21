@@ -193,7 +193,13 @@ impl Launch {
         let mut outside: Outside =
             Recorder { host: live, out: Box::new(io::sink()), header, journal };
         if let Some(original) = &outside.journal {
-            let journal = format!("{}.{name}", original.name);
+            let mut path = PathBuf::from(&original.name);
+            if original.is_branch {
+                path.set_extension(&name);
+            } else {
+                path.add_extension(&name);
+            }
+            let journal = path.into_os_string().into_string().unwrap();
             outside.branch(Box::new(private_file(&journal)?), journal)?;
         }
         Ok((vm, outside))

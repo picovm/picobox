@@ -241,31 +241,35 @@ impl Saved<'_> {
             }
             store::local_layers(data, &header.image)
         };
-        let (header, state, end) = match checkpoint {
+        let (header, state, end, is_branch) = match checkpoint {
             None => {
-                let recorded = journal::read(file.as_ref())?;
-                let header = journal::parse(&recorded)?.0;
+                let recorded = journal::read_from(file.as_ref(), 0)?;
+                let (header, events) = journal::parse(&recorded.bytes)?;
                 let image = live_image(&header)?;
                 let vm = crate::boot(data, &image, &header.run, false)?;
-                let (state, end) = replay_to(vm, &recorded, 0, n)?;
-                (header, state, end)
+                let replay = Replay::from_events(Quiet, events, 0, recorded.bytes.len() as u64);
+                let (state, end) = replay_to(vm, replay, n)?;
+                (header, state, end, recorded.is_branch)
             }
             Some(mut checkpoint) => {
                 let image = live_image(&checkpoint.header)?;
                 let state = checkpoint.read(data, &image)?;
                 let (state, end) = if checkpoint.index < n {
-                    let recorded = journal::read(file.as_ref())?;
-                    replay_to(state.resume()?, &recorded, checkpoint.index, n)?
+                    let suffix = journal::read_from(file.as_ref(), checkpoint.journal.end)?;
+                    let end = checkpoint.journal.end + suffix.bytes.len() as u64;
+                    let replay =
+                        Replay::from_events(Quiet, &suffix.bytes, checkpoint.index as usize, end);
+                    replay_to(state.resume()?, replay, n)?
                 } else {
                     (state, checkpoint.journal.end)
                 };
-                (checkpoint.header, state, end)
+                (checkpoint.header, state, end, checkpoint.journal.is_branch)
             }
         };
         let image = format!("sha256:{}", header.image);
         let dest =
             branch::Launch { path: path.to_owned(), image, owner, parent: None, console: None };
-        let journal = Some(Prefix { name: file, end });
+        let journal = Some(Prefix { name: file, end, is_branch });
         // Restores get an address of their own but inherit no host listeners.
         let listeners = Some(Vec::new());
         Ok((dest, branch::Snapshot { state, header, journal, index: n, listeners }))
@@ -306,16 +310,14 @@ fn nearest_checkpoint(file: &str, n: u64) -> io::Result<Option<Checkpoint>> {
     Ok(nearest)
 }
 
-/// `vm`, at index `at` of the journal `recorded`, replayed to its first
-/// `n` events, stopped there: its state and the journal's end there.
+/// Stop at event count `n`, keeping the VM and its logical journal position.
 fn replay_to(
     mut vm: Vm,
-    recorded: &[u8],
-    at: u64,
+    replay: Replay<'_, Quiet>,
     n: u64,
 ) -> Result<(VmState, u64), Box<dyn Error>> {
-    let mut replay = Replay::new(Quiet, recorded)?.starting_at(at as usize)?.until(n as usize);
-    if n > at {
+    let mut replay = replay.until(n as usize);
+    if n != 0 {
         match crate::run(&mut vm, &mut replay) {
             Ok(Ran::Stopped) => {}
             Ok(_) => return Err(format!("the journal has no event {n}").into()),

@@ -523,7 +523,7 @@ fn branches() {
     // copy, the copy's).
     let original = replay(&record);
     let copied = replay(&format!("{record}.{id}"));
-    assert_eq!(replay(&format!("{record}.{id}.{id2}")), copied);
+    assert_eq!(replay(&format!("{record}.{id2}")), copied);
     let first = "out\n= 3\n"; // stdout: the errors went apart
     assert!(original.starts_with(first), "{original}");
     assert!(original.ends_with("kept\n= 0\n"), "{original}");

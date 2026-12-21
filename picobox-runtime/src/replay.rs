@@ -3,7 +3,7 @@
 //! inputs give the same output and calls: replay checks only that the run
 //! asks for exactly the responses recorded, then exits by itself.
 
-use crate::journal::{Event, call_name, diverged, event, field, parse};
+use crate::journal::{Event, call_name, diverged, event, parse};
 use picobox_abi::*;
 use picobox_vmm::live::HostIo;
 use picobox_vmm::{Answer, Responder};
@@ -14,8 +14,8 @@ use std::io;
 /// `host` (a `HostIo` whose stdin is never read), unchecked.
 pub struct Replay<'a, H> {
     pub(crate) host: H,
-    /// The whole journal, its header first, and what is left of it.
-    journal: &'a [u8],
+    /// Logical byte offset just past the last response in the slice.
+    end: u64,
     events: &'a [u8],
     /// The responses given so far: the index.
     at: usize,
@@ -26,23 +26,19 @@ pub struct Replay<'a, H> {
 impl<'a, H: HostIo> Replay<'a, H> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
         let (_, events) = parse(journal)?;
-        Ok(Replay { host, journal, events, at: 0, until: None })
+        Ok(Self::from_events(host, events, 0, journal.len() as u64))
     }
 
-    /// The replay of a VM already at `index` (a checkpoint's): its
-    /// responses up to there given, the next is the one after.
-    pub(crate) fn starting_at(mut self, index: usize) -> io::Result<Self> {
-        for _ in 0..index {
-            field(&mut self.events)?;
-        }
-        Ok(Replay { at: index, ..self })
+    /// Responses starting at event `at`, ending at logical byte `end`.
+    pub(crate) fn from_events(host: H, events: &'a [u8], at: usize, end: u64) -> Self {
+        Replay { host, events, end, at, until: None }
     }
 
     /// The journal's length as far as the VM was given it, as `read`
     /// gives it: a recording going on from here is a branch of the
     /// journal there, so it can't go on from responses its VM wasn't given.
     pub(crate) fn end(&self) -> u64 {
-        (self.journal.len() - self.events.len()) as u64
+        self.end - self.events.len() as u64
     }
 
     /// Stop the run after its `index`-th response (`Ran::Stopped`), at
