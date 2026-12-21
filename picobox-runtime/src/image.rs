@@ -133,9 +133,12 @@ pub fn read_json(data: &Path, hex: &str) -> Result<Value, Box<dyn Error>> {
 }
 
 /// The config blob `manifest` names, as JSON.
-pub fn config_blob(data: &Path, manifest: &Value) -> Result<Value, Box<dyn Error>> {
+pub fn config_blob<T: serde::de::DeserializeOwned>(
+    data: &Path,
+    manifest: &Value,
+) -> Result<T, Box<dyn Error>> {
     let hex = sha256_hex(digest(&manifest["config"])?)?;
-    read_json(data, hex)
+    Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
 }
 
 #[cfg(test)]

@@ -9,9 +9,9 @@ use super::restore::{Loaded, Saved};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
 use super::{absolute, name_of, pidfd, private_file, random_hex};
 use crate::Image;
+use crate::image;
 use crate::journal::Header;
 use crate::record::Recorder;
-use crate::store;
 use picobox_abi::HUGE_PAGE_SIZE;
 use picobox_client::Run;
 use picobox_vmm::Vm;
@@ -27,17 +27,13 @@ use std::process;
 /// A planned run's image and header.
 pub(super) type Planned = (Image, Header);
 
-/// As `docker run`: the image and a run of it, whose config
-/// decides the command (with `opts`' arguments and entrypoint over it), the
-/// environment, and the directory; of the image `store::local` found (its
-/// manifest's digest and its layers). The command may be empty: an
-/// environment's, for none (`--entrypoint ''`, or an image with none).
-pub fn plan(
-    data: &Path,
-    (hex, image): store::Stored,
-    opts: &Run,
-) -> Result<Planned, Box<dyn Error>> {
-    let config = crate::image::config(data, &hex)?;
+/// Plan a run from local files, or return None if pbox-oci needs to
+/// pull the image or rebuild its layers. An environment may have no command.
+pub fn plan(data: &Path, opts: &Run) -> Result<Option<Planned>, Box<dyn Error>> {
+    let Some(hex) = image::resolve(data, &opts.image)? else { return Ok(None) };
+    let manifest = image::read_json(data, &hex)?;
+    let Some(image) = Image::open(data, &hex, &manifest)? else { return Ok(None) };
+    let config = image::config(data, &manifest)?;
     let cmd = config.argv(&opts.args, opts.entrypoint.as_deref());
     let mut run = config.run(cmd);
     if let Some(dir) = &opts.workdir {
@@ -57,7 +53,7 @@ pub fn plan(
     {
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
     }
-    Ok((image, Header { image: hex, run }))
+    Ok(Some((image, Header { image: hex, run })))
 }
 
 /// A size as docker's `-m` takes it: bytes, or with b, k, m, or g.

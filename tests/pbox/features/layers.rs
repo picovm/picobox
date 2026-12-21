@@ -557,7 +557,8 @@ fn a_dockerfile_builds() {
     // Each layer the build made kept once, named by its own files (its
     // blocks and changeset); the image runs from those alone, all there.
     let data = tests_common::data();
-    assert!(picobox_runtime::store::local(data, &image).unwrap().is_some(), "named incomplete");
+    let run = picobox::Run { image: image.clone(), ..Default::default() };
+    assert!(picobox_runtime::env::plan(data, &run).unwrap().is_some(), "named incomplete");
     let base = picobox_runtime::image::resolve(data, &reference("busybox")).unwrap().unwrap();
     let base = layer_hexes(&base);
     let made = layer_hexes(first.trim().strip_prefix("sha256:").unwrap());

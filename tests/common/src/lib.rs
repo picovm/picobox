@@ -115,7 +115,8 @@ pub fn pbox() -> &'static Path {
 pub fn config(data: &Path, reference: &str) -> picobox_runtime::image::Config {
     cached_image(data, reference);
     let hex = picobox_runtime::image::resolve(data, reference).unwrap().unwrap();
-    picobox_runtime::image::config(data, &hex).unwrap()
+    let manifest = picobox_runtime::image::read_json(data, &hex).unwrap();
+    picobox_runtime::image::config(data, &manifest).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -563,7 +564,7 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
     let changeset = picobox_runtime::store::changeset;
     fs::rename(changeset(&aside), changeset(&path)).unwrap();
     fs::rename(&aside, &path).unwrap();
-    ImageFile::open(&path).unwrap()
+    ImageFile::open(path).unwrap()
 }
 
 /// A path beside `path` of this call's alone, of its extension: a test's
@@ -579,7 +580,8 @@ fn aside(path: &Path) -> PathBuf {
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`picobox_oci::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Image {
-    let ours = picobox_oci::ours::file(data()).unwrap();
+    let path = picobox_oci::ours::ensure(data()).unwrap();
+    let ours = ImageFile::open(path).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
@@ -598,7 +600,7 @@ pub fn with_meta(name: &str, layers: Vec<ImageFile>) -> Image {
     let aside = aside(&path);
     picobox_oci::write_meta(&aside, &layers).unwrap();
     fs::rename(&aside, &path).unwrap();
-    Image { layers, meta: ImageFile::open(&path).unwrap() }
+    Image { layers, meta: ImageFile::open(path).unwrap() }
 }
 
 /// Where `vm`'s writable guest memory (the kernel's part and RAM) is in

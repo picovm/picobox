@@ -26,7 +26,7 @@ use picobox_runtime::image::{
     resolve, sha256_hex,
 };
 use picobox_runtime::store::{
-    Stored, changeset, if_there, layer_files, layer_path, meta_path, write_aside,
+    changeset, if_there, layer_files, layer_path, meta_path, write_aside,
 };
 use picobox_runtime::{Image, ImageFile};
 use registry::fetch;
@@ -204,6 +204,9 @@ pub(crate) fn hex(digest: ring::digest::Digest) -> String {
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// An image in the store: its manifest's digest (hex) and its open files.
+pub type Stored = (String, Image);
+
 /// The image `reference`: pulled unless named here, and our files of it
 /// (`layers`: after a `META` bump or a new init, what it makes is made again).
 pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
@@ -231,14 +234,14 @@ pub fn layers(data: &Path, hex: &str) -> Result<Image, Box<dyn Error>> {
             return Err(format!("unsupported layer type {media_type}").into());
         }
     }
-    ours::file(data)?;
+    ours::ensure(data)?;
     let gone = || format!("image sha256:{hex}: a layer is gone: pull it again");
-    let layers = layer_files(data, hex)?.ok_or_else(gone)?;
+    let layers = layer_files(data, &manifest)?.ok_or_else(gone)?;
     let meta = meta_path(data, hex);
     if !meta.exists() {
         write_meta(&meta, &layers)?;
     }
-    Ok(Image { layers, meta: ImageFile::open(&meta)? })
+    Ok(Image { layers, meta: ImageFile::open(meta)? })
 }
 
 /// Write to `path` the metadata of `layers` (their blocks, oldest first), from
@@ -334,7 +337,7 @@ mod tests {
     #[test]
     fn converted_layers_need_no_blob() {
         let data = store("converted");
-        ours::file(&data).unwrap(); // makes the versions' directories
+        ours::ensure(&data).unwrap(); // makes the versions' directories
         put(&data, CONFIG);
         let (shared, own) = (b"shared".to_vec(), b"own".to_vec());
         for layer in [&shared, &own] {

@@ -1,26 +1,24 @@
 //! Our layer over every image: the files each image gets in place of its
-//! own (`layer`), kept once a pbox build's init (`file`).
+//! own (`layer`), kept once per init binary.
 
 use crate::builder::{Changeset, Kind, LayerBuilder, Node};
 use picobox_abi::image::{DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO};
+use picobox_runtime::INIT;
 use picobox_runtime::store::{layer_path, meta_path, ours_path};
-use picobox_runtime::{INIT, ImageFile};
 use std::error::Error;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Our layer over every image (`layer`), mapped, written unless
-/// already there: kept under the store's `META`, so a change to it makes
-/// the metadata again, and no image's layer is converted again for it.
-pub fn file(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
+/// Write the init layer if missing and return its path.
+pub fn ensure(data: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let path = ours_path(data);
     fs::create_dir_all(layer_path(data, ""))?;
     fs::create_dir_all(meta_path(data, ""))?;
     if !path.exists() {
         crate::convert(&path, |f| Ok(layer(f)?))?;
     }
-    Ok(ImageFile::open(&path)?)
+    Ok(path)
 }
 
 /// The paths our layer puts over every image's own, but the directories

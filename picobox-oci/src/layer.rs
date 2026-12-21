@@ -1,13 +1,13 @@
 //! `pbox build`'s layers, made into our format and stored: a RUN's or a
 //! COPY's changes over its image, from what init's `changes` writes.
 
-use crate::Hashed;
 use crate::builder::LayerBuilder;
+use crate::{Hashed, Stored};
 use picobox_client::{Env, Source};
 use picobox_runtime::image::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
 };
-use picobox_runtime::store::{self, Stored, write_aside};
+use picobox_runtime::store::{self, write_aside};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::error::Error;

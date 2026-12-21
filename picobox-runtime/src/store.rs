@@ -46,7 +46,7 @@ mod gc;
 pub(crate) mod mapped;
 
 pub use gc::gc;
-pub use mapped::{Stored, layer_files, local, local_image, stored_files};
+pub use mapped::{layer_files, local_image, stored_files};
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -199,7 +199,7 @@ mod tests {
     }
 
     /// An image named here with a layer not converted, or without its
-    /// metadata, is not `pbox`'s to run (`local`: None, so a run has `pbox-oci` pull it), nor to
+    /// metadata, is not `pbox`'s to run (`plan`: None, so a run has `pbox-oci` pull it), nor to
     /// replay or restore (`local_image`: an error saying to pull it).
     #[test]
     fn a_layer_not_converted_is_not_local() {
@@ -209,21 +209,27 @@ mod tests {
         let (converted_hex, blob_hex) = (sha256(b"converted"), sha256(b"blob"));
         fs::write(layer_path(&data, &converted_hex), b"blocks").unwrap();
         fs::write(blob(&data, &blob_hex), b"blob").unwrap();
-        let bytes = serde_json::to_vec(&manifest(&[&converted_hex, &blob_hex], "")).unwrap();
+        let bytes = br#"{"created":"2030-01-01T00:00:00Z"}"#;
+        let config = sha256(bytes);
+        fs::write(blob(&data, &config), bytes).unwrap();
+        let manifest = manifest(&[&converted_hex, &blob_hex], &config);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
         let hex = sha256(&bytes);
         fs::write(blob(&data, &hex), &bytes).unwrap();
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
-        assert!(layer_files(&data, &hex).unwrap().is_none());
-        assert!(local(&data, "localhost/half").unwrap().is_none());
+        let run = picobox_client::Run { image: "localhost/half".into(), ..Default::default() };
+        assert!(layer_files(&data, &manifest).unwrap().is_none());
+        assert!(crate::env::plan(&data, &run).unwrap().is_none());
         let error = local_image(&data, &hex).err().unwrap().to_string();
         assert!(error.contains("files for this pbox build are missing: pbox pull it"), "{error}");
         // Its layers all converted, its metadata isn't written here.
         fs::write(layer_path(&data, &blob_hex), b"blocks").unwrap();
-        assert!(layer_files(&data, &hex).unwrap().is_some());
-        assert!(local(&data, "localhost/half").unwrap().is_none());
+        assert!(layer_files(&data, &manifest).unwrap().is_some());
+        assert!(crate::env::plan(&data, &run).unwrap().is_none());
         assert!(!meta_path(&data, &hex).exists());
         fs::write(meta_path(&data, &hex), b"meta").unwrap();
-        assert!(local(&data, "localhost/half").unwrap().is_some());
+        let (_, header) = crate::env::plan(&data, &run).unwrap().unwrap();
+        assert_eq!(header.run.boot_time_ns, 1_893_456_000_000_000_000);
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -488,6 +494,6 @@ mod tests {
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "5ab3ebb4d28a7888"));
-        assert_eq!((META, digest(&meta).as_str()), (41, "a9de18b09f48e4ed"));
+        assert_eq!((META, digest(&meta).as_str()), (41, "9d16cb4fcca4a1d3"));
     }
 }

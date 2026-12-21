@@ -107,11 +107,10 @@ fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
 fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     image(&case.reference); // pulls it, once for all its cases
     let data = tests_common::data();
-    let stored = picobox_runtime::store::local(data, &case.reference).unwrap().unwrap();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
     let (args, entrypoint) = (case.cmd.clone(), case.entrypoint.clone());
-    let opts = Run { args, entrypoint, ..Run::default() };
-    let (mapped, header) = plan(data, stored, &opts).unwrap();
+    let opts = Run { image: case.reference.clone(), args, entrypoint, ..Run::default() };
+    let (mapped, header) = plan(data, &opts).unwrap().unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
     let (got, log) = vm_header(&mapped, &header, stdin);
     let missing = tests_common::missing(&log);

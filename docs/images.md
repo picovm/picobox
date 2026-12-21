@@ -36,6 +36,9 @@ Image commands run in `pbox-oci`, a binary apart from `pbox` ([running.md](runni
 `image.rs` resolves OCI references and reads manifests and configs.
 `store.rs` defines the layout and installs files. `store/mapped.rs` opens
 the converted image and kernel for the VM. `store/gc.rs` removes unused files.
+Launch reads the manifest once for the layer paths and the config digest.
+It deserializes only `config` and `created` from the config blob. Builds
+retain the full config, including the layer history.
 Only the VMM maps the image. The server closes the image files after boot.
 Branches inherit the VM’s read-only mappings.
 
@@ -178,7 +181,7 @@ Every image gets an extra top layer—the **init layer**—cached by the digest 
 by builds, and by `pbox-oci local`) writes the init layer if missing
 and merges the image's changesets into a single binary metadata file
 (`picobox-oci/src/merge.rs`); `pbox` only opens
-them (`store::stored_files`, on run, replay, and restore):
+them (`Image::open` on run, replay, and restore):
 
 - The changesets are applied oldest first, as the OCI spec applies them,
   into one map of what shows at each path: a newer layer's entry replaces

@@ -2,8 +2,9 @@
 
 use super::{if_there, kernel_path, layer_path, meta_path, ours_path, write_aside};
 use crate::KERNEL;
-use crate::image::{digest, read_json, resolve, sha256_hex};
+use crate::image::{digest, read_json, sha256_hex};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
+use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
@@ -20,11 +21,11 @@ pub struct ImageFile {
 }
 
 impl ImageFile {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        let file = File::open(&path)?;
         let len = file.metadata()?.len() as usize;
         let mapped_len = len.next_multiple_of(PAGE_SIZE as usize);
-        Ok(ImageFile { mapped_len, file, path: path.into() })
+        Ok(ImageFile { mapped_len, file, path })
     }
 
     pub fn mapping(&self) -> (RawFd, usize) {
@@ -43,6 +44,16 @@ pub struct Image {
 }
 
 impl Image {
+    pub(crate) fn open(
+        data: &Path,
+        hex: &str,
+        manifest: &Value,
+    ) -> Result<Option<Image>, Box<dyn Error>> {
+        let Some(layers) = layer_files(data, manifest)? else { return Ok(None) };
+        let Some(meta) = if_there(ImageFile::open(meta_path(data, hex)))? else { return Ok(None) };
+        Ok(Some(Image { layers, meta }))
+    }
+
     /// End of the layers on the VM's disk. Each starts on a 2 MiB boundary (`map_image`).
     pub(crate) fn layers_end(&self) -> u64 {
         self.layers
@@ -57,38 +68,28 @@ impl Image {
     }
 }
 
-/// An image in the store: its manifest's digest (hex) and its open files.
-pub type Stored = (String, Image);
-
-/// `image`, if `reference` is here with all our files of it
-/// (`stored_files`): `pbox`'s, which pulls, converts and writes nothing
-/// (`pbox-oci` does: running.md).
-pub fn local(data: &Path, reference: &str) -> Result<Option<Stored>, Box<dyn Error>> {
-    let Some(hex) = resolve(data, reference)? else { return Ok(None) };
-    Ok(stored_files(data, &hex)?.map(|files| (hex, files)))
-}
-
-/// The layers of the image of manifest `hex` as its metadata merges them:
+/// The layers of `manifest` as its metadata merges them:
 /// its layers' blocks, oldest first, then ours (picobox-oci's `ours`), open;
 /// None if one isn't here.
-pub fn layer_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
-    let manifest = read_json(data, hex)?;
+pub fn layer_files(
+    data: &Path,
+    manifest: &Value,
+) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(descriptors.len() + 1);
     for descriptor in descriptors {
-        paths.push(layer_path(data, sha256_hex(digest(descriptor)?)?));
+        let hex = sha256_hex(digest(descriptor)?)?;
+        paths.push(layer_path(data, hex));
     }
     paths.push(ours_path(data));
-    let files = paths.iter().map(|path| if_there(ImageFile::open(path)));
+    let files = paths.into_iter().map(|path| if_there(ImageFile::open(path)));
     Ok(files.collect::<io::Result<_>>()?)
 }
 
 /// A pull, load or build writes all files before it names the image.
 /// A format change or a new init can leave some missing.
 pub fn stored_files(data: &Path, hex: &str) -> Result<Option<Image>, Box<dyn Error>> {
-    let Some(layers) = layer_files(data, hex)? else { return Ok(None) };
-    let Some(meta) = if_there(ImageFile::open(&meta_path(data, hex)))? else { return Ok(None) };
-    Ok(Some(Image { layers, meta }))
+    Image::open(data, hex, &read_json(data, hex)?)
 }
 
 /// The image of manifest `hex`'s files (`stored_files`), or an error

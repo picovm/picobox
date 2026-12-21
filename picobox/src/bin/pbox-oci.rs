@@ -32,7 +32,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         // Not a user's: `pbox run`'s, for an image not here whole
-        // (`store::local`): pulled if not named here, else our files of it
+        // (`env::plan`): pulled if not named here, else our files of it
         // written again (a format's bump, a new init).
         ["local", image] => picobox_oci::image(data, reference(image)).map(drop),
         ["load", image] => picobox_oci::load(data, io::stdin().lock(), reference(image)),

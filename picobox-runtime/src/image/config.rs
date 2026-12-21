@@ -1,6 +1,6 @@
 //! The image config, read on the host and passed in the boot block.
 
-use super::{config_blob, read_json};
+use super::config_blob;
 use crate::{BootConfig, Exec, RAM_SIZE};
 use serde_json::Value;
 use std::error::Error;
@@ -51,19 +51,25 @@ impl Config {
     }
 }
 
-/// The config of manifest `hex`, `/` its directory if it names none (init
+/// The config of `manifest`, `/` its directory if it names none (init
 /// fills in the variables Docker's defaults give: picobox-init's `defaults`).
-pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
-    let manifest = read_json(data, hex)?;
-    let blob = config_blob(data, &manifest)?;
-    let config = &blob["config"];
+pub fn config(data: &Path, manifest: &Value) -> Result<Config, Box<dyn Error>> {
+    // Skip the build history and rootfs diff IDs on launch.
+    #[derive(serde::Deserialize)]
+    struct BootFields {
+        #[serde(default)]
+        config: Value,
+        #[serde(default)]
+        created: Value,
+    }
+    let BootFields { config, created } = config_blob(data, manifest)?;
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()
     };
     let env = strings(&config["Env"]);
     let cwd = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     // None if missing, not RFC 3339, or past 2554.
-    let created = blob["created"].as_str().and_then(unix_ns);
+    let created = created.as_str().and_then(unix_ns);
     Ok(Config {
         entrypoint: strings(&config["Entrypoint"]),
         cmd: strings(&config["Cmd"]),

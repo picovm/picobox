@@ -4,7 +4,7 @@ use super::{pbox_oci, pid, stat_form};
 use picobox::Run;
 use picobox_client::Request;
 use picobox_runtime::env::{self, Foreground, Saved, ServerMode};
-use picobox_runtime::{journal, store};
+use picobox_runtime::journal;
 use std::error::Error;
 use std::io;
 use std::path::Path;
@@ -85,18 +85,16 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
 
 fn launch(data: &Path, env: Run, vars: &[&str], mode: Mode) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
-    let reference = &env.image;
-    let image = if let Some(image) = store::local(data, reference)? {
-        image
+    let (image, mut header) = if let Some(plan) = env::plan(data, &env)? {
+        plan
     } else {
         // Pull a missing image or rebuild its files with the current init.
-        let status = pbox_oci()?.args(["local", reference]).status()?;
+        let status = pbox_oci()?.args(["local", &env.image]).status()?;
         if !status.success() {
             process::exit(status.code().unwrap_or(1));
         }
-        store::local(data, reference)?.ok_or("the image made local is gone")?
+        env::plan(data, &env)?.ok_or("the image made local is gone")?
     };
-    let (image, mut header) = env::plan(data, image, &env)?;
     // An environment (-d) with none runs none; a run needs one.
     if header.run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {
         eprintln!("pbox: the image has no command; give one");
