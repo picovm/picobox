@@ -20,8 +20,7 @@ pub struct Memory {
     ram: u64,
     /// From META: the image's files, or a test's reserved page.
     pub(crate) image: Mmap,
-    /// The ranges `map_file` mapped, whose untouched pages are still the
-    /// file's: a checkpoint reads them in.
+    /// Ranges mapped from a restore, considered alongside the host page scan.
     pub mapped: Vec<Range<usize>>,
 }
 
@@ -112,10 +111,8 @@ impl Memory {
     /// go at once. Then RAM's top page's freed frames (`give_back_top`).
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
-        // The first page's count: each page's is a record further.
-        let first = HUGE_PAGES.0 as usize + mem::offset_of!(HugePage, allocated);
-        let count = |page: usize| self.guest_u16(first + page * HUGE_PAGE_BYTES as usize);
-        let allocated: Vec<u16> = (0..pages).map(count).collect();
+        let memory = self.guest_bytes();
+        let allocated: Vec<_> = (0..pages).map(|page| allocated_frames(memory, page)).collect();
         for range in free_ranges(&allocated) {
             let to = self.map.ptr.wrapping_add(RAM_START as usize + range.start).cast();
             // SAFETY: the range is RAM's (`free_ranges`), the guest's to give

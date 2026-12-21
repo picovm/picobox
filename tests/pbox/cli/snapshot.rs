@@ -467,7 +467,8 @@ fn a_snapshots_checkpoint_is_its_environments() {
 #[test]
 fn restore_and_branch_map_the_checkpoint() {
     let (name, journal) = recorded("mapped-restore");
-    pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
+    let setup = "echo kept > /f; head -c 16777216 /dev/urandom > /large";
+    pbox(&["exec", &name, "sh", "-c", setup]);
     let file = pbox(&["checkpoint", &name, "kept"]).trim().to_owned();
     let path = std::fs::canonicalize(&file).unwrap().to_string_lossy().into_owned();
     let maps = |env: &str| {
@@ -487,6 +488,13 @@ fn restore_and_branch_map_the_checkpoint() {
     let source = std::path::Path::new(&journal).file_name().unwrap().to_str().unwrap();
     assert_eq!(record(&at)["parent"]["name"], source);
     assert!(maps(&at).contains(&path), "branch --at did not map its checkpoint");
+    // Keep live data and new writes while dropping whole regions freed by rm.
+    pbox(&["exec", &one, "sh", "-c", "rm /large && echo new > /g"]);
+    let small = pbox(&["checkpoint", &one, "small"]).trim().to_owned();
+    let next = Stopping::start(&["branch", &small]);
+    assert_eq!(pbox(&["exec", &next, "sh", "-c", "test ! -e /large && cat /f /g"]), "kept\nnew\n");
+    let size = |path| std::fs::metadata(path).unwrap().len();
+    assert!(size(&small) + (8 << 20) < size(&file), "deleted pages saved again");
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }

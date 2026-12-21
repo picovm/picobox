@@ -55,6 +55,15 @@ pub struct HugePage {
     pub prev: u16,
     pub next: u16,
 }
+
+/// The guest's count of live frames in 2 MiB page `page` of RAM.
+/// Give-back and checkpointing can both skip the contents at zero.
+pub fn allocated_frames(memory: &[u8], page: usize) -> u16 {
+    let record = HUGE_PAGES.0 as usize + page * HUGE_PAGE_BYTES as usize;
+    let at = record + core::mem::offset_of!(HugePage, allocated);
+    u16::from_le_bytes([memory[at], memory[at + 1]])
+}
+
 /// A u32 for each of RAM's frames, by its place past RAM's start
 /// (picobox-kernel's frame.rs): a held frame's holders less one, a free
 /// frame's the next freed frame's place in its 2 MiB page plus one (0 for

@@ -441,6 +441,12 @@ Key properties:
 - **Single-pass streaming:** The child writes the format documented
   in `picobox-runtime/src/checkpoint.rs` directly from memory to disk, then
   replies `m` with the path once the file has its final name.
+- **Which pages to save:** The writer combines the host's page scan with
+  the ranges mapped from a previous checkpoint. A released private mapping
+  can show the old file's bytes again. Before reading RAM, the writer
+  checks the same [allocation counts](memory.md) as the VMM and skips
+  each 2 MiB region with no live frames. A partly used region can still
+  contribute unused nonzero pages.
 - **External dependencies:** Neither the journal nor the image is embedded.
   Move the journal directory as a unit so the companion journal stays beside
   the checkpoint, and ensure the target host has the image digest pulled

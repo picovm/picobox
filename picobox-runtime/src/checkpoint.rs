@@ -12,15 +12,14 @@
 //! - zeros to the next 4 KiB, then the extents' pages, page-aligned so a
 //!   restore maps them (`Checkpoint::read`).
 //!
-//! The extents are the present pages of the kernel's first GiB and RAM,
-//! and those a restore mapped (`Memory::mapped`), but those all zeros
-//! outside the kernel's slot: a restored VM's memory starts zeroed, and
-//! the kernel's slot starts as the kernel's file. The image isn't in it
-//! (the guest never writes it, `files.md`'s I1): the target maps its own
-//! copy, by digest; nor is its journal, which must be beside it. `pbox
-//! replay <journal> --at` starts from the nearest one at or before its
-//! index. Nothing checks a checkpoint came from this build (no versions
-//! between our own components).
+//! The writer considers present or swapped anonymous pages and pages
+//! mapped from a restore (`Memory::mapped`). It skips wholly free 2 MiB
+//! regions of RAM and zero pages outside the kernel slot. Restored memory
+//! starts zeroed except for that slot, which starts as the kernel file.
+//! The target maps its own copy of the immutable image by digest. Keep
+//! the journal beside the checkpoint. `pbox replay --at` starts from the
+//! nearest checkpoint at or before the requested index. Checkpoints assume
+//! the same build.
 
 use crate::journal::{self, Header, Origin, Prefix};
 use picobox_abi::*;
@@ -138,11 +137,9 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The pages of guest `memory` (`Memory::writable`) a checkpoint holds,
-/// as ranges of it: by `PAGEMAP_SCAN`, those present or swapped out, not
-/// the shared zero page nor a file's (the kernel's slot's pages never
-/// written, which a restore maps again), and those `mapped` from a
-/// restore's file; then not those all zeros, as most of RAM's are.
+/// PAGEMAP_SCAN finds present or swapped pages, excluding the shared zero
+/// page and file pages. Include the ranges mapped by a restore too, since
+/// their untouched file pages still hold guest data.
 fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize>>> {
     let pagemap = File::open("/proc/self/pagemap")?;
     let base = memory.as_ptr() as u64;
@@ -178,11 +175,22 @@ fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize
         start = arg.walk_end;
     }
     scanned.extend_from_slice(mapped);
-    let mut pages: Vec<usize> = scanned.into_iter().flat_map(|r| r.step_by(PAGE)).collect();
-    pages.sort_unstable();
-    pages.dedup();
+    // A written page of a restore appears in both lists. Visit each page once.
+    scanned.sort_unstable_by_key(|range| range.start);
+    let mut covered = 0;
+    let pages = scanned.into_iter().flat_map(|range| {
+        let start = range.start.max(covered);
+        covered = covered.max(range.end);
+        (start..covered).step_by(PAGE)
+    });
     let mut extents: Vec<Range<usize>> = Vec::new();
     for page in pages {
+        // A restored mapping can still show the old file after MADV_DONTNEED.
+        if let Some(offset) = page.checked_sub(RAM_START as usize)
+            && allocated_frames(memory, offset / HUGE_PAGE_SIZE as usize) == 0
+        {
+            continue;
+        }
         // The kernel's slot starts as its file, not zeros (`Memory::new`).
         let kernel = (KERNEL_SLOT.0..KERNEL_SLOT.1).contains(&(page as u64));
         if !kernel && memory[page..][..PAGE] == [0; PAGE] {
