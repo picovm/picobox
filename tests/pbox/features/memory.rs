@@ -1032,3 +1032,27 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
 fn is_kernel_file(line: &str) -> bool {
     line.ends_with(&format!("/kernel/{}", picobox_runtime::KERNEL_DIGEST))
 }
+
+/// asyncio's self-pipe queues a byte per thread-safe callback. Plain writes
+/// from one sender share storage until the next control message or sender.
+#[test]
+fn unix_stream_burst() {
+    let script = "import os, socket, struct
+a, b = socket.socketpair()
+before = free()
+for _ in range(8192):
+    a.sendall(b'x')
+assert before - free() < 512
+pid = os.fork()
+if not pid:
+    a.sendall(b'y')
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+b.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+for expected, sender in [(b'x' * 8192, os.getpid()), (b'y', pid)]:
+    data, control, _, _ = b.recvmsg(8193, 256)
+    assert data == expected
+    assert struct.unpack('iii', control[0][2])[0] == sender";
+    let out = python(&format!("{FREE}{script}"));
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
+}

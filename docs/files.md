@@ -207,6 +207,9 @@ direction (`PipeEnds`). Each pipe has a `pipe::Shape`:
 - `Packets`: Unix seqpacket, Unix datagram, and netlink sockets (each read
   consumes one message and discards any unread tail; writes are atomic).
 
+Consecutive stream writes from the same sender share one queue entry when
+neither has pending file descriptors. Each write still signals readiness.
+
 Unix socket messages carry their length, optional passed file descriptors
 (`SCM_RIGHTS`, up to 253 per `sendmsg`; more returns `EINVAL`), and sender
 credentials (`pid`, `uid`, `gid`). To prevent stack overflow when dropping

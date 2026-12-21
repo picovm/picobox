@@ -48,8 +48,7 @@ pub struct Pipe {
     pub ino: u64,
 }
 
-/// What a pipe's writes are besides its bytes: nothing, or each one's
-/// message, in order.
+/// The boundaries a reader can observe in the byte queue.
 enum Shape {
     /// A pipe's, a FIFO's, a pty half's, a loopback connection's.
     Bytes,
@@ -67,6 +66,10 @@ struct Message {
     len: usize,
     files: Vec<OpenFileRef>,
     cred: ucred,
+}
+
+fn is_same_sender(a: ucred, b: ucred) -> bool {
+    a.pid == b.pid && a.uid == b.uid && a.gid == b.gid
 }
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
@@ -132,7 +135,7 @@ impl Pipe {
         Pipe::with(Shape::Bytes)
     }
 
-    /// One direction of a Unix stream's connection: its writes are messages.
+    /// A Unix stream keeps sender changes and descriptor boundaries.
     pub fn stream() -> PipeRef {
         Pipe::with(Shape::MessageStream(VecDeque::new()))
     }
@@ -289,15 +292,14 @@ impl PipeEnds {
             Shape::Bytes => buf.len(),
             Shape::Packets(messages) => messages.front().unwrap().len,
             Shape::MessageStream(messages) => {
-                let ucred { pid, uid, gid } = messages.front().unwrap().cred;
+                let first = messages[0].cred;
                 let mut end = 0;
                 for m in messages.iter() {
-                    let sender = (m.cred.pid, m.cred.uid, m.cred.gid);
-                    if passcred && sender != (pid, uid, gid) {
+                    if passcred && !is_same_sender(m.cred, first) {
                         break;
                     }
                     end += m.len;
-                    if !m.files.is_empty() {
+                    if end >= out.len() || !m.files.is_empty() {
                         break;
                     }
                 }
@@ -439,7 +441,17 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     if let Shape::MessageStream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {
-        messages.push_back(Message { len: n, files, cred: task::ucred() });
+        let cred = task::ucred();
+        if !packets
+            && files.is_empty()
+            && let Some(prev) = messages.back_mut()
+            && prev.files.is_empty()
+            && is_same_sender(prev.cred, cred)
+        {
+            prev.len += n;
+        } else {
+            messages.push_back(Message { len: n, files, cred });
+        }
     }
     pipe.writes += 1;
     wait::wake(pipe.read_side());
