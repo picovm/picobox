@@ -149,12 +149,6 @@ pub enum ServerMode {
     Detached(Option<u32>),
 }
 
-impl ServerMode {
-    pub fn api(owner: Option<u32>) -> Self {
-        owner.map_or(Self::Detached(None), Self::Child)
-    }
-}
-
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
     pub fn branch(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {

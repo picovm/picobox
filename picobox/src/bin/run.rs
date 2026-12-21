@@ -16,11 +16,15 @@ enum Mode {
     Foreground(Foreground),
 }
 
+fn server_mode(owner: Option<u32>) -> ServerMode {
+    owner.map_or(ServerMode::Detached(None), ServerMode::Child)
+}
+
 /// One JSON line on stdin. An owned start becomes the server.
 pub(super) fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Error>> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    let start = ServerMode::api(owner);
+    let start = server_mode(owner);
     match serde_json::from_str(&line)? {
         Request::Run(env) => launch(data, env, &[], Mode::Serve(start)),
         Request::Branch { path, at } => Saved { file: &path, at }.branch(data, start),
@@ -66,7 +70,7 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
         if foreground.stat.is_some() {
             return Err("--stat counts a run, not an environment (-d)".into());
         }
-        Mode::Serve(ServerMode::api(owner))
+        Mode::Serve(server_mode(owner))
     } else {
         if env.publish == Some(false) {
             return Err("--no-publish is for an environment (-d)".into());
