@@ -36,6 +36,10 @@ Run `pbox --help` for the full command list, and `pbox --version` for the build 
 
 Run commands in a live environment with `pbox exec <name> <command>...`. Stdout and stderr are streamed separately, and `pbox exec` exits with the command's exit code.
 
+For many short commands, keep an `Env` in Python or Rust. Each `exec` connects directly to the VM socket and returns its own exit status and journal index. Each CLI call also starts a host process. The [static release binaries](#binaries) avoid loading shared libraries on every call.
+
+For a fixed sequence that needs only one result, use a single guest shell, e.g. `pbox exec "$name" sh -c 'pwd && git status --short'`. The shell stops at the first failure and the CLI reports one exit status and one `--index` value for the sequence.
+
 `pbox run -d` refuses `--stat` and `--trace`: count one command with `pbox exec --stat`, or record a journal and replay it with either flag.
 
 Supported flags mirror `docker exec`:
