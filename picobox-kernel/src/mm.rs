@@ -146,18 +146,20 @@ impl Mm {
     /// inside [start, end).
     fn split(&mut self, start: u64, end: u64) -> Range<usize> {
         let vmas = &mut self.vmas;
-        for addr in [start, end] {
+        let mut boundary = |addr| {
             let at = vmas.partition_point(|vma| vma.end <= addr);
-            if vmas.get(at).is_some_and(|vma| vma.start < addr) {
-                let mut tail = Vma { start: addr, ..vmas[at].clone() };
-                if let Map::Private { offset, .. } | Map::Shared { offset, .. } = &mut tail.map {
-                    *offset += addr - vmas[at].start;
-                }
-                vmas[at].end = addr;
-                vmas.insert(at + 1, tail);
+            if vmas.get(at).is_none_or(|vma| vma.start >= addr) {
+                return at;
             }
-        }
-        overlapping(vmas, start, end)
+            let mut tail = Vma { start: addr, ..vmas[at].clone() };
+            if let Map::Private { offset, .. } | Map::Shared { offset, .. } = &mut tail.map {
+                *offset += addr - vmas[at].start;
+            }
+            vmas[at].end = addr;
+            vmas.insert(at + 1, tail);
+            at + 1
+        };
+        boundary(start)..boundary(end)
     }
 
     /// Unmap [start, end) and free its pages.
@@ -319,11 +321,9 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     }
     let new = mm.find_gap(new_len)?;
     let at = mm.split(old, old_end).start;
-    let mut moved = mm.vmas.remove(at);
+    let moved = mm.vmas.remove(at);
     paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&moved, frame));
-    moved.start = new;
-    moved.end = new + new_len;
-    mm.insert(moved.start, moved.end, moved.prot, moved.map);
+    mm.insert(new, new + new_len, moved.prot, moved.map);
     Ok(new)
 }
 
