@@ -5,7 +5,7 @@ use crate::client::{Check, Env, Server, Snapshot, Source, Waiting};
 use crate::data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
@@ -64,33 +64,44 @@ impl Request {
     /// The environment or snapshot this asks for, started by `pbox` (a path
     /// or a name on PATH) and stopped when dropped. A start that passes
     /// `limit`, or that `check` ends, leaves none.
-    pub fn start<S: Source + 'static>(
+    pub fn start<S: Source>(
         self,
         pbox: &Path,
         limit: Option<Duration>,
         check: Option<Check>,
         open: Open<S>,
     ) -> io::Result<S> {
-        let is_server = matches!(self, Request::Run(_));
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
         let mut launched = self.launch(Command::new(pbox))?;
         let stdout = launched.child.stdout.as_ref().unwrap().as_raw_fd();
-        let Err(why) = Waiting::new(deadline, check).readable(stdout) else {
-            return launched.opened(is_server, open);
-        };
-        let threads = threads(launched.child.id());
-        if is_server {
+        let ready = Waiting::new(deadline, check).readable(stdout).map_err(|why| {
+            if why.kind() == io::ErrorKind::TimedOut
+                && let Some(limit) = limit
+            {
+                let threads = threads(launched.child.id());
+                let limit = limit.as_secs_f64();
+                return io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}"));
+            }
+            why
+        });
+        let stderr = launched.child.stderr.take().unwrap();
+        let mut stdout = BufReader::new(launched.child.stdout.take().unwrap());
+        let mut name = String::new();
+        let reply = ready.and_then(|()| stdout.read_line(&mut name));
+        if matches!(reply, Ok(0)) {
+            let why = io::read_to_string(stderr);
+            // The caller may already have reaped the failed process.
+            let _ = launched.child.wait();
+            let why = why?;
+            let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
+            return Err(io::Error::other(why.to_owned()));
+        }
+        let source = reply.and_then(|_| open(&data_dir(), name.trim())).inspect_err(|_| {
             let _ = launched.child.kill();
             let _ = launched.child.wait();
-        } else {
-            // A launcher killed could leave the server it made running.
-            thread::spawn(move || drop(launched.opened(is_server, open)));
-        }
-        if why.kind() != io::ErrorKind::TimedOut {
-            return Err(why);
-        }
-        let limit = limit.unwrap().as_secs_f64();
-        Err(io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}")))
+        })?;
+        source.socket().hold(Server::Child(launched));
+        Ok(source)
     }
 
     /// `pbox` spawned and sent this.
@@ -111,32 +122,6 @@ impl Request {
         // One that has ended already says why on stderr.
         let _ = writeln!(child.stdin.take().unwrap(), "{request}");
         Ok(Launched { child, spawner })
-    }
-}
-
-impl Launched {
-    /// The server it names once up, `is_server` if it serves it itself.
-    fn opened<S: Source>(mut self, is_server: bool, open: Open<S>) -> io::Result<S> {
-        let mut stderr = self.child.stderr.take().unwrap();
-        let mut name = String::new();
-        BufReader::new(self.child.stdout.take().unwrap()).read_line(&mut name)?;
-        if name.is_empty() {
-            let mut why = String::new();
-            stderr.read_to_string(&mut why)?;
-            let _ = self.child.wait();
-            let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
-            return Err(io::Error::other(why.to_owned()));
-        }
-        let opened = open(&data_dir(), name.trim());
-        if is_server && opened.is_err() {
-            let _ = self.child.kill();
-        }
-        if !is_server || opened.is_err() {
-            // An error if the caller's process reaps its children itself.
-            let _ = self.child.wait();
-        }
-        let server = if is_server { Server::Child(self) } else { Server::Detached };
-        opened.inspect(|source| _ = source.socket().hold(server))
     }
 }
 

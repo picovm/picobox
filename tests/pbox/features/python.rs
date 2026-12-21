@@ -557,8 +557,8 @@ try:
     picobox.branch(journal, at=slow)
     raise AssertionError("the replay took under 100 ms")
 except Stop:
-    assert servers() > 1, "the replay had ended"
-only_env_is_left("an abandoned replay")
+    assert servers() == 1, "the interrupted replay is still running"
+    assert os.waitpid(-1, os.WNOHANG) == (0, 0), "an unreaped child"
 # A start waits for a FIFO's reader. Ctrl-C reaches the pbox too.
 fifo = os.path.join(dir, "fifo")
 os.mkfifo(fifo)

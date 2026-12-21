@@ -21,7 +21,7 @@ use picobox_vmm::{Ran, Vm, VmState};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
@@ -114,20 +114,17 @@ pub fn run(
     let published = opts.publish != Some(false);
     let place = published.then(reserve_address).transpose()?;
     let addr = place.as_ref().map(|&(address, _)| address);
-    // Opened at once, so an owner gone meanwhile is seen (its pid then
-    // perhaps another's).
-    let owner_fd = owner.map(pidfd).transpose()?;
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and
     // its recording begun.
-    let booted = |out| -> Result<(Vm, Outside), Box<dyn Error>> {
+    let booted = |out, owner| -> Result<(Vm, Outside), Box<dyn Error>> {
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
         let dest = branch::Launch {
             path: path.clone(),
             parent: None,
-            owner: owner_fd,
+            owner,
             image: opts.image,
             console: None,
         };
@@ -143,26 +140,15 @@ pub fn run(
         let vm = crate::boot(data, image, &header.run, opts.console)?;
         Ok((vm, Recorder::new(env, out, &header, journal.clone())?))
     };
-    let ready = || -> Result<(Vm, Outside), Box<dyn Error>> {
-        close_inherited()?;
+    let ready = |owner| -> Result<(Vm, Outside), Box<dyn Error>> {
         // A journal this start opens it made (`journal` makes only new
         // files), so it goes with a start that fails; a FIFO, the caller's,
         // stays.
         let made = journal.as_deref().filter(|&file| !is_fifo(file));
         let out = self::journal(journal.as_deref())?;
-        booted(out).inspect_err(|_| _ = made.map(fs::remove_file))
+        booted(out, owner).inspect_err(|_| _ = made.map(fs::remove_file))
     };
-    if let Some(starter) = owner {
-        end_with(starter)?;
-        let ready = ready().map_err(|e| format!("the environment didn't start: {e}"))?;
-        println!("{name}");
-        io::stdout().flush()?;
-        if let_go().is_err() {
-            process::exit(1);
-        }
-        serve_live(ready)
-    }
-    start_server(ready, serve_live)?;
+    start_server(&path, Start::api(owner), ready, serve_live)?;
     Ok(Env::open(data, name_of(&path))?)
 }
 
@@ -176,8 +162,21 @@ fn absolute(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
-/// A saved point to branch once or keep as a snapshot. Both operations
-/// fork a server and require a single-threaded caller.
+/// A client keeps its child. A detached launch returns a handle instead,
+/// optionally tying the server to another process.
+pub enum Start {
+    Child(u32),
+    Detached(Option<u32>),
+}
+
+impl Start {
+    pub fn api(owner: Option<u32>) -> Self {
+        owner.map_or(Self::Detached(None), Self::Child)
+    }
+}
+
+/// A saved point to branch once or keep as a snapshot. The caller must
+/// have one thread, as a detached start forks.
 pub struct Saved<'a> {
     pub file: &'a str,
     /// An index selects a journal prefix. Without one, the file is a checkpoint.
@@ -186,9 +185,9 @@ pub struct Saved<'a> {
 
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
-    pub fn branch(self, data: &Path, owner: Option<u32>) -> Result<Env, Box<dyn Error>> {
+    pub fn branch(self, data: &Path, start: Start) -> Result<Env, Box<dyn Error>> {
         let path = saved_socket(data, "sock")?;
-        let ready = || {
+        let ready = |owner| {
             let (mut dest, snapshot) = self.load(data, owner, &path)?;
             let name = Path::new(self.file)
                 .file_name()
@@ -198,29 +197,29 @@ impl Saved<'_> {
             dest.parent = Some(Parent { name, index: snapshot.index });
             dest.branch(snapshot)
         };
-        start_server(ready, serve_live)?;
+        start_server(&path, start, ready, serve_live)?;
         Ok(Env::open(data, name_of(&path))?)
     }
 
     /// Keep a frozen server for repeated branches.
-    pub fn snapshot(self, data: &Path, owner: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
+    pub fn snapshot(self, data: &Path, start: Start) -> Result<Snapshot, Box<dyn Error>> {
         let path = saved_socket(data, "snap")?;
-        let ready = || {
+        let ready = |owner| {
             let (dest, snapshot) = self.load(data, owner, &path)?;
             Ok((snapshot, dest.bind(None, &[])?))
         };
-        start_server(ready, |(snapshot, server)| -> ! { exit(serve_snapshot(snapshot, server)) })?;
+        start_server(&path, start, ready, |(snapshot, server)| -> ! {
+            exit(serve_snapshot(snapshot, server))
+        })?;
         Ok(Snapshot::open(data, name_of(&path))?)
     }
 
     fn load(
         &self,
         data: &Path,
-        owner: Option<u32>,
+        owner: Option<OwnedFd>,
         path: &Path,
     ) -> Result<(branch::Launch, branch::Snapshot), Box<dyn Error>> {
-        close_inherited()?;
-        let owner = owner.map(pidfd).transpose()?;
         let file = self.file;
         let (file, checkpoint, n) = if let Some(at) = self.at {
             let file = absolute(file)?;
@@ -328,13 +327,28 @@ fn replay_to(
     Ok((vm.into_state(cpu), replay.end()))
 }
 
-/// In a grandchild process, `ready`, then once it is, `serve` what it made,
-/// never returning, after letting go of our stdio; Ok once it is up, else
-/// why not. The caller must have one thread.
+/// A child serves in this process. Only a detached start forks and
+/// returns to the caller. Bind the owner before loading or replaying.
 fn start_server<T>(
-    ready: impl FnOnce() -> Result<T, Box<dyn Error>>,
+    path: &Path,
+    start: Start,
+    ready: impl FnOnce(Option<OwnedFd>) -> Result<T, Box<dyn Error>>,
     serve: impl FnOnce(T) -> !,
 ) -> Result<(), Box<dyn Error>> {
+    let prepare = |owner| {
+        close_inherited()?;
+        ready(owner)
+    };
+    let owner = match start {
+        Start::Child(pid) => {
+            end_with(pid)?;
+            let state = prepare(Some(pidfd(pid)?))
+                .map_err(|e| format!("the environment didn't start: {e}"))?;
+            let_go(Some(name_of(path)))?;
+            serve(state)
+        }
+        Start::Detached(owner) => owner.map(pidfd).transpose()?,
+    };
     let (mut from_child, mut to_parent) = UnixStream::pair()?;
     // SAFETY: one thread runs here (any scoped ones joined), so the child
     // has every lock and allocator state as it was.
@@ -355,8 +369,8 @@ fn start_server<T>(
                 _ => unsafe { libc::_exit(0) },
             }
             // Its terminal let go before the starter returns.
-            let ready = ready().and_then(|ready| {
-                let_go()?;
+            let ready = prepare(owner).and_then(|ready| {
+                let_go(None)?;
                 Ok(ready)
             });
             let ready = match ready {
@@ -388,10 +402,14 @@ fn start_server<T>(
 /// session of its own (setsid): with autogroups on, a session gets its own
 /// scheduler group per host CPU, and the servers would no longer share
 /// their starter's session's CPU share.
-fn let_go() -> io::Result<()> {
+fn let_go(name: Option<&str>) -> io::Result<()> {
     // SAFETY: no memory involved; this process's own group.
     unsafe { libc::setpgid(0, 0) };
     let null = File::options().read(true).write(true).open("/dev/null")?;
+    if let Some(name) = name {
+        writeln!(io::stdout(), "{name}")?;
+        io::stdout().flush()?;
+    }
     for fd in 0..3 {
         // SAFETY: stdio's fds, which std's handles go on using: now
         // /dev/null, a file as good as the terminal they replace.
@@ -400,7 +418,7 @@ fn let_go() -> io::Result<()> {
     Ok(())
 }
 
-/// End this process when `starter`, its parent, ends (`run`'s owner):
+/// End this process when `starter`, its parent, ends:
 /// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
 /// the check, so a starter that ended in between is seen. Its copies, which
 /// a fork clears it in, watch the starter instead (`Server::owner`).

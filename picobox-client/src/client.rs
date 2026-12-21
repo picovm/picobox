@@ -53,7 +53,7 @@ pub struct Socket {
 pub(crate) enum Server {
     /// Another's: found by name, or kept running.
     Borrowed,
-    /// This process's, but not its child: a copy, or a saved state's.
+    /// A copy forked by a live environment or a snapshot.
     Detached,
     /// This process's child, to reap too.
     Child(Launched),
@@ -69,7 +69,15 @@ impl Socket {
         let fd = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
         if fd == -1 {
             let e = io::Error::last_os_error();
-            return Err(if e.kind() == io::ErrorKind::NotFound { missing(&path) } else { e });
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            // An exec by name can find a killed snapshot's files instead.
+            let snapshot = path.with_extension("snap");
+            if snapshot != path && snapshot.exists() {
+                let _ = remove_gone(&snapshot);
+            }
+            return Err(missing(&path));
         }
         // SAFETY: a new fd, owned by nothing else.
         let file = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -472,6 +480,9 @@ pub fn open(data: &Path, name: &str) -> io::Result<Box<dyn Source>> {
 
 /// The API socket of `name` in the data directory `data`, `<name>.<kind>`.
 fn socket(data: &Path, name: &str, kind: &str) -> io::Result<Socket> {
+    if name.contains('/') {
+        return Err(io::Error::other("a name cannot contain '/'"));
+    }
     Socket::open(data.join("run").join(format!("{name}.{kind}")), Server::Borrowed)
 }
 

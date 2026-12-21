@@ -16,7 +16,7 @@ mod run;
 
 use picobox::{Env, Source};
 use picobox_runtime::counts;
-use picobox_runtime::env::Saved;
+use picobox_runtime::env::{Saved, Start::Detached};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::{io, process};
@@ -67,25 +67,25 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             envs::print_copy(&source.branch()?.keep())
         }
         ["branch", journal, "--at", n, owner @ ..] => {
-            let end_with = envs::end_with(owner)?;
+            let start = Detached(envs::end_with(owner)?);
             let saved = Saved { file: journal, at: Some(envs::at(n)?) };
-            envs::print_copy(&saved.branch(data, end_with)?)
+            print_name(saved.branch(data, start)?.name())
         }
-        ["branch", file, owner @ ..] => {
-            envs::print_copy(&Saved { file, at: None }.branch(data, envs::end_with(owner)?)?)
-        }
+        ["branch", file, owner @ ..] => print_name(
+            Saved { file, at: None }.branch(data, Detached(envs::end_with(owner)?))?.name(),
+        ),
         ["checkpoint", name, checkpoint] => {
             println!("{}", picobox::open(data, name)?.checkpoint(checkpoint)?.display());
             Ok(())
         }
-        ["restore", file, owner @ ..] => {
-            print_name(Saved { file, at: None }.snapshot(data, envs::end_with(owner)?)?.name())
-        }
+        ["restore", file, owner @ ..] => print_name(
+            Saved { file, at: None }.snapshot(data, Detached(envs::end_with(owner)?))?.name(),
+        ),
         // Journals
         ["replay", journal, "--at", n, owner @ ..] => {
-            let end_with = envs::end_with(owner)?;
+            let start = Detached(envs::end_with(owner)?);
             let saved = Saved { file: journal, at: Some(envs::at(n)?) };
-            print_name(saved.snapshot(data, end_with)?.name())
+            print_name(saved.snapshot(data, start)?.name())
         }
         ["replay", flags @ .., file] => run::replay(data, flags, file),
         ["journal", file] => run::journal(file),

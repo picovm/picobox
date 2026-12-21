@@ -56,15 +56,14 @@ server running instead, as `pbox branch` and `pbox snapshot` do. A kept
 child is reaped by its spawning thread once it exits. A handle
 found by name (`Env::open`) stops its server only by `Source::stop`.
 
-Linux ends a server started with `--end-with` when the *thread* that
-spawned it exits, so each run is spawned by a thread that the handle keeps
-until the server has ended (`picobox-client/src/start.rs`). A start that is
-interrupted or past its limit is killed. A start from a file whose launcher
-is still at work is left to a thread, which stops the server once it is up.
+For every owned start, the client spawns the server on a thread it keeps
+alive until the server exits (`picobox-client/src/start.rs`). Linux sends
+the parent-death signal when the spawning thread exits. The client kills
+and reaps the server on timeout or interruption, including during replay.
 
 The server side lives in `picobox_runtime::env`. It boots, records,
-forks and resumes VMs. A single-threaded launcher starts these servers
-and returns client handles.
+forks and resumes VMs. A single-threaded launcher can serve the VM
+itself or start a detached server and return a handle.
 
 - `run` (`pbox run -d`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`
@@ -219,10 +218,13 @@ For example, to start a detached server and print its name:
 echo '{"op":"run","image":"busybox","memory":"256m"}' | pbox api
 ```
 
-Use `pbox api --end-with <pid>` to tie a start to its caller. For a run,
-the process becomes the server. Read stdout to EOF for its name, keep
-the process handle and wait for it after stopping. A start from a file
-launches a detached child even with an owner. Read its name and wait for the launcher.
+Use `pbox api --end-with <pid>` with the calling parent's PID to own
+the server. For `run`, `branch` and `snapshot`, that child becomes the
+server. Read its name from stdout, keep the process handle and wait for
+it after stopping. This also applies when restoring a checkpoint or
+replaying a journal. Without `--end-with`, the launcher exits once the
+detached server is ready. Standalone CLI file commands still detach
+even when asked to watch another process.
 
 | Operation | Fields | stdout |
 |---|---|---|
