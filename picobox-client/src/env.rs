@@ -1,14 +1,11 @@
-//! The client: requests on an environment's or a snapshot's API
-//! socket.
+//! Environment and snapshot handles, their ownership and control requests.
 
-use super::is_readable;
-use super::protocol::{self, Exited, message, read_message, reply, request};
-use super::registry::{Listing, listed, name_of, remove_gone};
-use crate::Exec;
+use crate::is_readable;
+use crate::protocol::{message, read_message, reply, request};
+use crate::registry::{Listing, listed, name_of, remove_gone};
 use crate::start::{Launched, threads};
-use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::ffi::CString;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -16,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
@@ -46,11 +43,11 @@ pub struct Socket {
     file: OwnedFd,
     /// The process that opened it: one forked from it stops nothing it drops.
     opener: u32,
-    pub(crate) server: Mutex<Server>,
+    ownership: Mutex<Ownership>,
 }
 
-/// Whose a handle's server is to stop.
-pub(crate) enum Server {
+/// Who stops and reaps the server when the last handle goes away.
+enum Ownership {
     /// Another's: found by name, or kept running.
     Borrowed,
     /// A copy forked by a live environment or a snapshot.
@@ -61,7 +58,7 @@ pub(crate) enum Server {
 }
 
 impl Socket {
-    fn open(path: PathBuf, server: Server) -> io::Result<Socket> {
+    fn open(path: PathBuf, ownership: Ownership) -> io::Result<Socket> {
         let name = CString::new(path.as_os_str().as_bytes())?;
         // Not `File`'s open: musl counts O_PATH in O_ACCMODE, which its
         // `custom_flags` leaves out.
@@ -81,28 +78,32 @@ impl Socket {
         }
         // SAFETY: a new fd, owned by nothing else.
         let file = unsafe { OwnedFd::from_raw_fd(fd) };
-        Ok(Socket { path, file, opener: process::id(), server: Mutex::new(server) })
+        Ok(Socket { path, file, opener: process::id(), ownership: Mutex::new(ownership) })
+    }
+
+    pub(super) fn adopt(&self, launched: Launched) {
+        *self.ownership.lock().unwrap() = Ownership::Child(launched);
     }
 
     /// A forked process borrows the server. Never take a lock inherited held.
-    fn owned(&self) -> Option<MutexGuard<'_, Server>> {
+    fn owned(&self) -> Option<MutexGuard<'_, Ownership>> {
         if self.opener != process::id() {
             return None;
         }
-        let server = self.server.lock().unwrap();
-        (!matches!(*server, Server::Borrowed)).then_some(server)
+        let ownership = self.ownership.lock().unwrap();
+        (!matches!(*ownership, Ownership::Borrowed)).then_some(ownership)
     }
 
-    fn release(&self, next: Server) -> Server {
-        self.owned().map_or(Server::Borrowed, |mut s| mem::replace(&mut *s, next))
+    fn release(&self, next: Ownership) -> Ownership {
+        self.owned().map_or(Ownership::Borrowed, |mut s| mem::replace(&mut *s, next))
     }
 
     fn stop(&self, owned_only: bool) -> io::Result<()> {
-        match self.release(Server::Stopped) {
-            Server::Stopped => Err(missing(&self.path)),
-            Server::Borrowed if owned_only => Ok(()),
-            Server::Borrowed | Server::Detached => self.ask_stop(),
-            Server::Child(mut launched) => {
+        match self.release(Ownership::Stopped) {
+            Ownership::Stopped => Err(missing(&self.path)),
+            Ownership::Borrowed if owned_only => Ok(()),
+            Ownership::Borrowed | Ownership::Detached => self.ask_stop(),
+            Ownership::Child(mut launched) => {
                 let stopped = self.ask_stop();
                 if stopped.is_err() {
                     let _ = launched.child.kill();
@@ -146,7 +147,7 @@ impl Socket {
         }
     }
     /// A connection to its server.
-    fn connect(&self) -> io::Result<UnixStream> {
+    pub(super) fn connect(&self) -> io::Result<UnixStream> {
         let file = format!("/proc/self/fd/{}", self.file.as_raw_fd());
         UnixStream::connect(file).map_err(|e| {
             if e.kind() != io::ErrorKind::ConnectionRefused {
@@ -171,28 +172,6 @@ fn missing(socket: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, missing)
 }
 
-/// Input already in memory can travel with the command. A reader may block.
-pub enum Stdin<'a> {
-    Bytes(&'a [u8]),
-    Stream(Box<dyn Read + Send>),
-}
-
-/// How `Env::exec` runs a command.
-#[derive(Default)]
-pub struct ExecOptions<'a> {
-    /// Use a pseudo-terminal for the command (`pbox exec -t`).
-    pub terminal: bool,
-    /// Return guest counters in `Exited` (`pbox exec --stat`).
-    pub stat: bool,
-    /// Its input, sent as it is read.
-    pub stdin: Option<Stdin<'a>>,
-    /// Stop waiting at this instant, even while sending argv or streaming output.
-    pub deadline: Option<Instant>,
-    /// Check for cancellation (for example a Python signal) while waiting.
-    /// An error ends the exec and hangs up on the command.
-    pub check: Option<Check<'a>>,
-}
-
 impl Env {
     /// The live environment `name`, in the data directory `data` (a
     /// snapshot's name is none).
@@ -206,80 +185,13 @@ impl Env {
         listed(&self.socket.path.with_extension("json"))
     }
 
-    /// Run `command`, its output to `out` and errors to `err` as they come.
-    pub fn exec(
-        &self,
-        command: &Exec,
-        options: ExecOptions,
-        out: &mut dyn Write,
-        err: &mut dyn Write,
-    ) -> io::Result<Exited> {
-        let ExecOptions { terminal, stat, stdin, deadline, check } = options;
-        if deadline.is_some_and(|at| at <= Instant::now()) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        let mut s = self.socket.connect()?;
-        command.validate()?;
-        let tty = if terminal { TERMINAL } else { 0 };
-        let counts = if stat { protocol::COUNTED } else { 0 };
-        let mut request = command.message(tty | counts);
-        let stdin: Option<Box<dyn Read + Send>> = match stdin.unwrap_or(Stdin::Bytes(&[])) {
-            Stdin::Stream(reader) => Some(reader),
-            Stdin::Bytes(bytes) if bytes.len() > MOST_STDIN => {
-                Some(Box::new(io::Cursor::new(bytes.to_vec())))
-            }
-            Stdin::Bytes(bytes) => {
-                if !bytes.is_empty() {
-                    request.extend_from_slice(&head(STDIN, bytes.len()));
-                    request.extend_from_slice(bytes);
-                }
-                request.extend_from_slice(&head(STDIN, 0));
-                None
-            }
-        };
-        // Never block a caller sending input while the command waits for it to read output.
-        s.set_nonblocking(true)?;
-        let sent = match s.write(&request) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
-            wrote => wrote?,
-        };
-        s.set_nonblocking(false)?;
-        if sent < request.len() || stdin.is_some() {
-            let mut to = s.try_clone()?;
-            std::thread::Builder::new().spawn(move || {
-                if to.write_all(&request[sent..]).is_err() {
-                    return;
-                }
-                drop(request);
-                let Some(mut stdin) = stdin else { return };
-                let mut buf = vec![0; HEAD + MOST_STDIN];
-                loop {
-                    // A read that fails ends the input, as its end does.
-                    let n = loop {
-                        match stdin.read(&mut buf[HEAD..]) {
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                            read => break read.unwrap_or(0),
-                        }
-                    };
-                    buf[..HEAD].copy_from_slice(&head(STDIN, n));
-                    if to.write_all(&buf[..HEAD + n]).is_err() || n == 0 {
-                        break;
-                    }
-                }
-            })?;
-        }
-        let ran = replies(&mut s, out, err, Waiting::new(deadline, check));
-        let _ = s.shutdown(std::net::Shutdown::Both);
-        ran
-    }
-
     /// A snapshot of the environment, which makes environments in this
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
         let path = self.socket.path.with_file_name(format!("{name}.snap"));
-        Ok(Snapshot { socket: Socket::open(path, Server::Detached)? })
+        Ok(Snapshot { socket: Socket::open(path, Ownership::Detached)? })
     }
 }
 
@@ -325,7 +237,7 @@ pub trait Source {
         let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
         let copy = |name: &String| {
             let path = self.socket().path.with_file_name(format!("{name}.sock"));
-            Ok(Env { socket: Socket::open(path, Server::Detached)?.into() })
+            Ok(Env { socket: Socket::open(path, Ownership::Detached)?.into() })
         };
         let opened: io::Result<Vec<Env>> = names.iter().map(copy).collect();
         let why = match opened {
@@ -364,7 +276,7 @@ pub trait Source {
     where
         Self: Sized,
     {
-        if let Server::Child(launched) = self.socket().release(Server::Borrowed) {
+        if let Ownership::Child(launched) = self.socket().release(Ownership::Borrowed) {
             let _ = launched.spawner.send(launched.child);
         }
         self
@@ -381,7 +293,7 @@ pub trait Source {
     #[doc(hidden)]
     fn threads(&self) -> String {
         match self.socket().owned().as_deref() {
-            Some(Server::Child(launched)) => threads(launched.child.id()),
+            Some(Ownership::Child(launched)) => threads(launched.child.id()),
             _ => String::new(),
         }
     }
@@ -396,78 +308,6 @@ impl Source for Env {
 impl Source for Snapshot {
     fn socket(&self) -> &Socket {
         &self.socket
-    }
-}
-
-/// How often a `check` runs while a command runs, or a start is waited for.
-const CHECK_EVERY: Duration = Duration::from_millis(100);
-
-/// A wait for a reply, up to a deadline and while a check passes, if any.
-pub(crate) struct Waiting<'a> {
-    deadline: Option<Instant>,
-    check: Option<Check<'a>>,
-    next_check: Instant,
-}
-
-/// Run while waiting (for a Python signal, say); its error ends the wait.
-pub type Check<'a> = &'a mut dyn FnMut() -> io::Result<()>;
-
-impl<'a> Waiting<'a> {
-    pub(crate) fn new(deadline: Option<Instant>, check: Option<Check<'a>>) -> Waiting<'a> {
-        Waiting { deadline, check, next_check: Instant::now() + CHECK_EVERY }
-    }
-
-    /// Wait for `fd` to be readable. With no deadline or check, the read
-    /// itself waits.
-    pub(crate) fn readable(&mut self, fd: i32) -> io::Result<()> {
-        if self.deadline.is_none() && self.check.is_none() {
-            return Ok(());
-        }
-        loop {
-            // Check even when stdout never runs dry. Do not round a short
-            // deadline up to the signal polling interval.
-            let now = Instant::now();
-            if self.deadline.is_some_and(|at| at <= now) {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            if now >= self.next_check {
-                if let Some(check) = self.check.as_deref_mut() {
-                    check()?;
-                }
-                self.next_check = now + CHECK_EVERY;
-            }
-            let until = self.deadline.map_or(self.next_check, |at| at.min(self.next_check));
-            let wait = (until - now).as_micros().div_ceil(1000) as i32;
-            if is_readable(fd, wait) && self.deadline.is_none_or(|at| Instant::now() < at) {
-                return Ok(());
-            }
-        }
-    }
-}
-
-/// A command's replies on `s`, its output to `out` and its errors to `err`
-/// as they come, until its exit code, journal index, and count, if any;
-/// an error if `waiting` ends first.
-fn replies(
-    s: &mut UnixStream,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    mut waiting: Waiting,
-) -> io::Result<Exited> {
-    loop {
-        waiting.readable(s.as_raw_fd())?;
-        // Of kind UnexpectedEof, as the environment's end is.
-        let ended = || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
-        let (kind, payload) = read_message(s).map_err(|_| ended())?;
-        let to: &mut dyn Write = match kind {
-            reply::EXITED => {
-                return protocol::read_exited(&payload).ok_or_else(ended);
-            }
-            reply::STDERR => err,
-            _ => out,
-        };
-        to.write_all(&payload)?;
-        to.flush()?;
     }
 }
 
@@ -490,7 +330,7 @@ fn socket(data: &Path, name: &str, kind: &str) -> io::Result<Socket> {
     if name.contains('/') {
         return Err(io::Error::other("a name cannot contain '/'"));
     }
-    Socket::open(data.join("run").join(format!("{name}.{kind}")), Server::Borrowed)
+    Socket::open(data.join("run").join(format!("{name}.{kind}")), Ownership::Borrowed)
 }
 
 /// The names (a checkpoint's path) of what the server at `socket` made for
@@ -562,7 +402,9 @@ fn kill(pidfd: &OwnedFd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Exec, ExecOptions};
     use std::os::unix::net::UnixListener;
+    use std::time::Instant;
 
     // A previous command still owns the server. A second command's
     // arguments alone can fill the socket before it can wait for replies.
@@ -570,7 +412,7 @@ mod tests {
     fn deadline_while_sending_exec() {
         let path = std::env::temp_dir().join(format!("busy-client-{}.sock", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
-        let env = Env { socket: Socket::open(path.clone(), Server::Borrowed).unwrap().into() };
+        let env = Env { socket: Socket::open(path.clone(), Ownership::Borrowed).unwrap().into() };
         let (done, wait) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let _ = wait.recv_timeout(Duration::from_secs(2));

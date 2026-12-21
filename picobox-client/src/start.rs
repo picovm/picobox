@@ -1,8 +1,7 @@
 //! Starting an environment or a snapshot: a `pbox` process asked for one,
 //! which ends with this process.
 
-use crate::client::{Check, Env, Server, Snapshot, Source, Waiting};
-use crate::data_dir;
+use crate::{Check, Env, Snapshot, Source, Waiting, data_dir};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -98,7 +97,7 @@ impl Request {
                 let _ = launched.child.kill();
                 let _ = launched.child.wait();
             })?;
-        *source.socket().server.lock().unwrap() = Server::Child(launched);
+        source.socket().adopt(launched);
         Ok(source)
     }
 

@@ -29,7 +29,7 @@ pub fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 /// An API socket listening at `path`, a new name: bound (and listening)
 /// under a name of its own first, then linked there, so it is never at
 /// `path` between its bind and its listen, when a connect is refused as at
-/// a dead server's (`client.rs`'s `connect`); a name taken fails the link.
+/// a dead server's (`Socket::connect`); a name taken fails the link.
 fn listen(path: &Path) -> io::Result<UnixListener> {
     let bound = path.with_extension(format!("{}.new", process::id()));
     let listener = UnixListener::bind(&bound)?;
