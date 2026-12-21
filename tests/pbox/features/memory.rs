@@ -727,9 +727,8 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 /// a file gives nothing back: the image's pages are never freed.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
-    use tests_common::{Content::*, layer_of, vm_console, with_meta};
+    use tests_common::{Content::*, image_with, vm_console};
     const MIB: i64 = 4;
-    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),
@@ -738,8 +737,6 @@ fn a_hard_linked_image_file_is_freed() {
         ("m2", Link("m")),
         ("u", File(&big, 0o644)),
     ];
-    layers.pop(); // its metadata (the last): with_meta makes one with ours
-    layers.push(layer_of("linked", &files));
     let script = "import mmap, os
 mib = lambda: free() >> 10
 before = mib()
@@ -769,7 +766,7 @@ print(mapped, same, mib() - before)";
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
     let env = [PATH.as_str(), "MALLOC_MMAP_THRESHOLD_=65536"];
-    let image = with_meta("linked", layers);
+    let image = image_with("python", "linked", &files);
     let out = vm_console(&image, &["python3", "-c", &script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
     assert_eq!(words.len(), 7, "{}", out.output);
@@ -817,7 +814,7 @@ fn ended(code: &[u8]) -> Exit {
     let kernel = [code, &padding, tables].concat();
     let len = kernel.len();
     std::io::Write::write_all(&mut file, &kernel).unwrap();
-    let mut image = picobox_runtime::image(data(), image(&reference("busybox"))).unwrap();
+    let mut image = image(&reference("busybox")).for_vm(data()).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
     match picobox_runtime::run(&mut vm, &mut picobox_vmm::live::Live::new(Captured::default()))

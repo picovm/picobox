@@ -26,7 +26,7 @@ pub mod trace;
 
 use counts::{Calls, Counting};
 use picobox_abi::*;
-use picobox_vmm::{Exit, Image, Mmap, Ran, Responder, Vm};
+use picobox_vmm::{Exit, Mmap, Ran, Responder, Vm};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
@@ -106,27 +106,19 @@ pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
     }
 }
 
-/// A fresh VM, with our kernel, to do `run` on an image's files `layers`
-/// (its layers, oldest first, then its metadata); the kernel sends its log as
+/// A fresh VM, with our kernel, to do `run` on `image`. The kernel sends its log as
 /// `console` says. Its RAM and image must be within abi's limits
 /// (`within_limits`), and its command within the call area. The kernel's
 /// file is the data directory `data`'s (`kernel`).
-pub fn boot(
-    data: &Path,
-    layers: &[ImageFile],
-    run: &Run,
-    console: bool,
-) -> Result<Vm, Box<dyn Error>> {
-    let (meta_file, layer_files) = layers.split_last().unwrap();
-    let layers_len = files_end(layer_files);
-    within_limits(run.ram, layers_len, meta_file.len() as u64)?;
+pub fn boot(data: &Path, image: &Image, run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
+    within_limits(run.ram, files_end(&image.layers), image.meta.len() as u64)?;
     run.exec.validate()?;
     let boot = run.boot_block(console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
     host_has_kernel_features()?;
-    Vm::new(&image(data, layers)?, &boot)
+    Vm::new(&image.for_vm(data)?, &boot)
 }
 
 /// The host's support of each feature the kernel is built to use
@@ -233,14 +225,19 @@ impl std::ops::Deref for ImageFile {
     }
 }
 
-/// An image's files `layers` (its layers, then its metadata) as a VM maps
-/// them: each one's fd and length, and the kernel's file (`kernel`, in
-/// `data`).
-pub fn image(data: &Path, layers: &[ImageFile]) -> io::Result<Image> {
-    let (meta, rest) = layers.split_last().unwrap();
-    let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
-    let layers = rest.iter().map(file).collect();
-    Ok(Image { layers, meta: file(meta), kernel: kernel(data)? })
+/// Converted layer blocks, oldest first, and their merged metadata.
+pub struct Image {
+    pub layers: Vec<ImageFile>,
+    pub meta: ImageFile,
+}
+
+impl Image {
+    /// The descriptors the VM maps, including the kernel in `data`.
+    pub fn for_vm(&self, data: &Path) -> io::Result<picobox_vmm::Image> {
+        let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
+        let layers = self.layers.iter().map(file).collect();
+        Ok(picobox_vmm::Image { layers, meta: file(&self.meta), kernel: kernel(data)? })
+    }
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted

@@ -9,7 +9,7 @@ use picobox_runtime::image::EARLIEST;
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
-use picobox_runtime::{Exec, ImageFile, Run};
+use picobox_runtime::{Exec, Image, ImageFile, Run};
 use picobox_vmm::live::{HostIo, Input, Live};
 use picobox_vmm::{Exit, Ran, Responder, Vm};
 use serde_json::Value;
@@ -121,19 +121,19 @@ pub fn config(data: &Path, reference: &str) -> picobox_runtime::image::Config {
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into the tests' store on first use, its layers
 /// converted and merged into its metadata, and mapped, as `pbox run`
-/// does (its layers, then its metadata); once per process.
-pub fn image(reference: &str) -> &'static [ImageFile] {
+/// does; once per process.
+pub fn image(reference: &str) -> &'static Image {
     mapped(data(), reference)
 }
 
 /// `image` from the data directory `data`, once per process.
-fn mapped(data: &Path, reference: &str) -> &'static [ImageFile] {
-    type Cache = BTreeMap<(PathBuf, String), &'static [ImageFile]>;
+fn mapped(data: &Path, reference: &str) -> &'static Image {
+    type Cache = BTreeMap<(PathBuf, String), &'static Image>;
     static CACHE: Mutex<Cache> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache
         .entry((data.into(), reference.into()))
-        .or_insert_with(|| picobox_oci::image(data, reference).unwrap().1.leak())
+        .or_insert_with(|| Box::leak(Box::new(picobox_oci::image(data, reference).unwrap().1)))
 }
 
 #[derive(Debug, PartialEq)]
@@ -255,7 +255,7 @@ pub static PATH: LazyLock<String> =
 
 /// A VM for `run` on `image`, as a test makes one: the kernel's console
 /// on (tests read it).
-pub fn boot(image: &[ImageFile], run: &Run) -> Vm {
+pub fn boot(image: &Image, run: &Run) -> Vm {
     picobox_runtime::boot(data(), image, run, true).unwrap()
 }
 
@@ -285,14 +285,14 @@ pub fn exec_message(argv: &[&str]) -> Vec<u8> {
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
-pub fn vm(image: &[ImageFile], cmd: &[&str]) -> Outcome {
+pub fn vm(image: &Image, cmd: &[&str]) -> Outcome {
     vm_console(image, cmd, &[&PATH], "/", None).0
 }
 
 /// The same, with an environment, a directory, and stdin (or none), and
 /// returning the kernel's messages too.
 pub fn vm_console(
-    image: &[ImageFile],
+    image: &Image,
     cmd: &[&str],
     env: &[&str],
     cwd: &str,
@@ -303,7 +303,7 @@ pub fn vm_console(
 }
 
 /// The same, of the run `header` (`pbox run`'s plan, say).
-pub fn vm_header(image: &[ImageFile], header: &Header, stdin: Option<&[u8]>) -> (Outcome, String) {
+pub fn vm_header(image: &Image, header: &Header, stdin: Option<&[u8]>) -> (Outcome, String) {
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
     let host = Captured { input, ..Captured::default() };
@@ -326,7 +326,7 @@ pub fn python(script: &str) -> Outcome {
 /// Run `cmd` on `image` once, with the host's trace (`picobox_runtime::run_with`'s): a line per
 /// syscall after the kernel's console: the outcome, and the console; None
 /// without a PMU (`has_pmu`).
-pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> {
+pub fn vm_trace(image: &Image, cmd: &[&str]) -> Option<(Outcome, String)> {
     if !has_pmu() {
         return None;
     }
@@ -342,7 +342,7 @@ pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, String)> 
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its
 /// guest instructions (perf's `instructions:G`), the same every run; None
 /// without a PMU.
-pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u64)> {
+pub fn vm_instructions(image: &Image, cmd: &[&str]) -> Option<(Outcome, u64)> {
     if !has_pmu() {
         return None;
     }
@@ -359,7 +359,7 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> Option<(Outcome, u6
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's console
 /// (if `console`).
 pub fn run_on<H: Responder>(
-    image: &[ImageFile],
+    image: &Image,
     run: &Run,
     console: bool,
     mut host: H,
@@ -386,7 +386,7 @@ fn outcome(host: &Captured, exit: Exit) -> (Outcome, String) {
 /// `Piped`) and recorded: the outcome and the kernel's console, and the
 /// journal.
 pub fn record<H: HostIo + Into<Captured>>(
-    image: &[ImageFile],
+    image: &Image,
     header: &Header,
     host: H,
     console: bool,
@@ -444,7 +444,7 @@ pub fn wait_for<T>(what: &str, ready: impl FnMut() -> Option<T>) -> T {
 /// Replay `journal` on `image`: the outcome, and the kernel's console. A
 /// replay that errors keeps the journal (in `target`'s tmp/failed-journals)
 /// to look at again.
-pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, String) {
+pub fn replay(image: &Image, journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
     let mut vm = picobox_runtime::boot(data(), image, &header.run, console).unwrap();
@@ -578,21 +578,27 @@ fn aside(path: &Path) -> PathBuf {
 
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`picobox_oci::ours`: /dev, /proc, and /etc's two files), with its metadata.
-pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<ImageFile> {
+pub fn image_of(name: &str, files: &[(&str, Content)]) -> Image {
     let ours = picobox_oci::ours::file(data()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
-/// An image of `layers` (oldest first): them, then their metadata, at
+/// The named test image with one more layer above init.
+pub fn image_with(base: &str, name: &str, files: &[(&str, Content)]) -> Image {
+    let (_, Image { mut layers, .. }) = picobox_oci::image(data(), &reference(base)).unwrap();
+    layers.push(layer_of(name, files));
+    with_meta(name, layers)
+}
+
+/// An image of `layers` (oldest first) with metadata at
 /// `target`'s images/<BUILD>/<name>.meta, as the store makes an image's
 /// (but `aside`).
-pub fn with_meta(name: &str, mut layers: Vec<ImageFile>) -> Vec<ImageFile> {
+pub fn with_meta(name: &str, layers: Vec<ImageFile>) -> Image {
     let path = images().join(format!("{name}.meta"));
     let aside = aside(&path);
     picobox_oci::write_meta(&aside, &layers).unwrap();
     fs::rename(&aside, &path).unwrap();
-    layers.push(ImageFile::open(&path).unwrap());
-    layers
+    Image { layers, meta: ImageFile::open(&path).unwrap() }
 }
 
 /// Where `vm`'s writable guest memory (the kernel's part and RAM) is in

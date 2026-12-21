@@ -8,7 +8,7 @@ use super::registry::{Parent, remove_gone};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
 use super::{Env, Snapshot, name_of};
 use super::{pidfd, private_file, random_hex};
-use crate::ImageFile;
+use crate::Image;
 use crate::checkpoint::Checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::record::Recorder;
@@ -26,10 +26,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
 
-/// A run planned: its image's layers, and its header.
-pub(super) type Planned = (Vec<ImageFile>, Header);
+/// A planned run's image and header.
+pub(super) type Planned = (Image, Header);
 
-/// As `docker run`: the image's layers and a run of it, whose config
+/// As `docker run`: the image and a run of it, whose config
 /// decides the command (with `opts`' arguments and entrypoint over it), the
 /// environment, and the directory; of the image `store::local` found (its
 /// manifest's digest and its layers). The command may be empty: an
@@ -88,7 +88,7 @@ pub fn memory_size(size: &str) -> Result<u64, Box<dyn Error>> {
 /// branches and snapshots end with the owner too (`Server::owner`).
 pub fn run(
     data: &Path,
-    image: &[ImageFile],
+    image: &Image,
     mut header: Header,
     opts: Run,
     owner: Option<u32>,
@@ -238,7 +238,7 @@ impl Saved<'_> {
             if !header.run.serve {
                 return Err("not a live environment's journal".into());
             }
-            store::local_layers(data, &header.image)
+            store::local_image(data, &header.image)
         };
         let (header, state, end, is_branch) = match checkpoint {
             None => {

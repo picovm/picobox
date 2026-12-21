@@ -23,13 +23,11 @@ use tests_common::{Captured, Piped, boot, image, kb, reference, smaps, test_run}
 /// 300,000 more): the host backs the inode table only where it is used.
 #[test]
 fn an_idle_shell_is_small() {
-    use tests_common::{Content, layer_of, with_meta};
+    use tests_common::{Content, image_with};
     let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
     let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
-    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
-    layers.pop(); // its metadata, for one with the files too
-    layers.push(layer_of("many", &files));
-    let mut vm = boot(&with_meta("many", layers), &test_run(&["sh"], &["PATH=/bin"], "/"));
+    let image = image_with("busybox", "many", &files);
+    let mut vm = boot(&image, &test_run(&["sh"], &["PATH=/bin"], "/"));
     assert_eq!(picobox_runtime::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load: when it fails, say where.
@@ -296,12 +294,9 @@ fn held_after_waiting(ms: u64) -> usize {
 /// The layer is read from disk afresh (its cache dropped).
 #[test]
 fn a_second_layer_is_mapped_in_2_mib_pages() {
-    use tests_common::{BUILD, Content, layer_of, with_meta};
-    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
-    layers.pop(); // its metadata, for one with the file too
+    use tests_common::{BUILD, Content, image_with};
     let big = vec![b'x'; 8 << 20];
-    layers.push(layer_of("aligned", &[("big", Content::File(&big, 0o644))]));
-    let image = with_meta("aligned", layers);
+    let image = image_with("busybox", "aligned", &[("big", Content::File(&big, 0o644))]);
     let path = tests_common::target().join("images").join(BUILD).join("aligned.layer");
     let file = File::open(path).unwrap();
     file.sync_all().unwrap();

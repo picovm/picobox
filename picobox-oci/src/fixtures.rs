@@ -4,8 +4,8 @@
 use crate::sha256;
 use picobox_abi::image::{Inode, Meta};
 use picobox_abi::{HUGE_PAGE_SIZE, PAGE_SIZE};
-use picobox_runtime::ImageFile;
 use picobox_runtime::image::blob;
+use picobox_runtime::{Image, ImageFile};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -110,9 +110,8 @@ pub struct Mapped<'a> {
 }
 
 impl<'a> Mapped<'a> {
-    pub fn new(files: &'a [ImageFile]) -> Mapped<'a> {
-        let (meta, blocks) = files.split_last().unwrap();
-        Mapped { meta: Meta::new(meta), blocks }
+    pub fn new(files: &'a Image) -> Mapped<'a> {
+        Mapped { meta: Meta::new(&files.meta), blocks: &files.layers }
     }
 
     /// The blocks from byte `off` to its layer's end, counted from the

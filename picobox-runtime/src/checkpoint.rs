@@ -90,13 +90,13 @@ impl Checkpoint {
 
     /// Map the saved pages privately over fresh guest memory. A branch
     /// can keep using its mapping after the checkpoint name is removed.
-    pub fn read(&mut self, data: &Path, image: &[crate::ImageFile]) -> io::Result<VmState> {
+    pub fn read(&mut self, data: &Path, image: &crate::Image) -> io::Result<VmState> {
         crate::host_has_kernel_features().map_err(io::Error::other)?;
         let input = &mut self.input;
         let mut cpu = [0; size_of::<Cpu>()];
         input.read_exact(&mut cpu)?;
         let cpu = Cpu::from_bytes(&cpu);
-        let mut memory = Memory::new(self.header.run.ram, &crate::image(data, image)?)?;
+        let mut memory = Memory::new(self.header.run.ram, &image.for_vm(data)?)?;
         let (extents, mut offset) = table(input)?;
         for (at, pages) in extents {
             let len = pages * PAGE;

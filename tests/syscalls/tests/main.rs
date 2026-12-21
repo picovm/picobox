@@ -5,7 +5,7 @@
 //! FIXTURE under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use picobox_runtime::ImageFile;
+use picobox_runtime::Image;
 use picobox_runtime::journal::Header;
 use picobox_runtime::record::Recorder;
 use picobox_vmm::Exit;
@@ -66,9 +66,8 @@ fn run_in_vm_with(name: &str, args: &[&str]) -> Outcome {
 
 /// An image with the program `name` (`in_vm`) and FIXTURE.
 /// Built once a process, so a test never rewrites a mapped image.
-fn image(name: &str) -> &'static [ImageFile] {
-    static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Vec<ImageFile>>>> =
-        Mutex::new(BTreeMap::new());
+fn image(name: &str) -> &'static Image {
+    static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Image>>> = Mutex::new(BTreeMap::new());
     let once = {
         let mut built = BUILT.lock().unwrap();
         *built.entry(name.into()).or_insert_with(|| Box::leak(Box::default()))

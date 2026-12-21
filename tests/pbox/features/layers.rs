@@ -4,7 +4,7 @@
 //! Dockerfile (`pbox build`), and an image's USER.
 
 use picobox_abi::image::{Meta, ROOT};
-use picobox_runtime::ImageFile;
+use picobox_runtime::Image;
 use picobox_vmm::Exit;
 use std::collections::HashMap;
 use std::fs;
@@ -15,7 +15,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use tests_common::{Outcome, PATH, image, reference, served, vm, vm_console, with_meta};
 
-fn busybox() -> &'static [ImageFile] {
+fn busybox() -> &'static Image {
     image(&reference("busybox"))
 }
 
@@ -28,8 +28,8 @@ fn busybox() -> &'static [ImageFile] {
 fn layers_in_the_kernel() {
     use tests_common::{Content::*, layer_of};
     let (_, image) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
-    // Its one layer and ours (not its metadata): the test's go between.
-    let mut files = image.into_iter();
+    // Its one layer and ours: the test's go between.
+    let mut files = image.layers.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let l1 = layer_of(
         "kernel-1",
@@ -113,7 +113,7 @@ fn layers_in_the_kernel() {
 /// File-reading applets see the image.
 #[test]
 fn busybox_files() {
-    let (meta, layers) = busybox().split_last().unwrap();
+    let Image { meta, layers } = busybox();
     let meta = Meta::new(meta);
     // The image's top directories, the kernel's /proc among them.
     let root = meta.children(&meta.inodes[ROOT as usize]);
@@ -138,8 +138,7 @@ fn busybox_files() {
 /// glibc's readdir skips); small, as git keeps 32 bits of them.
 #[test]
 fn inode_numbers_are_meta_inodes() {
-    let (meta, _) = busybox().split_last().unwrap();
-    let meta = Meta::new(meta);
+    let meta = Meta::new(&busybox().meta);
     let at = |dir, name: &str| {
         let children = meta.children(dir);
         &children[meta.search(children, name.as_bytes()).unwrap()]
@@ -242,7 +241,7 @@ fn a_layer_made_again_leaves_the_mapped_one() {
 fn boot_files() {
     use tests_common::{Content::*, layer_of};
     let (_, image) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
-    let mut files = image.into_iter();
+    let mut files = image.layers.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
     let layers = with_meta("boot-dev", vec![busybox, dev, ours]);
@@ -284,9 +283,7 @@ fn an_ancestor_s_name_is_not_searched_for() {
 /// mapped as `a_mapped_file_s_path_is_not_searched_for` says: the same
 /// lines, at a cost within 1%.
 fn maps_cost_alike(path: &str) {
-    use tests_common::{Content::File, layer_of, vm_instructions};
-    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("python")).unwrap();
-    layers.pop(); // its metadata: ours is made below
+    use tests_common::{Content::File, image_with, vm_instructions};
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
     let files = names.iter().map(|n| (&n[..], File(b"", 0o644)));
@@ -294,16 +291,14 @@ fn maps_cost_alike(path: &str) {
     let files: Vec<_> = files.chain([(&big[..], page), (&small[..], page)]).collect();
     // Each test its own image: the two run at once in this binary.
     let name = format!("maps-dirs-{}", path.replace('/', "-"));
-    layers.push(layer_of(&name, &files));
-    let layers = with_meta(&name, layers);
+    let image = image_with("python", &name, &files);
     let script = "import mmap, os, sys
 fds = [os.open(path, os.O_RDONLY) for path in (sys.argv[1], '/etc/passwd')]
 maps = [mmap.mmap(fds[i % 2], 4096 * (1 - i % 2), prot=mmap.PROT_READ) for i in range(500)]
 for _ in range(4):
     lines = open('/proc/self/maps').read().count(sys.argv[1])
 print(lines)";
-    let run =
-        |path: &str| vm_instructions(&layers, &["python3", "-c", script, &format!("/{path}")]);
+    let run = |path: &str| vm_instructions(&image, &["python3", "-c", script, &format!("/{path}")]);
     let (big, small) = (run(&big), run(&small));
     let Some(((big, big_n), (small, small_n))) = big.zip(small) else { return };
     assert_eq!((&big.output[..], &big.exit), ("250\n", &Exit::Code(0)));
@@ -318,11 +313,8 @@ print(lines)";
 /// and shows the move back.
 #[test]
 fn an_ancestor_s_kept_name_follows_its_renames() {
-    use tests_common::{Content::File, layer_of};
-    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("python")).unwrap();
-    layers.pop(); // its metadata: ours is made below
-    layers.push(layer_of("ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]));
-    let layers = with_meta("ancestor-renames", layers);
+    use tests_common::{Content::File, image_with};
+    let image = image_with("python", "ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]);
     let script = "import os
 fd = os.open('/top/zz/sub/f', os.O_RDONLY)
 link = lambda: print(os.readlink(f'/proc/self/fd/{fd}'))
@@ -334,7 +326,7 @@ link()
 os.rmdir('/top/zz')
 os.rename('/top/yy', '/top/zz')
 link()";
-    let out = vm(&layers, &["python3", "-c", script]);
+    let out = vm(&image, &["python3", "-c", script]);
     let expected = "/top/zz/sub/f\n/top/yy/sub/f\n/top/yy/sub/f\n/top/zz/sub/f\n";
     assert_eq!((&out.output[..], out.exit), (expected, Exit::Code(0)));
 }
@@ -367,14 +359,10 @@ print(f.read().count('/dev/zero (deleted)'))";
 /// one set, even empty, is kept.
 #[test]
 fn init_adds_docker_s_defaults() {
-    use tests_common::{Content::*, layer_of};
+    use tests_common::{Content::*, image_with};
     let env_with = |name: &str, passwd: &[u8], env: &[&str]| {
-        let (_, mut layers) =
-            picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
-        layers.pop(); // its metadata, for one with the file too
-        layers.push(layer_of(name, &[("etc/passwd", File(passwd, 0o644))]));
-        let layers = with_meta(name, layers);
-        vm_console(&layers, &["/bin/env"], env, "/", None).0.output
+        let image = image_with("busybox", name, &[("etc/passwd", File(passwd, 0o644))]);
+        vm_console(&image, &["/bin/env"], env, "/", None).0.output
     };
     let second =
         b"nobody:x:65534:65534::/nonexistent:/bin/false\nadmin:x:0:0::/home/admin:/bin/sh\n";
@@ -397,9 +385,7 @@ fn init_adds_docker_s_defaults() {
 /// Docker's; found nowhere, 127.
 #[test]
 fn path_search_rules() {
-    use tests_common::{Content::*, layer_of};
-    let (_, mut layers) = picobox_oci::image(tests_common::data(), &reference("busybox")).unwrap();
-    layers.pop(); // its metadata, for one with the files too
+    use tests_common::{Content::*, image_with};
     let files = [
         ("first/hello", File(b"#!/bin/sh\necho first $0\n", 0o755)),
         ("second/hello", File(b"#!/bin/sh\necho second $0\n", 0o755)),
@@ -409,11 +395,10 @@ fn path_search_rules() {
         ("slash/hello", Symlink("/second/hello/")),
         ("link", Symlink("first")),
     ];
-    layers.push(layer_of("path-search", &files));
-    let layers = with_meta("path-search", layers);
+    let image = image_with("busybox", "path-search", &files);
     let run = |cmd: &str, path: &str, cwd: &str| {
         let env = [&format!("PATH={path}")[..]];
-        vm_console(&layers, &[cmd], &env, cwd, None)
+        vm_console(&image, &[cmd], &env, cwd, None)
     };
     let skipped = "/missing:/plain:/dir:/dangling:/slash:/link:/second";
     assert_eq!(run("hello", skipped, "/").0.output, "first /link/hello\n");
@@ -426,7 +411,7 @@ fn path_search_rules() {
     assert_eq!(run("/plain/hello", "/first", "/").0.exit, Exit::Code(126));
     assert_eq!(run("nowhere", "/missing:/first", "/").0.exit, Exit::Code(127));
     let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
-    let exe = vm_console(&layers, &["readlink", "/proc/self/exe"], &env, "/", None).0;
+    let exe = vm_console(&image, &["readlink", "/proc/self/exe"], &env, "/", None).0;
     assert_eq!((&exe.output[..], exe.exit), ("/bin/readlink\n", Exit::Code(0)));
 }
 

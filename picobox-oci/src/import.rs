@@ -101,9 +101,9 @@ mod tests {
     use picobox_abi::image::{
         Dirent, Inode, Meta, ROOT, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, key,
     };
-    use picobox_runtime::ImageFile;
     use picobox_runtime::image::{blob, resolve};
     use picobox_runtime::store::{layer_path, meta_path, stored_files};
+    use picobox_runtime::{Image, ImageFile};
     use serde_json::json;
     use std::collections::HashMap;
     use std::fs;
@@ -167,7 +167,7 @@ mod tests {
     }
 
     /// An image's files: its layers' blocks and its metadata.
-    struct View(Vec<ImageFile>);
+    struct View(Image);
 
     impl View {
         fn base(&self) -> Mapped<'_> {
@@ -293,12 +293,16 @@ mod tests {
         let tars = [small("a"), small("b")];
         let manifest = put_image(&dir, &tars, GZIP).unwrap();
         let opened = || {
-            let layers = crate::layers(&dir, &manifest).unwrap();
-            layers.iter().map(|l| (l.path.clone(), fs::read(&l.path).unwrap())).collect::<Vec<_>>()
+            let image = crate::layers(&dir, &manifest).unwrap();
+            let read = |f: ImageFile| {
+                let bytes = f.to_vec();
+                (f.path, bytes)
+            };
+            (image.layers.into_iter().map(read).collect::<Vec<_>>(), read(image.meta))
         };
         let merging = opened();
         let paths: Vec<_> = tars.iter().map(|tar| layer_path(&dir, &crate::sha256(tar))).collect();
-        let layers: Vec<_> = merging[..2].iter().map(|(path, _)| path.clone()).collect();
+        let layers: Vec<_> = merging.0[..2].iter().map(|(path, _)| path.clone()).collect();
         assert_eq!(layers, paths, "the layers out of order");
         assert_eq!(opened(), merging);
         fs::remove_dir_all(&dir).unwrap();
@@ -325,10 +329,14 @@ mod tests {
         let img = build("layers", GZIP, &layers).unwrap();
         let again = build("layers-again", GZIP, &layers).unwrap();
         let bytes = |files: &[ImageFile]| files.iter().map(|f| f.to_vec()).collect::<Vec<_>>();
-        let [(meta, layers), (meta_again, layers_again)] =
-            [&img, &again].map(|v| v.0.split_last().unwrap());
-        assert!(bytes(layers) == bytes(layers_again), "converting twice gives different layers");
-        assert!(meta[..] == meta_again[..], "writing the metadata twice gives different metadata");
+        assert!(
+            bytes(&img.0.layers) == bytes(&again.0.layers),
+            "converting twice gives different layers"
+        );
+        assert!(
+            img.0.meta[..] == again.0.meta[..],
+            "writing the metadata twice gives different metadata"
+        );
         let root = ["bin", "dev", "etc", "opaque", "pbox-init", "proc", "sys"]; // and ours
         assert_eq!(img.names(&[]), root);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);

@@ -222,7 +222,7 @@ pub(super) fn replay(data: &Path, flags: &[&str], file: &str) -> Result<(), Box<
     let started = Instant::now();
     let journal = journal::read(file.as_ref())?;
     let (header, _) = journal::parse(&journal)?;
-    let image = store::local_layers(data, &header.image)?;
+    let image = store::local_image(data, &header.image)?;
     let vm = picobox_runtime::boot(data, &image, &header.run, console)?;
     let host = Replay::new(Terminal { console, stdin: false }, &journal)?;
     run_to_exit(vm, host, observers, started, |host| host.finish().map(drop))

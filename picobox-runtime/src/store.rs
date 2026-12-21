@@ -42,10 +42,10 @@
 //! (names.lock), held only for that and for `gc`. A version is a
 //! directory, so `gc` removes an older one's files at once.
 
-use crate::ImageFile;
 use crate::image::{
     blob, digest, lock_names, named, names, qualified, read_json, resolve, sha256_hex, write_names,
 };
+use crate::{Image, ImageFile};
 use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsString;
@@ -113,8 +113,8 @@ pub fn install(tmp: &Path, path: &Path) -> io::Result<()> {
 }
 
 /// An image in the store: its manifest's digest (hex) and our files of
-/// it, mapped (`layers`).
-pub type Stored = (String, Vec<ImageFile>);
+/// it, mapped.
+pub type Stored = (String, Image);
 
 /// `image`, if `reference` is here with all our files of it
 /// (`stored_files`): `pbox`'s, which pulls, converts and writes nothing
@@ -164,16 +164,12 @@ pub fn layer_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box
     Ok(files.collect::<io::Result<_>>()?)
 }
 
-/// Our files of the image of manifest `hex`, mapped in the order the VMM
-/// lays them out: `layer_files`, then its metadata; None if one isn't
-/// here. A pull, load or build writes them all before it names the image
-/// (picobox-oci's `layers`); a format's bump or a new init leaves them to
-/// write again.
-pub fn stored_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
-    let Some(mut files) = layer_files(data, hex)? else { return Ok(None) };
+/// A pull, load or build writes all files before it names the image.
+/// A format change or a new init can leave some missing.
+pub fn stored_files(data: &Path, hex: &str) -> Result<Option<Image>, Box<dyn Error>> {
+    let Some(layers) = layer_files(data, hex)? else { return Ok(None) };
     let Some(meta) = if_there(ImageFile::open(&meta_path(data, hex)))? else { return Ok(None) };
-    files.push(meta);
-    Ok(Some(files))
+    Ok(Some(Image { layers, meta }))
 }
 
 /// The image of manifest `hex`'s files (`stored_files`), or an error
@@ -181,7 +177,7 @@ pub fn stored_files(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Bo
 /// digest alone, so `pbox` pulls nothing for it. The run that recorded a
 /// journal had them all; one missing (our layer after a new init) is a
 /// gc's, or a journal of another build's, which can't replay true anyway.
-pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
+pub fn local_image(data: &Path, hex: &str) -> Result<Image, Box<dyn Error>> {
     match stored_files(data, hex) {
         Ok(Some(files)) => Ok(files),
         Ok(None) => Err(format!(
@@ -400,7 +396,7 @@ mod tests {
 
     /// An image named here with a layer not converted, or without its
     /// metadata, is not `pbox`'s to run (`local`: None, so a run has `pbox-oci` pull it), nor to
-    /// replay or restore (`local_layers`: an error saying to pull it).
+    /// replay or restore (`local_image`: an error saying to pull it).
     #[test]
     fn a_layer_not_converted_is_not_local() {
         let data = std::env::temp_dir().join(format!("pbox-local-{}", process::id()));
@@ -415,7 +411,7 @@ mod tests {
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
         assert!(layer_files(&data, &hex).unwrap().is_none());
         assert!(local(&data, "localhost/half").unwrap().is_none());
-        let error = local_layers(&data, &hex).err().unwrap().to_string();
+        let error = local_image(&data, &hex).err().unwrap().to_string();
         assert!(error.contains("files for this pbox build are missing: pbox pull it"), "{error}");
         // Its layers all converted, its metadata isn't written here.
         fs::write(layer_path(&data, &blob_hex), b"blocks").unwrap();
@@ -687,7 +683,7 @@ mod tests {
             include_str!("../../picobox-oci/src/merge.rs"),
             include_str!("../../picobox-oci/src/ours.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "e00107fd4e3964cd"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "41ecb3ac3194ee0d"));
         assert_eq!((META, digest(&meta).as_str()), (41, "a9de18b09f48e4ed"));
     }
 

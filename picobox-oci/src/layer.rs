@@ -97,8 +97,8 @@ impl Manifest {
     /// and its files, mapped.
     pub fn store(&mut self, data: &Path) -> Result<Stored, Box<dyn Error>> {
         let hex = self.put(data)?;
-        let layers = crate::layers(data, &hex)?;
-        Ok((hex, layers))
+        let image = crate::layers(data, &hex)?;
+        Ok((hex, image))
     }
 
     /// Its config and manifest stored, each by its digest, its metadata not

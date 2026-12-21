@@ -21,7 +21,6 @@ mod registry;
 
 pub use builder::{Changeset, Kind, LayerBuilder, Node};
 
-use picobox_runtime::ImageFile;
 use picobox_runtime::image::{
     Reference, Version, blob, edit_names, is_complete, is_here, lock_names, name, read_json,
     resolve, sha256_hex,
@@ -29,6 +28,7 @@ use picobox_runtime::image::{
 use picobox_runtime::store::{
     Stored, changeset, if_there, layer_files, layer_path, meta_path, write_aside,
 };
+use picobox_runtime::{Image, ImageFile};
 use registry::fetch;
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
@@ -211,8 +211,8 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
         Some(hex) => hex,
         None => pull(data, reference)?,
     };
-    let layers = layers(data, &hex)?;
-    Ok((hex, layers))
+    let image = layers(data, &hex)?;
+    Ok((hex, image))
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
@@ -221,7 +221,7 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
 /// or build writes them before it names the image, and `local` after a
 /// `META` bump or a new init. An image with a layer of a type that is no tar (nor ours)
 /// is refused: a raw disk's first zeros convert as an empty tar does.
-pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
+pub fn layers(data: &Path, hex: &str) -> Result<Image, Box<dyn Error>> {
     let manifest = read_json(data, hex)?;
     for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
         let media_type = descriptor["mediaType"].as_str().unwrap_or("");
@@ -233,13 +233,12 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> 
     }
     ours::file(data)?;
     let gone = || format!("image sha256:{hex}: a layer is gone: pull it again");
-    let mut files = layer_files(data, hex)?.ok_or_else(gone)?;
+    let layers = layer_files(data, hex)?.ok_or_else(gone)?;
     let meta = meta_path(data, hex);
     if !meta.exists() {
-        write_meta(&meta, &files)?;
+        write_meta(&meta, &layers)?;
     }
-    files.push(ImageFile::open(&meta)?);
-    Ok(files)
+    Ok(Image { layers, meta: ImageFile::open(&meta)? })
 }
 
 /// Write to `path` the metadata of `layers` (their blocks, oldest first), from

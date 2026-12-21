@@ -10,7 +10,8 @@ Each converted layer consists of two files:
   symlinks, whiteouts).
 
 An image's changesets are merged once into a binary **metadata** file that the
-kernel reads in place. Each VM maps the metadata and layer blocks into guest
+kernel reads in place. The runtime's `Image` holds the ordered block files
+in `layers` and the merged metadata in `meta`. Each VM maps the metadata and layer blocks into guest
 memory at fixed bases (`META`, `LAYERS`), with each layer aligned to a 2 MiB
 boundary. Nothing is unpacked per run, and VMs share one copy of each layer's
 blocks in the host page cache across all images.
