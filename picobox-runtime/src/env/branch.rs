@@ -50,7 +50,7 @@ impl Snapshot {
     /// address let go.
     pub(super) fn of(state: VmState, outside: Outside) -> (Snapshot, Server) {
         let Recorder { host: live, header, journal, .. } = outside;
-        let Live { source: mut server, net, .. } = live;
+        let Live { source: mut server, net } = live;
         let listeners = net.listen_at.is_some().then(|| net.listeners());
         server.held = None;
         let source = BranchState { header, journal, index: server.index, listeners };
@@ -200,8 +200,7 @@ impl Launch {
         }
         server.held = held;
         server.index = index;
-        let mut live = Live::new(server);
-        live.net = net;
+        let live = Live { source: server, net };
         let mut outside: Outside = Recorder { host: live, out: None, header, journal };
         if let Some(original) = &outside.journal {
             let mut path = PathBuf::from(&original.name);

@@ -133,7 +133,7 @@ Every guest-supplied number that indexes or addresses host memory is bounds-chec
 | Site | Guest-supplied value | Validation |
 |---|---|---|
 | `hypercall` | Port write length | `request_len`: 4-byte write, `REQUEST_HEAD..=(REQUEST_HEAD + MAX_SEND)`. |
-| `Responder::respond` (`CONTROL` `RECV`) | `arg` (max bytes) | `decode`: `<= MAX_RECV`. |
+| `Responder::respond` (`CONTROL` `RECV`) | `arg` (max bytes) | `decode`: `<= MAX_RECV`. `HostIo::stdin` writes directly into that slice of the response. |
 | `live.rs` `send` (`TO`) | Destination `sockaddr` | `decode`: within request payload, valid `sockaddr_in`/`sockaddr_in6`. |
 | `live.rs` `recv` | `arg` (max bytes) | `decode`: `<= MAX_RECV` (fits in response area after datagram sender). |
 | `live.rs` `poll` | `(channel, events)` pairs | `decode`: whole pairs, `1..=MAX_CHANNELS`, each `CONTROL` or `Channel`. |

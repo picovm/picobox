@@ -49,8 +49,8 @@ pub enum Input {
 pub trait HostIo {
     /// What the guest sends out on `channel` (`Responder::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin into `buf` for a RECV on CONTROL, at once: `NoneYet` for
-    /// nothing yet only from a source with a `stdin_fd`.
+    /// Write only the bytes reported by `Input::Read` into the guest response.
+    /// Never block. Only sources with a `stdin_fd` may return `NoneYet`.
     fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Input> {
         Ok(Input::Read(0))
     }
@@ -73,15 +73,11 @@ pub trait HostIo {
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
-    /// What a RECV on CONTROL reads stdin into before copying it to guest
-    /// memory, which is faster than a pipe's read straight into it. Kept
-    /// across calls, so it is zeroed once.
-    stdin: Vec<u8>,
 }
 
 impl<S> Live<S> {
     pub fn new(source: S) -> Self {
-        Live { source, net: Net::default(), stdin: vec![0; MAX_RECV] }
+        Live { source, net: Net::default() }
     }
 }
 
@@ -116,12 +112,11 @@ impl<S: HostIo> Responder for Live<S> {
             return Ok(Answer { response, len, stop: false });
         };
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
-        let len = match self.source.stdin(&mut self.stdin[..most])? {
+        let len = match self.source.stdin(&mut data[..most])? {
             Input::Read(len) => len,
             Input::NoneYet => return Ok(Answer { response: none_yet, len: 0, stop: false }),
             Input::Pause => return Ok(Answer { response: none_yet, len: 0, stop: true }),
         };
-        data[..len].copy_from_slice(&self.stdin[..len]);
         let response = Response::to(&call, len as i64, self.source.now()?);
         Ok(Answer { response, len, stop: false })
     }
