@@ -674,8 +674,7 @@ fn a_killed_build_leaves_no_environment() {
     assert!(!server().is_empty(), "no server of the RUN's");
     build.kill().unwrap();
     build.wait().unwrap();
-    // The server ends with the build (its parent-death signal), its
-    // command with it: well before `sleep 30` would end.
+    // The owner pidfd wakes the server waiting for the command.
     let deadline = Instant::now() + Duration::from_secs(20);
     while !left.pids().is_empty() || !server().is_empty() {
         let pids = (left.pids(), server());

@@ -23,7 +23,8 @@ fn rust_client() {
         return;
     }
     let dir = picobox::data_dir();
-    let kept = Run { image: reference("busybox"), ..Run::default() }.start().unwrap().keep();
+    let kept =
+        Run { image: reference("busybox"), ..Run::default() }.start().unwrap().keep().unwrap();
     let pid = kept.status().unwrap().pid;
     let name = kept.name().to_owned();
     drop(kept);
@@ -68,7 +69,7 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     let found = Env::open(data(), &name).unwrap();
     let dropped = found.branch().unwrap().name().to_owned();
     let snapshot = found.snapshot().unwrap().name().to_owned();
-    let kept = found.branch().unwrap().keep().name().to_owned();
+    let kept = found.branch().unwrap().keep().unwrap().name().to_owned();
     drop(found);
     assert!(Env::open(data(), &dropped).is_err(), "a dropped copy runs");
     assert!(picobox::Snapshot::open(data(), &snapshot).is_err(), "a dropped snapshot is held");

@@ -43,16 +43,13 @@ pub struct Server {
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
     pub(super) index: u64,
-    /// With an owner (`Options::owner`), a pidfd of the process that
-    /// started it (a copy inherits its original's): readable once the owner
-    /// has ended, and then the server ends too.
+    /// The owner's pidfd, inherited by each copy and readable on owner exit.
     pub(super) owner: Option<OwnedFd>,
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
-    /// the owner's pidfd (`waits`).
+    /// the owner's pidfd.
     pub(super) wait: OwnedFd,
     /// What a command's wait polls: one epoll, kept across commands,
-    /// holding the running command's client alone (`watch`), so an exec
-    /// opens no fd. Empty once its client is let go.
+    /// holding the owner's pidfd and the current client (`watch`).
     command_wait: OwnedFd,
     /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
@@ -76,10 +73,17 @@ impl Server {
         owner: Option<OwnedFd>,
         image: String,
     ) -> io::Result<Self> {
+        let owner_fd = owner.as_ref().map(AsRawFd::as_raw_fd);
+        // Each copy needs its own waits because fork shares epoll instances.
+        let fd = listener.as_raw_fd();
+        let wait = match owner_fd {
+            Some(owner) => epoll(&[fd, owner])?,
+            None => epoll(&[fd])?,
+        };
         Ok(Server {
             image,
-            wait: waits(&listener, owner.as_ref())?,
-            command_wait: epoll(&[], 0)?,
+            wait,
+            command_wait: epoll(owner_fd.as_slice())?,
             owner,
             listener,
             path: Some(path),
@@ -94,7 +98,7 @@ impl Server {
         })
     }
 
-    /// Whether the owner (`Options::owner`) has ended.
+    /// Whether the owner has ended.
     pub(super) fn is_orphaned(&self) -> bool {
         self.owner.as_ref().is_some_and(|owner| is_readable(owner.as_raw_fd(), 0))
     }
@@ -234,7 +238,8 @@ impl Server {
             if !*writing {
                 break;
             }
-            if !is_readable(self.command_wait.as_raw_fd(), 0) {
+            // The owner alone can wake command_wait. Read only a ready client.
+            if !is_readable(client.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
             self.input.resize(end, 0);
@@ -368,7 +373,7 @@ enum Command {
     /// all it was given. Not queued behind that: a RECV's end could cut it
     /// in two, and `exited` drop the second part.
     Gone,
-    /// SIGKILL given, its end awaited (`command_wait` empty, never readable).
+    /// SIGKILL given, its end awaited. Only the owner can now wake the wait.
     Cancelled,
 }
 
@@ -394,6 +399,7 @@ impl HostIo for Server {
         if self.remaining == 0 {
             let next = match &self.command {
                 Command::Idle => self.ask()?,
+                _ if self.is_orphaned() => Some(Input::Read(0)),
                 Command::For { .. } => self.take_from_client()?,
                 Command::Cancelled => Some(Input::NoneYet),
                 Command::Gone => {
@@ -490,21 +496,9 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
     process::exit(if done.is_err() { 1 } else { 0 })
 }
 
-/// An epoll of `listener` and, if any, the owner's pidfd: what a server's
-/// idle wait polls, as the VMM's wait polls a single `stdin_fd`. Each copy
-/// makes its own (a fork shares an epoll with its original).
-fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
-    let fd = listener.as_raw_fd();
-    let events = libc::EPOLLIN as u32;
-    match owner {
-        Some(owner) => epoll(&[fd, owner.as_raw_fd()], events),
-        None => epoll(&[fd], events),
-    }
-}
-
 /// `epoll_of`, its -errno an `io::Error`.
-fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
-    epoll_of(fds, events).map_err(|e| io::Error::from_raw_os_error(-e as i32))
+fn epoll(fds: &[i32]) -> io::Result<OwnedFd> {
+    epoll_of(fds, libc::EPOLLIN as u32).map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }
 
 /// Destroying a VM takes ~10 ms (KVM waits for RCU grace periods), so a

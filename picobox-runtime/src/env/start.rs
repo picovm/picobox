@@ -138,7 +138,7 @@ fn serve_live((vm, host): (Vm, Outside)) -> ! {
 }
 
 /// Both modes print the server name once ready. Child serves in the
-/// launcher and ends with its parent. Detached forks a background server
+/// launcher and watches its parent. Detached forks a background server
 /// that can optionally follow another process.
 pub enum ServerMode {
     Child(u32),
@@ -225,9 +225,13 @@ fn start_server<T>(
     };
     let owner = match start {
         ServerMode::Child(pid) => {
-            end_with(pid)?;
-            let state = prepare(Some(pidfd(pid)?))
-                .map_err(|e| format!("the environment didn't start: {e}"))?;
+            let owner = pidfd(pid)?;
+            // Check after opening the pidfd in case the starter's pid was reused.
+            if std::os::unix::process::parent_id() != pid {
+                return Err("its starter has ended".into());
+            }
+            let state =
+                prepare(Some(owner)).map_err(|e| format!("the environment didn't start: {e}"))?;
             let_go(Some(name_of(path)))?;
             serve(state)
         }
@@ -302,19 +306,6 @@ fn let_go(name: Option<&str>) -> io::Result<()> {
         // SAFETY: stdio's fds, which std's handles go on using: now
         // /dev/null, a file as good as the terminal they replace.
         unsafe { libc::dup2(null.as_raw_fd(), fd) };
-    }
-    Ok(())
-}
-
-/// End this process when `starter`, its parent, ends:
-/// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
-/// the check, so a starter that ended in between is seen. Its copies, which
-/// a fork clears it in, watch the starter instead (`Server::owner`).
-fn end_with(starter: u32) -> io::Result<()> {
-    // SAFETY: no memory involved.
-    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
-    if std::os::unix::process::parent_id() != starter {
-        return Err(io::Error::other("its starter has ended"));
     }
     Ok(())
 }

@@ -103,7 +103,7 @@ stop goes directly over the VM socket. No helper starts per file.
 
 ### Module functions
 
-- `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, timeout=None) -> Env`: starts an environment (mirroring `pbox run -d`) that ends with this Python process. `memory` accepts bytes or size strings like `"8g"`. `publish=False` is `--no-publish`; by default the environment gets a loopback address of its own. With no arguments, `entrypoint=""` skips both the image entrypoint and its default command. Use this for an agent that only calls `exec`. The environment stays alive without a placeholder process such as `sleep infinity`. If startup exceeds `timeout` seconds, the spawned `pbox` process is killed and `picobox.Timeout` is raised.
+- `picobox.run(image, args=[], *, memory=, publish=, journal=, name=, entrypoint=, console=, timeout=None) -> Env`: starts an environment (mirroring `pbox run -d`) owned by this Python process. `memory` accepts bytes or size strings like `"8g"`. `publish=False` is `--no-publish`; by default the environment gets a loopback address of its own. With no arguments, `entrypoint=""` skips both the image entrypoint and its default command. Use this for an agent that only calls `exec`. The environment stays alive without a placeholder process such as `sleep infinity`. If startup exceeds `timeout` seconds, the spawned `pbox` process is killed and `picobox.Timeout` is raised.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
@@ -130,14 +130,14 @@ stop goes directly over the VM socket. No helper starts per file.
 
 ### Lifecycle and installation
 
-Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including branches and snapshots from files) pass `--end-with` so environments, snapshots, and their branches terminate automatically if the Python process exits or crashes. Branches outlive the environment or snapshot they were branched from while still ending with the Python process. A handle from `run`, `branch`, `branches` or `snapshot` also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
+Starting an environment spawns `pbox` (located beside the module, or on `PATH`) rather than forking Python, avoiding deadlocks in multithreaded processes. Starts (including branches and snapshots from files) pass `--end-with` to watch the Python process through a pidfd. Branches can outlive their source. Owner exit wakes servers waiting for requests or command input. A blocked startup or a guest that never returns to the control channel can outlive the owner. See [server lifecycle](environments.md#server-lifecycle-and-ownership). A handle from `run`, `branch`, `branches` or `snapshot` also stops its environment or snapshot once Python drops it, in the process that made it only. In a process forked from the maker (`os.fork`), such a handle's `stop` and `with` do nothing either, so a child can't end its parent's environments.
 
 A forked child can run commands on an inherited handle. Passing `timeout`
 to its `exec` raises `ValueError` before submission because a timeout
 stops the whole environment. Use `env.branch()` in the child for a copy
-that the child can stop. The branch still ends when the original owner exits.
+that the child can stop. The branch still watches the original owner.
 
-A server lives as long as the Python process, whichever thread started it
+The server watches the Python process whichever thread started it
 and whether or not the main thread has returned. A signal handler's
 exception during a start, a branch or a snapshot leaves no server running.
 How the client does both is in

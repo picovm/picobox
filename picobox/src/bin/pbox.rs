@@ -61,9 +61,9 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps" | "ls"] => envs::ps(data),
         // Snapshots and branches
-        ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.keep().name()),
+        ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.keep()?.name()),
         ["branch", name] if let Ok(source) = picobox::open(data, name) => {
-            envs::print_copy(&source.branch()?.keep())
+            envs::print_copy(&source.branch()?.keep()?)
         }
         ["branch", journal, "--at", n, owner @ ..] => {
             let start = Detached(envs::end_with(owner)?);

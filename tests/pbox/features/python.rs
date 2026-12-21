@@ -336,14 +336,13 @@ with picobox.run(image, journal=os.path.join(root, "journal")) as vm:
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
-/// A Python process that started an environment and is killed leaves no
-/// `pbox` running: its server ends with it (PR_SET_PDEATHSIG), even
-/// mid-command, and so do its branches, snapshots, and restores. The
-/// socket and record the killed server left go at the next request.
+/// Idle servers and those waiting for command input wake when their
+/// owner dies, even if the command client is a different process.
 #[test]
 fn an_environment_ends_with_its_starter() {
     let script = r#"
 import os, sys, time, picobox
+threads = len(os.listdir("/proc/self/task"))
 journal = os.path.join(sys.argv[3], "journal")
 env = picobox.run(sys.argv[1], journal=journal)
 names = [env.name]
@@ -359,9 +358,8 @@ if sys.argv[2] == "restored":
     copies = [restored, restored.branch(), replayed, replayed.branch()]
     copies.extend([picobox.branch(checkpoint), picobox.branch(journal, at=index)])
     names = [copy.name for copy in copies]
+assert len(os.listdir("/proc/self/task")) == threads
 print(os.getpid(), *names, flush=True)
-if sys.argv[2] == "busy":
-    env.exec(["sh", "-c", "while :; do :; done"])  # killed mid-command
 time.sleep(600)
 "#;
     for copies in ["none", "busy", "copies", "restored"] {
@@ -383,12 +381,26 @@ time.sleep(600)
         assert_eq!(names.len(), expected, "{line}");
         let started = Killing(pids_with(&["--end-with", *pid]));
         assert_eq!(started.0.len(), names.len(), "{:?}", started.0);
+        // Keep stdin open in a separate client so its hangup cannot end the command.
+        let client = matches!(copies, "busy" | "copies").then(|| {
+            let mut exec = tests_common::command(tests_common::pbox());
+            exec.args(["exec", "-i", names[0], "sh", "-c", "echo ready; cat"]);
+            exec.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut client = exec.spawn().unwrap();
+            let mut ready = String::new();
+            BufReader::new(client.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+            assert_eq!(ready, "ready\n");
+            client
+        });
         starter.kill().unwrap(); // SIGKILL
         starter.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while let Some(left) = started.0.iter().find(|&&server| is_running(server)) {
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
+        }
+        if let Some(mut client) = client {
+            client.wait().unwrap();
         }
         let run = tests_common::data().join("run");
         for name in names {
@@ -488,7 +500,7 @@ print("ok")
 }
 
 /// Python's main thread returning leaves an environment to the threads
-/// still using it: Linux ends a server with the thread that spawned it.
+/// still using it. The server follows the process through its pidfd.
 #[test]
 fn an_environment_outlives_the_main_thread() {
     let script = r#"

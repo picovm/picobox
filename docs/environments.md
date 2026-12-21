@@ -30,8 +30,11 @@ once the VM is ready. The server detaches immediately so callers reading
 
 Passing `--end-with <pid>` (used by the Python binding and `pbox build` `RUN`
 steps) ties an environment—and every branch and snapshot derived from it—to
-that owner process. When the owner exits, the environment and its descendants
-terminate immediately, even mid-command. `pbox replay <journal> --at`,
+that owner process. Every server watches the same process through a pidfd.
+Owner exit wakes an idle server or one waiting for command input. At the
+next control read, init sees EOF. A snapshot exits at its request wait.
+This is cooperative. A guest spinning without a control read, a blocked
+host operation or an unfinished replay can outlive its owner. `pbox replay <journal> --at`,
 `pbox branch <journal> --at` or `<file>`, and `pbox restore <file>` accept
 `--end-with` as well; without it, a snapshot lives until explicitly stopped.
 
@@ -47,7 +50,7 @@ directly or depend on `picobox` with `default-features = false` to skip
 building those tools. The default features build both binaries.
 
 `Run::start`, `branch(path, at)` and `snapshot(path, at)` start servers
-via `pbox api` on PATH, which end with this process. Pass `None` for a
+via `pbox api` on PATH with this process as owner. Pass `None` for a
 checkpoint or `Some(index)` for a journal.
 
 A handle knows whether its process made the server. One from a start, a
@@ -55,13 +58,13 @@ branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
 it if it doesn't take the stop, and reaping it if it is a child. In a
 process forked from the maker it stops nothing. `Source::keep` leaves the
 server running instead, as `pbox branch` and `pbox snapshot` do. A kept
-child is reaped by its spawning thread once it exits. A handle
+direct child gets a waiter thread at `keep` to reap it on exit. This
+operation returns an error if the waiter cannot start. A handle
 found by name (`Env::open`) stops its server only by `Source::stop`.
 
-For every owned start, the client spawns the server on a thread it keeps
-alive until the server exits (`picobox-client/src/start.rs`). Linux sends
-the parent-death signal when the spawning thread exits. The client kills
-and reaps the server on timeout or interruption, including during replay.
+The calling thread spawns the server directly and can return or exit
+while the environment runs. The client kills and reaps the child on
+startup timeout or interruption, including during replay.
 
 The server side lives in `picobox_runtime::env`. It boots, records,
 forks and resumes VMs. A single-threaded launcher can serve the VM
@@ -138,7 +141,7 @@ When a client stops an environment with `pbox stop`:
    (KVM waits for RCU) once it has: a caller waiting on the server's pid
    (`pbox build`'s steps) waits for the answer alone.
 
-If a server dies abruptly (`SIGKILL`, OOM killer, or `--end-with` owner exit),
+If a server dies abruptly (`SIGKILL` or OOM killer),
 its socket and record remain on disk until the next client request (which
 cleans them up and returns "no such environment"), `pbox ps`, or a bare
 `pbox gc` ([images.md](images.md)). Its `.console` log is left intact for

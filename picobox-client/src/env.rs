@@ -3,7 +3,7 @@
 use crate::is_readable;
 use crate::protocol::{message, read_message, reply, request};
 use crate::registry::{Listing, listed, name_of, remove_gone};
-use crate::start::{Launched, threads};
+use crate::start::threads;
 use std::ffi::CString;
 use std::io::{self, Write};
 use std::mem;
@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Child};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -53,7 +53,7 @@ enum Ownership {
     /// A copy forked by a live environment or a snapshot.
     Detached,
     /// This process's child, to reap too.
-    Child(Launched),
+    Child(Child),
     Stopped,
 }
 
@@ -81,8 +81,8 @@ impl Socket {
         Ok(Socket { path, file, opener: process::id(), ownership: Mutex::new(ownership) })
     }
 
-    pub(super) fn adopt(&self, launched: Launched) {
-        *self.ownership.lock().unwrap() = Ownership::Child(launched);
+    pub(super) fn adopt(&self, child: Child) {
+        *self.ownership.lock().unwrap() = Ownership::Child(child);
     }
 
     /// A forked process borrows the server. Never take a lock inherited held.
@@ -94,21 +94,18 @@ impl Socket {
         (!matches!(*ownership, Ownership::Borrowed)).then_some(ownership)
     }
 
-    fn release(&self, next: Ownership) -> Ownership {
-        self.owned().map_or(Ownership::Borrowed, |mut s| mem::replace(&mut *s, next))
-    }
-
     fn stop(&self, owned_only: bool) -> io::Result<()> {
-        match self.release(Ownership::Stopped) {
+        let owner = self.owned().map(|mut s| mem::replace(&mut *s, Ownership::Stopped));
+        match owner.unwrap_or(Ownership::Borrowed) {
             Ownership::Stopped => Err(missing(&self.path)),
             Ownership::Borrowed if owned_only => Ok(()),
             Ownership::Borrowed | Ownership::Detached => self.ask_stop(),
-            Ownership::Child(mut launched) => {
+            Ownership::Child(mut child) => {
                 let stopped = self.ask_stop();
                 if stopped.is_err() {
-                    let _ = launched.child.kill();
+                    let _ = child.kill();
                 }
-                let _ = launched.child.wait();
+                let _ = child.wait();
                 stopped
             }
         }
@@ -153,8 +150,7 @@ impl Socket {
             if e.kind() != io::ErrorKind::ConnectionRefused {
                 return e;
             }
-            // No server listens on it: stopped, or killed (SIGKILL, as
-            // `end_with`'s), its files then still there.
+            // An abruptly killed server can leave its socket behind.
             let _ = remove_gone(&self.path);
             missing(&self.path)
         })
@@ -270,16 +266,28 @@ pub trait Source {
         self.socket().stop(true)
     }
 
-    /// It, left running when dropped. One `Run::start` started still ends
-    /// with this process.
-    fn keep(self) -> Self
+    /// Leave it running when dropped. Its owner pidfd stays the same.
+    /// Fails if a direct child's waiter thread cannot start.
+    fn keep(self) -> io::Result<Self>
     where
         Self: Sized,
     {
-        if let Ownership::Child(launched) = self.socket().release(Ownership::Borrowed) {
-            let _ = launched.spawner.send(launched.child);
+        if let Some(mut owner) = self.socket().owned() {
+            if let Ownership::Child(child) = &*owner {
+                // Keep ownership until a waiter exists. A pidfd alone cannot reap a child.
+                let pid = child.id() as libc::pid_t;
+                std::thread::Builder::new().spawn(move || {
+                    // SAFETY: wait only for this child, without a status buffer.
+                    while unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) } == -1 {
+                        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                            break;
+                        }
+                    }
+                })?;
+            }
+            *owner = Ownership::Borrowed;
         }
-        self
+        Ok(self)
     }
 
     /// Whether this process made it, so stops it.
@@ -293,7 +301,7 @@ pub trait Source {
     #[doc(hidden)]
     fn threads(&self) -> String {
         match self.socket().owned().as_deref() {
-            Some(Ownership::Child(launched)) => threads(launched.child.id()),
+            Some(Ownership::Child(child)) => threads(child.id()),
             _ => String::new(),
         }
     }

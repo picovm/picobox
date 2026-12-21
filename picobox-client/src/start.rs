@@ -1,5 +1,5 @@
 //! Starting an environment or a snapshot: a `pbox` process asked for one,
-//! which ends with this process.
+//! which watches this process through a pidfd.
 
 use crate::{Check, Env, Snapshot, Source, Waiting, data_dir};
 use serde::{Deserialize, Serialize};
@@ -8,8 +8,6 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
-use std::sync::mpsc::{self, Sender};
-use std::thread;
 use std::time::{Duration, Instant};
 
 /// Settings for a live environment. The image supplies omitted defaults.
@@ -44,15 +42,6 @@ pub enum Request {
     Snapshot { path: String, at: Option<usize> },
 }
 
-/// A `pbox` asked for a server.
-pub(crate) struct Launched {
-    pub(crate) child: Child,
-    /// Hand a kept child back to its spawning thread to reap. Linux ends
-    /// a server with the thread that spawned it (PR_SET_PDEATHSIG), and a
-    /// caller's may end before the server should.
-    pub(crate) spawner: Sender<Child>,
-}
-
 /// How a kind of server is opened by name: `Env::open`, `Snapshot::open`.
 type Open<S> = fn(&Path, &str) -> io::Result<S>;
 
@@ -65,16 +54,16 @@ impl Request {
         open: Open<S>,
     ) -> io::Result<S> {
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
-        let mut launched = self.launch(Command::new(pbox))?;
+        let mut child = self.launch(Command::new(pbox))?;
         // Only the socket name goes to stdout. A diagnostic can fill stderr
         // before the child closes stdout, so drain stderr first.
-        let stderr = launched.child.stderr.take().unwrap();
-        let stdout = launched.child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
         let ready = Waiting::new(deadline, check).readable(stderr.as_raw_fd()).map_err(|why| {
             if why.kind() == io::ErrorKind::TimedOut
                 && let Some(limit) = limit
             {
-                let threads = threads(launched.child.id());
+                let threads = threads(child.id());
                 let limit = limit.as_secs_f64();
                 return io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}"));
             }
@@ -88,44 +77,35 @@ impl Request {
         if let Ok((name, why)) = &reply
             && name.is_empty()
         {
-            let _ = launched.child.wait();
+            let _ = child.wait();
             let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
             return Err(io::Error::other(why.to_owned()));
         }
         let source =
             reply.and_then(|(name, _)| open(&data_dir(), name.trim())).inspect_err(|_| {
-                let _ = launched.child.kill();
-                let _ = launched.child.wait();
+                let _ = child.kill();
+                let _ = child.wait();
             })?;
-        source.socket().adopt(launched);
+        source.socket().adopt(child);
         Ok(source)
     }
 
     /// `pbox` spawned and sent this.
-    fn launch(self, mut pbox: Command) -> io::Result<Launched> {
+    fn launch(self, mut pbox: Command) -> io::Result<Child> {
         let request = serde_json::to_string(&self)?;
         pbox.args(["api", "--end-with"]).arg(process::id().to_string());
         pbox.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (spawned, child) = mpsc::channel();
-        let (spawner, kept) = mpsc::channel::<Child>();
-        thread::Builder::new().spawn(move || {
-            let _ = spawned.send(pbox.spawn());
-            if let Ok(mut child) = kept.recv() {
-                let _ = child.wait();
-            }
-        })?;
         let failed = |e| io::Error::other(format!("pbox not started: {e}"));
-        let mut child = child.recv().unwrap().map_err(failed)?;
+        let mut child = pbox.spawn().map_err(failed)?;
         // One that has ended already says why on stderr.
         let _ = writeln!(child.stdin.take().unwrap(), "{request}");
-        Ok(Launched { child, spawner })
+        Ok(child)
     }
 }
 
 impl Run {
     /// Start an environment with the `pbox` on PATH, stopped when dropped.
-    /// It ends with this process either way: `pbox run -d` starts one that
-    /// doesn't.
+    /// The server watches this process at control waits, even after `keep`.
     pub fn start(self) -> io::Result<Env> {
         Request::Run(self).start(Path::new("pbox"), None, None, Env::open)
     }

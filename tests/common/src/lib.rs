@@ -736,8 +736,7 @@ pub fn detached(args: &[&str]) -> Command {
 
 /// The name `cmd`, a `pbox run -d --end-with` this process, prints once its
 /// environment is up. Its server is waited for by one thread for all
-/// (`reap`), so a stopped one leaves no zombie; it ends with the thread
-/// that started it (PR_SET_PDEATHSIG), which must outlive its use.
+/// (`reap`), so a stopped one leaves no zombie.
 pub fn served(cmd: &mut Command) -> String {
     let mut child = cmd.stdout(process::Stdio::piped()).spawn().unwrap();
     let mut name = String::new();
