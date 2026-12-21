@@ -183,19 +183,34 @@ pub struct Saved<'a> {
     pub at: Option<usize>,
 }
 
+/// Replaying has already created the KVM VM a branch needs.
+#[expect(clippy::large_enum_variant, reason = "one temporary on the host stack per start")]
+enum Loaded {
+    Running(Vm),
+    Frozen(VmState),
+}
+
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
     pub fn branch(self, data: &Path, start: Start) -> Result<Env, Box<dyn Error>> {
         let path = saved_socket(data, "sock")?;
         let ready = |owner| {
-            let (mut dest, snapshot) = self.load(data, owner, &path)?;
+            let (mut dest, source, loaded) = self.load(data, owner, &path)?;
+            let vm = match loaded {
+                Loaded::Running(mut vm) => {
+                    // Replay can leave a whole installation's scratch space resident.
+                    vm.memory.give_back(libc::MADV_DONTNEED);
+                    vm
+                }
+                Loaded::Frozen(state) => state.resume()?,
+            };
             let name = Path::new(self.file)
                 .file_name()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
                 .to_string_lossy()
                 .into_owned();
-            dest.parent = Some(Parent { name, index: snapshot.index });
-            dest.branch(snapshot)
+            dest.parent = Some(Parent { name, index: source.index });
+            dest.branch(vm, source)
         };
         start_server(&path, start, ready, serve_live)?;
         Ok(Env::open(data, name_of(&path))?)
@@ -205,7 +220,15 @@ impl Saved<'_> {
     pub fn snapshot(self, data: &Path, start: Start) -> Result<Snapshot, Box<dyn Error>> {
         let path = saved_socket(data, "snap")?;
         let ready = |owner| {
-            let (dest, snapshot) = self.load(data, owner, &path)?;
+            let (dest, source, loaded) = self.load(data, owner, &path)?;
+            let state = match loaded {
+                Loaded::Running(mut vm) => {
+                    let cpu = vm.prepare_fork()?;
+                    vm.into_state(cpu)
+                }
+                Loaded::Frozen(state) => state,
+            };
+            let snapshot = branch::Snapshot { state, source };
             Ok((snapshot, dest.bind(None, &[])?))
         };
         start_server(&path, start, ready, |(snapshot, server)| -> ! {
@@ -219,7 +242,7 @@ impl Saved<'_> {
         data: &Path,
         owner: Option<OwnedFd>,
         path: &Path,
-    ) -> Result<(branch::Launch, branch::Snapshot), Box<dyn Error>> {
+    ) -> Result<(branch::Launch, branch::Source, Loaded), Box<dyn Error>> {
         let file = self.file;
         let (file, checkpoint, n) = if let Some(at) = self.at {
             let file = absolute(file)?;
@@ -240,31 +263,31 @@ impl Saved<'_> {
             }
             store::local_image(data, &header.image)
         };
-        let (header, state, end, is_branch) = match checkpoint {
+        let (header, loaded, end, is_branch) = match checkpoint {
             None => {
                 let recorded = journal::read_from(file.as_ref(), 0)?;
                 let (header, events) = journal::parse(&recorded.bytes)?;
                 let image = live_image(&header)?;
                 let vm = crate::boot(data, &image, &header.run, false)?;
                 let replay = Replay::from_events(Quiet, events, 0, recorded.bytes.len() as u64);
-                let (state, end) = replay_to(vm, replay, n)?;
-                (header, state, end, recorded.is_branch)
+                let (loaded, end) = replay_to(vm, replay, n)?;
+                (header, loaded, end, recorded.is_branch)
             }
             Some(mut checkpoint) => {
                 let image = live_image(&checkpoint.header)?;
                 let state = checkpoint.read(data, &image)?;
-                let (state, end) = if checkpoint.index < n {
+                let (loaded, end) = if checkpoint.index < n {
                     let suffix = journal::read_from(file.as_ref(), checkpoint.journal.end)?;
                     let end = checkpoint.journal.end + suffix.bytes.len() as u64;
                     let replay =
                         Replay::from_events(Quiet, &suffix.bytes, checkpoint.index as usize, end);
                     replay_to(state.resume()?, replay, n)?
                 } else {
-                    (state, checkpoint.journal.end)
+                    (Loaded::Frozen(state), checkpoint.journal.end)
                 };
                 // A boot checkpoint can supply the prefix of a branch.
                 let inherited = !Path::new(&file).ends_with(&checkpoint.journal.name);
-                (checkpoint.header, state, end, inherited || checkpoint.journal.is_branch)
+                (checkpoint.header, loaded, end, inherited || checkpoint.journal.is_branch)
             }
         };
         let image = format!("sha256:{}", header.image);
@@ -273,7 +296,7 @@ impl Saved<'_> {
         let journal = Some(Prefix { name: file, end, is_branch });
         // Restores get an address of their own but inherit no host listeners.
         let listeners = Some(Vec::new());
-        Ok((dest, branch::Snapshot { state, header, journal, index: n, listeners }))
+        Ok((dest, branch::Source { header, journal, index: n, listeners }, loaded))
     }
 }
 
@@ -342,7 +365,7 @@ fn replay_to(
     mut vm: Vm,
     replay: Replay<'_, Quiet>,
     n: u64,
-) -> Result<(VmState, u64), Box<dyn Error>> {
+) -> Result<(Loaded, u64), Box<dyn Error>> {
     let mut replay = replay.until(n as usize);
     if n != 0 {
         match crate::run(&mut vm, &mut replay) {
@@ -351,8 +374,7 @@ fn replay_to(
             Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
         }
     }
-    let cpu = vm.prepare_fork()?;
-    Ok((vm.into_state(cpu), replay.end()))
+    Ok((Loaded::Running(vm), replay.end()))
 }
 
 /// A child serves in this process. Only a detached start forks and

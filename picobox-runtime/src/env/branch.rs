@@ -25,6 +25,11 @@ use std::path::{Path, PathBuf};
 /// memory (`checkpoint.rs`), and what its branches listen at.
 pub(super) struct Snapshot {
     pub(super) state: VmState,
+    pub(super) source: Source,
+}
+
+/// The recording and listeners a new environment inherits.
+pub(super) struct Source {
     /// The run from boot, and its journal as far as the VM had gone (none
     /// for a run recorded to no file), each branch's journal a branch of it.
     pub(super) header: Header,
@@ -48,7 +53,8 @@ impl Snapshot {
         let Live { source: mut server, net, .. } = live;
         let listeners = net.listen_at.is_some().then(|| net.listeners());
         server.held = None;
-        let snapshot = Snapshot { state, header, journal, index: server.index, listeners };
+        let source = Source { header, journal, index: server.index, listeners };
+        let snapshot = Snapshot { state, source };
         (snapshot, server)
     }
 }
@@ -89,14 +95,15 @@ impl Fork {
         let console = server.console.take();
         drop(server);
         let launch = |kind| -> io::Result<Launch> {
-            let parent = Parent { name: name_of(&path).to_owned(), index: snapshot.index };
+            let parent = Parent { name: name_of(&path).to_owned(), index: snapshot.source.index };
             let path = path.with_file_name(format!("{}.{kind}", random_hex(6)?));
             Ok(Launch { path, parent: Some(parent), image, owner, console })
         };
         match self {
             Self::Branch(_) => {
-                let made =
-                    launch("sock").map_err(Into::into).and_then(|dest| dest.branch(snapshot));
+                let made = launch("sock")
+                    .map_err(Into::into)
+                    .and_then(|dest| dest.branch(snapshot.state.resume()?, snapshot.source));
                 tell(client, made.as_ref().map(|(_, outside)| outside.host.source.name()));
                 drop(named);
                 let (vm, outside) = made?;
@@ -127,8 +134,8 @@ impl Fork {
 /// recorded environment has one.
 fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn Error>> {
     use std::os::unix::fs::OpenOptionsExt;
-    let journal =
-        snapshot.journal.as_ref().ok_or("only a recorded environment has a checkpoint")?;
+    let Snapshot { state, source } = snapshot;
+    let journal = source.journal.as_ref().ok_or("only a recorded environment has a checkpoint")?;
     let name = std::str::from_utf8(name)?;
     if name.is_empty() || name.contains('/') {
         return Err(format!("{name:?}: a checkpoint's name is a file name").into());
@@ -144,7 +151,7 @@ fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn 
     let dir = Path::new(&path).parent().expect("a journal's full path");
     let nameless = File::options().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(dir);
     let mut out = nameless.map_err(|e| format!("{}: {e}", dir.display()))?;
-    checkpoint::write(&mut out, &snapshot.header, journal, snapshot.index, &snapshot.state)?;
+    checkpoint::write(&mut out, &source.header, journal, source.index, state)?;
     // Its fd's link in /proc, followed, names the file itself.
     let from = CString::new(format!("/proc/self/fd/{}", out.as_raw_fd()))?;
     let here = libc::AT_FDCWD;
@@ -173,13 +180,11 @@ impl Launch {
             .inspect_err(|_| remove_own(&self.path))
     }
 
-    /// Both in-memory and file-backed branches resume the CPU, bind their
-    /// own listeners and continue the journal from the frozen prefix.
-    pub fn branch(self, snapshot: Snapshot) -> Result<(Vm, Outside), Box<dyn Error>> {
-        let Snapshot { state, header, journal, index, listeners } = snapshot;
+    /// Bind the branch's listeners and continue its recording.
+    pub fn branch(self, vm: Vm, source: Source) -> Result<(Vm, Outside), Box<dyn Error>> {
+        let Source { header, journal, index, listeners } = source;
         let mut net = Net::default();
         let (held, unreachable) = listen_again(&mut net, listeners);
-        let vm = state.resume()?;
         let name = name_of(&self.path).to_owned();
         let console = self.path.with_extension("console");
         let mut server = self.bind(net.listen_at, &unreachable)?;

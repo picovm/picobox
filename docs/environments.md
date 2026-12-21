@@ -320,9 +320,10 @@ and `from <source> at <index>` for copies).
 A new environment comes either from an image (`pbox run -d`) or from branching
 a live environment, a snapshot, a checkpoint (`pbox branch <file>`), or a
 journal at an index (`pbox branch <journal> --at <index>`). The last two
-load the saved state directly into the new server. They use the same
-checkpoint mapping or replay as a retained snapshot and resume the same
-way as an in-memory branch. No snapshot server is started.
+load the saved state directly into the new server. A branch from a
+checkpoint resumes the frozen CPU. A branch that replays events keeps
+the KVM VM that reached the requested index and continues recording
+from there. Only a retained snapshot needs to freeze the replayed VM.
 
 Names are random hex strings unless specified via `pbox run -d --name` (names
 empty, containing `/`, or with whitespace at either end are rejected). Picobox

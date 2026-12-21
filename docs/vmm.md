@@ -114,7 +114,7 @@ The hypercall design keeps the host/guest interface minimal:
 
 - **Socket-level networking** ([design.md](design.md)): `DIAL` through `POLL` map directly to host socket operations; `EDGE` tracks `EPOLLET` edge events via a per-socket `epoll` ([network.md](network.md)). Guest-to-guest connections to a guest's own listener stay entirely inside the guest.
 - **Unified I/O and journaling**: Boot channels (`STDOUT`, `STDERR`, `CONSOLE`) use `SEND`; external inputs (every non-output response) are recorded in the journal uniformly. `CONTROL` reads return `-EAGAIN` when empty, letting the guest block in `POLL` on `HostIo::stdin_fd` while idle memory is reclaimed.
-- **No memory hypercall**: The kernel maintains per-2-MiB-page allocation counts in `HUGE_PAGES`. The host reclaims pages with count `0` while the vCPU is stopped—after 1 s idle in `POLL` (lazily via `MADV_FREE`, or `MADV_DONTNEED` for checkpoint-mapped pages) and before any branch or snapshot in `Vm::prepare_fork` (`MADV_DONTNEED`; [memory.md](memory.md)).
+- **No memory hypercall**: The kernel maintains per-2-MiB-page allocation counts in `HUGE_PAGES`. The host reclaims pages with count `0` while the vCPU is stopped—after 1 s idle in `POLL` (lazily via `MADV_FREE`, or `MADV_DONTNEED` for checkpoint-mapped pages) and when freezing a VM in `Vm::prepare_fork` or continuing a replay as a live branch (`MADV_DONTNEED`; [memory.md](memory.md)).
 
 ### Validation and security
 
