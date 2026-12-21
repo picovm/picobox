@@ -122,9 +122,7 @@ extern "C" fn kmain() -> ! {
     task::init(fd::init());
 
     // Our init, pid 1, takes no arguments: CONTROL says what to run.
-    let init = [b"/", picobox_abi::INIT_NAME.as_bytes()].concat();
-    let argv = vec![init.clone()];
-    let loaded = exec::exec(&init, argv, &[]).expect("pbox-init missing or not executable");
+    let loaded = exec::init().expect("pbox-init missing or not executable");
     arch::enter_user(&loaded.expect("pbox-init's segments don't fit the address space"))
 }
 

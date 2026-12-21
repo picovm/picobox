@@ -157,6 +157,11 @@ The kernel talks to the VMM through `hypercall.rs`: `hypercall::call` encodes an
 - **Validation and placement**: checks ELF validity, architecture, and `PATH_MAX` on `PT_INTERP` before discarding the old address space (`ENOEXEC` on failure). `exec::load_range` validates segment bounds, file offsets, and alignment; a mapping failure past the point of no return kills the process with `SIGSEGV`, matching Linux.
 - **Demand-paged loading**: each `PT_LOAD` segment is mapped directly from the file with its permissions (pages fault in on first touch). Tail bytes of the last file page are zeroed when `.bss` starts mid-page (skipped on read-only segments). Overlapping pages take the later segment's mapping. If `PT_INTERP` is present (typically `ld.so`), it is mapped below the stack and runs first to perform dynamic linking with normal syscalls.
 
+Exec packs each of the argument and environment lists into a buffer of
+NUL-terminated strings. It counts the strings as it reads them, copies each
+buffer to the new stack and fills in the pointers. The address space keeps
+the argument bytes for `/proc/<pid>/cmdline`, shared across fork.
+
 The initial user stack contains `argv`, `envp`, and `auxv` (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`, and `AT_MINSIGSTKSZ` set to `signal::MAX_FRAME_SIZE`, 1,362 bytes, so glibc's `ld.so` does not underestimate signal frame size from CPUID).
 
 Size limits match Linux: up to 128 KiB per argument or environment variable (4 KiB for paths), and up to 2 MiB total for `argv` + `envp` + pointers (`ARG_MAX`, one-quarter of the 8 MiB stack rlimit; exceeding it returns `E2BIG` before replacing the process).

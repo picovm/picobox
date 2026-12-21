@@ -32,7 +32,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let envp = user_strings(envp, &mut room)?;
     // Where the program couldn't be placed, the process is killed with
     // SIGSEGV, as on Linux.
-    let Some(started) = exec(uaccess::path(path)?, argv, &envp)? else {
+    let Some(started) = exec(uaccess::path(path)?, argv, envp)? else {
         task::end_process(SIGSEGV);
         return Ok(0);
     };
@@ -41,15 +41,23 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     Ok(0)
 }
 
+pub fn init() -> Result<Option<Regs>> {
+    let init = [b"/", picobox_abi::INIT_NAME.as_bytes()].concat();
+    let argv = [init.as_slice(), b"\0"].concat();
+    exec(&init, (argv, 1), (Vec::new(), 0))
+}
+
+// The stack needs the string count as well as the NUL-terminated bytes.
+type Args = (Vec<u8>, usize);
+
 /// Replace the current program with the one at `path` and return its
 /// first registers: its entry point and stack pointer. Errors come before
 /// the old program is gone. Returns None if the program can't be loaded
 /// at a point where Linux has already given the old one up (`load_range`),
 /// so the process dies.
-pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Option<Regs>> {
+fn exec(path: &[u8], (mut argv, mut argc): Args, (envp, envc): Args) -> Result<Option<Regs>> {
     let mut program = program_file(path)?;
-    let execfn = path.to_vec(); // AT_EXECFN's: a script's path, not its interpreter's
-    let mut found = execfn.clone();
+    let execfn = [path, b"\0"].concat(); // AT_EXECFN's: a script's path, not its interpreter's
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     for depth in 0.. {
@@ -58,18 +66,26 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
         }
-        let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
+        let line = line.split(|&b| b == b'\n' || b == 0).next().unwrap().trim_ascii();
         let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
             Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
             None => (line, None),
         };
-        let mut new = vec![interp.to_vec()];
-        new.extend(arg.map(<[u8]>::to_vec));
-        new.push(found.clone());
-        new.extend(argv.into_iter().skip(1)); // argv may be empty
-        argv = new;
+        // The first script replaces argv[0], even if argv was empty.
+        // Each later script already heads the argument list.
+        let (script, tail) = if depth == 0 {
+            let tail = argv.splitn(2, |&b| b == 0).nth(1).unwrap_or_default();
+            argc = argc.max(1);
+            (execfn.as_slice(), tail)
+        } else {
+            (&[][..], argv.as_slice())
+        };
+        argc += 1 + usize::from(arg.is_some());
+        argv = match arg {
+            Some(arg) => [interp, b"\0", arg, b"\0", script, tail].concat(),
+            None => [interp, b"\0", script, tail].concat(),
+        };
         program = program_file(interp)?;
-        found = interp.to_vec();
     }
     let elf = parse(&program.file).ok_or(ENOEXEC)?;
     let ld = match elf.interp.as_deref() {
@@ -99,7 +115,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries; with none, its base is 0.
     let ld_entry = ld.map(|ld| load_elf(&ld, ld_base).0);
-    let sp = build_stack(&argv, envp, &execfn, &elf, entry, phdr, ld_base);
+    let sp = build_stack((&argv, argc), (&envp, envc), &execfn, &elf, entry, phdr, ld_base);
     Ok(Some(Regs::new(ld_entry.unwrap_or(entry), sp)))
 }
 
@@ -121,7 +137,8 @@ fn exec_ids(vnode: &Vnode) {
 /// A NULL-terminated array of strings from the program (argv, envp), or
 /// none if the array is NULL. Each string and its pointer are taken from
 /// `room`, failing with E2BIG past it.
-fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
+fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Args> {
+    let mut count = 0;
     let mut strings = Vec::new();
     while ptr != 0 {
         let s = uaccess::read_struct::<u64>(ptr)?;
@@ -130,10 +147,17 @@ fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
         }
         let s = uaccess::cstr(s, MAX_ARG_STRLEN, E2BIG)?;
         *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
-        strings.push(s.to_vec());
+        // Use all the space in the heap's power-of-two size class.
+        let needed = strings.len() + s.len() + 1;
+        if needed > strings.capacity() {
+            strings.reserve_exact(needed.next_power_of_two() - strings.len());
+        }
+        strings.extend_from_slice(s);
+        strings.push(0);
+        count += 1;
         ptr += size_of::<u64>() as u64;
     }
-    Ok(strings)
+    Ok((strings, count))
 }
 
 /// The program file at `path`, if it is a regular file with an exec bit.
@@ -291,27 +315,19 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
 /// argc, then argv, envp, and auxv, each NULL-terminated, with the strings,
 /// `execfn` (AT_EXECFN), and the 16 AT_RANDOM bytes above them.
 fn build_stack(
-    argv: &[Vec<u8>],
-    envp: &[Vec<u8>],
+    (argv, argc): (&[u8], usize),
+    (envp, envc): (&[u8], usize),
     execfn: &[u8],
     elf: &Elf,
     entry: u64,
     phdr: u64,
     interp_base: u64,
 ) -> u64 {
-    let top = mm::STACK_TOP;
-    let random = top - 16;
+    let random = mm::STACK_TOP - 16;
     crate::pseudo::random(uaccess::bytes_mut(random, 16).unwrap());
-    // A string, NUL-terminated, at `at` on the stack just mapped (writable).
-    let put = |at: u64, s: &[u8]| {
-        let mem = uaccess::bytes_mut(at, s.len() + 1).unwrap();
-        mem[..s.len()].copy_from_slice(s);
-        mem[s.len()] = 0;
-    };
-    let execfn_at = random - execfn.len() as u64 - 1;
-    put(execfn_at, execfn);
-    let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
-    let mut str_at = execfn_at - strings as u64;
+    let execfn_at = random - execfn.len() as u64;
+    uaccess::write_struct(execfn_at, execfn).unwrap();
+    let mut str_at = execfn_at - (argv.len() + envp.len()) as u64;
     // The ids as exec's set-user-ID step left them.
     let cred = task::process().cred;
     let auxv = [
@@ -337,7 +353,7 @@ fn build_stack(
         (AT_MINSIGSTKSZ, crate::signal::MAX_FRAME_SIZE),
         (AT_NULL, 0),
     ];
-    let slots = 1 + (argv.len() + 1) + (envp.len() + 1) + 2 * auxv.len();
+    let slots = 1 + (argc + 1) + (envc + 1) + 2 * auxv.len();
     let sp = (str_at - slots as u64 * 8) & !15; // 16-byte aligned, as the ABI starts a program
     // The stack just mapped: writable.
     let words = uaccess::bytes_mut(sp, slots * 8).unwrap();
@@ -346,12 +362,15 @@ fn build_stack(
         words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());
         slot += 1;
     };
-    push(argv.len() as u64);
-    for list in [argv, envp] {
-        for s in list {
-            put(str_at, s);
+    push(argc as u64);
+    for mut bytes in [argv, envp] {
+        uaccess::write_struct(str_at, bytes).unwrap();
+        while !bytes.is_empty() {
             push(str_at);
-            str_at += s.len() as u64 + 1;
+            let string = core::ffi::CStr::from_bytes_until_nul(bytes).unwrap();
+            let len = string.to_bytes_with_nul().len();
+            str_at += len as u64;
+            bytes = &bytes[len..];
         }
         push(0);
     }

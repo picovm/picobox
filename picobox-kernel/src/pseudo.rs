@@ -270,14 +270,14 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
         b"maps" if mine => (S_IFREG | 0o444, Body::Proc(ProcNode::Maps)),
         b"fd" if mine => (S_IFDIR | 0o500, Body::Proc(ProcNode::Fd)),
         b"task" if mine => (S_IFDIR | 0o555, Body::Proc(ProcNode::Task)),
-        _ => return pid_text(p, space, name),
+        b"cmdline" => return text_file(space.map_or(&[], |s| &s.argv[..])),
+        _ => return pid_text(p, name),
     };
     Ok(new_vnode(mode, body))
 }
 
-/// /proc/<pid>'s cmdline, comm, stat, or status (`name`), of process `p`,
-/// whose space is `space` (none for a zombie), as a file of its text.
-fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<VnodeRef> {
+/// /proc/<pid>'s comm, stat, or status as a file of its text.
+fn pid_text(p: &task::Process, name: &[u8]) -> Result<VnodeRef> {
     let pid = p.pid;
     // Its first thread's name (once that has exited, another's, where
     // Linux keeps the first's; none once all have).
@@ -289,17 +289,7 @@ fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<Vn
     // A zombie, or else sleeping (ps's own too: no task asks).
     let state = if matches!(p.state, task::State::Zombie(_)) { 'Z' } else { 'S' };
     let (ppid, pgid, threads) = (p.ppid, p.pgid, task::threads_of(pid).count());
-    let argv = space.map_or(&[][..], |s| &s.argv[..]);
     let text = match name {
-        // Each argument ended by a NUL.
-        b"cmdline" => {
-            let mut text = Vec::new();
-            for arg in argv {
-                text.extend_from_slice(arg);
-                text.push(0);
-            }
-            text
-        }
         b"comm" => format!("{comm}\n").into_bytes(),
         // Linux's 52 fields, with those it counts given as 0 here.
         b"stat" => format!(

@@ -1056,3 +1056,21 @@ for expected, sender in [(b'x' * 8192, os.getpid()), (b'y', pid)]:
     let out = python(&format!("{FREE}{script}"));
     assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
 }
+
+/// A script replaces argv[0]. Each interpreter adds its own argument.
+/// Empty and non-UTF-8 arguments must survive both exec and /proc.
+#[test]
+fn exec_argument_bytes() {
+    let script = r##"import os, subprocess, sys
+for path, line in [('/tmp/q', b'#!/bin/echo a b\n'), ('/tmp/s', b'#!/tmp/q x y\0ignored\n')]:
+    open(path, 'wb').write(line)
+    os.chmod(path, 0o755)
+args = [b'foo', b'', b'\xff', b'']
+out = subprocess.check_output([b'wrong', *args], executable='/tmp/s')
+assert out == b'a b /tmp/q x y /tmp/s foo  \xff \n', out
+code = "import os, sys; assert os.environb[b'X'] == b'\\xff'; sys.stdout.buffer.write(open('/proc/self/cmdline', 'rb').read())"
+out = subprocess.check_output([sys.executable, '-S', '-c', code, *args], env={b'X': b'\xff'})
+assert out.endswith(b'\0' + b'\0'.join(args) + b'\0'), out"##;
+    let out = python(script);
+    assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
+}
