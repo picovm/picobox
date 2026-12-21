@@ -127,7 +127,7 @@ fn nearest_checkpoint(file: &str, n: u64) -> Result<Option<Checkpoint>, Box<dyn 
             break;
         }
         let header = journal::read_field(&mut File::open(path)?)?;
-        let journal::Origin::Branch(parent) = journal::origin(&header)? else { break };
+        let Some(parent) = journal::parent(&header)? else { break };
         // A branch can rewind before its own parent's fork.
         cut = cut.min(parent.end);
         if nearest.as_ref().is_some_and(|cp| cp.journal.end >= cut) {

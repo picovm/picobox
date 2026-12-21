@@ -1,7 +1,7 @@
 //! Journals: what a run took in, to replay it: the abi's messages to the
 //! guest in order, and nothing from it.
 //!
-//! First a header, its `Origin`, a length (u32) and the bytes: a
+//! First a header framed by its length (u32): a
 //! run from boot's `BOOT`, the image's name, NUL-ended, and the boot block
 //! the guest is handed first. A branch has its parent's kind, end (a
 //! u64) and filename. Then the events, each a response from outside
@@ -41,14 +41,7 @@ pub struct Prefix {
     pub(crate) is_branch: bool,
 }
 
-/// Where a journal starts: a run from boot, or a branch of its parent
-/// (its image and run its chain's first journal's, so not repeated).
-pub(crate) enum Origin {
-    Boot(Header),
-    Branch(Prefix),
-}
-
-/// An `Origin`'s tag, its frame's first byte.
+/// A header frame's first byte.
 const BOOT: u8 = 0;
 const BRANCH: u8 = 1;
 const NESTED: u8 = 2;
@@ -118,9 +111,9 @@ pub(crate) fn read_from(path: &Path, start: u64) -> Result<Recording, Box<dyn Er
             break;
         }
         let header = read_field(&mut file)?;
-        let (parent, base, offset) = match origin(&header)? {
-            Origin::Boot(_) => (None, 0, 0),
-            Origin::Branch(p) => (Some(p.name), p.end, 4 + header.len() as u64),
+        let (parent, base, offset) = match parent(&header)? {
+            None => (None, 0, 0),
+            Some(p) => (Some(p.name), p.end, 4 + header.len() as u64),
         };
         let available = base + (meta.len() - offset);
         let until = end.unwrap_or(available);
@@ -152,24 +145,20 @@ pub(crate) fn read_from(path: &Path, start: u64) -> Result<Recording, Box<dyn Er
 /// into its header and the responses after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
     let mut responses = journal;
-    let Origin::Boot(header) = origin(field(&mut responses)?)? else {
+    let Some(header) = boot_header(field(&mut responses)?) else {
         return Err("a branch's own file, not read whole".into());
     };
     Ok((header, responses))
 }
 
-/// A header frame's bytes (past its length) back into its `Origin`.
-pub(crate) fn origin(bytes: &[u8]) -> Result<Origin, Box<dyn Error>> {
+/// Follow the parent without decoding a root's command and environment.
+pub(crate) fn parent(bytes: &[u8]) -> Result<Option<Prefix>, Box<dyn Error>> {
     match bytes.split_first() {
-        Some((&BOOT, boot)) => Ok(Origin::Boot(header(boot))),
+        Some((&BOOT, _)) => Ok(None),
         Some((&tag @ (BRANCH | NESTED), branch)) => {
             let (end, name) = branch.split_first_chunk::<8>().unwrap();
             let name = String::from_utf8(name.to_vec()).unwrap();
-            Ok(Origin::Branch(Prefix {
-                name,
-                end: u64::from_le_bytes(*end),
-                is_branch: tag == NESTED,
-            }))
+            Ok(Some(Prefix { name, end: u64::from_le_bytes(*end), is_branch: tag == NESTED }))
         }
         _ => Err("not a journal".into()),
     }
@@ -184,10 +173,11 @@ fn entrypoint(command: control::Command<'_>) -> Exec {
     Exec { cwd, user, argv: take(argc), env: take(envc) }
 }
 
-/// A boot's header bytes (past its tag) back into its `Header`, its boot
+/// A boot frame back into its `Header`, its boot
 /// block by abi's `read_boot` (its run in the entrypoint's EXEC,
 /// CONTROL's first message).
-fn header(bytes: &[u8]) -> Header {
+pub(crate) fn boot_header(frame: &[u8]) -> Option<Header> {
+    let bytes = frame.strip_prefix(&[BOOT])?;
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let (boot, control) = read_boot(&bytes[nul + 1..]);
     let entry = control::Command::read(&control[control::HEAD..]).unwrap();
@@ -198,7 +188,7 @@ fn header(bytes: &[u8]) -> Header {
         ram: boot.ram,
         serve,
     };
-    Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run }
+    Some(Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run })
 }
 
 /// An event of a journal: a response and its data, or a POLL's own

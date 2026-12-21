@@ -17,7 +17,7 @@ Recording, replay, and the binary format live in `picobox-runtime/src/record.rs`
 `pbox run --journal FILE` writes a length-prefixed header followed by a stream
 of events:
 
-1. **Origin header (`Origin`):** Tagged with one of two kinds:
+1. **Origin header:** Tagged with one of two kinds:
    - **Boot header:** The image manifest digest plus the ABI boot block handed
      to the guest ([vmm.md](vmm.md): command, environment, working
      directory, boot wall-clock time, and RAM size). Its console flag, the

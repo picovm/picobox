@@ -1,11 +1,9 @@
 //! Checkpoints: a recorded environment's snapshot (`picobox_vmm::VmState`)
 //! as a file, written in one pass, to take a VM to another machine. In
 //! order:
-//! - two frames as a journal's header is (`Header::boot_frame`, `Prefix::branch_frame`): the journal so
-//!   far as a branch of it points at it (`Origin::Branch`; the checkpoint
-//!   is the file `<journal>.<name>.checkpoint` beside it), then the run's
-//!   boot origin (`Origin::Boot`: image digest and boot block), a branch's
-//!   too, since a restore reads no journal;
+//! - the journal prefix at this point (`Prefix::branch_frame`) and its
+//!   boot header (`Header::boot_frame`). Even a branch includes the image
+//!   digest and boot block so restore needs no journal reads.
 //! - the index (a u64: the events the VM had been given), the vCPU's state
 //!   (`Cpu`'s bytes), and the count of extents of guest memory (a u64),
 //!   each its guest physical address and page count (u64s);
@@ -21,7 +19,7 @@
 //! nearest checkpoint at or before the requested index. Checkpoints assume
 //! the same build.
 
-use crate::journal::{self, Header, Origin, Prefix};
+use crate::journal::{self, Header, Prefix};
 use picobox_abi::*;
 use picobox_vmm::{Cpu, Memory, VmState};
 use std::error::Error;
@@ -79,11 +77,10 @@ impl Checkpoint {
         let mut input = BufReader::new(file);
         // A checkpoint starts with both frames, a journal with one: one from
         // boot is refused here, a branch's at its first event.
-        let Origin::Branch(journal) = journal::origin(&journal::read_field(&mut input)?)? else {
-            return Err("not a checkpoint".into());
-        };
-        let run = journal::origin(&journal::read_field(&mut input)?)?;
-        let Origin::Boot(header) = run else { return Err("not a checkpoint".into()) };
+        let journal =
+            journal::parent(&journal::read_field(&mut input)?)?.ok_or("not a checkpoint")?;
+        let header =
+            journal::boot_header(&journal::read_field(&mut input)?).ok_or("not a checkpoint")?;
         let index = u64_of(&mut input)?;
         Ok(Checkpoint { input, header, journal, index })
     }

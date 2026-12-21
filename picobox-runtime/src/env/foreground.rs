@@ -44,10 +44,11 @@ impl Foreground {
     pub fn replay(self, data: &Path, file: &str, console: bool) -> Result<(), Box<dyn Error>> {
         let started = Instant::now();
         let journal = journal::read(file.as_ref())?;
-        let (header, _) = journal::parse(&journal)?;
+        let (header, events) = journal::parse(&journal)?;
         let image = store::local_image(data, &header.image)?;
         let vm = boot(data, &image, &header.run, console)?;
-        let host = Replay::new(Terminal { console, stdin: false }, &journal)?;
+        let terminal = Terminal { console, stdin: false };
+        let host = Replay::from_events(terminal, events, 0, journal.len() as u64);
         self.run_to_exit(vm, host, started, Replay::finish)
     }
 
