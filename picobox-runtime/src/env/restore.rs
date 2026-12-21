@@ -1,7 +1,7 @@
 //! Recover guest state and its journal position before binding a new server.
 
 use super::absolute;
-use super::branch::Source;
+use super::branch::BranchState;
 use crate::checkpoint::Checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::replay::Replay;
@@ -30,7 +30,7 @@ pub(super) enum Loaded {
 }
 
 impl Saved<'_> {
-    pub(super) fn load(&self, data: &Path) -> Result<(Loaded, Source), Box<dyn Error>> {
+    pub(super) fn load(&self, data: &Path) -> Result<(Loaded, BranchState), Box<dyn Error>> {
         let file = self.file;
         let (file, checkpoint, n) = if let Some(at) = self.at {
             let file = absolute(file)?;
@@ -81,7 +81,7 @@ impl Saved<'_> {
         let journal = Some(Prefix { name: file, end, is_branch });
         // Restores get an address of their own but inherit no host listeners.
         let listeners = Some(Vec::new());
-        Ok((loaded, Source { header, journal, index: n, listeners }))
+        Ok((loaded, BranchState { header, journal, index: n, listeners }))
     }
 }
 

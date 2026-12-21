@@ -4,7 +4,7 @@
 //! while smaps is read, as two VMs' mappings may merge (docs/memory.md).
 
 use picobox_abi::{Channel, Hypercall, Response};
-use picobox_runtime::Run;
+use picobox_runtime::BootConfig;
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
@@ -108,7 +108,7 @@ impl Responder for Idle {
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file\n";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
@@ -201,7 +201,7 @@ fn a_give_back_is_not_in_the_journal() {
 /// idle (`Idle`): the VM after, and the give-backs.
 fn give_back_in(ram: u64) -> (Vm, usize) {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let gave_back = run_and_idle(&mut vm, &dd(150));
     (vm, gave_back)
@@ -231,7 +231,7 @@ fn run_and_idle(vm: &mut Vm, programs: &str) -> usize {
 #[test]
 fn a_page_the_top_reached_in_part_goes_back() {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let mut host = Captured::lines(&[&format!("{}; echo $?\n", dd(151))]);
     assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
@@ -271,7 +271,7 @@ fn ram_pages_held(vm: &Vm) -> Vec<usize> {
 /// and its stdin's end come: what the host holds then, in MiB.
 fn held_after_waiting(ms: u64) -> usize {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let (host, mut commands) = Piped::new();
     commands.write_all(format!("{}; echo $?\n", dd(150)).as_bytes()).unwrap();
@@ -325,7 +325,7 @@ fn resident(vm: &Vm) -> usize {
 #[test]
 fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let program = "awk 'BEGIN { for (i = 0; i < 20000; i++) \
         { kept[i] = sprintf(\"%4000s\", i); printf \"%4096s\", i > \"/f\" } }'; echo $?\n";
@@ -345,7 +345,7 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
 #[test]
 fn files_removed_keep_none_of_their_memory() {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let write = "mkdir /d && awk 'BEGIN { for (i = 0; i < 20000; i++) \
         { f = \"/d/\" i; printf \"%4000s\", i > f; close(f) } }'; echo $?\n";
@@ -416,7 +416,7 @@ fn a_branchs_copy_drops_its_free_memory() {
 #[test]
 fn memory_given_back_is_used_again_at_once() {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 512 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let files = "for i in $(seq 100); do head -c 1048576 /dev/urandom > /a$i; done; rm /a*; \
         for i in $(seq 100); do head -c 1048576 /dev/urandom > /k$i; done; \

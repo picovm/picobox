@@ -1,7 +1,7 @@
 //! The image config, read on the host and passed in the boot block.
 
 use super::{config_blob, read_json};
-use crate::{Exec, RAM_SIZE, Run};
+use crate::{BootConfig, Exec, RAM_SIZE};
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
@@ -44,10 +44,10 @@ impl Config {
     /// `cmd` (`argv`'s) as `docker run` runs it on this image: in its
     /// environment and directory, as its user, the wall clock at boot when it was made,
     /// with the usual RAM.
-    pub fn run(self, cmd: Vec<String>) -> Run {
+    pub fn run(self, cmd: Vec<String>) -> BootConfig {
         let Config { env, cwd, user, created, .. } = self;
         let exec = Exec { cwd, user, argv: cmd, env };
-        Run { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
+        BootConfig { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
     }
 }
 

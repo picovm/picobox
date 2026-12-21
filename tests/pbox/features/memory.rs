@@ -5,7 +5,7 @@
 //! A leak case repeats its work after a first round and checks the free
 //! memory (MemFree less Slab) stays where it was, printing the KiB lost.
 
-use picobox_runtime::Run;
+use picobox_runtime::BootConfig;
 use picobox_vmm::{Exit, Ran, Vm};
 use tests_common::{
     Captured, Outcome, PATH, boot, data, image, place, python, record, reference, replay, smaps,
@@ -656,7 +656,7 @@ fn mem_total_is_ram_s_size() {
 /// replayed (`vm_header`): the replay must match, console and all, the
 /// same process killed.
 fn in_128_mib(script: &str) -> Outcome {
-    let run = Run { ram: 128 << 20, ..test_run(&["sh", "-c", script], &[&PATH], "/") };
+    let run = BootConfig { ram: 128 << 20, ..test_run(&["sh", "-c", script], &[&PATH], "/") };
     let header = picobox_runtime::journal::Header { image: String::new(), run };
     vm_header(image(&reference("python")), &header, None).0
 }
@@ -794,7 +794,7 @@ fn refused(code: &[u8]) -> String {
 /// How a "kernel" of `code` (as `refused`'s) ends.
 fn ended(code: &[u8]) -> Exit {
     let memory = 64 << 20;
-    let run = Run { ram: memory, ..test_run(&[], &[], "/") };
+    let run = BootConfig { ram: memory, ..test_run(&[], &[], "/") };
     let boot = run.boot_block(false);
     // The "kernel" in a file, page-padded, as a VM maps it (`Vm::new`).
     let thread = std::thread::current().id();
@@ -1012,7 +1012,7 @@ fn the_console_is_no_part_of_a_run() {
     let script = "i=0; while [ $i -lt 1500 ]; do cat /proc/nothing$i 2>/dev/null; i=$((i+1)); done
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
+    let run = BootConfig { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
     let header = picobox_runtime::journal::Header { image: String::new(), run };
     for recorded in [false, true] {
         let (first, journal) = record(busybox, &header, Captured::default(), recorded);

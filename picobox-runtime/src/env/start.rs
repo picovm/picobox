@@ -76,13 +76,13 @@ pub fn memory_size(size: &str) -> Result<u64, Box<dyn Error>> {
 }
 
 /// Serve a planned run in the background, either in this process or
-/// forked from a single-threaded launcher (`Start`).
+/// forked from a single-threaded launcher (`ServerMode`).
 pub fn run(
     data: &Path,
     image: &Image,
     mut header: Header,
     opts: Run,
-    start: Start,
+    start: ServerMode,
 ) -> Result<Env, Box<dyn Error>> {
     header.run.serve = true;
     let name = opts.name.map_or_else(|| random_hex(6), Ok)?;
@@ -144,12 +144,12 @@ fn serve_live((vm, host): (Vm, Outside)) -> ! {
 
 /// A client keeps its child. A detached launch returns a handle instead,
 /// optionally tying the server to another process.
-pub enum Start {
+pub enum ServerMode {
     Child(u32),
     Detached(Option<u32>),
 }
 
-impl Start {
+impl ServerMode {
     pub fn api(owner: Option<u32>) -> Self {
         owner.map_or(Self::Detached(None), Self::Child)
     }
@@ -157,7 +157,7 @@ impl Start {
 
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
-    pub fn branch(self, data: &Path, start: Start) -> Result<Env, Box<dyn Error>> {
+    pub fn branch(self, data: &Path, start: ServerMode) -> Result<Env, Box<dyn Error>> {
         let path = saved_socket(data, "sock")?;
         let ready = |owner| {
             let (loaded, source) = self.load(data)?;
@@ -183,7 +183,7 @@ impl Saved<'_> {
     }
 
     /// Keep a frozen server for repeated branches.
-    pub fn snapshot(self, data: &Path, start: Start) -> Result<Snapshot, Box<dyn Error>> {
+    pub fn snapshot(self, data: &Path, start: ServerMode) -> Result<Snapshot, Box<dyn Error>> {
         let path = saved_socket(data, "snap")?;
         let ready = |owner| {
             let (loaded, source) = self.load(data)?;
@@ -227,7 +227,7 @@ fn saved_socket(data: &Path, kind: &str) -> io::Result<std::path::PathBuf> {
 /// returns to the caller. Bind the owner before loading or replaying.
 fn start_server<T>(
     path: &Path,
-    start: Start,
+    start: ServerMode,
     ready: impl FnOnce(Option<OwnedFd>) -> Result<T, Box<dyn Error>>,
     serve: impl FnOnce(T) -> !,
 ) -> Result<(), Box<dyn Error>> {
@@ -236,14 +236,14 @@ fn start_server<T>(
         ready(owner)
     };
     let owner = match start {
-        Start::Child(pid) => {
+        ServerMode::Child(pid) => {
             end_with(pid)?;
             let state = prepare(Some(pidfd(pid)?))
                 .map_err(|e| format!("the environment didn't start: {e}"))?;
             let_go(Some(name_of(path)))?;
             serve(state)
         }
-        Start::Detached(owner) => owner.map(pidfd).transpose()?,
+        ServerMode::Detached(owner) => owner.map(pidfd).transpose()?,
     };
     let (mut from_child, mut to_parent) = UnixStream::pair()?;
     // SAFETY: one thread runs here (any scoped ones joined), so the child

@@ -149,7 +149,7 @@ impl Vm {
     /// A fresh VM about to start `image`'s kernel on its file system (which
     /// the VMM doesn't read), handing it `boot`, the boot block as abi
     /// encodes it. The host checks both fit.
-    pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+    pub fn new(image: &ImageFiles, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         let ram = read_boot(boot).0.ram;
         let mut memory = Memory::new(ram, image)?;
         let mem = memory.guest_bytes_mut();

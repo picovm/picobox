@@ -15,7 +15,7 @@ mod run;
 
 use picobox::{Env, Source};
 use picobox_runtime::counts;
-use picobox_runtime::env::{Saved, Start::Detached};
+use picobox_runtime::env::{Saved, ServerMode::Detached};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::{io, process};

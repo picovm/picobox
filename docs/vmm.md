@@ -10,7 +10,7 @@ The VMM is the security boundary. Whatever the guest does, it can reach the host
 |---|---|
 | `picobox-vmm/src/lib.rs` | Security policy (`request_len`, `free_ranges`, `end`), `Responder`, `Vm::run`, and `hypercall`. Debug exits are returned directly as `Ran::Debug` so `picobox-runtime/src/trace.rs` can manage probes through the `Vm`'s `vcpu`. |
 | `picobox-vmm/src/cpu.rs` | vCPU lifecycle (`prepare_fork`, `restore_cpu`, `Cpu`, `into_state`, `VmState::resume`) and x86/KVM setup: pinned CPUID (`PINNED`), 64-bit vCPU initialization (`create_vcpu`), KVM memory slots (`kvm_vm`), and the MSR filter (`msr_filter`). |
-| `picobox-vmm/src/memory.rs` | Guest memory (`Memory` over `Mmap`), image file mappings (`Image`), free 2 MiB page reclamation (`give_back`), and copy-on-write checkpoint mappings (`map_file`). |
+| `picobox-vmm/src/memory.rs` | Guest memory (`Memory` over `Mmap`), image file mappings (`ImageFiles`), free 2 MiB page reclamation (`give_back`), and copy-on-write checkpoint mappings (`map_file`). |
 | `picobox-vmm/src/live.rs` | Live responder (`Live`) connecting `HostIo` (`output`, `stdin`, `stdin_fd`, `now`) and host sockets (`Net`). Translates dialed channels to host sockets, handles `POLL` (including `EDGE` and `stdin_fd`), and triggers idle memory give-back after 1 s (`GIVE_BACK_AFTER_MS`). |
 | `picobox-abi` | Shared contract re-exported at the crate root: `hypercall.rs` (port, ops, `CallArea`, `Channel`, `DialKind`, `How`, `Hypercall`, `Request`, `Response`), `address.rs` (`inet_addr`, `sockaddr`), `memory.rs` (layout constants, `HUGE_PAGES`, `HugePage`, `RAM_START`, limits), `boot.rs` (boot block, CPU startup constants, `GUEST_MSRS`, `INIT_NAME`), and `proofs.rs` (Kani proofs); beside them, not re-exported, `control.rs` (the exec protocol with our init, [environments.md](environments.md)), and `diff.rs` (`/proc/diff`'s kinds, [files.md](files.md)). |
 
@@ -24,9 +24,9 @@ The host and its journals are trusted. The VMM validates response shapes only en
 
 Before starting the guest, the host provides `Vm::new` with:
 
-- **The kernel binary** (`Image::kernel`): embedded in `pbox` (`picobox_runtime::KERNEL`), written once into the data directory (`picobox_runtime::kernel`), and mapped copy-on-write at the start of `KERNEL_SLOT` (`Memory::new`). Starting a VM copies no pages; guest writes to `.data` and `.bss` copy on demand, while code pages remain shared.
-- **The boot block**: encoded by `picobox-abi` (`Run::boot_block` / `boot_block`) containing the `Boot` header and `CONTROL`'s initial `EXEC` message (command, environment, working directory, boot wall clock, RAM size, and console flag). The VMM copies it verbatim to the start of `HYPERCALL_AREA`; the kernel reads it via `read_boot` before its first hypercall overwrites the area.
-- **The image** (`Image`): file descriptors and lengths for the image's metadata and layers, mapped read-only without reading their contents.
+- **The kernel binary** (`ImageFiles::kernel`): embedded in `pbox` (`picobox_runtime::KERNEL`), written once into the data directory (`picobox_runtime::kernel`), and mapped copy-on-write at the start of `KERNEL_SLOT` (`Memory::new`). Starting a VM copies no pages; guest writes to `.data` and `.bss` copy on demand, while code pages remain shared.
+- **The boot block**: encoded by `picobox-abi` (`BootConfig::boot_block` / `boot_block`) containing the `Boot` header and `CONTROL`'s initial `EXEC` message (command, environment, working directory, boot wall clock, RAM size, and console flag). The VMM copies it verbatim to the start of `HYPERCALL_AREA`; the kernel reads it via `read_boot` before its first hypercall overwrites the area.
+- **The image** (`ImageFiles`): file descriptors and lengths for the image's metadata and layers, mapped read-only without reading their contents.
 
 The host validates all limits up front (`picobox_runtime::within_limits` and `picobox_runtime::boot`):
 

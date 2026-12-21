@@ -25,11 +25,11 @@ use std::path::{Path, PathBuf};
 /// memory (`checkpoint.rs`), and what its branches listen at.
 pub(super) struct Snapshot {
     pub(super) state: VmState,
-    pub(super) source: Source,
+    pub(super) source: BranchState,
 }
 
 /// The recording and listeners a new environment inherits.
-pub(super) struct Source {
+pub(super) struct BranchState {
     /// The run from boot, and its journal as far as the VM had gone (none
     /// for a run recorded to no file), each branch's journal a branch of it.
     pub(super) header: Header,
@@ -53,7 +53,7 @@ impl Snapshot {
         let Live { source: mut server, net, .. } = live;
         let listeners = net.listen_at.is_some().then(|| net.listeners());
         server.held = None;
-        let source = Source { header, journal, index: server.index, listeners };
+        let source = BranchState { header, journal, index: server.index, listeners };
         let snapshot = Snapshot { state, source };
         (snapshot, server)
     }
@@ -188,8 +188,8 @@ impl Launch {
     }
 
     /// Bind the branch's listeners and continue its recording.
-    pub fn branch(self, vm: Vm, source: Source) -> Result<(Vm, Outside), Box<dyn Error>> {
-        let Source { header, journal, index, listeners } = source;
+    pub fn branch(self, vm: Vm, source: BranchState) -> Result<(Vm, Outside), Box<dyn Error>> {
+        let BranchState { header, journal, index, listeners } = source;
         let mut net = Net::default();
         let (held, unreachable) = listen_again(&mut net, listeners);
         let name = name_of(&self.path).to_owned();

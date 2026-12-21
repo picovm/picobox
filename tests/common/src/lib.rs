@@ -9,7 +9,7 @@ use picobox_runtime::image::EARLIEST;
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
-use picobox_runtime::{Exec, Image, ImageFile, Run};
+use picobox_runtime::{BootConfig, Exec, Image, ImageFile};
 use picobox_vmm::live::{HostIo, Input, Live};
 use picobox_vmm::{Exit, Ran, Responder, Vm};
 use serde_json::Value;
@@ -255,15 +255,15 @@ pub static PATH: LazyLock<String> =
 
 /// A VM for `run` on `image`, as a test makes one: the kernel's console
 /// on (tests read it).
-pub fn boot(image: &Image, run: &Run) -> Vm {
+pub fn boot(image: &Image, run: &BootConfig) -> Vm {
     picobox_runtime::boot(data(), image, run, true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
 /// usual RAM.
-pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
+pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> BootConfig {
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
-    Run {
+    BootConfig {
         exec: Exec { cwd: cwd.into(), user: String::new(), argv: strings(cmd), env: strings(env) },
         boot_time_ns: EARLIEST,
         ram: picobox_runtime::RAM_SIZE,
@@ -360,7 +360,7 @@ pub fn vm_instructions(image: &Image, cmd: &[&str]) -> Option<(Outcome, u64)> {
 /// (if `console`).
 pub fn run_on<H: Responder>(
     image: &Image,
-    run: &Run,
+    run: &BootConfig,
     console: bool,
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,

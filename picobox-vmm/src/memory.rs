@@ -26,7 +26,7 @@ pub struct Memory {
 
 /// An image as a VM maps it: its layers' files, oldest first, and its
 /// metadata's, each by fd and length.
-pub struct Image {
+pub struct ImageFiles {
     pub layers: Vec<(RawFd, usize)>,
     pub meta: (RawFd, usize),
     /// The kernel, a flat binary in a file, by fd and page-padded length.
@@ -50,7 +50,7 @@ impl Memory {
     /// environment's few pages are: the kernel's part, RAM's first 2 MiB
     /// (files' frames) and its top 2 MiB (program frames). Whole 2 MiB pages
     /// there would cost each VM MBs for nothing.
-    pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
+    pub fn new(ram: u64, image: &ImageFiles) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
         let map = reserve(ram_end, RW)?;
@@ -196,7 +196,7 @@ pub(crate) fn reserve(len: usize, prot: i32) -> io::Result<Mmap> {
 /// LAYERS its layers, each from a 2 MiB boundary, so the page cache's
 /// 2 MiB pieces map whole. The gaps stay reserved, `PROT_NONE`, and a
 /// guest's access there ends its VM.
-fn map_image(image: &Image) -> io::Result<Mmap> {
+fn map_image(image: &ImageFiles) -> io::Result<Mmap> {
     let huge = HUGE_PAGE_SIZE as usize;
     let mut files = vec![(0, image.meta)];
     let mut end = (LAYERS - META) as usize;

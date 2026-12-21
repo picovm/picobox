@@ -67,7 +67,7 @@ const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
 
 /// What a VM runs: a command, as `docker run` gives it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Run {
+pub struct BootConfig {
     /// The command; its directory is made if missing, and its user is
     /// every later command's unless that command names its own.
     pub exec: Exec,
@@ -82,7 +82,7 @@ pub struct Run {
     pub serve: bool,
 }
 
-impl Run {
+impl BootConfig {
     /// The boot block that starts this run, the kernel logging as `console`
     /// says.
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
@@ -108,7 +108,12 @@ pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
 /// `console` says. Its RAM and image must be within abi's limits
 /// (`within_limits`), and its command within the call area. The kernel's
 /// file is the data directory `data`'s (`kernel`).
-pub fn boot(data: &Path, image: &Image, run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
+pub fn boot(
+    data: &Path,
+    image: &Image,
+    run: &BootConfig,
+    console: bool,
+) -> Result<Vm, Box<dyn Error>> {
     within_limits(run.ram, files_end(&image.layers), image.meta.len() as u64)?;
     run.exec.validate()?;
     let boot = run.boot_block(console);
@@ -231,10 +236,10 @@ pub struct Image {
 
 impl Image {
     /// The descriptors the VM maps, including the kernel in `data`.
-    pub fn for_vm(&self, data: &Path) -> io::Result<picobox_vmm::Image> {
+    pub fn for_vm(&self, data: &Path) -> io::Result<picobox_vmm::ImageFiles> {
         let file = |layer: &ImageFile| (layer.file.as_raw_fd(), layer.len());
         let layers = self.layers.iter().map(file).collect();
-        Ok(picobox_vmm::Image { layers, meta: file(&self.meta), kernel: kernel(data)? })
+        Ok(picobox_vmm::ImageFiles { layers, meta: file(&self.meta), kernel: kernel(data)? })
     }
 }
 

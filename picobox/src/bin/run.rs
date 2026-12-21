@@ -3,7 +3,7 @@ use super::args::{reference, usage, value};
 use super::{pbox_oci, pid, print_name, stat_form};
 use picobox::{Run, Source};
 use picobox_client::Request;
-use picobox_runtime::env::{self, Foreground, Saved, Start};
+use picobox_runtime::env::{self, Foreground, Saved, ServerMode};
 use picobox_runtime::{journal, store};
 use std::error::Error;
 use std::io;
@@ -12,7 +12,7 @@ use std::process;
 use std::time::Instant;
 
 enum Mode {
-    Serve(Start),
+    Serve(ServerMode),
     Foreground(Foreground),
 }
 
@@ -20,7 +20,7 @@ enum Mode {
 pub(super) fn request(data: &Path, owner: Option<u32>) -> Result<(), Box<dyn Error>> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    let start = Start::api(owner);
+    let start = ServerMode::api(owner);
     match serde_json::from_str(&line)? {
         Request::Run(env) => launch(data, env, &[], Mode::Serve(start)),
         Request::Branch { path, at } => {
@@ -70,7 +70,7 @@ pub(super) fn run_command(data: &Path, rest: &[&str]) -> Result<(), Box<dyn Erro
         if foreground.stat.is_some() {
             return Err("--stat counts a run, not an environment (-d)".into());
         }
-        Mode::Serve(Start::api(owner))
+        Mode::Serve(ServerMode::api(owner))
     } else {
         if env.publish == Some(false) {
             return Err("--no-publish is for an environment (-d)".into());

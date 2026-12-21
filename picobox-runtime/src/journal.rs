@@ -13,7 +13,7 @@
 //! own events: its journal is its parent's up to the end, then them
 //! (`read`).
 
-use crate::{Exec, Run};
+use crate::{BootConfig, Exec};
 use picobox_abi::*;
 use std::error::Error;
 use std::fs;
@@ -25,7 +25,7 @@ use std::path::Path;
 pub struct Header {
     /// The image: its manifest digest (hex), as `pbox run` records it.
     pub image: String,
-    pub run: Run,
+    pub run: BootConfig,
 }
 
 /// The journal `name` (beside the file that names it, or a full path) up
@@ -63,7 +63,7 @@ const BRANCH: u8 = 1;
 const NESTED: u8 = 2;
 
 /// `origin` as a journal's first frame, framed by its length (u32):
-/// `BOOT`, the image, NUL-ended, then the boot block (`Run::boot_block`),
+/// `BOOT`, the image, NUL-ended, then the boot block (`BootConfig::boot_block`),
 /// its console flag 0, as a replay writes its console as it asks; or
 /// `BRANCH` (`NESTED` for a parent itself a branch), its end and its name.
 pub(crate) fn frame(origin: &Origin) -> Vec<u8> {
@@ -200,8 +200,12 @@ fn header(bytes: &[u8]) -> Header {
     let (boot, control) = read_boot(&bytes[nul + 1..]);
     let entry = control::Command::read(&control[control::HEAD..]).unwrap();
     let serve = entry.flags & control::BACKGROUND != 0;
-    let run =
-        Run { exec: entrypoint(entry), boot_time_ns: boot.boot_time_ns, ram: boot.ram, serve };
+    let run = BootConfig {
+        exec: entrypoint(entry),
+        boot_time_ns: boot.boot_time_ns,
+        ram: boot.ram,
+        serve,
+    };
     Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run }
 }
 
@@ -360,7 +364,7 @@ mod tests {
             argv: vec!["sh".into()],
             env: vec!["A=b".into()],
         };
-        let run = Run { exec, boot_time_ns: 7, ram: 1 << 30, serve: true };
+        let run = BootConfig { exec, boot_time_ns: 7, ram: 1 << 30, serve: true };
         Header { image: "ab".into(), run }
     }
 

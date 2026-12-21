@@ -4,7 +4,7 @@
 
 use picobox::{Env, Exec, ExecOptions, Exited, Packed, Snapshot, Source, Stdin};
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
-use picobox_runtime::Run;
+use picobox_runtime::BootConfig;
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Server;
 use picobox_runtime::journal::{self, Header};
@@ -920,7 +920,7 @@ impl Served {
         fs::create_dir_all(dir.join("run")).unwrap();
         let header = Header {
             image: reference(image),
-            run: Run { serve: true, ..test_run(cmd, &[&PATH], "/") },
+            run: BootConfig { serve: true, ..test_run(cmd, &[&PATH], "/") },
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
