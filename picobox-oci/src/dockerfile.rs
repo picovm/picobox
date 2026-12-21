@@ -613,7 +613,7 @@ fn replay_step(
 /// killed mid-step takes it with it.
 fn pbox(request: Request) -> Result<Env, Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
-    Ok(request.start(&pbox, Env::open)?)
+    Ok(request.start(&pbox, None, None, Env::open)?)
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts

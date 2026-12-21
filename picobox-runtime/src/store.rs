@@ -216,7 +216,14 @@ pub fn step_cache(data: &Path) -> PathBuf {
 /// so nothing gc takes is named meanwhile; what no name reached before,
 /// written within `GRACE`, stays. Returns each path removed and its size on disk.
 pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
-    let _lock = lock_names(data)?;
+    let lock = lock_names(data)?;
+    let result = collect(data, images);
+    // A child forked by another Python thread can still hold a copy of the fd.
+    lock.unlock()?;
+    result
+}
+
+fn collect(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let mut names = names(data)?;
     let mut forgotten = Vec::new();
     for image in images {

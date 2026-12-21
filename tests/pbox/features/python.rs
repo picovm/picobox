@@ -66,6 +66,8 @@ assert r.stdout == b"1000\n1000\n/\n", r
 assert ran(["id", "-u"], user="1000", stdin=None).stdout == b"1000\n"
 r = ran(["sh", "-c", "echo out; echo err >&2; exit 2"])
 assert repr(r) == f"picobox.Result(exit_code=2, index={r.index}, stdout=b'out\\n', stderr=b'err\\n')", repr(r)
+long = env.exec(["printf", "x" * 61])
+assert "stdout=b'" + "x" * 60 + "'..." in repr(long), repr(long)
 assert repr(env) == f"<picobox.Env {env.name}>", repr(env)
 try:
     env.exec(["pwd"], "/bin")
@@ -607,10 +609,10 @@ except picobox.Error as e:
     assert "not an image" in str(e), e
 # A diagnostic larger than the stderr pipe must reach the caller.
 try:
-    picobox.run(image, publish="x" * 1_000_000, timeout=3)
-    raise AssertionError("accepted invalid publish")
+    picobox.run(image, memory="x" * 1_000_000, timeout=3)
+    raise AssertionError("accepted invalid memory")
 except picobox.Error as e:
-    assert type(e) is picobox.Error and "boolean" in str(e), type(e)
+    assert type(e) is picobox.Error and "not a size" in str(e), type(e)
 picobox._pbox = lambda: "/nowhere/pbox"
 try:
     picobox.run(image)
@@ -669,10 +671,6 @@ fn version_download_and_gc() {
     let script = r#"
 import os, re, subprocess, sys, picobox
 image, dir, commit, package = sys.argv[1:]
-v = picobox.__version__
-form = re.fullmatch(r"(\d+\.\d+\.\d+)(\+g([0-9a-f]{7})(\.dirty)?)?", v)
-assert form and form[1] == package, v
-assert form[2] is None or (commit.startswith(form[3]) and commit.endswith("-dirty") == bool(form[4])), v
 made = f"localhost/py-gc-{os.getpid()}"
 with picobox.run(image) as env:
     env.exec(["sh", "-c", "mkdir -p /out/d && echo one > /out/a && echo two > /out/d/b"])
@@ -691,6 +689,12 @@ pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 assert open(os.path.join(dir, "a")).read() == "one\n"
 assert open(os.path.join(dir, "out", "d", "b")).read() == "two\n"
+# Local store operations and version lookup need no VM launcher.
+picobox._pbox = lambda: "/nowhere/pbox"
+v = picobox.__version__
+form = re.fullmatch(r"(\d+\.\d+\.\d+)(\+g([0-9a-f]{7})(\.dirty)?)?", v)
+assert form and form[1] == package, v
+assert form[2] is None or (commit.startswith(form[3]) and commit.endswith("-dirty") == bool(form[4])), v
 assert picobox.digest(made) is not None
 assert picobox.gc(made) > 0, "nothing removed"
 assert picobox.digest(made) is None, "its name is left"

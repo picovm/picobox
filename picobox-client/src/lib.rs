@@ -17,7 +17,7 @@ pub use exec::Exec;
 pub use protocol::{Count, Counts, Exited};
 pub use registry::{Listing, list};
 #[doc(hidden)]
-pub use start::{Request, start};
+pub use start::Request;
 pub use start::{Run, branch, snapshot};
 use std::path::PathBuf;
 pub use transfer::{Failed, Packed};

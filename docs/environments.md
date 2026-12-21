@@ -214,7 +214,9 @@ immediately, terminating the VM like `docker kill`.
 ## Starting from another language
 
 Run `pbox api` with one UTF-8 JSON line on stdin and close the input.
-Python passes that line through the Rust client directly to the launcher.
+The Python extension passes typed launch options to the Rust client,
+which encodes them for this interface. Version, digest and garbage
+collection are local library operations.
 For example, to start a detached server and print its name:
 
 ```sh
@@ -233,8 +235,6 @@ even when asked to watch another process.
 |---|---|---|
 | `run` | `image` and optionally `args`, `memory` (string), `publish`, `journal`, `name`, `entrypoint`, `workdir`, `console` | live name |
 | `branch`, `snapshot` | checkpoint `path`, or journal `path` and `at` | live or snapshot name |
-| `digest`, `gc` | `image` | digest (empty if absent) or bytes reclaimed |
-| `version` | none | package version and build label |
 
 Replies end in a newline. On failure check the exit status and
 stderr. The

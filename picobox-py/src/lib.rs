@@ -1,13 +1,15 @@
 //! Python conversions for the shared client, which starts servers, stops
 //! those this process made, and speaks their protocol.
 
+use picobox_client as client;
 use picobox_client::{
-    Check, Env, Exec, ExecOptions, Failed, Packed, Snapshot, Source, Stdin, data_dir,
+    Check, Exec, ExecOptions, Failed, Packed, Request, Run, Source, Stdin, data_dir,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -33,38 +35,6 @@ fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
     match e.downcast_ref::<Failed>() {
         Some(Failed { why, errno: Some(errno) }) => PyOSError::new_err((*errno, why.clone())),
         _ => Error::new_err(e.to_string()),
-    }
-}
-
-enum Target {
-    Live(Env),
-    Frozen(Snapshot),
-}
-
-#[pyclass(frozen)]
-struct Handle(Target);
-
-impl Handle {
-    fn source(&self) -> &dyn Source {
-        match &self.0 {
-            Target::Live(env) => env,
-            Target::Frozen(snapshot) => snapshot,
-        }
-    }
-
-    fn live(&self) -> PyResult<&Env> {
-        match &self.0 {
-            Target::Live(env) => Ok(env),
-            Target::Frozen(_) => Err(Error::new_err("expected a live environment")),
-        }
-    }
-}
-
-/// Stops its server with the GIL let go, as a stop may take long; with no
-/// interpreter left to ask, `Env`'s drop stops it.
-impl Drop for Handle {
-    fn drop(&mut self) {
-        Python::try_attach(|py| py.detach(|| _ = self.source().stop_owned()));
     }
 }
 
@@ -98,111 +68,153 @@ fn limit(timeout: Option<f64>) -> PyResult<Option<Duration>> {
     limit.map_err(|e| PyValueError::new_err(format!("timeout: {e}")))
 }
 
-type Output<'py> = (i32, u64, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Option<u64>);
+#[pyclass(frozen, get_all, module = "picobox", name = "Result")]
+struct Output {
+    exit_code: i32,
+    index: u64,
+    stdout: Py<PyBytes>,
+    stderr: Py<PyBytes>,
+    instructions: Option<u64>,
+}
 
 #[pymethods]
-impl Handle {
-    #[new]
-    fn open(name: &str, frozen: bool) -> PyResult<Self> {
-        if name.is_empty() || name.contains('/') {
-            return Err(PyValueError::new_err("invalid environment name"));
-        }
-        let data = data_dir();
-        let target = if frozen {
-            Snapshot::open(&data, name).map(Target::Frozen)
-        } else {
-            Env::open(&data, name).map(Target::Live)
+impl Output {
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let preview = |data: &Py<PyBytes>| -> PyResult<String> {
+            let bytes = data.bind(py).as_bytes();
+            let prefix = PyBytes::new(py, &bytes[..bytes.len().min(60)]);
+            let rest = if bytes.len() > 60 { "..." } else { "" };
+            Ok(format!("{}{rest}", prefix.repr()?))
         };
-        target.map(Self).map_err(client_error)
+        Ok(format!(
+            "picobox.Result(exit_code={}, index={}, stdout={}, stderr={})",
+            self.exit_code,
+            self.index,
+            preview(&self.stdout)?,
+            preview(&self.stderr)?
+        ))
     }
+}
 
-    /// What the JSON `request` asks of the program `pbox`.
-    #[staticmethod]
-    fn start(
-        py: Python<'_>,
-        pbox: PathBuf,
-        request: &str,
-        frozen: bool,
-        timeout: Option<f64>,
-    ) -> PyResult<Self> {
-        let limit = limit(timeout)?;
-        let error = |e: io::Error| match e.kind() {
-            io::ErrorKind::TimedOut => Timeout::new_err(e.to_string()),
-            _ => client_error(e),
-        };
-        interruptible(py, error, |check| {
-            if frozen {
-                picobox_client::start(request, &pbox, limit, Some(check), Snapshot::open)
-                    .map(Target::Frozen)
-            } else {
-                picobox_client::start(request, &pbox, limit, Some(check), Env::open)
-                    .map(Target::Live)
+// Both Python classes expose the same Source operations. Only Env takes commands.
+macro_rules! source {
+    ($name:ident, $($extra:item),* $(,)?) => {
+        #[pyclass(frozen, module="picobox")]
+        struct $name(client::$name);
+
+        // A stop can block. Release the GIL even on implicit cleanup.
+        impl Drop for $name {
+            fn drop(&mut self) {
+                Python::try_attach(|py| py.detach(|| _ = self.0.stop_owned()));
             }
-        })
-        .map(Self)
-    }
+        }
 
-    #[getter]
-    fn name(&self) -> &str {
-        self.source().name()
-    }
+        #[pymethods]
+        impl $name {
+            #[staticmethod]
+            fn open(name: &str) -> PyResult<Self> {
+                if name.is_empty() || name.contains('/') {
+                    return Err(PyValueError::new_err("invalid environment name"));
+                }
+                client::$name::open(&data_dir(), name).map(Self).map_err(client_error)
+            }
 
-    fn branches(&self, py: Python<'_>, n: u32) -> PyResult<Vec<Self>> {
-        let made = py.detach(|| self.source().branches(n)).map_err(client_error)?;
-        Ok(made.into_iter().map(|env| Self(Target::Live(env))).collect())
-    }
+            #[getter]
+            fn name(&self) -> &str {
+                self.0.name()
+            }
 
-    fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
-        py.detach(|| self.source().checkpoint(name)).map_err(client_error)
-    }
+            fn __repr__(&self) -> String {
+                format!("<picobox.{} {}>", stringify!($name), self.name())
+            }
 
-    fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.source().stop_owned()).map_err(client_error)
-    }
+            fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+                slf
+            }
 
-    fn snapshot(&self, py: Python<'_>) -> PyResult<Self> {
-        let env = self.live()?;
-        let snapshot = py.detach(|| env.snapshot()).map_err(client_error)?;
-        Ok(Self(Target::Frozen(snapshot)))
-    }
+            fn __exit__(
+                &self,
+                py: Python<'_>,
+                _ty: &Bound<'_, PyAny>,
+                _value: &Bound<'_, PyAny>,
+                _tb: &Bound<'_, PyAny>,
+            ) -> PyResult<()> {
+                match self.stop(py) {
+                    Err(e) if e.is_instance_of::<Ended>(py) => Ok(()),
+                    result => result,
+                }
+            }
 
+            fn branch(&self, py: Python<'_>) -> PyResult<Env> {
+                py.detach(|| self.0.branch()).map(Env).map_err(client_error)
+            }
+
+            fn branches(&self, py: Python<'_>, n: u32) -> PyResult<Vec<Env>> {
+                let made = py.detach(|| self.0.branches(n)).map_err(client_error)?;
+                Ok(made.into_iter().map(Env).collect())
+            }
+
+            fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
+                py.detach(|| self.0.checkpoint(name)).map_err(client_error)
+            }
+
+            fn stop(&self, py: Python<'_>) -> PyResult<()> {
+                py.detach(|| self.0.stop_owned()).map_err(client_error)
+            }
+
+            $($extra)*
+        }
+    };
+}
+
+source!(Snapshot,);
+source!(
+    Env,
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
+        let snapshot = py.detach(|| self.0.snapshot()).map_err(client_error)?;
+        Ok(Snapshot(snapshot))
+    },
     fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<u64> {
-        let env = self.live()?;
-        py.detach(|| env.upload(Packed::of(&local)?, path).map_err(transferred))
-    }
-
+        py.detach(|| self.0.upload(Packed::of(&local)?, path).map_err(transferred))
+    },
     fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<()> {
-        let env = self.live()?;
-        py.detach(|| env.download(path, &local).map_err(transferred))
-    }
-
+        py.detach(|| self.0.download(path, &local).map_err(transferred))
+    },
     fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<u64> {
-        let env = self.live()?;
-        py.detach(|| env.write(path, data).map_err(transferred))
-    }
-
+        py.detach(|| self.0.write(path, data).map_err(transferred))
+    },
     fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
-        let env = self.live()?;
-        let bytes = py.detach(|| env.read(path).map_err(transferred))?;
+        let bytes = py.detach(|| self.0.read(path).map_err(transferred))?;
         Ok(PyBytes::new(py, &bytes))
-    }
-
-    fn exec<'py>(
+    },
+    #[pyo3(signature = (argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=false))]
+    #[expect(clippy::too_many_arguments, reason = "Python keyword arguments")]
+    /// Run argv and collect both streams. A timeout stops the environment.
+    fn exec(
         &self,
-        py: Python<'py>,
-        command: (Vec<String>, String, String, Vec<String>),
+        py: Python<'_>,
+        argv: Vec<String>,
+        cwd: Option<String>,
+        env: Option<BTreeMap<String, String>>,
         stdin: Option<&[u8]>,
         timeout: Option<f64>,
+        user: Option<String>,
         stat: bool,
-    ) -> PyResult<Output<'py>> {
-        let env = self.live()?;
+    ) -> PyResult<Output> {
+        let variables =
+            env.unwrap_or_default().into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let command = Exec {
+            argv,
+            cwd: cwd.unwrap_or_default(),
+            user: user.unwrap_or_default(),
+            env: variables,
+        };
+        let env = &self.0;
         if timeout.is_some() && !env.is_ours() {
             return Err(PyValueError::new_err(
                 "timeout requires an environment owned by this process",
             ));
         }
-        let (argv, cwd, user, env_vars) = command;
-        let command = Exec { argv, cwd, user, env: env_vars };
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
         let stdin = stdin.map(Stdin::Bytes);
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -222,13 +234,13 @@ impl Handle {
         let stdout = PyBytes::new(py, &out);
         let stderr = PyBytes::new(py, &err);
         match ran {
-            Ok(r) => Ok((
-                r.code & 255,
-                r.index,
-                stdout,
-                stderr,
-                r.counts.and_then(|c| c.instructions.value()),
-            )),
+            Ok(r) => Ok(Output {
+                exit_code: r.code & 255,
+                index: r.index,
+                stdout: stdout.unbind(),
+                stderr: stderr.unbind(),
+                instructions: r.counts.and_then(|c| c.instructions.value()),
+            }),
             Err(e) => {
                 e.value(py).setattr("stdout", stdout)?;
                 e.value(py).setattr("stderr", stderr)?;
@@ -236,10 +248,90 @@ impl Handle {
             }
         }
     }
+);
+
+fn start<S: Source + Send>(
+    py: Python<'_>,
+    pbox: PathBuf,
+    request: Request,
+    timeout: Option<f64>,
+    open: fn(&std::path::Path, &str) -> io::Result<S>,
+) -> PyResult<S> {
+    let limit = limit(timeout)?;
+    let error = |e: io::Error| match e.kind() {
+        io::ErrorKind::TimedOut => Timeout::new_err(e.to_string()),
+        _ => client_error(e),
+    };
+    interruptible(py, error, |check| request.start(&pbox, limit, Some(check), open))
+}
+
+#[pyfunction]
+#[expect(clippy::too_many_arguments, reason = "Python keyword arguments")]
+fn run(
+    py: Python<'_>,
+    pbox: PathBuf,
+    image: String,
+    args: Vec<String>,
+    memory: Option<String>,
+    publish: bool,
+    journal: Option<String>,
+    name: Option<String>,
+    entrypoint: Option<String>,
+    console: bool,
+    timeout: Option<f64>,
+) -> PyResult<Env> {
+    let run = Run {
+        image,
+        args,
+        memory,
+        publish: Some(publish),
+        journal,
+        name,
+        entrypoint,
+        console,
+        workdir: None,
+    };
+    start(py, pbox, Request::Run(run), timeout, client::Env::open).map(Env)
+}
+
+#[pyfunction]
+fn branch(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> PyResult<Env> {
+    start(py, pbox, Request::Branch { path, at }, None, client::Env::open).map(Env)
+}
+
+#[pyfunction]
+fn snapshot(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> PyResult<Snapshot> {
+    start(py, pbox, Request::Snapshot { path, at }, None, client::Snapshot::open).map(Snapshot)
+}
+
+#[pyfunction]
+fn digest(py: Python<'_>, image: &str) -> PyResult<Option<String>> {
+    py.detach(|| {
+        picobox_runtime::image::resolve(&data_dir(), image)
+            .map(|hex| hex.map(|value| format!("sha256:{value}")))
+            .map_err(|e| Error::new_err(e.to_string()))
+    })
+}
+
+#[pyfunction]
+fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
+    py.detach(|| {
+        picobox_runtime::store::gc(&data_dir(), &[image])
+            .map(|gone| gone.iter().map(|(_, size)| size).sum())
+            .map_err(|e| Error::new_err(e.to_string()))
+    })
 }
 
 #[pymodule]
 mod _client {
     #[pymodule_export]
-    use super::{Ended, Error, Handle, Timeout};
+    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, digest, gc, run, snapshot};
+
+    #[pymodule_init]
+    fn init(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
+        use pyo3::prelude::*;
+        let commit = picobox_runtime::COMMIT;
+        let dirty = if commit.ends_with("-dirty") { ".dirty" } else { "" };
+        m.add("__version__", format!("{}+g{}{dirty}", env!("CARGO_PKG_VERSION"), &commit[..7]))
+    }
 }
