@@ -16,7 +16,7 @@ The VMM and the runtime's live responder form the security boundary. Whatever th
 
 ## The boundary
 
-The security boundary includes the KVM engine (`picobox-vmm`) and the live responder (`picobox-runtime::live`) that passes decoded requests to the host. Both count toward the VMM line budget. The kernel trusts user programs—syscall pointers are probed, then accessed directly, and bad pointers are `EFAULT` ([kernel.md](kernel.md))—so a malicious program could take over the kernel. That cannot compromise the host, though a compromised kernel could break determinism (for example, by reading the real timestamp counter).
+The security boundary includes the KVM engine (`picobox-vmm`) and the live responder (`picobox-runtime::live`) that passes decoded requests to the host. The kernel trusts user programs—syscall pointers are probed, then accessed directly, and bad pointers are `EFAULT` ([kernel.md](kernel.md))—so a malicious program could take over the kernel. That cannot compromise the host, though a compromised kernel could break determinism (for example, by reading the real timestamp counter).
 
 The host and its journals are trusted. The VMM validates response shapes only enough to fail loudly on a corrupted journal.
 
