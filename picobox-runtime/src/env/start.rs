@@ -132,7 +132,8 @@ impl Saved<'_> {
             }
             Loaded::Frozen(state) => state.resume()?,
         };
-        let name = Path::new(self.file)
+        let name = self
+            .file
             .file_name()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
             .to_string_lossy()

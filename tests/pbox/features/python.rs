@@ -119,10 +119,10 @@ assert [s.exec(["test", "-f", "/made"]).exit_code for s in started] == [0, 0]
 for s in started:
     s.stop()
 snapshot.stop()
-checkpoint = env.checkpoint("kept")
+checkpoint = env.save("kept")
 assert str(checkpoint) == journal + ".kept.checkpoint", checkpoint
 try:
-    env.checkpoint("kept")
+    env.save("kept")
     raise AssertionError("a checkpoint written over")
 except picobox.Error as e:
     assert "exists" in str(e) and not isinstance(e, picobox.Ended), e
@@ -130,13 +130,13 @@ with picobox.branch(checkpoint) as direct:
     assert direct.exec(["test", "-f", "/made"]).exit_code == 1
     direct.exec(["touch", "/made"])
 assert direct.name not in up()
-restored = picobox.snapshot(checkpoint)
+restored = picobox.load(checkpoint)
 with restored.branch() as branched:
     assert record(branched.name)["digest"] == record(env.name)["digest"]
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
-again = restored.checkpoint("again")
+again = restored.save("again")
 restored.stop()
-restored = picobox.snapshot(again)
+restored = picobox.load(again)
 with restored.branch() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
 restored.stop()
@@ -149,11 +149,11 @@ env.stop()
 for index, made in [(at[0], 1), (at[1], 0)]:
     with picobox.branch(journal, at=index) as direct:
         assert direct.exec(["test", "-f", "/made"]).exit_code == made, index
-    with picobox.snapshot(journal, at=index) as snapshot, snapshot.branch() as back:
+    with picobox.load(journal, at=index) as snapshot, snapshot.branch() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
     assert snapshot.name not in up()
 for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
-    with picobox.snapshot(journal, at=index) as back:
+    with picobox.load(journal, at=index) as back:
         with back.branch() as copy:
             assert copy.exec(["test", "-f", "/written"]).exit_code == 0
             assert copy.exec(["test", "-f", "/uploaded"]).exit_code == uploaded, index
@@ -334,7 +334,7 @@ with picobox.create(image, journal=os.path.join(root, "journal")) as vm:
     with vm.snapshot() as state, state.branch() as child:
         assert child.read("/b") == b"hello"
         assert child.exec(["cat", "/a"]).stdout == b"hello"
-        assert os.path.isfile(child.checkpoint("test"))
+        assert os.path.isfile(child.save("test"))
     try:
         vm.exec(["true"], timeout=0)
         raise AssertionError("an expired command ran")
@@ -363,9 +363,9 @@ if sys.argv[2] == "copies":
     names = [copy.name for copy in copies]
 if sys.argv[2] == "restored":
     index = env.exec(["true"]).index
-    checkpoint = env.checkpoint("kept")
+    checkpoint = env.save("kept")
     env.stop()
-    restored, replayed = picobox.snapshot(checkpoint), picobox.snapshot(journal, at=index)
+    restored, replayed = picobox.load(checkpoint), picobox.load(journal, at=index)
     copies = [restored, restored.branch(), replayed, replayed.branch()]
     copies.extend([picobox.branch(checkpoint), picobox.branch(journal, at=index)])
     names = [copy.name for copy in copies]
@@ -437,7 +437,7 @@ image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.create(image, journal=journal)
 at = env.exec(["true"]).index
-made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.snapshot(journal, at=at)]
+made = [env, env.branch(), *env.branches(2), env.snapshot(), picobox.load(journal, at=at)]
 made.append(made[-1].branch())
 gone = [m.name for m in made]
 del env, made
@@ -537,7 +537,7 @@ image, dir = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.create(image, journal=journal)
 at = env.exec(["true"]).index
-checkpoint = env.checkpoint("kept")
+checkpoint = env.save("kept")
 # A replay past the loop runs it, far longer than a start waits between
 # its checks for signals.
 env.exec(["sh", "-c", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done"])
@@ -564,8 +564,8 @@ starts = {
     "branch": env.branch,
     "branches": lambda: env.branches(3),
     "snapshot": env.snapshot,
-    "restore": lambda: picobox.snapshot(checkpoint),
-    "replay": lambda: picobox.snapshot(journal, at=at),
+    "restore": lambda: picobox.load(checkpoint),
+    "replay": lambda: picobox.load(journal, at=at),
 }
 for what, start in starts.items():
     interrupted = 0
@@ -630,7 +630,7 @@ try:
 except picobox.Error as e:
     assert "SIGCHLD" in str(e), e
 with picobox.create(image, journal=os.path.join(dir, "journal")) as env:
-    checkpoint = env.checkpoint("kept")
+    checkpoint = env.save("kept")
 with picobox.branch(checkpoint) as env:
     assert env.exec(["true"]).exit_code == 0
 try:

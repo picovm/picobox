@@ -1,4 +1,4 @@
-//! `pbox-oci`: the commands of images (`pbox pull`, `load`, `build`,
+//! `pbox-oci`: the commands of images (`pbox pull`, `import-image`, `build`,
 //! `local` and `gc`), which `pbox` execs, and runs for a pull of an image not
 //! here. Apart, so `pbox`, which serves every VM, links none of their
 //! code: TLS, HTTP, archives (running.md).
@@ -35,7 +35,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
         // (`env::plan`): pulled if not named here, else our files of it
         // written again (a format's bump, a new init).
         ["local", image] => picobox_oci::image(data, reference(image)).map(drop),
-        ["load", image] => picobox_oci::load(data, io::stdin().lock(), reference(image)),
+        ["import-image", image] => picobox_oci::load(data, io::stdin().lock(), reference(image)),
         ["build", rest @ ..] => {
             let (mut tag, mut file, mut build_args) = (None, None, Vec::new());
             let mut no_cache = false;

@@ -147,7 +147,7 @@ pub(crate) fn name(nr: u64) -> String {
 }
 
 /// A trace under way (`picobox_runtime::run_with`'s): a line to `out` for
-/// each syscall: the journal's index at its entry (`pbox snapshot <journal> --at <index>`
+/// each syscall: the journal's index at its entry (`pbox load <journal> --at <index>`
 /// stops just before it), virtual time (ns), the thread (its slot in the
 /// kernel's table), the name, the first three arguments, the result (an
 /// errno negative; "wait" if it must wait, each retry a line of its own),

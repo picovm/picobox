@@ -40,11 +40,11 @@ fn rust_client() {
     let mut out = Vec::new();
     vm.exec(&pwd, Default::default(), &mut out, &mut std::io::sink()).unwrap();
     let index = vm.write("/saved", b"ok").unwrap();
-    let path = vm.checkpoint("saved").unwrap();
+    let path = vm.save("saved").unwrap();
     vm.stop().unwrap();
     assert_eq!(out, b"/tmp\n");
-    let copy = picobox::branch(path.to_str().unwrap(), None).unwrap();
-    let snapshot = picobox::snapshot(&journal, Some(index as usize)).unwrap();
+    let copy = picobox::branch(&path, None).unwrap();
+    let snapshot = picobox::load(&journal, Some(index as usize)).unwrap();
     let replay = snapshot.branch().unwrap();
     snapshot.stop().unwrap();
     for env in [copy, replay] {

@@ -38,7 +38,7 @@ pub(super) fn serve(
         Request::Branch { path, at } => {
             start(owner, |owner| Saved { file: &path, at }.branch(data, owner))
         }
-        Request::Snapshot { path, at } => {
+        Request::Load { path, at } => {
             start(owner, |owner| Saved { file: &path, at }.snapshot(data, owner))
         }
     }

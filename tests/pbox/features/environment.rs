@@ -724,7 +724,7 @@ while True:
 
 /// `served` restored from its checkpoint (its host's listeners none).
 fn restored(served: &Served) -> Served {
-    let file = served.env.checkpoint("copy").unwrap();
+    let file = served.env.save("copy").unwrap();
     Served::restore(&served.dir, "copy", &file)
 }
 
@@ -764,7 +764,7 @@ fn checkpoints() {
         (s=$(seq 100000); while read x < /tmp/p; do echo \"$x $(echo \"$s\" | wc -l)\"; done) \
         </dev/null >/tmp/out 2>&1 &";
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
-    let file = env.checkpoint("kept").unwrap();
+    let file = env.save("kept").unwrap();
     assert_eq!(file, served.dir.join("journal.kept.checkpoint"), "beside its journal");
     let mut checkpoint = Checkpoint::open(File::open(&file).unwrap()).unwrap();
     let parent = &checkpoint.journal;
@@ -815,7 +815,7 @@ fn a_failed_branch_leaves_no_journal() {
     let names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     assert!(!names.iter().any(|n| n.starts_with("journal.")), "{names:?}");
     // A checkpoint needs no socket of its own.
-    let file = env.checkpoint("direct").unwrap();
+    let file = env.save("direct").unwrap();
     assert!(file.is_file());
     assert_eq!(run(env, "", &["echo", "still here"]), out("still here\n", 0));
     served.stop();
@@ -837,11 +837,11 @@ fn a_checkpoint_cut_short_fails() {
         assert_eq!(&ask[1 + 4..], b"cut", "the name");
     });
     let snapshot = Env::open(&dir, "cut").unwrap();
-    let err = snapshot.checkpoint("cut").unwrap_err();
-    assert!(err.to_string().contains("the checkpoint failed"), "{err}");
+    let err = snapshot.save("cut").unwrap_err();
+    assert!(err.to_string().contains("the save failed"), "{err}");
     writer.join().unwrap();
     // Its listener gone (the socket left, as a killed snapshot leaves it).
-    assert!(snapshot.checkpoint("cut").is_err());
+    assert!(snapshot.save("cut").is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
 

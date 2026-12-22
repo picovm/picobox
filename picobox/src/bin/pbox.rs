@@ -64,37 +64,34 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps"] => envs::ps(data),
         // Snapshots and branches
-        [action @ ("branch" | "snapshot"), name]
+        ["snapshot", name] => announce(Env::open(data, name)?.snapshot()?),
+        ["branch", name]
             if !name.contains('/')
                 && let Some(source) = if_there(Env::open(data, name))? =>
         {
-            if *action == "branch" {
-                let copy = source.branch()?;
-                let unreachable = copy.status().map_or_default(|status| status.unreachable);
-                for why in unreachable {
-                    let _ = writeln!(io::stderr(), "{why}");
-                }
-                announce(copy)
-            } else {
-                announce(source.snapshot()?)
+            let copy = source.branch()?;
+            let unreachable = copy.status().map_or_default(|status| status.unreachable);
+            for why in unreachable {
+                let _ = writeln!(io::stderr(), "{why}");
             }
+            announce(copy)
         }
-        [action @ ("branch" | "snapshot"), file, flags @ ..] => {
+        [action @ ("branch" | "load"), file, flags @ ..] => {
             let at = match flags {
                 [] => None,
                 ["--at", n] => Some(envs::at(n)?),
                 _ => args::usage(),
             };
-            let path = (*file).to_owned();
+            let path = (*file).into();
             let request = if *action == "branch" {
                 Request::Branch { path, at }
             } else {
-                Request::Snapshot { path, at }
+                Request::Load { path, at }
             };
             launch::serve(data, request, None)
         }
-        ["checkpoint", name, checkpoint] => {
-            println!("{}", Env::open(data, name)?.checkpoint(checkpoint)?.display());
+        ["save", name, label] => {
+            println!("{}", Env::open(data, name)?.save(label)?.display());
             Ok(())
         }
         // Journals
@@ -104,7 +101,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// The commands of images (pull, load, build, local, and gc): exec
+/// The commands of images (pull, import-image, build, local, and gc): exec
 /// `pbox-oci`, so `pbox` links none of their code (running.md).
 fn exec_pbox_oci() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;

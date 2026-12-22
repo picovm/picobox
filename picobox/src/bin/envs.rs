@@ -1,4 +1,4 @@
-//! `pbox ps`, file transfers, and options shared by branch and snapshot.
+//! `pbox ps`, file transfers, and options shared by branch and load.
 
 use super::args::usage;
 use picobox::{Env, Packed};

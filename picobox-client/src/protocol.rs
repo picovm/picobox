@@ -5,6 +5,7 @@
 use picobox_abi::control::{self, HEAD, head, payload_len};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
+use std::path::PathBuf;
 
 /// Settings for an environment. Only init runs until the first exec.
 #[derive(Default, Deserialize, Serialize)]
@@ -28,8 +29,8 @@ pub struct EnvConfig {
 #[derive(Deserialize, Serialize)]
 pub enum Request {
     Create(EnvConfig),
-    Branch { path: String, at: Option<usize> },
-    Snapshot { path: String, at: Option<usize> },
+    Branch { path: PathBuf, at: Option<usize> },
+    Load { path: PathBuf, at: Option<usize> },
 }
 
 /// A command as our init's EXEC carries it (picobox-abi's `control`), an

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
-/// `pbox checkpoint`, and `pbox stop` take: requests on its API
+/// `pbox save`, and `pbox stop` take: requests on its API
 /// socket, `<name>.sock`. One this process made (`EnvConfig::start`, a branch)
 /// stops when its last clone is dropped. One found by name (`Env::open`) runs on.
 #[derive(Clone)]
@@ -179,7 +179,7 @@ impl Env {
     }
 
     /// A snapshot of the environment, which makes environments in this
-    /// state: it can be branched, checkpointed, or stopped, and runs no
+    /// state: it can be branched, saved, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
@@ -208,10 +208,10 @@ pub trait Source: From<Socket> {
     fn socket(&self) -> &Socket;
 
     /// Its state as a checkpoint named `name`, a new file beside its
-    /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
+    /// journal, `<journal>.<name>.checkpoint` (`pbox save`'s); its
     /// path returned.
-    fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
-        let path = ask_made_one(self.socket(), request::CHECKPOINT, name.as_bytes(), "checkpoint")?;
+    fn save(&self, name: &str) -> io::Result<PathBuf> {
+        let path = ask_made_one(self.socket(), request::CHECKPOINT, name.as_bytes(), "save")?;
         Ok(path.into())
     }
 

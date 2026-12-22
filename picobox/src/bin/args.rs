@@ -18,9 +18,10 @@ Environments:
   pbox ps
 
 Snapshots and branches:
-  pbox snapshot <env> | <checkpoint> | <journal> --at <index>
+  pbox snapshot <env>
+  pbox load <checkpoint> | <journal> --at <index>
   pbox branch <env> | <snapshot> | <checkpoint> | <journal> --at <index>
-  pbox checkpoint <source> <name>       save an environment or snapshot beside its journal
+  pbox save <env|snapshot> <name>       write beside the journal and print the path
 
 Journals:
   pbox replay [--console] [--trace] [--stat[=json]] <journal>
@@ -28,7 +29,7 @@ Journals:
 
 Images:
   pbox pull <image>
-  pbox load <image>                     docker save's output, on stdin
+  pbox import-image <image>             docker save's output, on stdin
   pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>]
              <context>
   pbox gc [<image>...]

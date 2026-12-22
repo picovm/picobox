@@ -25,7 +25,7 @@ Inside the VM, execution is deterministic: one vCPU, cooperative thread switchin
 Three interfaces cross the system's boundaries:
 
 - **Hypercalls** (`picobox-abi`'s `Hypercall`, [vmm.md](vmm.md)): the guest-to-VMM boundary (`DIAL` through `POLL` on numbered channels). Boot channels (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) use the same channel abstraction as dialed connections.
-- **The VM API** ([environments.md](environments.md)) uses each server's Unix socket for `branch`, `snapshot`, `checkpoint`, `stop`, and `exec`.
+- **The VM API** ([environments.md](environments.md)) uses each server's Unix socket for `branch`, `snapshot`, `save`, `stop`, and `exec`.
 - **The exec protocol** (`picobox-abi`'s `control`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
 The VM socket and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
@@ -111,7 +111,7 @@ Inside the guest, virtual time advances on syscalls and `rdtsc`, and jumps direc
 
 ### Journals hold inputs
 
-In state-machine replication terms, the guest is a deterministic state machine, the OCI image and boot block form its initial state, and the journal is its input log. Replay rebuilds the state from the log, a checkpoint is a saved state plus the log suffix, and a branch forks the state machine.
+In state-machine replication terms, the guest is a deterministic state machine, the OCI image and boot block form its initial state, and the journal is its input log. Replay rebuilds the state from the log, a checkpoint caches the state at a journal position, and a branch forks the state machine.
 
 Unlike database write-ahead logs (which record modified pages), Picobox logs only external inputs and recomputes everything else (piecewise determinism). Because the guest *pulls* inputs synchronously at quiescent points, the log needs no instruction counts or event timestamps.
 
@@ -133,8 +133,8 @@ All branches resume a frozen state. A direct branch from a checkpoint or journal
 | Pair | Save | Use | Host (`picobox-client` and `picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
 | Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch`, `picobox_client::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; `VmState::resume` |
-| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox snapshot`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `picobox_client::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
-| Record & replay | Opt in with `--journal` | `pbox snapshot <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `picobox_client::snapshot` → `Snapshot` | None |
+| Checkpoint & restore | `pbox save`: snapshot or live → file | `pbox load`: file → snapshot | `Snapshot::save`, `Env::save`; `picobox_client::load` → `Snapshot` | Serializes and deserializes `VmState` |
+| Record & replay | Opt in with `--journal` | `pbox load <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `picobox_client::load` → `Snapshot` | None |
 
 ### Images mapped in place
 

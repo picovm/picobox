@@ -130,7 +130,7 @@ impl Fork {
 /// beside it, `<journal>.<name>.checkpoint`, its owner's alone; its path
 /// returned once it is there. Written with no name (O_TMPFILE) and named
 /// once whole, never over a file there: whoever dies midway, no reader
-/// (`pbox snapshot <journal> --at <index>`, a restore mapping it) finds one cut short. Only a
+/// (`pbox load <journal> --at <index>`, a restore mapping it) finds one cut short. Only a
 /// recorded environment has one.
 fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn Error>> {
     use std::os::unix::fs::OpenOptionsExt;

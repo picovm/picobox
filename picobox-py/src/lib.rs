@@ -150,8 +150,8 @@ macro_rules! source {
                 Ok(made.into_iter().map(Env).collect())
             }
 
-            fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
-                py.detach(|| self.0.checkpoint(name)).map_err(client_error)
+            fn save(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
+                py.detach(|| self.0.save(name)).map_err(client_error)
             }
 
             fn stop(&self, py: Python<'_>) -> PyResult<()> {
@@ -286,19 +286,19 @@ fn create(
 }
 
 #[pyfunction]
-fn branch(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> PyResult<Env> {
+fn branch(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<usize>) -> PyResult<Env> {
     start(py, pbox, Request::Branch { path, at }, None).map(Env)
 }
 
 #[pyfunction]
-fn snapshot(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> PyResult<Snapshot> {
-    start(py, pbox, Request::Snapshot { path, at }, None).map(Snapshot)
+fn load(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<usize>) -> PyResult<Snapshot> {
+    start(py, pbox, Request::Load { path, at }, None).map(Snapshot)
 }
 
 #[pymodule]
 mod _client {
     #[pymodule_export]
-    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, create, snapshot};
+    use super::{Ended, Env, Error, Output, Snapshot, Timeout, branch, create, load};
 
     #[pymodule_export]
     const VERSION: &str = env!("CARGO_PKG_VERSION");

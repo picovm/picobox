@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -120,13 +121,13 @@ impl EnvConfig {
 }
 
 /// A live branch of a checkpoint, or of a journal at an index.
-pub fn branch(path: &str, at: Option<usize>) -> io::Result<Env> {
+pub fn branch(path: impl Into<PathBuf>, at: Option<usize>) -> io::Result<Env> {
     Request::Branch { path: path.into(), at }.start(Command::new("pbox"), None, None)
 }
 
 /// A retained snapshot of a checkpoint, or of a journal at an index.
-pub fn snapshot(path: &str, at: Option<usize>) -> io::Result<Snapshot> {
-    let request = Request::Snapshot { path: path.into(), at };
+pub fn load(path: impl Into<PathBuf>, at: Option<usize>) -> io::Result<Snapshot> {
+    let request = Request::Load { path: path.into(), at };
     request.start(Command::new("pbox"), None, None)
 }
 

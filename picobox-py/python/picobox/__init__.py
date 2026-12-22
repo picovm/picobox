@@ -7,7 +7,7 @@ from ._client import Env, Snapshot, Result, Ended, Error, Timeout, VERSION as __
 
 __all__ = [
     "Env", "Snapshot", "Result", "Error", "Ended", "Timeout",
-    "create", "run", "branch", "snapshot",
+    "create", "run", "branch", "load",
 ]
 
 
@@ -18,12 +18,12 @@ def _pbox():
 
 def branch(path, *, at=None):
     """Start directly from a checkpoint, or a journal at an index."""
-    return _client.branch(_pbox(), os.fspath(path), at)
+    return _client.branch(_pbox(), path, at)
 
 
-def snapshot(path, *, at=None):
+def load(path, *, at=None):
     """Keep a checkpoint or journal position frozen for repeated branches."""
-    return _client.snapshot(_pbox(), os.fspath(path), at)
+    return _client.load(_pbox(), path, at)
 
 
 def run(image, args=(), *, stdin=None, memory=None, journal=None, publish=True, entrypoint=None, timeout=None):

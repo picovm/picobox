@@ -777,7 +777,7 @@ mod tests {
     }
 
     /// What `docker save` writes of an image docker built, loaded from the
-    /// stream as `pbox load` reads it: named, its layer converted as it was
+    /// stream as `pbox import-image` reads it: named, its layer converted as it was
     /// read and its blob not kept; and a stream with a blob cut short loads
     /// nothing.
     #[test]

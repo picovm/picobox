@@ -19,7 +19,7 @@ pub use protocol::Request;
 use protocol::is_readable;
 pub use protocol::{Count, Counts, EnvConfig, Exec, Exited};
 pub use registry::{Listing, data_dir, list};
-pub use start::{branch, memory_size, snapshot};
+pub use start::{branch, load, memory_size};
 use std::io;
 use std::time::{Duration, Instant};
 pub use transfer::{Failed, Packed};

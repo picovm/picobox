@@ -117,19 +117,19 @@ Credential helpers (`credsStore`, `credHelpers`) and Podman's `auth.json` are
 not read (those pulls proceed anonymously). A revoked or expired token fails
 the pull with HTTP 401. `pbox` never logs or stores credentials.
 
-### Loading local images (`pbox load`)
+### Loading local images (`pbox import-image`)
 
 Images built locally with Docker can be streamed directly into the store
 without unpacking:
 
 ```sh
-docker save --platform linux/amd64 <image> | pbox load <image>
+docker save --platform linux/amd64 <image> | pbox import-image <image>
 ```
 
 `picobox_oci::load` reads the tar stream, hashes and converts layers on the fly,
 validates the manifest (requiring layers, config, and descriptor digests), and
 records the reference once all blobs are present. If `docker save` was run
-without `--platform` on a buildx image with provenance attestations, `load`
+without `--platform` on a buildx image with provenance attestations, `import-image`
 selects the `linux/amd64` manifest from the index (`amd64`), leaving
 attestation blobs for `pbox gc`.
 

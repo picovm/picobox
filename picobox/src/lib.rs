@@ -2,5 +2,5 @@
 //! Disable default features for a build without the VM or image tools.
 pub use picobox_client::{
     Count, Counts, Env, EnvConfig, Exec, ExecOptions, Exited, Failed, Listing, Packed, Snapshot,
-    Source, Stdin, branch, data_dir, list, snapshot,
+    Source, Stdin, branch, data_dir, list, load,
 };

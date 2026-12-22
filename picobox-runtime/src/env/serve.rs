@@ -317,7 +317,7 @@ pub(super) enum Fork {
     Branch(u32),
     Snapshot,
     /// Write a checkpoint (a recorded environment's) to a new file beside
-    /// its journal, named by the payload (`Source::checkpoint`).
+    /// its journal, named by the payload (`Source::save`).
     Checkpoint(Vec<u8>),
 }
 

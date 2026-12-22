@@ -20,7 +20,7 @@ fn exec_at(name: &str, cmd: &str) -> String {
     at.trim().to_owned()
 }
 
-/// `pbox snapshot <journal> --at <index>` makes a snapshot of a recorded
+/// `pbox load <journal> --at <index>` makes a snapshot of a recorded
 /// environment there: branched after the first of two commands, the copy
 /// has what that one left, and its journal replays the first command and
 /// its own. `pbox exec --index` reports such an index. Past the last event
@@ -41,12 +41,12 @@ fn replay_a_recording_at() {
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
     assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
-    let at_one = Stopping::start(&["snapshot", &journal, "--at", &one]);
+    let at_one = Stopping::start(&["load", &journal, "--at", &one]);
     let branch = Stopping::start(&["branch", &at_one]);
     let branch: &str = &branch;
     let branched = format!("{journal}.{branch}");
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
-    pbox(&["checkpoint", branch, "before-three"]);
+    pbox(&["save", branch, "before-three"]);
     let three = exec_at(branch, "echo three >> /f");
     assert!(three.parse::<usize>().unwrap() > one.parse().unwrap(), "{three} after {one}");
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\nthree\n");
@@ -70,20 +70,19 @@ fn replay_a_recording_at() {
     assert_eq!(pbox(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
     let past = (index(&journal) + 1).to_string();
     let before = branches_of(&journal);
-    let past = pbox_command().args(["snapshot", &journal, "--at", &past]).output().unwrap();
+    let past = pbox_command().args(["load", &journal, "--at", &past]).output().unwrap();
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
     assert!(why.contains("no event"), "{why}");
     // A failed branch leaves no journal of its own.
     assert_eq!(branches_of(&journal), before);
-    let huge =
-        pbox_command().args(["snapshot", &journal, "--at", &usize::MAX.to_string()]).output();
+    let huge = pbox_command().args(["load", &journal, "--at", &usize::MAX.to_string()]).output();
     assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no event"));
     // The journal of a foreground `pbox run` can't go on live.
     let run = format!("{journal}.run");
     fresh(&run);
     pbox(&["run", "--journal", &run, &reference("busybox"), "echo", "hi"]);
-    let not = pbox_command().args(["snapshot", &run, "--at", "0"]).output().unwrap();
+    let not = pbox_command().args(["load", &run, "--at", "0"]).output().unwrap();
     let why = String::from_utf8_lossy(&not.stderr);
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
@@ -97,8 +96,8 @@ fn a_journal_is_never_recorded_over() {
     let again = format!("{}/kept-{}-again.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&again);
     pbox(&["exec", name, "sh", "-c", "echo one > /f"]);
-    let checkpoint = pbox(&["checkpoint", name, "one"]).trim().to_owned();
-    let onto = pbox_command().args(["checkpoint", name, "one"]).output().unwrap();
+    let checkpoint = pbox(&["save", name, "one"]).trim().to_owned();
+    let onto = pbox_command().args(["save", name, "one"]).output().unwrap();
     pbox(&["stop", name]);
     let why = String::from_utf8_lossy(&onto.stderr);
     assert!(!onto.status.success() && why.contains("written to a new name"), "{why}");
@@ -119,7 +118,7 @@ fn a_journal_is_never_recorded_over() {
 }
 
 /// A checkpoint points at its journal so far: a branch of it records on
-/// from there, and its journal replays from boot. `pbox snapshot <journal> --at` past
+/// from there, and its journal replays from boot. `pbox load <journal> --at` past
 /// the checkpoint starts from it, passing over one past the index.
 #[test]
 fn replay_at_a_checkpoint() {
@@ -127,13 +126,13 @@ fn replay_at_a_checkpoint() {
     let id: &str = &id;
     let one = pbox(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
     let checkpoint = format!("{journal}.one.checkpoint");
-    assert_eq!(pbox(&["checkpoint", id, "one"]), format!("{checkpoint}\n"));
+    assert_eq!(pbox(&["save", id, "one"]), format!("{checkpoint}\n"));
     pbox(&["exec", id, "sh", "-c", "echo two >> /f"]);
     let two = index(&journal).to_string();
     // One past the index, and cut short, is passed over by the index it
     // holds: never read.
     let after = format!("{journal}.after.checkpoint");
-    pbox(&["checkpoint", id, "after"]);
+    pbox(&["save", id, "after"]);
     let bytes = std::fs::read(&after).unwrap();
     std::fs::write(&after, &bytes[..bytes.len() - 16]).unwrap();
     pbox(&["stop", id]);
@@ -149,7 +148,7 @@ fn replay_at_a_checkpoint() {
     let outputs: String =
         replayed.lines().filter(|l| !l.ends_with(" 0")).map(|l| l.to_owned() + "\n").collect();
     assert_eq!(outputs, one + &three, "{replayed}");
-    let at_two = Stopping::start(&["snapshot", &journal, "--at", &two]);
+    let at_two = Stopping::start(&["load", &journal, "--at", &two]);
     let at = Stopping::start(&["branch", &at_two]);
     let at: &str = &at;
     assert_eq!(pbox(&["exec", at, "cat", "/f"]), "one\ntwo\n");
@@ -161,7 +160,7 @@ fn replay_at_a_checkpoint() {
     // before it, the branch boots.
     let bytes = std::fs::read(&checkpoint).unwrap();
     std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
-    let cut = pbox_command().args(["snapshot", &journal, "--at", &two]).output().unwrap();
+    let cut = pbox_command().args(["load", &journal, "--at", &two]).output().unwrap();
     assert!(!cut.status.success());
     // One pointing at another journal (a byte of the name changed) is
     // passed over: the branch boots.
@@ -171,7 +170,7 @@ fn replay_at_a_checkpoint() {
     std::fs::write(&checkpoint, other).unwrap();
     let booted = Stopping::start(&["branch", &journal, "--at", &two]);
     assert_eq!(pbox(&["exec", &booted, "cat", "/f"]), "one\ntwo\n");
-    Stopping::start(&["snapshot", &journal, "--at", "0"]);
+    Stopping::start(&["load", &journal, "--at", "0"]);
     for file in [journal, checkpoint, after] {
         std::fs::remove_file(file).unwrap();
     }
@@ -183,10 +182,10 @@ fn replay_at_a_checkpoint() {
 fn replay_inherits_only_shared_checkpoints() {
     let (root, journal) = recorded("inherited");
     pbox(&["exec", &root, "sh", "-c", "echo root > /f"]);
-    let shared = pbox(&["checkpoint", &root, "shared"]);
+    let shared = pbox(&["save", &root, "shared"]);
     let fork = checkpoint(shared.trim()).index;
     pbox(&["exec", &root, "sh", "-c", "echo wrong > /f"]);
-    let later = pbox(&["checkpoint", &root, "later"]);
+    let later = pbox(&["save", &root, "later"]);
     pbox(&["stop", &root]);
     let child = Stopping::start(&["branch", later.trim()]);
     let parent = format!("{journal}.{}", &*child);
@@ -222,7 +221,7 @@ fn replay_inherits_only_shared_checkpoints() {
 
 /// A checkpoint is there whole or not at all: one whose writer dies
 /// midway (a file size limit), its client gone too, leaves no file that
-/// `pbox snapshot <journal> --at` would take and fail to read.
+/// `pbox load <journal> --at` would take and fail to read.
 #[test]
 fn a_checkpoint_cut_short_is_never_there() {
     use picobox_abi::control::head;
@@ -240,7 +239,7 @@ fn a_checkpoint_cut_short_is_never_there() {
         Ok(())
     };
     let mut replay = pbox_command();
-    replay.args(["snapshot", &journal, "--at", &at]);
+    replay.args(["load", &journal, "--at", &at]);
     unsafe { replay.pre_exec(small) };
     let snapshot = String::from_utf8(replay.output().unwrap().stdout).unwrap();
     let snapshot = Stopping(snapshot.trim().to_owned());
@@ -251,24 +250,24 @@ fn a_checkpoint_cut_short_is_never_there() {
     client.read_to_end(&mut Vec::new()).unwrap();
     let checkpoint = format!("{journal}.cut.checkpoint");
     assert!(!std::path::Path::new(&checkpoint).exists(), "{checkpoint}");
-    Stopping::start(&["snapshot", &journal, "--at", &at]);
+    Stopping::start(&["load", &journal, "--at", &at]);
     std::fs::remove_file(journal).unwrap();
 }
 
-/// `pbox snapshot <journal> --at` a checkpoint's own index reads no journal, so it
+/// `pbox load <journal> --at` a checkpoint's own index reads no journal, so it
 /// works with the journal unreadable; one past the index reads it.
 #[test]
 fn replay_at_a_checkpoints_index_reads_no_journal() {
     let (id, journal) = recorded("unread");
     pbox(&["exec", &id, "sh", "-c", "echo kept > /f"]);
-    let file = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
+    let file = pbox(&["save", &id, "kept"]).trim().to_owned();
     pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
     pbox(&["stop", &id]);
     let at = checkpoint(&file).index;
     let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();
     mode(0o200);
-    let past = pbox_command().args(["snapshot", &journal, "--at", &(at + 1).to_string()]).output();
-    let snapshot = Stopping::start(&["snapshot", &journal, "--at", &at.to_string()]);
+    let past = pbox_command().args(["load", &journal, "--at", &(at + 1).to_string()]).output();
+    let snapshot = Stopping::start(&["load", &journal, "--at", &at.to_string()]);
     mode(0o600);
     assert!(!past.unwrap().status.success(), "replayed past the checkpoint unread");
     let branch = Stopping::start(&["branch", &snapshot]);

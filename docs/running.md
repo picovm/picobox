@@ -7,7 +7,7 @@
 `cargo install --path picobox --target x86_64-unknown-linux-musl` installs the `picobox` crate's two binaries side by side, statically linked as released (its `src/bin/`; without `--target`, they link glibc dynamically):
 
 - **`pbox`** runs, drives, and inspects environments and serves every VM.
-- **`pbox-oci`** handles image commands (`pull`, `load`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s and `COPY`s, so it boots no VM itself.
+- **`pbox-oci`** handles image commands (`pull`, `import-image`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s and `COPY`s, so it boots no VM itself.
 
 Built for musl, neither binary loads a shared library, so they run on any x86-64 Linux host; both are linked non-PIE (`.cargo/config.toml`), so a start applies no relocations, and their addresses are not randomized. `pbox-oci` looks up a registry's name with musl's resolver, which reads `/etc/hosts` and the nameservers in `/etc/resolv.conf` (systemd-resolved's stub among them), not the host's NSS modules.
 
@@ -54,23 +54,31 @@ Supported flags mirror `docker exec`:
 - `-u <user>` (`--user`): runs as `<user>` (`name` or `uid`, optionally `:group` or `:gid`), resolved via the image's `/etc/passwd`. An unknown user exits with code `1` and Docker's error message.
 - `-i`: forwards `pbox exec`'s stdin to the command (otherwise stdin is empty).
 - `-t`: allocates a 24x80 pseudo-terminal with `TERM=xterm` unless already set in the environment or via `-e` (the host's `TERM` is never forwarded). With `-it`, the local TTY is placed in raw mode so keystrokes (including `^C`) go straight to the guest, and restored on exit, error, panic, `SIGTERM`, or `SIGHUP` (`SIGKILL` leaves it raw). Passing `-it` without a TTY fails with `"the input device is not a TTY"` (exit `1`). Keystrokes are journaled like any other input, so interactive sessions replay.
-- `--index <file>`: writes the post-command journal index (decimal + newline) to `<file>` without altering stdout or stderr. `pbox snapshot <journal> --at <index>` restores the environment to that exact point.
+- `--index <file>`: writes the post-command journal index (decimal + newline) to `<file>` without altering stdout or stderr. `pbox load <journal> --at <index>` restores the environment to that exact point.
 - `--stat[=json]`: prints guest instruction and branch counts for the command (see below).
 
 Commands that fail to start return Docker's standard exit codes ([environments.md](environments.md#init)). If the environment's server exits mid-command, `pbox exec` fails with `"the command ended unfinished"`.
 
 ## Branches and snapshots
 
-Use `pbox branch` for a runnable copy or `pbox snapshot` to keep a frozen
-state for repeated branches. Both print a name and accept the same sources:
+Use `pbox branch` for one runnable copy. For repeated attempts, keep a
+frozen snapshot and branch it as many times as needed.
 
-- A live environment name.
-- A checkpoint path from `pbox checkpoint <source> <name>`. If a server
-  and a file share a name, use `./file` to select the file.
-- A journal with an event index, as in `pbox branch task.pbox --at 42`.
+| Source | Frozen snapshot | Runnable environment |
+| --- | --- | --- |
+| Live environment | `pbox snapshot <env>` | `pbox branch <env>` |
+| In-memory snapshot | Already frozen | `pbox branch <snapshot>` |
+| Saved file | `pbox load <file>` | `pbox branch <file>` |
+| Recorded step | `pbox load <journal> --at 42` | `pbox branch <journal> --at 42` |
 
-`pbox branch` also accepts a snapshot name. Use `pbox replay <journal>`
-for offline replay to completion.
+Each command prints a server name. If a server and file share a name,
+use `./file` to select the file for `branch`.
+
+Start with `pbox create --journal task.pbox <image>` to enable saving.
+`pbox save <env-or-snapshot> ready` writes `task.pbox.ready.checkpoint`
+beside that journal and prints the path. Use a fresh name each time.
+Keep the journal with the saved file. Use `pbox replay <journal>` to
+reproduce the recorded run offline through completion.
 
 ## Run statistics (`--stat`)
 
@@ -99,7 +107,7 @@ Each line has the format:
 <index> <time> <thread> <name> <arg0> <arg1> <arg2> = <result> ins <n>
 ```
 
-- **`index`**: journal event count before syscall entry. A syscall that reads from the host receives the journal response at this index (inspect with `pbox journal`, or stop just before it with `pbox snapshot <journal> --at <index>`).
+- **`index`**: journal event count before syscall entry. A syscall that reads from the host receives the journal response at this index (inspect with `pbox journal`, or stop just before it with `pbox load <journal> --at <index>`).
 - **`time`**: guest virtual time in nanoseconds ([time.md](time.md)).
 - **`thread`**: kernel thread slot (`tid - 1` until a slot is reused).
 - **`name`**: x86-64 syscall name (or numeric ID if unknown).
@@ -119,20 +127,21 @@ or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 - `picobox.run(image, args=(), *, stdin=None, memory=None, journal=None, publish=True, entrypoint=None, timeout=None) -> Result` runs the foreground `pbox run` command. It uses the image defaults unless overridden. Pass arguments as a sequence and stdin as bytes. The result has `exit_code`, `stdout` and `stderr`, including CLI diagnostics on startup failure. `index` and `instructions` are `None`. A timeout covers the entire run and raises `picobox.Timeout` with partial output.
 - `picobox.create(image, *, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment without running `ENTRYPOINT` or `CMD`. The timeout covers startup only.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
-- `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
+- `picobox.load(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
 
 `run` and `create` accept `memory` in bytes or as a size string like `"8g"`. By default `run` publishes listeners on `127.0.0.1` and `create` gives the environment its own loopback address. Pass `publish=False` for `--no-publish`. If the command (`run`) or startup (`create`) exceeds `timeout` seconds, Picobox kills the spawned `pbox` process and raises `picobox.Timeout`.
 
 ### `Env` and `Snapshot`
 
+- `.save(name) -> path` on either handle saves a snapshot beside its journal. Pass a new name such as `"ready"`, then use the returned path with `picobox.load` or `picobox.branch`. Start the original environment with `journal=` to enable saving.
 - `.name`: its name, which `pbox exec`, `pbox stop` and the other CLI commands take. Use `pbox create` for an environment that outlives Python.
 - `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a string, as docker's `--user`: a name, a uid, or `uid:gid`) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
 - `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only, its record's `unreachable` saying why ([environments.md](environments.md)).
-- `Env.snapshot() -> Snapshot`, `Env.checkpoint(name) -> path`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit. A handle reaches only the environment it was made for: once that has ended, its requests raise `Ended`, and stopping or dropping the handle leaves any new environment with the same name running.
-- `Env.upload(local, path) -> int`, `Env.download(path, local)`, `Env.write(path, data) -> int`, `Env.read(path) -> bytes`: file transfers (see below); `upload` and `write` return the journal index after them, for `branch` or `snapshot` with `at=`.
+- `Env.snapshot() -> Snapshot`, `Env.stop()`: lifecycle operations. `Env` also supports `with ... as env:` to stop on exit. A handle reaches only the environment it was made for: once that has ended, its requests raise `Ended`, and stopping or dropping the handle leaves any new environment with the same name running.
+- `Env.upload(local, path) -> int`, `Env.download(path, local)`, `Env.write(path, data) -> int`, `Env.read(path) -> bytes`: file transfers (see below); `upload` and `write` return the journal index after them, for `branch` or `load` with `at=`.
 - `Result`, `Env` and `Snapshot` have a `repr` (a `Result`'s shows its first 60 bytes of `stdout` and `stderr`).
-- `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, and `.name`. `Snapshot` also supports `with ... as at:` to stop on exit.
+- `Snapshot`: provides `.branch() -> Env`, `.branches(n) -> list[Env]`, `.stop()`, and `.name`. `Snapshot` also supports `with ... as at:` to stop on exit.
 
 ### Timeouts and errors
 

@@ -16,7 +16,7 @@ use std::path::Path;
 
 /// A saved point to branch once or keep as a snapshot.
 pub struct Saved<'a> {
-    pub file: &'a str,
+    pub file: &'a Path,
     /// An index selects a journal prefix. Without one, the file is a checkpoint.
     pub at: Option<usize>,
 }
@@ -36,11 +36,11 @@ impl Saved<'_> {
             let nearest = nearest_checkpoint(&file, at as u64)?;
             (file, nearest, at as u64)
         } else {
-            let checkpoint =
-                Checkpoint::open(File::open(file).map_err(|e| format!("{file}: {e}"))?)?;
-            let journal = Path::new(file).with_file_name(&checkpoint.journal.name);
+            let input = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let checkpoint = Checkpoint::open(input)?;
+            let journal = file.with_file_name(&checkpoint.journal.name);
             let index = checkpoint.index;
-            (absolute(&journal.to_string_lossy())?, Some(checkpoint), index)
+            (absolute(&journal)?, Some(checkpoint), index)
         };
         // There, read or not: its branches' journals point at it.
         fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?;

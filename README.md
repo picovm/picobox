@@ -157,7 +157,7 @@ cargo install --locked --path picobox --target x86_64-unknown-linux-musl   # pbo
 |---|---|
 | `pbox create <image>`, `pbox exec <env> <cmd>` | Start an idle environment and execute commands directly |
 | `pbox branch <env>` | Fork a running copy (processes and files) |
-| `pbox snapshot <env>`, `pbox checkpoint <env> <name>`, `pbox snapshot <checkpoint>` | Freeze in memory, save to disk, and restore |
+| `pbox snapshot <env>`, `pbox save <env> <name>`, `pbox load <checkpoint>` | Freeze in memory, save beside the journal, and load a snapshot |
 | `pbox run --journal <file>`, `pbox replay <file>` | Record external inputs and replay offline |
 | `pbox branch <journal> --at <index>`, `pbox journal <file>` | Branch live from a past step, and inspect steps |
 | `pbox ps`, `pbox stop <env>` | List and stop environments |
@@ -222,7 +222,7 @@ guest RAM:
 
 Together, these principles turn an environment into a deterministic state
 machine with three pairs of primitives: in-memory **snapshot and branch**,
-on-disk **checkpoint and restore**, and **record and replay** via a compact
+on-disk **save and load**, and **record and replay** via a compact
 event journal that rebuilds any past state offline.
 
 ![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
