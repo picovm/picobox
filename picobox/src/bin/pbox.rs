@@ -72,7 +72,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
                 && let Some(source) = if_there(Env::open(data, name))? =>
         {
             if *action == "branch" {
-                envs::print_copy(&source.branch()?.keep()?)
+                envs::print_copy(source.branch()?.keep()?)
             } else {
                 print_name(source.snapshot()?.keep()?.name())
             }

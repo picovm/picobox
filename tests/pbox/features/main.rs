@@ -26,6 +26,8 @@ fn rust_client() {
     let direct = EnvConfig { image: reference("busybox"), ..EnvConfig::default() }.start().unwrap();
     let pid = direct.status().unwrap().pid;
     assert!(direct.keep().is_err());
+    assert_eq!(direct.status().unwrap().pid, pid);
+    drop(direct);
     assert!(tests_common::stat_fields(pid).is_none(), "direct child not reaped");
     let journal = dir.join("sdk").to_str().unwrap().to_owned();
     let vm = EnvConfig {
@@ -62,7 +64,7 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     use tests_common::{data, detached, reference, served};
     let name = served(&mut detached(&[&reference("busybox")]));
     let found = Env::open(data(), &name).unwrap();
-    assert!(found.clone().keep().is_err());
+    assert!(found.keep().is_err());
     let dropped = found.branch().unwrap().name().to_owned();
     let snapshot = found.snapshot().unwrap().name().to_owned();
     let kept = found.branch().unwrap().keep().unwrap().name().to_owned();

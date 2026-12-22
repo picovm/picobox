@@ -25,9 +25,8 @@ pub struct Env {
     socket: Arc<Socket>,
 }
 
-/// A state held read-only in memory, copy-on-write: a live environment's
-/// (`Env::snapshot`), a checkpoint's (`restore`), or a recording's
-/// (`replay`). It runs nothing, and makes environments (`branch`) and
+/// Read-only state from a live environment, checkpoint, or journal position.
+/// It runs nothing, and makes copy-on-write branches and
 /// checkpoints until it is stopped, or dropped if this process made it, as
 /// an `Env`. Its API socket is `<name>.sock`.
 pub struct Snapshot {
@@ -273,9 +272,9 @@ pub trait Source: From<Socket> {
     }
 
     /// Leave an in-memory branch or snapshot running when dropped.
-    /// A kept copy still watches its original owner. An error consumes
-    /// the handle too. Dropping the last handle stops and reaps a direct child.
-    fn keep(self) -> io::Result<Self> {
+    /// A kept copy still watches its original owner. On error the handle
+    /// retains its original ownership.
+    fn keep(&self) -> io::Result<&Self> {
         if let Some(mut owner) = self.socket().owned()
             && matches!(*owner, Ownership::Copy)
         {

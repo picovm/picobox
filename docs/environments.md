@@ -17,7 +17,7 @@ Detached and client launches share the server startup path in
 
 ### Server lifecycle and ownership
 
-`pbox create` forks a serving process that boots the VM, binds its API socket
+By default `pbox create` forks a serving process that boots the VM, binds its API socket
 at `run/<name>.sock` in the data directory, and prints the environment name
 once the VM is ready. The server detaches immediately so callers reading
 `pbox create`'s stdout see EOF right away:
@@ -30,15 +30,21 @@ once the VM is ready. The server detaches immediately so callers reading
 - `pbox` raises its soft `RLIMIT_NOFILE` to the hard limit, since each guest
   socket uses two host file descriptors.
 
-Passing `--end-with <pid>` (used by the Python binding and `pbox build` `RUN`
-steps) ties an environment—and every branch and snapshot derived from it—to
-that owner process. Every server watches the same process through a pidfd.
+With `pbox create --end-with <parent-pid>`, the caller starts the server
+as its own child. The PID must be the caller's. The child prints its name
+and closes stdout when ready, then serves until stopped. The caller must
+reap it. The Rust client and Python binding also manage a child directly.
+
+For `pbox branch` and `pbox snapshot` from a checkpoint or journal, a
+trailing `--end-with <pid>` selects an owner for the detached server.
+The PID need not be the caller's. Copies of live environments or snapshots
+always inherit their source's owner, if any.
+
+Every owned server watches its owner through a pidfd.
 Owner exit wakes an idle server or one waiting for command input. At the
 next control read, init sees EOF. A snapshot exits at its request wait.
 This is cooperative. A guest spinning without a control read, a blocked
-host operation or an unfinished replay can outlive its owner. `pbox snapshot <journal> --at`,
-`pbox branch <journal> --at` or `<file>`, and `pbox snapshot <file>` accept
-`--end-with` as well; without it, a snapshot lives until explicitly stopped.
+host operation or an unfinished replay can outlive its owner.
 
 With `--console`, kernel console output goes to `run/<name>.console`.
 

@@ -142,8 +142,7 @@ attestation blobs for `pbox gc`.
 the changeset (including whiteouts and opaque directories). The changeset is
 written before the blocks file is linked into place, so the presence of blocks
 marks a completed conversion. The importer propagates PAX parse errors when
-checking for sparse files. The tar reader can also reject a PAX value that
-contains a newline.
+checking for sparse files.
 
 - **Blocks layout:** Every regular file starts on a page boundary with
   zero-padded trailing space so guest memory can map pages directly (adding a

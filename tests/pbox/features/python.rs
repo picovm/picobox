@@ -656,6 +656,15 @@ try:
     raise AssertionError("started")
 except picobox.Timeout:
     assert time.monotonic() - started < 1.5
+# Interrupt after the first progress line, while stderr is still open.
+with open(launcher, "w") as f:
+    f.write('#!/bin/sh\nread request\necho pulling >&2\nsleep 0.1\nkill -INT "$PPID"\nexec sleep 2\n')
+started = time.monotonic()
+try:
+    picobox.create(image)
+    raise AssertionError("started")
+except KeyboardInterrupt:
+    assert time.monotonic() - started < 1.5
 picobox._pbox = lambda: "/nowhere/pbox"
 try:
     picobox.create(image)
