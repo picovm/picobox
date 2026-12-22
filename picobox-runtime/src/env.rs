@@ -26,7 +26,7 @@ use picobox_client::is_readable;
 use picobox_client::registry::{self, name_of};
 pub use restore::Saved;
 pub use serve::{Server, serve};
-pub use start::{Mode, ServerMode, plan, run};
+pub use start::{Mode, Started, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -46,7 +46,7 @@ fn random_name() -> io::Result<String> {
 }
 
 /// A pidfd of process `pid`: readable once it has ended.
-pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+pub fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     // SAFETY: no memory involved.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
     if fd < 0 {

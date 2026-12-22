@@ -17,7 +17,6 @@ use picobox_client::Request;
 use picobox_client::registry::if_there;
 use picobox_runtime::counts;
 use picobox_runtime::env::Mode;
-use picobox_runtime::env::ServerMode::{Child, Detached};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::process;
@@ -47,10 +46,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
-        ["--launch", owner] => {
-            let mode = Child(owner.parse()?);
-            launch::serve(data, Request::read_stdin()?, mode)
-        }
+        ["--launch", owner] => launch::managed(data, owner.parse()?),
         ["--version"] => {
             println!("pbox {}", COMMIT);
             Ok(())
@@ -61,7 +57,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         }
         // Environments
         ["run", rest @ ..] => run::run_command(data, rest, Mode::Foreground(Default::default())),
-        ["create", rest @ ..] => run::run_command(data, rest, Mode::Serve(Detached)),
+        ["create", rest @ ..] => run::run_command(data, rest, Mode::Serve(None)),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
         ["stop", name] => Ok(Env::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
@@ -89,7 +85,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             } else {
                 Request::Snapshot { path, at }
             };
-            launch::serve(data, request, Detached)
+            launch::serve(data, request, None)
         }
         ["checkpoint", name, checkpoint] => {
             println!("{}", Env::open(data, name)?.checkpoint(checkpoint)?.display());

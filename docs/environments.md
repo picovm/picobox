@@ -78,11 +78,12 @@ The calling thread spawns the server directly and can return or exit
 while the environment runs. The client kills and reaps the child on
 startup timeout or interruption, including during replay.
 
-The server side lives in `picobox_runtime::env`. It boots, records,
-forks and resumes VMs. A single-threaded launcher can serve the VM
-itself (`ServerMode::Child`) or fork a background server
-(`ServerMode::Detached`). The detached launcher prints the name for the CLI.
-The SDK opens the socket at the path its child returned.
+The runtime boots, records, forks and resumes VMs. For image and file
+starts it takes an optional owner pidfd and returns a bound socket path
+and a ready server. The launcher handles process setup and readiness.
+For CLI starts the launcher forks once, prints the name when the child
+has detached, then exits. The SDK launcher serves in place and reports
+the socket path to its parent.
 
 - `run` (`pbox create`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`
@@ -476,7 +477,7 @@ cannot be changed after boot).
 
 ## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox snapshot <journal> --at <index>`)
 
-`picobox-runtime/src/env/restore.rs` finds the nearest usable checkpoint and replays any remaining events. The launcher in `start.rs` decides whether to run the resulting VM or keep it frozen for repeated branches.
+`picobox-runtime/src/env/restore.rs` finds the nearest usable checkpoint and replays any remaining events. In `start.rs`, `Saved::branch` resumes the VM and `Saved::snapshot` keeps it frozen for repeated branches.
 
 Replaying a journal to an index starts a snapshot of the environment as it
 stood then ([journals.md](journals.md#indexes-and-replaying-to-an-index)).

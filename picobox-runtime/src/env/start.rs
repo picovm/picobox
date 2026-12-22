@@ -7,7 +7,7 @@ use super::branch::{Launch, Snapshot, serve_snapshot};
 use super::registry::{Parent, remove_gone};
 use super::restore::{Loaded, Saved};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
-use super::{absolute, name_of, pidfd, private_file, random_name};
+use super::{absolute, private_file, random_name};
 use crate::Image;
 use crate::image;
 use crate::journal::Header;
@@ -18,15 +18,13 @@ use picobox_vmm::Vm;
 use picobox_vmm::live::Live;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
+use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
-use std::process;
+use std::path::PathBuf;
 
 pub enum Mode {
-    Serve(ServerMode),
+    Serve(Option<OwnedFd>),
     Foreground(super::Foreground),
 }
 
@@ -67,15 +65,17 @@ pub fn plan(
     Ok(Some((image, Header { image: hex, run })))
 }
 
-/// Serve a planned run in the background, either in this process or
-/// forked from a single-threaded launcher (`ServerMode`).
+/// Once bound, the launcher can announce the socket and enter the server.
+/// Serve on a single thread so live branches can fork.
+pub type Started<F> = Result<(PathBuf, F), Box<dyn Error>>;
+
 pub fn run(
     data: &Path,
     image: Image,
     mut header: Header,
     opts: EnvConfig,
-    start: ServerMode,
-) -> Result<(), Box<dyn Error>> {
+    owner: Option<OwnedFd>,
+) -> Started<impl FnOnce()> {
     header.run.serve = true;
     let name = opts.name.map_or_else(random_name, Ok)?;
     // `pbox create` prints the name as a line, read back trimmed (`$(...)`)
@@ -93,13 +93,12 @@ pub fn run(
         return Err(format!("{name} exists (pbox stop {name})").into());
     }
     let journal = opts.journal.as_deref().map(absolute).transpose()?;
-    // Held here, so with none free it fails before the fork; the child keeps it.
     let place = (!opts.no_publish).then(reserve_address).transpose()?;
     let addr = place.as_ref().map(|&(address, _)| address);
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and
     // its recording begun.
-    let booted = |out, owner| -> Result<(Vm, Outside), Box<dyn Error>> {
+    let booted = |out| -> Result<(Vm, Outside), Box<dyn Error>> {
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
@@ -118,73 +117,56 @@ pub fn run(
         drop(image); // Only the VM mappings should survive into its branches.
         Ok((vm, record(env, header, out)?))
     };
-    let ready = |owner| -> Result<(Vm, Outside), Box<dyn Error>> {
-        // A journal this start opens it made (`journal` makes only new
-        // files), so it goes with a start that fails; a FIFO, the caller's,
-        // stays.
-        let made = journal.as_deref().filter(|&file| !is_fifo(file));
-        let out = self::journal(journal.as_deref())?;
-        booted(out, owner).inspect_err(|_| _ = made.map(fs::remove_file))
-    };
-    start_server(&path, start, ready, serve_live)
+    // Only remove a journal we made, never the caller's FIFO.
+    let made = journal.as_deref().filter(|&file| !is_fifo(file));
+    let out = self::journal(journal.as_deref())?;
+    let state = booted(out).inspect_err(|_| _ = made.map(fs::remove_file))?;
+    Ok((path, move || serve_live(state)))
 }
 
 fn serve_live((vm, host): (Vm, Outside)) -> ! {
     exit(serve(vm, host).map(exit_before_teardown))
 }
 
-/// Child serves in the launcher and watches its parent. Detached forks
-/// a background server.
-pub enum ServerMode {
-    Child(u32),
-    Detached,
-}
-
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
-    pub fn branch(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {
+    pub fn branch(self, data: &Path, owner: Option<OwnedFd>) -> Started<impl FnOnce()> {
         let path = saved_socket(data)?;
-        let ready = |owner| {
-            let (loaded, source) = self.load(data)?;
-            let vm = match loaded {
-                Loaded::Running(mut vm) => {
-                    // Replay can leave a whole installation's scratch space resident.
-                    vm.memory.give_back(libc::MADV_DONTNEED);
-                    vm
-                }
-                Loaded::Frozen(state) => state.resume()?,
-            };
-            let name = Path::new(self.file)
-                .file_name()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-                .to_string_lossy()
-                .into_owned();
-            let parent = Parent { name, index: source.index };
-            let dest = Launch::restored(&path, owner, &source.header, Some(parent));
-            dest.branch(vm, source)
+        let (loaded, source) = self.load(data)?;
+        let vm = match loaded {
+            Loaded::Running(mut vm) => {
+                // Replay can leave a whole installation's scratch space resident.
+                vm.memory.give_back(libc::MADV_DONTNEED);
+                vm
+            }
+            Loaded::Frozen(state) => state.resume()?,
         };
-        start_server(&path, start, ready, serve_live)
+        let name = Path::new(self.file)
+            .file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
+            .to_string_lossy()
+            .into_owned();
+        let parent = Parent { name, index: source.index };
+        let dest = Launch::restored(&path, owner, &source.header, Some(parent));
+        let state = dest.branch(vm, source)?;
+        Ok((path, move || serve_live(state)))
     }
 
     /// Keep a frozen server for repeated branches.
-    pub fn snapshot(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {
+    pub fn snapshot(self, data: &Path, owner: Option<OwnedFd>) -> Started<impl FnOnce()> {
         let path = saved_socket(data)?;
-        let ready = |owner| {
-            let (loaded, source) = self.load(data)?;
-            let state = match loaded {
-                Loaded::Running(mut vm) => {
-                    let cpu = vm.prepare_fork()?;
-                    vm.into_state(cpu)
-                }
-                Loaded::Frozen(state) => state,
-            };
-            let dest = Launch::restored(&path, owner, &source.header, None);
-            let server = dest.bind(&source.header.image, None, &[])?;
-            Ok((Snapshot { state, source }, server))
+        let (loaded, source) = self.load(data)?;
+        let state = match loaded {
+            Loaded::Running(mut vm) => {
+                let cpu = vm.prepare_fork()?;
+                vm.into_state(cpu)
+            }
+            Loaded::Frozen(state) => state,
         };
-        start_server(&path, start, ready, |(snapshot, server)| -> ! {
-            exit(serve_snapshot(snapshot, server))
-        })
+        let dest = Launch::restored(&path, owner, &source.header, None);
+        let server = dest.bind(&source.header.image, None, &[])?;
+        let snapshot = Snapshot { state, source };
+        Ok((path, move || exit(serve_snapshot(snapshot, server))))
     }
 }
 
@@ -204,119 +186,6 @@ fn saved_socket(data: &Path) -> io::Result<std::path::PathBuf> {
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     Ok(dir.join(format!("{}.sock", random_name()?)))
-}
-
-/// A child serves in this process. Only a detached start forks and
-/// returns to the caller. Bind the owner before loading or replaying.
-fn start_server<T>(
-    path: &Path,
-    start: ServerMode,
-    ready: impl FnOnce(Option<OwnedFd>) -> Result<T, Box<dyn Error>>,
-    serve: impl FnOnce(T) -> !,
-) -> Result<(), Box<dyn Error>> {
-    let prepare = |owner| {
-        close_inherited()?;
-        ready(owner)
-    };
-    if let ServerMode::Child(pid) = start {
-        let owner = pidfd(pid)?;
-        // Check after opening the pidfd in case the starter's pid was reused.
-        if std::os::unix::process::parent_id() != pid {
-            return Err("its starter has ended".into());
-        }
-        let state =
-            prepare(Some(owner)).map_err(|e| format!("the environment didn't start: {e}"))?;
-        let_go(Some(path))?;
-        serve(state)
-    }
-    let (mut from_child, mut to_parent) = UnixStream::pair()?;
-    // SAFETY: one thread runs here (any scoped ones joined), so the child
-    // has every lock and allocator state as it was.
-    match unsafe { libc::fork() } {
-        -1 => return Err(io::Error::last_os_error().into()),
-        0 => {
-            drop(from_child);
-            // A grandchild serves, so a long-lived starter keeps no zombie.
-            // SAFETY: as the fork above.
-            match unsafe { libc::fork() } {
-                0 => {}
-                -1 => {
-                    let _ = write!(to_parent, "{}", io::Error::last_os_error());
-                    // SAFETY: as below.
-                    unsafe { libc::_exit(1) }
-                }
-                // SAFETY: an exit that runs and flushes nothing of ours.
-                _ => unsafe { libc::_exit(0) },
-            }
-            // Its terminal let go before the starter returns.
-            let ready = prepare(None).and_then(|ready| {
-                let_go(None)?;
-                Ok(ready)
-            });
-            let ready = match ready {
-                Ok(ready) => ready,
-                Err(e) => {
-                    let _ = write!(to_parent, "{e}");
-                    process::exit(1);
-                }
-            };
-            let _ = to_parent.write_all(b"up");
-            drop(to_parent);
-            serve(ready)
-        }
-        // SAFETY: no status written (a null pointer).
-        child => _ = unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) },
-    }
-    drop(to_parent);
-    let mut status = String::new();
-    from_child.read_to_string(&mut status)?;
-    match status.as_str() {
-        "up" => Ok(writeln!(io::stdout(), "{}", name_of(path))?),
-        why => Err(format!("the environment didn't start: {why}").into()),
-    }
-}
-
-/// A server lets go of its starter's terminal: a process group of its
-/// own, so a Ctrl-C or a shell's SIGHUP doesn't reach it, and stdio
-/// /dev/null (a harness reads its starter's output until it closes). Not a
-/// session of its own (setsid): with autogroups on, a session gets its own
-/// scheduler group per host CPU, and the servers would no longer share
-/// their starter's session's CPU share.
-fn let_go(socket: Option<&Path>) -> io::Result<()> {
-    // SAFETY: no memory involved; this process's own group.
-    unsafe { libc::setpgid(0, 0) };
-    let null = File::options().read(true).write(true).open("/dev/null")?;
-    if let Some(socket) = socket {
-        // The client and launcher can have different stores and working directories.
-        let path = std::path::absolute(socket)?;
-        let mut out = io::stdout().lock();
-        out.write_all(path.as_os_str().as_bytes())?;
-        out.flush()?;
-    }
-    for fd in 0..3 {
-        // SAFETY: stdio's fds, which std's handles go on using: now
-        // /dev/null, a file as good as the terminal they replace.
-        unsafe { libc::dup2(null.as_raw_fd(), fd) };
-    }
-    Ok(())
-}
-
-/// The fds our caller left open (a flock'd lock, say), which an
-/// environment would otherwise hold for as long as it lives; Firecracker's
-/// jailer closes them too. Inherited fds are the ones without
-/// close-on-exec: every fd we open has it (std's, and KVM's own).
-fn close_inherited() -> io::Result<()> {
-    let fds = fs::read_dir("/proc/self/fd")?
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok());
-    for fd in fds.filter(|&fd| fd > 2) {
-        // SAFETY: a query on an fd number, open or not.
-        if unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0 {
-            // SAFETY: inherited (no close-on-exec, which all of ours have),
-            // so nothing of ours owns it.
-            unsafe { libc::close(fd) };
-        }
-    }
-    Ok(())
 }
 
 fn is_fifo(path: &str) -> bool {

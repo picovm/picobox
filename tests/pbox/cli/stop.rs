@@ -222,6 +222,7 @@ fn a_failed_start_leaves_a_fifo_journal() {
     let run = run.unwrap();
     let why = String::from_utf8_lossy(&run.stderr);
     assert!(!run.status.success() && why.contains("didn't start"), "{why}");
+    assert!(run.stdout.is_empty());
     let kind = std::fs::symlink_metadata(&fifo).map(|m| m.file_type().is_fifo());
     assert!(matches!(kind, Ok(true)), "{kind:?}");
     std::fs::remove_dir(&console).unwrap();
@@ -279,4 +280,19 @@ fn drain(mut pipe: &std::fs::File, into: &mut Vec<u8>) {
     while let Ok(n) = io::Read::read(&mut pipe, &mut buf) {
         into.extend(&buf[..n]);
     }
+}
+
+#[test]
+fn a_lost_name_does_not_leave_a_server() {
+    let name = format!("lost-name-{}", std::process::id());
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let run = pbox_command()
+        .args(["create", "--name", &name, &reference("busybox")])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Broken pipe"));
+    assert!(!pbox_command().args(["stop", &name]).output().unwrap().status.success());
 }

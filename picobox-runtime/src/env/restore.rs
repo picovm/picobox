@@ -14,8 +14,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
-/// A saved point to branch once or keep as a snapshot. The caller must
-/// have one thread, as a detached start forks.
+/// A saved point to branch once or keep as a snapshot.
 pub struct Saved<'a> {
     pub file: &'a str,
     /// An index selects a journal prefix. Without one, the file is a checkpoint.
