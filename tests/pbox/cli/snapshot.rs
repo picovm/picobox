@@ -178,7 +178,7 @@ fn snapshot_journals() {
     pbox(&["exec", name, "echo", "before"]);
     let snapshot = Stopping::start(&["snapshot", name]);
     let snapshot: &str = &snapshot;
-    let copied = format!("{journal}.{snapshot}");
+    let copied = branch_path(&journal, snapshot);
     assert!(!std::path::Path::new(&copied).exists(), "a snapshot copied the journal");
     assert_eq!(pbox(&["exec", name, "echo", "dropped"]), "dropped\n");
     pbox(&["stop", name]);
@@ -188,7 +188,7 @@ fn snapshot_journals() {
     pbox(&["stop", copy]);
     // The environment's journal is its own still, whole.
     assert!(pbox(&["replay", &journal]).contains("dropped"));
-    let replayed = pbox(&["replay", &format!("{journal}.{copy}")]);
+    let replayed = pbox(&["replay", &branch_path(&journal, copy)]);
     assert!(replayed.contains("before\n") && replayed.contains("branched"), "{replayed}");
     assert!(!replayed.contains("dropped"), "{replayed}");
 }
@@ -225,7 +225,7 @@ fn branches_point_at_their_parents() {
     for env in [b, a, name] {
         pbox(&["stop", env]);
     }
-    let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{b}"));
+    let (parent, chained) = (branch_path(&journal, a), branch_path(&journal, b));
     let flat = picobox_runtime::journal::read(chained.as_ref()).unwrap();
     let own = events(&std::fs::read(&chained).unwrap()).len();
     assert!(own < events(&flat).len(), "{own} responses of its own");
@@ -241,10 +241,7 @@ fn branches_point_at_their_parents() {
     let why = String::from_utf8_lossy(&gone.stderr);
     assert!(!gone.status.success() && why.contains(&parent), "{why}");
     assert!(pbox(&["replay", &journal]).contains("one\n"));
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
-    std::fs::remove_file(&journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// `pbox load <file>` makes a snapshot without reading the journal;
@@ -257,7 +254,7 @@ fn restore_a_checkpoint() {
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let file = pbox(&["save", name, "kept"]).trim().to_owned();
-    assert_eq!(file, format!("{journal}.kept.checkpoint"), "beside its journal");
+    assert_eq!(file, format!("{journal}.checkpoints/kept"), "beside its journal");
     assert!(!pbox_command().args(["snapshot", &file]).output().unwrap().status.success());
     pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
     // A restore reads no journal (the checkpoint holds its index): one
@@ -305,10 +302,7 @@ fn restore_a_checkpoint() {
     let journal_alone = pbox_command().args(["load", &journal]).output().unwrap();
     let why = String::from_utf8_lossy(&journal_alone.stderr);
     assert!(!journal_alone.status.success() && why.contains("not a checkpoint"), "{why}");
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
-    std::fs::remove_file(&journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// A copy's checkpoint points at the copy's own journal as far as it had
@@ -320,16 +314,17 @@ fn a_copys_checkpoint_is_of_its_journal() {
     let copy = Stopping::start(&["branch", &name]);
     pbox(&["exec", &copy, "echo", "before-it"]);
     let file = pbox(&["save", &copy, "of-copy"]).trim().to_owned();
-    assert_eq!(file, format!("{journal}.{}.of-copy.checkpoint", &*copy), "beside its journal");
+    assert_eq!(
+        file,
+        format!("{}.checkpoints/of-copy", branch_path(&journal, &copy)),
+        "beside its journal"
+    );
     pbox(&["exec", &copy, "echo", "after-it"]);
     let branch = Stopping::start(&["branch", &file]);
     pbox(&["stop", &branch]);
-    let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
+    let replayed = pbox(&["replay", &branch_path(&journal, &branch)]);
     assert!(replayed.contains("before-it") && !replayed.contains("after-it"), "{replayed}");
-    for branch in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
-    }
-    std::fs::remove_file(journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// A restore maps its checkpoint's pages from the file: checkpointed again
@@ -358,8 +353,7 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
             assert!(bytes[range.clone()] == restored.guest_bytes()[range.clone()], "{range:?}");
         }
     }
-    // Beside the journal, so its restore finds the journal.
-    let cut = format!("{tmp}/cut-{pid}");
+    let cut = format!("{journal}.checkpoints/cut");
     let written = Stopping::start(&["branch", &restored]);
     let write = "dd if=/dev/zero of=/f bs=4096 count=10 conv=notrunc 2>/dev/null; md5sum /f > /sum";
     pbox(&["exec", &written, "sh", "-c", write]);
@@ -374,8 +368,10 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     let bytes = std::fs::read(&file).unwrap();
     std::fs::write(fresh(&cut), &bytes[..bytes.len() - 2 * 4096]).unwrap();
     let restore_cut = pbox_command().args(["load", &cut]).output().unwrap();
-    assert!(!restore_cut.status.success(), "a checkpoint cut short restored");
-    let (link, missing) = (format!("{journal}.link.checkpoint"), format!("{tmp}/missing-{pid}"));
+    let why = String::from_utf8_lossy(&restore_cut.stderr);
+    let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+    assert!(!restore_cut.status.success() && why.contains(&eof.to_string()), "{why}");
+    let (link, missing) = (format!("{journal}.checkpoints/link"), format!("{tmp}/missing-{pid}"));
     std::os::unix::fs::symlink(&missing, fresh(&link)).unwrap();
     let through = pbox_command().args(["save", name, "link"]).output().unwrap();
     let why = String::from_utf8_lossy(&through.stderr);
@@ -390,12 +386,7 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     let changed = Stopping::start(&["branch", &file]);
     std::fs::remove_file(&file).unwrap();
     assert_eq!(pbox(&["exec", &changed, "cat", "/f"]), "changed\n");
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
-    for file in [journal, cut] {
-        std::fs::remove_file(file).unwrap();
-    }
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// A checkpoint names its journal by file name alone, so their directory
@@ -413,12 +404,12 @@ fn a_checkpoint_moves_with_its_journal() {
     pbox(&["save", &name, "kept"]);
     pbox(&["stop", &name]);
     std::fs::rename(&dir, &moved).unwrap();
-    let file = format!("{moved}/journal.kept.checkpoint");
+    let file = format!("{moved}/journal.checkpoints/kept");
     let restored = Stopping::start(&["load", &file]);
     let branch = Stopping::start(&["branch", &restored]);
     assert_eq!(pbox(&["exec", &branch, "cat", "/f"]), "kept\n");
     pbox(&["stop", &branch]);
-    let replayed = pbox(&["replay", &format!("{moved}/journal.{}", &*branch)]);
+    let replayed = pbox(&["replay", &format!("{moved}/{}.journal", &*branch)]);
     assert!(replayed.contains("kept\n"), "{replayed}");
     // And `--at` its index finds it beside the journal moved: it reads
     // no journal, so one its owner can't read branches.
@@ -455,17 +446,14 @@ fn a_snapshots_checkpoint_is_its_environments() {
         let branch = Stopping::start(&["branch", file]);
         let state = pbox(&["exec", &branch, "sh", "-c", "cat /f; echo $$"]);
         pbox(&["stop", &branch]);
-        let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
+        let replayed = pbox(&["replay", &branch_path(&journal, &branch)]);
         assert!(replayed.contains("kept") && !replayed.contains("changed"), "{replayed}");
         state
     };
     let from_live = state(&live);
     assert!(from_live.starts_with("kept\n"), "{from_live}");
     assert_eq!(state(&kept), from_live);
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
-    std::fs::remove_file(journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// Both a reusable snapshot and a direct branch map the checkpoint.
@@ -500,8 +488,5 @@ fn restore_and_branch_map_the_checkpoint() {
     assert_eq!(pbox(&["exec", &next, "sh", "-c", "test ! -e /large && cat /f /g"]), "kept\nnew\n");
     let size = |path| std::fs::metadata(path).unwrap().len();
     assert!(size(&small) + (8 << 20) < size(&file), "deleted pages saved again");
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
-    std::fs::remove_file(&journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }

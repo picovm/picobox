@@ -75,9 +75,9 @@ Each command prints a server name. If a server and file share a name,
 use `./file` to select the file for `branch`.
 
 Start with `pbox create --journal task.pbox <image>` to enable saving.
-`pbox save <env-or-snapshot> ready` writes `task.pbox.ready.checkpoint`
-beside that journal and prints the path. Use a fresh name each time.
-Keep the journal with the saved file. Use `pbox replay <journal>` to
+`pbox save <env-or-snapshot> ready` writes `task.pbox.checkpoints/ready`
+and prints the path. Use a fresh name each time.
+Keep the journal and its checkpoints directory together. Use `pbox replay <journal>` to
 reproduce the recorded run offline through completion.
 
 ## Run statistics (`--stat`)
@@ -134,7 +134,7 @@ or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 
 ### `Env` and `Snapshot`
 
-- `.save(name) -> path` on either handle saves a snapshot beside its journal. Pass a new name such as `"ready"`, then use the returned path with `picobox.load` or `picobox.branch`. Start the original environment with `journal=` to enable saving.
+- `.save(name) -> path` on either handle saves a snapshot under `<journal>.checkpoints/`. Pass a new name such as `"ready"`, then use the returned path with `picobox.load` or `picobox.branch`. Start the original environment with `journal=` to enable saving.
 - `.name`: its name, which `pbox exec`, `pbox stop` and the other CLI commands take. Use `pbox create` for an environment that outlives Python.
 - `Env.exec(argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=False) -> Result`: executes a command (`user` a string, as docker's `--user`: a name, a uid, or `uid:gid`) and returns a `Result` with `stdout` (`bytes`), `stderr` (`bytes`), `exit_code` (`int`, low byte), `index` (`int`, journal index for `--at`), and `instructions` (`int | None`, populated when `stat=True` and counters are available and not multiplexed). Passing `env` sets those variables over the environment's (sent in init's EXEC message); guest `execve` enforces a 128 KiB per-argument limit (`E2BIG`, exit `126`).
 - `Env.branch() -> Env` and `Env.branches(n) -> list[Env]`: creates one or `n` copy-on-write branches (in a single pause for `branches`). Any listener port that cannot be bound on the host stays guest-only, its record's `unreachable` saying why ([environments.md](environments.md)).

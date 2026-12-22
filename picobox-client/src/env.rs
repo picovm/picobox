@@ -207,8 +207,8 @@ pub trait Source: From<Socket> {
     #[doc(hidden)]
     fn socket(&self) -> &Socket;
 
-    /// Its state as a checkpoint named `name`, a new file beside its
-    /// journal, `<journal>.<name>.checkpoint` (`pbox save`'s); its
+    /// Its state as a checkpoint named `name`, a new file under its
+    /// journal’s checkpoints directory, `<journal>.checkpoints/<name>` (`pbox save`'s); its
     /// path returned.
     fn save(&self, name: &str) -> io::Result<PathBuf> {
         let path = ask_made_one(self.socket(), request::CHECKPOINT, name.as_bytes(), "save")?;

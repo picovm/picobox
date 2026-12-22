@@ -322,8 +322,5 @@ fn a_lost_name_does_not_leave_a_server() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("Broken pipe"));
     }
     drop(source);
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
-    std::fs::remove_file(journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }

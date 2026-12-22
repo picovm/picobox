@@ -38,9 +38,11 @@ impl Saved<'_> {
         } else {
             let input = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
             let checkpoint = Checkpoint::open(input)?;
-            let journal = file.with_file_name(&checkpoint.journal.name);
+            let checkpoint_path = std::path::absolute(file)?;
+            let journal =
+                checkpoint_path.parent().unwrap().with_file_name(&checkpoint.journal.name);
             let index = checkpoint.index;
-            (absolute(&journal)?, Some(checkpoint), index)
+            (journal.to_string_lossy().into_owned(), Some(checkpoint), index)
         };
         // There, read or not: its branches' journals point at it.
         if !fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?.is_file() {
@@ -52,14 +54,14 @@ impl Saved<'_> {
             }
             store::local_image(data, &header.image)
         };
-        let (header, loaded, end, is_branch) = match checkpoint {
+        let (header, loaded, end) = match checkpoint {
             None => {
                 let mut events = History::open(file.as_ref(), 0, n)?;
                 let header = journal::read_header(&mut events)?;
                 let image = live_image(&header)?;
                 let vm = crate::boot(data, &image, &header.run, false)?;
                 let loaded = replay_to(vm, Replay::from_events(Quiet, &mut events, 0), n)?;
-                (header, loaded, History::offset(&events), events.get_ref().is_branch)
+                (header, loaded, History::offset(&events))
             }
             Some(mut checkpoint) => {
                 let image = live_image(&checkpoint.header)?;
@@ -73,12 +75,10 @@ impl Saved<'_> {
                 } else {
                     (Loaded::Frozen(state), checkpoint.journal.end)
                 };
-                // A boot checkpoint can supply the prefix of a branch.
-                let inherited = !Path::new(&file).ends_with(&checkpoint.journal.name);
-                (checkpoint.header, loaded, end, inherited || checkpoint.journal.is_branch)
+                (checkpoint.header, loaded, end)
             }
         };
-        let journal = Some(Prefix { name: file, end, is_branch });
+        let journal = Some(Prefix { name: file, end });
         // Restores inherit no host listeners.
         let listeners = Vec::new();
         Ok((loaded, BranchState { header, journal, index: n, console: false, listeners }))
@@ -88,30 +88,20 @@ impl Saved<'_> {
 /// The latest checkpoint on this history. A parent can keep recording
 /// after a fork, so its index alone cannot tell whether we share it.
 fn nearest_checkpoint(file: &str, mut cut: u64) -> Result<Option<Checkpoint>, Box<dyn Error>> {
-    let path = Path::new(file);
-    let journal = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let dir = path.parent().unwrap();
-    let mut candidates = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        if name.ends_with(".checkpoint") && entry.file_type()?.is_file() {
-            candidates.push(name);
-        }
-    }
+    let mut path = Path::new(file).to_owned();
     let mut nearest: Option<Checkpoint> = None;
-    let mut name = journal.to_string_lossy().into_owned();
-    let mut may_branch = true;
     loop {
-        let prefix = format!("{name}.");
-        for found in &candidates {
-            if !found.starts_with(&prefix) {
+        let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let directory = path.with_added_extension("checkpoints");
+        let entries = directory.is_dir().then(|| fs::read_dir(directory)).transpose()?;
+        for entry in entries.into_iter().flatten() {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
                 continue;
             }
-            // A root's prefix also matches unrelated branches.
-            let Ok(file) = File::open(dir.join(found)) else { continue };
+            let Ok(file) = File::open(entry.path()) else { continue };
             let Ok(cp) = Checkpoint::open(file) else { continue };
-            if cp.journal.name != name || cp.index > cut {
+            if cp.index > cut || cp.journal.name.as_str() != name {
                 continue;
             }
             if cp.index == cut {
@@ -121,19 +111,17 @@ fn nearest_checkpoint(file: &str, mut cut: u64) -> Result<Option<Checkpoint>, Bo
                 nearest = Some(cp);
             }
         }
-        let path = dir.join(&name);
-        if candidates.is_empty() || !may_branch || !path.is_file() {
+        if !path.is_file() {
             break;
         }
-        let header = journal::read_field(&mut File::open(path)?)?;
+        let header = journal::read_field(&mut File::open(&path)?)?;
         let Some(parent) = journal::parent(&header)? else { break };
         // A branch can rewind before its own parent's fork.
         cut = cut.min(parent.index);
         if nearest.as_ref().is_some_and(|cp| cp.index >= cut) {
             break;
         }
-        name = parent.journal.name;
-        may_branch = parent.journal.is_branch;
+        path.set_file_name(parent.journal.name);
     }
     Ok(nearest)
 }

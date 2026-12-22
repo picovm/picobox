@@ -64,7 +64,7 @@ fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
 }
 
 /// `path` in full: an environment's journal is named so, as its
-/// branches' and checkpoints' files are named after it.
+/// branches and checkpoints live in its directory.
 fn absolute(path: impl AsRef<Path>) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }

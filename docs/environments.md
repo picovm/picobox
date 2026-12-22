@@ -285,7 +285,7 @@ Unknown request types close with no reply.
 | `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and, only for `COUNTED` (`--stat`), a JSON `Counts` object with `instructions` and `branches` |
 | `branch` | `b` with branch count (`u32`) | From each branch, `m` (`MADE`) with its name (`<name>.sock`) once it is ready, or `r` with why it failed; none from a fork that failed |
 | `snapshot` | `n` | `m` with the snapshot name (`<name>.sock`), or `r` with why it failed; none if the fork failed |
-| `save` | `CHECKPOINT` (`c`) with checkpoint name (a filename) | `m` with the path (`<journal>.<name>.checkpoint`) once it is there, whole, or `r` with why it failed; none if the fork failed |
+| `save` | `CHECKPOINT` (`c`) with checkpoint name (a filename) | `m` with the path (`<journal>.checkpoints/<name>`) once it is there, whole, or `r` with why it failed; none if the fork failed |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
 
 Rust callers set `ExecOptions.terminal` and `ExecOptions.stat`. The runtime
@@ -389,8 +389,8 @@ State outside the VM is reconciled before the branch resumes:
   between commands rather than mid-download.
 - **Listening sockets** are rebound on the branch's own host address
   ([network.md](network.md)), unless `--no-publish` is active.
-- **Journals:** With `--journal`, every branch writes to `<root>.<name>`,
-  where `root` is the initial journal's filename. Its header points to
+- **Journals:** With `--journal`, every branch writes to `<name>.journal`,
+  beside the parent journal. Its header points to
   its immediate parent at the branch index
   ([journals.md](journals.md)).
 
@@ -434,7 +434,7 @@ checkpoint so the snapshot itself remains untouched:
   the environment hung, means stopping it and branching a replacement from an
   earlier snapshot.
 - **Save (`Snapshot::save`, `pbox save <snapshot> <name>`):**
-  Writes the snapshot to a file beside its journal (recorded environments
+  Writes the snapshot to its journal’s checkpoints directory (recorded environments
   only).
 - **Stop (`Snapshot::stop`, `pbox stop <snapshot>`):** Exits immediately and
   frees its memory.
@@ -453,7 +453,7 @@ since the guest finishes booting to its first command wait on demand.
 
 A checkpoint saves a snapshot to disk so it can outlive the host or move to
 another machine. `pbox save <source> <name>` writes
-`<journal>.<name>.checkpoint` beside the environment's journal and prints
+`<journal>.checkpoints/<name>` and prints
 its path. A live environment pauses between commands and forks one writer.
 The writer holds the frozen snapshot in memory and releases the parent
 before writing any pages. It answers the client directly and exits without
@@ -465,7 +465,7 @@ Key properties:
 - **Recorded environments only:** Unrecorded environments (and their snapshots)
   cannot be checkpointed. Checkpoints are always regular files, never piped.
 - **Whole or absent, and immutable once written:** The writer writes a file
-  with no name (`O_TMPFILE` in the journal's directory, so that filesystem
+  with no name (`O_TMPFILE` in the checkpoints directory, so that filesystem
   must support it) and links it to its name only once it is whole; the link
   fails if the name exists (a name taken or invalid is refused before
   writing, too). A writer that fails or is killed midway leaves nothing, so
@@ -482,8 +482,7 @@ Key properties:
   each 2 MiB region with no live frames. A partly used region can still
   contribute unused nonzero pages.
 - **External dependencies:** Neither the journal nor the image is embedded.
-  Move the journal directory as a unit so the companion journal stays beside
-  the checkpoint, and ensure the target host has the image digest pulled
+  Move the recording directory as a unit, and ensure the target host has the image digest pulled
   (`pbox pull <name>@sha256:<digest>`).
 - **No cross-build validation or `fsync`:** Checkpoints assume the same `pbox`
   build and do not call `fsync`. Reading a truncated checkpoint fails;
@@ -502,9 +501,9 @@ pages copy-on-write. Clean pages can be shared through the host page cache.
 Removing or replacing the file name leaves existing mappings intact. Keep
 the underlying file unchanged while any snapshot or branch uses it.
 
-Restore verifies that the companion journal file exists beside the checkpoint
+Restore verifies that the companion journal file exists beside the checkpoints directory
 without reading it; the checkpoint already stores the journal index and byte
-offset needed for new branch journals (`<root>.<name>`). Branches resume
+offset needed for new branch journals (`<name>.journal`). Branches resume
 with host connections reset and the original boot console setting (`--console`
 cannot be changed after boot).
 

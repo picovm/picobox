@@ -125,7 +125,7 @@ Environment state exists in four forms:
 
 - **Live:** an environment actively running in a VM.
 - **Snapshot:** guest RAM and vCPU registers held by a server with no active KVM VM.
-- **Checkpoint:** a snapshot serialized to disk beside its journal, outliving the host process.
+- **Checkpoint:** a snapshot serialized under `<journal>.checkpoints/`, outliving the host process.
 - **Recording:** a journal and an event index, reconstructed on demand by replaying up to that index.
 
 All branches resume a frozen state. A direct branch from a checkpoint or journal loads that state inside the new environment and needs no separate snapshot server. Undoing a step means branching a prior snapshot and stopping the old environment (there is no in-place restore). Each branch's journal references its parent's journal and records only its own subsequent responses, so any branch can replay from boot; snapshots and checkpoints act as caches over replay.

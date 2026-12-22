@@ -3,7 +3,7 @@
 //!
 //! First a header framed by its length (u32): a
 //! run from boot's `BOOT`, a publish byte, the image's name, NUL-ended, and the boot block
-//! the guest is handed first. A branch has its parent's kind, byte offset and event
+//! the guest is handed first. A branch has its parent's byte offset and event
 //! index (both u64), then its filename. Then the events, each a response from outside
 //! (`Responder::respond`'s: stdin, the network, and the host's time where
 //! something came, `time.md`) as written into the call area, a length
@@ -30,7 +30,7 @@ pub struct Header {
     pub publish: bool,
 }
 
-/// The journal `name` (beside the file that names it, or a full path) up
+/// The journal `name` (a filename in the recording directory, or a full path) up
 /// to `end`, a byte offset in it as `read` gives it: a branch's parent, a
 /// checkpoint's journal where it was taken, a recording's so far. A
 /// journal only grows, so that much of it never changes; and it is never
@@ -38,9 +38,6 @@ pub struct Header {
 pub struct Prefix {
     pub name: String,
     pub end: u64,
-    /// Only a generated branch name has a suffix to replace. A user
-    /// can give a boot journal any extension, even another VM's name.
-    pub(crate) is_branch: bool,
 }
 
 /// A fixed position recorded by both a branch and a checkpoint.
@@ -52,7 +49,11 @@ pub(crate) struct Cut {
 /// A header frame's first byte.
 const BOOT: u8 = 0;
 const BRANCH: u8 = 1;
-const NESTED: u8 = 2;
+
+/// A branch journal sits beside its parent, whatever its depth.
+pub fn branch_path(parent: &Path, name: &str) -> PathBuf {
+    parent.with_file_name(format!("{name}.journal"))
+}
 
 impl Header {
     /// Image and boot block, with the console off for replay.
@@ -66,10 +67,9 @@ impl Prefix {
     /// A branch or checkpoint names its parent by filename so the
     /// directory can move as a whole.
     pub(crate) fn branch_frame(&self, index: u64) -> Vec<u8> {
-        let tag = if self.is_branch { NESTED } else { BRANCH };
         let name = Path::new(&self.name).file_name().unwrap();
         let end = self.end.to_le_bytes();
-        framed(&[&[tag], &end[..], &index.to_le_bytes(), name.as_encoded_bytes()].concat())
+        framed(&[&[BRANCH], &end[..], &index.to_le_bytes(), name.as_encoded_bytes()].concat())
     }
 }
 
@@ -114,7 +114,6 @@ pub(crate) struct History {
     later: Vec<(PathBuf, u64, u64)>,
     position: u64,
     end: u64,
-    pub is_branch: bool,
 }
 
 fn open_file(path: &Path) -> io::Result<fs::File> {
@@ -128,25 +127,15 @@ impl History {
         let mut path = path.to_owned();
         let mut later = Vec::new();
         let mut end = None;
-        let mut is_branch = false;
         loop {
             let mut file = open_file(&path)?;
             let meta = file.metadata()?;
             if !meta.is_file() && start == 0 && end.is_none() {
                 // A journal streamed to stdin has no parents or known end.
-                return Ok(BufReader::new(Self {
-                    file,
-                    later,
-                    position: 0,
-                    end: u64::MAX,
-                    is_branch,
-                }));
+                return Ok(BufReader::new(Self { file, later, position: 0, end: u64::MAX }));
             }
             let header = read_field(&mut file)?;
             let parent = parent(&header)?;
-            if end.is_none() {
-                is_branch = parent.is_some();
-            }
             let (base, index, offset) = match &parent {
                 None => (0, 0, 0),
                 Some(p) => (p.journal.end, p.index, 4 + header.len() as u64),
@@ -158,7 +147,7 @@ impl History {
             }
             if start >= base {
                 file.seek(SeekFrom::Start(offset + (start - base)))?;
-                let history = Self { file, later, position: start, end: until, is_branch };
+                let history = Self { file, later, position: start, end: until };
                 return Ok(BufReader::with_capacity(64 << 10, history));
             }
             if base < until && index < target {
@@ -208,11 +197,11 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 pub(crate) fn parent(bytes: &[u8]) -> Result<Option<Cut>, Box<dyn Error>> {
     match bytes.split_first() {
         Some((&BOOT, _)) => Ok(None),
-        Some((&tag @ (BRANCH | NESTED), branch)) => {
+        Some((&BRANCH, branch)) => {
             let (end, rest) = branch.split_first_chunk::<8>().unwrap();
             let (index, name) = rest.split_first_chunk::<8>().unwrap();
             let name = String::from_utf8(name.to_vec()).unwrap();
-            let journal = Prefix { name, end: u64::from_le_bytes(*end), is_branch: tag == NESTED };
+            let journal = Prefix { name, end: u64::from_le_bytes(*end) };
             Ok(Some(Cut { journal, index: u64::from_le_bytes(*index) }))
         }
         _ => Err("not a journal".into()),
@@ -578,7 +567,7 @@ mod tests {
             let end = (journal.len() - replay.rest().len()) as u64;
             let name = parent.to_str().unwrap().to_owned();
             let host = Live::new(Fake::default());
-            let there = Some(Prefix { name, end, is_branch: false });
+            let there = Some(Prefix { name, end });
             let mut rec = Recorder { host, out: None, header: header(), journal: there };
             let branch = dir.join(format!("p.{at}"));
             let name = branch.to_str().unwrap().to_owned();
@@ -650,7 +639,7 @@ mod tests {
         rec.branch(File::create(&a).unwrap(), name(&a), 1).unwrap();
         take_input(&mut rec);
         let file = fs::read(&a).unwrap();
-        let parent = Prefix { name: "p".into(), end, is_branch: false };
+        let parent = Prefix { name: "p".into(), end };
         assert!(file.starts_with(&parent.branch_frame(1)));
         let boot = header().run.boot_block(false);
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
@@ -686,7 +675,7 @@ mod tests {
             assert_eq!(suffix(&b, start), chained[start as usize..]);
         }
         // Rewinding b into the root skips both intervening tails.
-        let early = Prefix { name: name(&b), end, is_branch: true };
+        let early = Prefix { name: name(&b), end };
         let child = moved.join("p.c");
         fs::write(&child, early.branch_frame(1)).unwrap();
         assert_eq!(read(&child).unwrap(), chained[..end as usize]);

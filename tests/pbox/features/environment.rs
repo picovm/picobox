@@ -510,8 +510,8 @@ fn branches() {
 
     let entries = fs::read_dir(&dir).unwrap().chain(fs::read_dir(dir.join("run")).unwrap());
     for name in entries.map(|e| e.unwrap().file_name().into_string().unwrap()) {
-        let env_journal = [&id, &id2].iter().any(|i| name.ends_with(i.as_str()));
-        assert!(!name.starts_with("journal.") || env_journal, "{name}");
+        let env_journal = [&id, &id2].iter().any(|i| name == format!("{i}.journal"));
+        assert!(!name.ends_with(".journal") || env_journal, "{name}");
         assert!(name.matches('.').count() <= 2, "{name}");
     }
     let copy_console = fs::read_to_string(dir.join(format!("run/{id}.console"))).unwrap();
@@ -522,8 +522,8 @@ fn branches() {
     // Each journal replays its own branch, from the start (a copy of the
     // copy, the copy's).
     let original = replay(&record);
-    let copied = replay(&format!("{record}.{id}"));
-    assert_eq!(replay(&format!("{record}.{id2}")), copied);
+    let copied = replay(dir.join(format!("{id}.journal")));
+    assert_eq!(replay(dir.join(format!("{id2}.journal"))), copied);
     let first = "out\n= 3\n"; // stdout: the errors went apart
     assert!(original.starts_with(first), "{original}");
     assert!(original.ends_with("kept\n= 0\n"), "{original}");
@@ -591,9 +591,9 @@ fn a_batch_of_branches() {
     assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
     let ids: Vec<String> = copies.iter().map(|copy| copy.name().to_owned()).collect();
     drop(copies);
-    let (dir, record) = served.finish();
+    let (dir, _) = served.finish();
     for (i, id) in ids.iter().enumerate() {
-        let replayed = replay(&format!("{record}.{id}"));
+        let replayed = replay(dir.join(format!("{id}.journal")));
         assert!(replayed.ends_with(&format!("kept\n= 0\n{i}\n= 0\n")), "{replayed}");
     }
     fs::remove_dir_all(&dir).unwrap();
@@ -766,7 +766,7 @@ fn checkpoints() {
         </dev/null >/tmp/out 2>&1 &";
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
     let file = env.save("kept").unwrap();
-    assert_eq!(file, served.dir.join("journal.kept.checkpoint"), "beside its journal");
+    assert_eq!(file, served.dir.join("journal.checkpoints/kept"), "beside its journal");
     let mut checkpoint = Checkpoint::open(File::open(&file).unwrap()).unwrap();
     let parent = &checkpoint.journal;
     let journal = journal::read(&served.dir.join(&parent.name)).unwrap();
@@ -814,7 +814,7 @@ fn a_failed_branch_leaves_no_journal() {
     assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
     let entries = fs::read_dir(&served.dir).unwrap();
     let names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(!names.iter().any(|n| n.starts_with("journal.")), "{names:?}");
+    assert!(!names.iter().any(|n| n.ends_with(".journal")), "{names:?}");
     // A checkpoint needs no socket of its own.
     let file = env.save("direct").unwrap();
     assert!(file.is_file());
@@ -990,7 +990,7 @@ impl Served {
 
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output, each ended by its code (`= <code>`).
-fn replay(file: &str) -> String {
+fn replay(file: impl AsRef<std::path::Path>) -> String {
     let journal = picobox_runtime::journal::read(file.as_ref()).unwrap();
     tests_common::replay(image(&reference("busybox")), &journal, true).0.output
 }

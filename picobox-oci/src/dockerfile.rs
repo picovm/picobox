@@ -602,7 +602,7 @@ fn replay_step(
     let branch = Request::Branch { path: journal.into(), at: Some(at) };
     let env = pbox(branch)?;
     // The branch's own journal, a branch of the build's.
-    let branched = format!("{journal}.{}", env.name());
+    let branched = journal::branch_path(journal.as_ref(), env.name());
     let again = changes_then_stop(data, env);
     let _ = fs::remove_file(branched);
     let again = again?;

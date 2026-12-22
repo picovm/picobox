@@ -15,7 +15,7 @@
 //! regions of RAM and zero pages outside the kernel slot. Restored memory
 //! starts zeroed except for that slot, which starts as the kernel file.
 //! The target maps its own copy of the immutable image by digest. Keep
-//! the journal beside the checkpoint. `pbox load <journal> --at <index>` starts from the
+//! the journal and its checkpoint directory together. `pbox load <journal> --at <index>` starts from the
 //! nearest checkpoint at or before the requested index. Checkpoints assume
 //! the same build.
 
@@ -65,7 +65,7 @@ pub(crate) fn write(
 pub struct Checkpoint {
     input: BufReader<File>,
     pub header: Header,
-    /// The journal so far, the file of that name beside the checkpoint.
+    /// The journal so far, the file of that name beside the checkpoint directory.
     pub journal: Prefix,
     /// Its index there.
     pub index: u64,

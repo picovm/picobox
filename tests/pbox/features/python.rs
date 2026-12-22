@@ -120,7 +120,7 @@ for s in started:
     s.stop()
 snapshot.stop()
 checkpoint = env.save("kept")
-assert str(checkpoint) == journal + ".kept.checkpoint", checkpoint
+assert str(checkpoint) == journal + ".checkpoints/kept", checkpoint
 try:
     env.save("kept")
     raise AssertionError("a checkpoint written over")

@@ -133,7 +133,9 @@ fn fresh(path: &str) -> &str {
 /// A busybox environment recording to a `fresh` journal named after
 /// `tag` in the tests' directory, and that journal's path.
 fn recorded(tag: &str) -> (Stopping, String) {
-    let journal = format!("{}/{tag}-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let dir = format!("{}/recorded-{tag}-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = format!("{dir}/task.pbox");
     let env = Stopping::run(&["--journal", fresh(&journal), &reference("busybox")]);
     (env, journal)
 }
@@ -149,12 +151,16 @@ fn ready_stdin(bytes: &[u8]) -> Stdio {
     Stdio::from(file)
 }
 
-/// The files beside `journal` named after it: its branches' journals.
+fn branch_path(journal: &str, name: &str) -> String {
+    let path = std::path::Path::new(journal).with_file_name(format!("{name}.journal"));
+    path.into_os_string().into_string().unwrap()
+}
+
 fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
     let path = std::path::Path::new(journal);
-    let name = format!("{}.", path.file_name().unwrap().to_str().unwrap());
     let files = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name());
-    let mut branches: Vec<_> = files.filter(|f| f.to_str().unwrap().starts_with(&name)).collect();
+    let mut branches: Vec<_> =
+        files.filter(|f| f.to_str().unwrap().ends_with(".journal")).collect();
     branches.sort();
     branches
 }

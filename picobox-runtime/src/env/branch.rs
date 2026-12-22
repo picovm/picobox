@@ -6,7 +6,7 @@ use super::registry::{Parent, listen_with_record};
 use super::serve::{Ask, Endpoint, Fork, Outside, exit, exit_before_teardown, next_ask, serve};
 use super::{name_of, private_file, random_name};
 use crate::checkpoint;
-use crate::journal::{Header, Prefix};
+use crate::journal::{self, Header, Prefix};
 use crate::live::{Live, Net};
 use crate::record::Recorder;
 use picobox_client::protocol::{message, reply};
@@ -131,20 +131,22 @@ impl Fork {
 
 /// A forked child's answer to a checkpoint ask: `snapshot`,
 /// pointing at its journal and its index there, written to a new file
-/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; its path
+/// beside it, `<journal>.checkpoints/<name>`, its owner's alone; its path
 /// returned once it is there. Written with no name (O_TMPFILE) and named
 /// once whole, never over a file there: whoever dies midway, no reader
 /// (`pbox load <journal> --at <index>`, a restore mapping it) finds one cut short. Only a
 /// recorded environment has one.
 fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn Error>> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let Snapshot { state, source } = snapshot;
     let journal = source.journal.as_ref().ok_or("only a recorded environment has a checkpoint")?;
     let name = std::str::from_utf8(name)?;
-    if name.is_empty() || name.contains('/') {
+    if matches!(name, "" | "." | "..") || name.contains('/') {
         return Err(format!("{name:?}: a checkpoint's name is a file name").into());
     }
-    let path = format!("{}.{name}.checkpoint", journal.name);
+    let directory = Path::new(&journal.name).with_added_extension("checkpoints");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory)?;
+    let path = directory.join(name).into_os_string().into_string().unwrap();
     let to = CString::new(path.as_str())?;
     let taken = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
     // A name taken is refused before the write, too, which may take long;
@@ -152,9 +154,9 @@ fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn 
     if Path::new(&path).symlink_metadata().is_ok() {
         return Err(taken(io::ErrorKind::AlreadyExists.into()).into());
     }
-    let dir = Path::new(&path).parent().expect("a journal's full path");
-    let nameless = File::options().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(dir);
-    let mut out = nameless.map_err(|e| format!("{}: {e}", dir.display()))?;
+    let nameless =
+        File::options().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(&directory);
+    let mut out = nameless.map_err(|e| format!("{}: {e}", directory.display()))?;
     checkpoint::write(&mut out, &source.header, journal, source.index, state)?;
     // Its fd's link in /proc, followed, names the file itself.
     let from = CString::new(format!("/proc/self/fd/{}", out.as_raw_fd()))?;
@@ -200,12 +202,7 @@ impl Launch {
         let mut outside: Outside = Recorder { host: live, out: None, header, journal };
         if let Some(original) = &outside.journal {
             let name = outside.host.source.endpoint.name();
-            let mut path = PathBuf::from(&original.name);
-            if original.is_branch {
-                path.set_extension(name);
-            } else {
-                path.add_extension(name);
-            }
+            let path = journal::branch_path(original.name.as_ref(), name);
             let journal = path.into_os_string().into_string().unwrap();
             outside.branch(private_file(&journal)?, journal, index)?;
         }

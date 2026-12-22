@@ -41,10 +41,12 @@ fn replay_a_recording_at() {
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
     assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
+    // A sibling file is not a checkpoint directory.
+    std::fs::write(format!("{journal}.checkpoints"), b"unrelated").unwrap();
     let at_one = Stopping::start(&["load", &journal, "--at", &one]);
     let branch = Stopping::start(&["branch", &at_one]);
     let branch: &str = &branch;
-    let branched = format!("{journal}.{branch}");
+    let branched = branch_path(&journal, branch);
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
     pbox(&["save", branch, "before-three"]);
     let three = exec_at(branch, "echo three >> /f");
@@ -62,7 +64,7 @@ fn replay_a_recording_at() {
     let again = Stopping::start(&["branch", &branched, "--at", &three]);
     std::fs::rename(&moved, &journal).unwrap();
     let again: &str = &again;
-    assert!(index(&format!("{journal}.{again}")) >= three.parse().unwrap());
+    assert!(index(&branch_path(&journal, again)) >= three.parse().unwrap());
     assert_eq!(pbox(&["exec", again, "cat", "/f"]), "one\nthree\n");
 
     let start = Stopping::start(&["branch", &journal, "--at", "0"]);
@@ -110,7 +112,7 @@ fn a_journal_is_never_recorded_over() {
     let branch: &str = &branch;
     assert_eq!(pbox(&["exec", branch, "cat", "/f"]), "one\n");
     pbox(&["stop", branch]);
-    let branched = format!("{journal}.{branch}");
+    let branched = branch_path(&journal, branch);
     assert!(pbox(&["replay", &branched]).contains("one\n"));
     for file in [journal, again, branched, checkpoint] {
         std::fs::remove_file(file).unwrap();
@@ -125,13 +127,13 @@ fn replay_at_a_checkpoint() {
     let (id, journal) = recorded("recorded");
     let id: &str = &id;
     let one = pbox(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
-    let checkpoint = format!("{journal}.one.checkpoint");
+    let checkpoint = format!("{journal}.checkpoints/one");
     assert_eq!(pbox(&["save", id, "one"]), format!("{checkpoint}\n"));
     pbox(&["exec", id, "sh", "-c", "echo two >> /f"]);
     let two = index(&journal).to_string();
     // One past the index, and cut short, is passed over by the index it
     // holds: never read.
-    let after = format!("{journal}.after.checkpoint");
+    let after = format!("{journal}.checkpoints/after");
     pbox(&["save", id, "after"]);
     let bytes = std::fs::read(&after).unwrap();
     std::fs::write(&after, &bytes[..bytes.len() - 16]).unwrap();
@@ -141,7 +143,7 @@ fn replay_at_a_checkpoint() {
     let three = pbox(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]);
     pbox(&["stop", branch]);
     assert_eq!((&one[..], &three[..]), ("one\n", "one\nthree\n"));
-    let replay = pbox_command().args(["replay", &format!("{journal}.{branch}")]).output().unwrap();
+    let replay = pbox_command().args(["replay", &branch_path(&journal, branch)]).output().unwrap();
     assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
     // Each command's output, then its exit (`<name> <status>`).
     let replayed = String::from_utf8(replay.stdout).unwrap();
@@ -153,7 +155,7 @@ fn replay_at_a_checkpoint() {
     let at: &str = &at;
     assert_eq!(pbox(&["exec", at, "cat", "/f"]), "one\ntwo\n");
     pbox(&["stop", at]);
-    let replayed = pbox(&["replay", &format!("{journal}.{at}")]);
+    let replayed = pbox(&["replay", &branch_path(&journal, at)]);
     assert!(replayed.contains("one\n") && !replayed.contains("three"), "{replayed}");
     drop(at_two);
     // A checkpoint cut short fails `--at` past it, so it was read; at 0,
@@ -188,14 +190,14 @@ fn replay_inherits_only_shared_checkpoints() {
     let later = pbox(&["save", &root, "later"]);
     pbox(&["stop", &root]);
     let child = Stopping::start(&["branch", later.trim()]);
-    let parent = format!("{journal}.{}", &*child);
+    let parent = branch_path(&journal, &child);
     // Rewind to before the child's fork, then pass the later checkpoint's index.
     let leaf = Stopping::start(&["branch", &parent, "--at", &fork.to_string()]);
     pbox(&["stop", &child]);
     pbox(&["exec", &leaf, "sh", "-c", "echo leaf >> /f"]);
     // Back-to-back commands can skip idle polls. Advance by journal
     // position rather than assuming a fixed number of events per command.
-    let path = format!("{journal}.{}", &*leaf);
+    let path = branch_path(&journal, &leaf);
     let later = checkpoint(later.trim()).index;
     let mut at = index(&path) as u64;
     while at <= later {
@@ -210,13 +212,11 @@ fn replay_inherits_only_shared_checkpoints() {
     for (n, expected) in [(fork, "root\n"), (at, "root\nleaf\n")] {
         let copy = Stopping::start(&["branch", &path, "--at", &n.to_string()]);
         assert_eq!(pbox(&["exec", &copy, "cat", "/f"]), expected);
-        let bytes = std::fs::read(format!("{journal}.{}", &*copy)).unwrap();
+        let bytes = std::fs::read(branch_path(&journal, &copy)).unwrap();
         let len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-        assert!(bytes[4..4 + len].ends_with(leaf.as_bytes()));
+        assert!(bytes[4..4 + len].ends_with(format!("{}.journal", &*leaf).as_bytes()));
     }
-    for file in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
-    }
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// A checkpoint is there whole or not at all: one whose writer dies
@@ -248,7 +248,7 @@ fn a_checkpoint_cut_short_is_never_there() {
     client.write_all(&[&head(b'c', 3)[..], b"cut"].concat()).unwrap();
     // To its end, the writer's: as a client killed, nothing is removed.
     client.read_to_end(&mut Vec::new()).unwrap();
-    let checkpoint = format!("{journal}.cut.checkpoint");
+    let checkpoint = format!("{journal}.checkpoints/cut");
     assert!(!std::path::Path::new(&checkpoint).exists(), "{checkpoint}");
     Stopping::start(&["load", &journal, "--at", &at]);
     std::fs::remove_file(journal).unwrap();
@@ -273,12 +273,9 @@ fn replay_at_a_checkpoints_index_reads_no_journal() {
     let branch = Stopping::start(&["branch", &snapshot]);
     assert_eq!(pbox(&["exec", &branch, "cat", "/f"]), "kept\n");
     pbox(&["stop", &branch]);
-    let replayed = pbox(&["replay", &format!("{journal}.{}", &*branch)]);
+    let replayed = pbox(&["replay", &branch_path(&journal, &branch)]);
     assert!(replayed.contains("kept\n") && !replayed.contains("changed"), "{replayed}");
-    for branch in branches_of(&journal) {
-        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
-    }
-    std::fs::remove_file(journal).unwrap();
+    std::fs::remove_dir_all(std::path::Path::new(&journal).parent().unwrap()).unwrap();
 }
 
 /// Stdin arrives whole and in order, whether a program reads a byte at a
