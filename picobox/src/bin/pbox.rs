@@ -9,15 +9,17 @@
 mod args;
 mod envs;
 mod exec;
+mod launch;
 mod run;
 
 use picobox::{Env, Source};
+use picobox_client::Request;
 use picobox_client::registry::if_there;
 use picobox_runtime::counts;
-use picobox_runtime::env::{Saved, ServerMode::Detached};
+use picobox_runtime::env::ServerMode::{Child, Detached};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
-use std::{io, process};
+use std::process;
 
 fn main() {
     raise_fd_limit();
@@ -44,7 +46,10 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
-        ["--launch", "--end-with", owner] => run::request(data, pid(owner)?),
+        ["--launch", "--end-with", owner] => {
+            let mode = Child(pid(owner)?);
+            launch::serve(data, Request::read_stdin()?, mode)
+        }
         ["--version"] => {
             println!("pbox {}", COMMIT);
             Ok(())
@@ -55,9 +60,9 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         }
         // Environments
         ["run", rest @ ..] => {
-            run::run_command(data, rest, run::Mode::Foreground(Default::default()))
+            run::run_command(data, rest, launch::Mode::Foreground(Default::default()))
         }
-        ["create", rest @ ..] => run::run_command(data, rest, run::Mode::Serve(Detached(None))),
+        ["create", rest @ ..] => run::run_command(data, rest, launch::Mode::Serve(Detached(None))),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
         ["stop", name] => Ok(Env::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
@@ -78,13 +83,13 @@ fn pbox() -> Result<(), Box<dyn Error>> {
                 ["--at", n, rest @ ..] => (Some(envs::at(n)?), rest),
                 _ => (None, flags),
             };
-            let start = Detached(envs::end_with(owner)?);
-            let saved = Saved { file, at };
-            if *action == "branch" {
-                saved.branch(data, start)
+            let path = (*file).to_owned();
+            let request = if *action == "branch" {
+                Request::Branch { path, at }
             } else {
-                saved.snapshot(data, start)
-            }
+                Request::Snapshot { path, at }
+            };
+            launch::serve(data, request, Detached(envs::end_with(owner)?))
         }
         ["checkpoint", name, checkpoint] => {
             println!("{}", Env::open(data, name)?.checkpoint(checkpoint)?.display());
@@ -101,13 +106,8 @@ fn pbox() -> Result<(), Box<dyn Error>> {
 /// `pbox-oci`, so `pbox` links none of their code (running.md).
 fn exec_pbox_oci() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;
-    let e = pbox_oci()?.args(std::env::args_os().skip(1)).exec();
+    let e = launch::oci()?.args(std::env::args_os().skip(1)).exec();
     Err(format!("pbox-oci: {e}").into())
-}
-
-/// `pbox-oci`, the binary beside this one (one build: running.md).
-fn pbox_oci() -> io::Result<process::Command> {
-    Ok(process::Command::new(std::env::current_exe()?.with_file_name("pbox-oci")))
 }
 
 /// The stat a flag asks for, if it is `--stat` or `--stat=json`.

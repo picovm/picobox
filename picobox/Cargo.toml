@@ -8,7 +8,7 @@ repository.workspace = true
 readme.workspace = true
 publish = true
 
-# The two commands, `pbox` (src/bin/pbox.rs, with envs.rs, exec.rs and
+# The two commands, `pbox` (src/bin/pbox.rs, with envs.rs, exec.rs, launch.rs and
 # run.rs, its modules) and `pbox-oci` (src/bin/pbox-oci.rs), with what
 # both parse their arguments with (src/bin/args.rs), in one
 # package so `cargo install picobox` puts them side by side, where `pbox`
@@ -32,11 +32,10 @@ required-features = ["oci"]
 [features]
 default = ["cli", "oci"]
 oci = ["dep:picobox-oci", "dep:picobox-runtime"]
-cli = ["dep:libc", "dep:serde_json", "dep:picobox-runtime"]
+cli = ["dep:libc", "dep:picobox-runtime"]
 
 [dependencies]
 picobox-client.workspace = true
-serde_json = {version = "1", optional = true}
 libc = {version = "0.2", optional = true}
 picobox-runtime = {workspace = true, optional = true}
 picobox-oci = {workspace = true, optional = true}

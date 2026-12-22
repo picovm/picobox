@@ -91,6 +91,13 @@ fn read_pipe(mut pipe: impl Read + AsRawFd, wait: &mut Waiting<'_>) -> io::Resul
 }
 
 impl Request {
+    /// Read the single line written by the spawning client in `launch`.
+    pub fn read_stdin() -> io::Result<Self> {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
+
     pub fn start<S: Source>(
         self,
         pbox: &Path,

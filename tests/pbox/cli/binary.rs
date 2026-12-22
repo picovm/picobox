@@ -76,6 +76,11 @@ fn image_commands_run_pbox_oci() {
         let ran = tests_common::command(format!("{dir}/pbox")).args(args).output().unwrap();
         assert_eq!(ran.status.code(), Some(3), "{args:?}");
     }
+    let bad = tests_common::command(format!("{dir}/pbox"))
+        .args(["create", "-e", "=bad", &missing])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("not K=V"));
     let asked = std::fs::read_to_string(format!("{dir}/pbox-oci.args")).unwrap();
     assert_eq!(asked, format!("gc\nlocal {missing}\n"));
     std::fs::remove_dir_all(&dir).unwrap();

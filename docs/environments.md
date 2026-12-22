@@ -7,7 +7,13 @@ usage and flags, see [running.md](running.md).
 
 ## Live environments (`picobox-runtime/src/env/`)
 
-`pbox run`, `pbox create` and client requests share image lookup, pull on demand and command preparation in `picobox/src/bin/run.rs`. The CLI checks flag combinations before image lookup. A foreground run connects the VM to the terminal and exits with the guest. Detached and client launches share the server startup path in `picobox-runtime/src/env/start.rs`.
+The CLI parses image flags in `picobox/src/bin/run.rs`. The SDK writes
+one request to its child, decoded by `picobox-client/src/start.rs`.
+Both enter `picobox/src/bin/launch.rs` for image preparation and file
+starts. Only a missing or outdated image needs the separate OCI helper.
+A foreground run connects the VM to the terminal and exits with the guest.
+Detached and client launches share the server startup path in
+`picobox-runtime/src/env/start.rs`.
 
 ### Server lifecycle and ownership
 

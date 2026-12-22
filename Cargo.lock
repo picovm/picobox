@@ -171,7 +171,6 @@ dependencies = [
  "picobox-client",
  "picobox-oci",
  "picobox-runtime",
- "serde_json",
 ]
 
 [[package]]
