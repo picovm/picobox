@@ -194,11 +194,18 @@ fn replay_inherits_only_shared_checkpoints() {
     let leaf = Stopping::start(&["branch", &parent, "--at", &fork.to_string()]);
     pbox(&["stop", &child]);
     pbox(&["exec", &leaf, "sh", "-c", "echo leaf >> /f"]);
-    pbox(&["exec", &leaf, "echo", "past the cut"]);
+    // Back-to-back commands can skip idle polls. Advance by journal
+    // position rather than assuming a fixed number of events per command.
     let path = format!("{journal}.{}", &*leaf);
-    let at = index(&path) as u64;
+    let later = checkpoint(later.trim()).index;
+    let mut at = index(&path) as u64;
+    while at <= later {
+        pbox(&["exec", &leaf, "true"]);
+        let next = index(&path) as u64;
+        assert!(next > at);
+        at = next;
+    }
     pbox(&["stop", &leaf]);
-    assert!(at > checkpoint(later.trim()).index);
     // Only the checkpoint and the two branch journals are needed.
     std::fs::remove_file(&journal).unwrap();
     for (n, expected) in [(fork, "root\n"), (at, "root\nleaf\n")] {
