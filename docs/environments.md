@@ -111,16 +111,17 @@ wrappers around these requests (`branch`, `save`, and `stop` accept
 either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
 An `exec` request sends the command and reads output while feeding stdin.
-The client sends `Stdin::Slices` up to 64 KiB with the
-request. A partial write or larger input uses a scoped sender that borrows
-the slices until the command returns. Only a `Stdin::Stream` reader can
-outlive the call because its source may block independently of the VM.
+The client tries one nonblocking vectored write of the request and
+`Stdin::Bytes`. If any bytes remain, a scoped sender borrows them while
+the caller drains output. Only a `Stdin::Stream` reader can outlive the
+call because its source may block independently of the VM.
 GET and PUT use the same EXEC envelope. A plain read or write streams a
 little-endian `u64` length followed by the bytes. A copy in either direction
 starts the stream with a `FileHeader` instead. These lengths let the receiver
 detect short files. The client consumes GET replies as a reader, checking the
-exit status even when a tar ends early. A build
-copy between VMs feeds that reader to the destination's scoped sender.
+exit status even when a tar ends early. PUT sends its buffered input on the calling thread,
+so a build copy can stream directly from GET to PUT. On failure the server
+shuts down its read side before sending diagnostics to unblock the writer.
 The server forwards the complete EXEC frame to init after clearing the
 host-only counting flag. For `EMPTY_STDIN`, init closes the input writer
 at launch. Otherwise the server reads raw bytes directly into the guest

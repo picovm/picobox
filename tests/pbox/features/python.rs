@@ -161,7 +161,8 @@ for index, uploaded in [(at[-2], 1), (at[-1], 0)]:
 
 with picobox.create(image) as env:
     try:
-        env.exec(["sh", "-c", "echo out; echo err >&2; while :; do :; done"], timeout=1)
+        env.exec(["sh", "-c", "echo out; echo err >&2; while :; do :; done"],
+                 stdin=b"x" * (4 << 20), timeout=1)
         raise AssertionError("no timeout")
     except picobox.Timeout as e:
         assert (e.stdout, e.stderr) == (b"out\n", b"err\n"), (e.stdout, e.stderr)
@@ -825,6 +826,13 @@ with picobox.create(image) as env:
             raise AssertionError("wrote inside a directory")
         except IsADirectoryError:
             pass
+    # Both the unread body and the diagnostic exceed a socket buffer.
+    path = "/" + "x" * (1 << 20)
+    try:
+        env.write(path, b"x" * (4 << 20))
+        raise AssertionError("long path accepted")
+    except OSError as e:
+        assert e.errno == 36 and e.filename == path
     env.write("/w/empty", b"")
     assert env.read("/w/empty") == b""
     try:

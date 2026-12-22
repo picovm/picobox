@@ -1015,7 +1015,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (Vec<u8>, Strin
     let command = Exec { cwd: cwd.into(), ..exec(argv) };
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let stdin = Some(Stdin::Slices(&[stdin]));
+    let stdin = Some(Stdin::Bytes(stdin));
     let options = ExecOptions { stdin, ..ExecOptions::default() };
     let ran = env.exec(&command, options, &mut out, &mut err).unwrap();
     (out, String::from_utf8(err).unwrap(), ran.code)

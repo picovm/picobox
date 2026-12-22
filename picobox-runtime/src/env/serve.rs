@@ -116,7 +116,12 @@ impl Server {
     /// A chunk of the command's output to its client; a client gone (timed
     /// out) has it cancelled.
     fn send(&mut self, kind: u8, bytes: &[u8]) {
-        let Command::For { client, .. } = &mut self.command else { return };
+        let Command::For { client, transfer, .. } = &mut self.command else { return };
+        // A failed PUT no longer reads. Release a blocked uploader before
+        // writing a diagnostic that may itself fill the socket.
+        if *transfer && kind == reply::STDERR {
+            let _ = client.shutdown(std::net::Shutdown::Read);
+        }
         if write_parts(client, [&head(kind, bytes.len()), bytes]).is_err() {
             self.cancel(false);
         }

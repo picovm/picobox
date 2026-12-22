@@ -231,7 +231,7 @@ source!(
             ));
         }
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
-        let stdin = stdin.as_ref().map(|b| Stdin::Slices(std::slice::from_ref(b)));
+        let stdin = stdin.map(Stdin::Bytes);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let error = |e: io::Error| {
             if e.kind() != io::ErrorKind::TimedOut {

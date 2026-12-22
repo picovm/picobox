@@ -3,15 +3,16 @@
 //! image tools. All input travels through exec so replay sees it too.
 //! A GET without a path emits an OCI layer tar.
 
-use super::{Env, ExecOptions, Exited, Stdin};
-use crate::Exec;
-use picobox_abi::control::{FileHeader, Format, GET, MOST_STDIN, PUT};
+use super::{Env, Exited, Waiting};
+use crate::{Exec, exec::Replies};
+use picobox_abi::control::{EMPTY_STDIN, FileHeader, Format, GET, MOST_STDIN, PUT};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use tar::{Archive, Builder, EntryType, Header};
@@ -44,38 +45,27 @@ impl Env {
                 Content::BuildFile(bytes) => {
                     let header = head(bytes.len() as u64);
                     let name = name.to_str().ok_or("invalid COPY basename")?;
-                    return self.put(&[path, name], Format::Copy, Stdin::Slices(&[&header, bytes]));
+                    return self.put(&[path, name], Format::Copy, |out| {
+                        out.write_all(&header)?;
+                        out.write_all(bytes)
+                    });
                 }
                 Content::File(source) => source,
                 _ => return Err("source changed during upload".into()),
             };
             file_dest(path)?;
-            let (mut file, size) = open_source(source)?;
-            let header = head(size);
-            if size <= (MOST_STDIN - header.len()) as u64 {
-                let mut data = vec![0; size as usize];
-                file.read_exact(&mut data)?;
-                return self.put(&[path], Format::Copy, Stdin::Slices(&[&header, &data]));
-            }
-            let stream = io::Cursor::new(header).chain(file.take(size));
-            return self.put(&[path], Format::Copy, Stdin::Stream(Box::new(stream)));
+            let (file, size) = open_source(source)?;
+            return self.put(&[path], Format::Copy, |out| {
+                out.write_all(&head(size))?;
+                io::copy(&mut file.take(size), out)?;
+                Ok(())
+            });
         }
-        let (tar, mut out) = io::pipe()?;
-        // Made as it is sent, so no second copy of the files is held. A
-        // `put` that fails stops reading, which ends this thread.
-        let made = std::thread::Builder::new().spawn(move || {
+        let at = self.put(&[path], Format::Copy, |out| {
             let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
             out.write_all(&tree.encode())?;
             write_tar(&entries, true, out)
         })?;
-        let at = self.put(&[path], Format::Copy, Stdin::Stream(Box::new(tar)));
-        // `put` may exit before it has read the tar's last block. Any
-        // other error left the tar short, though the crate still ends it.
-        match made.join().unwrap() {
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
-            _ => {}
-        }
-        let at = at?;
         none_skipped(&skipped)?;
         Ok(at)
     }
@@ -85,7 +75,7 @@ impl Env {
     pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap();
         self.get(&[path], Format::Copy, |input| {
-            other.put(&[dest, name], Format::Copy, Stdin::Transfer(input))
+            other.put(&[dest, name], Format::Copy, |out| io::copy(input, out).map(|_| ()))
         })
     }
 
@@ -100,7 +90,10 @@ impl Env {
     /// symlinks. Its parent must exist. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
         let size = (data.len() as u64).to_le_bytes();
-        self.put(&[path], Format::Content, Stdin::Slices(&[&size, data]))
+        self.put(&[path], Format::Content, |out| {
+            out.write_all(&size)?;
+            out.write_all(data)
+        })
     }
 
     /// Read a regular file by its reported size, following symlinks.
@@ -136,14 +129,28 @@ impl Env {
         })
     }
 
-    fn put(&self, args: &[&str], format: Format, input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
-        let request = file_request(args);
-        let options = ExecOptions { stdin: Some(input), ..ExecOptions::default() };
+    fn put(
+        &self,
+        args: &[&str],
+        format: Format,
+        send: impl FnOnce(&mut BufWriter<&UnixStream>) -> io::Result<()>,
+    ) -> Result<u64, Box<dyn Error>> {
+        let (mut replies, request) = self.file_request(args, PUT | format as u8)?;
+        // A PUT produces no output until completion or failure.
+        let sent = {
+            let mut out = BufWriter::with_capacity(MOST_STDIN, &replies.s);
+            out.write_all(&request)?;
+            send(&mut out).and_then(|()| out.flush())
+        };
+        let _ = replies.s.shutdown(std::net::Shutdown::Write);
         let mut err = Vec::new();
-        let ran = self.run(&request, options, PUT | format as u8, |mut replies| {
-            while replies.stdout(&mut err)?.is_some() {}
-            Ok(replies.exit.take().unwrap())
-        })?;
+        while replies.stdout(&mut err)?.is_some() {}
+        if let Err(e) = sent
+            && !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
+        {
+            return Err(e.into());
+        }
+        let ran = replies.exit.take().unwrap();
         match ran {
             Exited { code: 0, index, .. } => Ok(index),
             Exited { code, .. } => Err(failed("put", code, &err)),
@@ -156,8 +163,8 @@ impl Env {
         format: Format,
         read: impl FnOnce(&mut Input) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        let request = file_request(args);
-        let replies = self.run(&request, ExecOptions::default(), GET | format as u8, Ok)?;
+        let (mut replies, request) = self.file_request(args, GET | EMPTY_STDIN | format as u8)?;
+        replies.s.write_all(&request)?;
         let mut input = Input { replies, chunk: io::Cursor::default(), err: Vec::new() };
         let result = read(&mut input);
         // A tar reader can stop before the last padding. Still wait for exit.
@@ -171,17 +178,16 @@ impl Env {
         }
         result
     }
+
+    fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(Replies<'static>, Vec<u8>)> {
+        let argv = args.iter().map(|s| s.to_string()).collect();
+        let command = Exec { argv, ..Exec::default() };
+        self.request(&command, flags, Waiting::new(None, None))
+    }
 }
 
-/// The arguments are a path and optional COPY basename, or none for a layer.
-fn file_request(args: &[&str]) -> Exec {
-    let argv = args.iter().map(|s| s.to_string()).collect();
-    Exec { argv, ..Exec::default() }
-}
-
-/// The stdout of a running GET, consumed one exec message at a time.
-pub struct Input {
-    replies: crate::exec::Replies<'static>,
+struct Input {
+    replies: Replies<'static>,
     chunk: io::Cursor<Vec<u8>>,
     err: Vec<u8>,
 }
@@ -270,7 +276,7 @@ fn open_source(path: &Path) -> io::Result<(File, u64)> {
 }
 
 fn write_tar(entries: &[Entry], with_mtimes: bool, out: impl Write) -> io::Result<()> {
-    let mut tar = Builder::new(BufWriter::with_capacity(MOST_STDIN, out));
+    let mut tar = Builder::new(out);
     for Entry { name, mode, mtime, content } in entries {
         let head = |kind, size| header(kind, *mode, if with_mtimes { *mtime } else { 0 }, size);
         match content {
