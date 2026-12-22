@@ -27,7 +27,7 @@ fn client_error(e: io::Error) -> PyErr {
 }
 
 fn read_bytes(size: usize, reader: &mut (dyn io::Read + Send)) -> PyResult<Py<PyBytes>> {
-    // A guest can forge stdout. Bound the memory zeroed on its word alone.
+    // A sparse file can be huge. Bound the memory zeroed before reading it.
     const MAX_PREALLOC: usize = 64 << 20;
     if size > MAX_PREALLOC {
         let mut bytes = Vec::new();

@@ -5,7 +5,7 @@
 
 use super::{Env, ExecOptions, Exited, Stdin};
 use crate::Exec;
-use picobox_abi::control::{FileHeader, MOST_STDIN};
+use picobox_abi::control::{FileHeader, GET, MOST_STDIN};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -141,7 +141,9 @@ impl Env {
         args: &[&str],
         read: impl FnOnce(&mut Input) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        let replies = self.run(&command("0", "get", args), ExecOptions::default(), Ok)?;
+        let argv = args.iter().map(|s| s.to_string()).collect();
+        let request = Exec { argv, ..Exec::default() };
+        let replies = self.run(&request, ExecOptions::default(), GET, Ok)?;
         let mut input = Input { replies, chunk: io::Cursor::default(), err: Vec::new() };
         let result = read(&mut input);
         // A tar reader can stop before the last padding. Still wait for exit.

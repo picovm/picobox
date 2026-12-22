@@ -115,7 +115,7 @@ The client sends `Stdin::Slices` up to one frame (64 KiB total) with the
 request. A partial write or larger input uses a scoped sender that borrows
 the slices until the command returns. Only a `Stdin::Stream` reader can
 outlive the call because its source may block independently of the VM.
-Each get or put uses one exec request. A get consumes stdout chunks as
+Each get or put uses one exec request. The client consumes GET replies as
 a reader, checking the exit status even when a tar ends early. A build
 copy between VMs feeds that reader to the destination's scoped sender.
 The server reuses one buffer for EXEC, stdin and signals. It reads the
@@ -214,12 +214,20 @@ user's `HOME`, `HOSTNAME` (`picobox`), and on a terminal `TERM=xterm`.
 
 ### Serving commands
 
-In server mode, init loops reading `EXEC` messages containing flags (none
-or `TERMINAL`), arguments, directory, user, and additional environment
+In server mode, init loops reading `EXEC` messages containing flags (none,
+`TERMINAL` or `GET`), arguments, directory, user, and additional environment
 variables. Fields are NUL-delimited with no shell parsing (an embedded NUL in
 any field is rejected before boot or a later exec with `InvalidInput`).
 
-Each command runs as a `vfork`'d child in its own session and process group:
+For `GET`, argv holds the path and optionally `file` to require a regular file.
+Init forks a child that reads from the guest filesystem as root relative
+to `/`. It keeps CONTROL and never executes a guest program. It writes each
+output or diagnostic frame to CONTROL in a single write. The server forwards
+these as `o` and `r` replies and ignores ordinary stdout and stderr during GET.
+The child can be killed and reaped like other commands. Replaying a journal
+repeats the read without printing the private response to the terminal.
+
+Each ordinary command runs as a `vfork`'d child in its own session and process group:
 
 - **Pipes (default):** `stdout` and `stderr` map to channels 1 and 2, keeping
   the two streams separate. `stdin` is a per-command pipe fed by `STDIN`

@@ -151,6 +151,8 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     let Some(command) = Command::read(&memory.exec[..len]) else {
         return exited(126);
     };
+    let get = command.flags & GET != 0;
+    let argc = command.argc;
     let terminal = command.flags & TERMINAL != 0;
     let envc = command.envc;
     // More strings than an exec takes (E2BIG): `envp` has room for that
@@ -161,6 +163,22 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     let Some((cwd, user)) = parse(command, &mut memory.argv, &mut memory.envp) else {
         return exited(126);
     };
+    if get {
+        // A cancellable child, with no exec and no CONTROL fd passed to guest code.
+        if !matches!(argc, 1 | 2) {
+            return exited(126);
+        }
+        let pid = syscall!(__NR_fork);
+        if pid < 0 {
+            return exited(126);
+        }
+        if pid == 0 {
+            syscall!(__NR_setsid);
+            let path = cstr(memory.argv[0] as *const u8);
+            crate::dump::get(path, argc == 2);
+        }
+        return Some(Child { pid, stdin: None, feeding: 0..0, master: None });
+    }
     // Its user, if it names one, else the entrypoint's.
     let user = if user.is_empty() {
         &memory.entry_user

@@ -42,7 +42,7 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
-        self.run(command, options, |mut replies| {
+        self.run(command, options, 0, |mut replies| {
             while let Some(bytes) = replies.stdout(err)? {
                 out.write_all(&bytes)?;
                 out.flush()?;
@@ -55,6 +55,7 @@ impl Env {
         &self,
         command: &Exec,
         options: ExecOptions<'a>,
+        flags: u8,
         receive: impl FnOnce(Replies<'a>) -> io::Result<T>,
     ) -> io::Result<T> {
         let ExecOptions { terminal, stat, stdin: mut input, deadline, check } = options;
@@ -65,7 +66,7 @@ impl Env {
         command.validate()?;
         let tty = if terminal { TERMINAL } else { 0 };
         let counts = if stat { protocol::COUNTED } else { 0 };
-        let mut request = command.message(tty | counts);
+        let mut request = command.message(flags | tty | counts);
         if let Some(Stdin::Slices(parts)) = &input {
             let len = parts.iter().map(|part| part.len()).sum::<usize>();
             if len <= MOST_STDIN {

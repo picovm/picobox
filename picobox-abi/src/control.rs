@@ -2,7 +2,7 @@
 //! main.rs and serve.rs): messages, each its type (a byte), its payload's
 //! length (a u32), and the payload; numbers little-endian. CONTROL
 //! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, SIGNAL) and
-//! takes init's (STDIN, EXITED).
+//! takes init's (STDIN, STDOUT, STDERR, EXITED).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,6 +15,11 @@ pub const HEAD: usize = 5;
 /// default to. With no arguments, the first starts a command server.
 /// A later command receives stdin in STDIN.
 pub const EXEC: u8 = b'x';
+/// Run init's GET directly (argv: path, optionally `file`). Its output goes over CONTROL, separate
+/// from any background processes still writing stdout and stderr.
+pub const GET: u8 = 1;
+pub const STDOUT: u8 = b'o';
+pub const STDERR: u8 = b'r';
 /// A later command's flag: on a pseudo-terminal, its stdio and controlling
 /// terminal. The top bit is taken too, by the API socket's EXECs
 /// (picobox-client's `COUNTED`), and never reaches init.

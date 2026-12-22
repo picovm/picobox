@@ -17,8 +17,10 @@ use core::cmp::Ordering;
 use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use picobox_abi::control::{HEAD, STDERR, STDOUT, head};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -73,11 +75,25 @@ pub fn tool(args: &[*const u8]) -> ! {
             exit(2)
         }
     }
+    dump(path, option.is_some())
+}
+
+// Set only in init's forked reader. Errors deep in a directory walk
+// must travel on the same private channel as the file data.
+static PRIVATE: AtomicBool = AtomicBool::new(false);
+
+pub fn get(path: &[u8], file_only: bool) -> ! {
+    PRIVATE.store(true, Relaxed);
+    check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
+    dump(Some(path), file_only)
+}
+
+fn dump(path: Option<&[u8]>, file_only: bool) -> ! {
     let mut dump = Dump {
         top: 0,
         start: 1,
         path: [0; PATH_MAX + 1],
-        out: Out { bytes: [0; 1 << 16], used: 0 },
+        out: Out::new(STDOUT),
         links: &mut [],
         linked: 0,
         names: &mut [],
@@ -88,8 +104,8 @@ pub fn tool(args: &[*const u8]) -> ! {
         dump.top = end;
         let x = dump.statx(end);
         let kind = x.stx_mode as u32 & S_IFMT;
-        if option.is_some() && kind != S_IFREG {
-            say(&[path, b": not a file\n"]);
+        if file_only && kind != S_IFREG {
+            report(&[path, b": not a file\n"]);
             exit(1)
         }
         let file = picobox_abi::control::FileHeader {
@@ -470,13 +486,18 @@ fn sort(items: &mut [u32], less: impl Fn(u32, u32) -> bool) {
     }
 }
 
-/// Stdout's bytes not yet written.
+/// A single CONTROL frame, or plain bytes when invoked as a command.
 struct Out {
+    kind: u8,
     bytes: [u8; 1 << 16],
     used: usize,
 }
 
 impl Out {
+    fn new(kind: u8) -> Self {
+        Self { kind, bytes: [0; 1 << 16], used: HEAD }
+    }
+
     fn put(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
             if self.used == self.bytes.len() {
@@ -490,8 +511,15 @@ impl Out {
     }
 
     fn flush(&mut self) {
-        write_or_fail(1, b"stdout", &self.bytes[..self.used]);
-        self.used = 0;
+        if PRIVATE.load(Relaxed) {
+            self.bytes[..HEAD].copy_from_slice(&head(self.kind, self.used - HEAD));
+            if write_all(CONTROL, &self.bytes[..self.used]).is_err() {
+                exit(1)
+            }
+        } else {
+            write_or_fail(1, b"stdout", &self.bytes[HEAD..self.used]);
+        }
+        self.used = HEAD;
     }
 }
 
@@ -503,10 +531,20 @@ pub fn write_or_fail(fd: usize, name: &[u8], bytes: &[u8]) {
     }
 }
 
-/// "/pbox-init: <path>: errno <e>" on stderr, and the end.
+fn report(parts: &[&[u8]]) {
+    if !PRIVATE.load(Relaxed) {
+        return say(parts);
+    }
+    let mut err = Out::new(STDERR);
+    for part in parts {
+        err.put(part);
+    }
+    err.flush();
+}
+
 pub fn fail(path: &[u8], e: u32) -> ! {
     let mut digits = [0; 20];
-    say(&[b"/pbox-init: ", path, b": errno ", decimal(e as u64, &mut digits), b"\n"]);
+    report(&[b"/pbox-init: ", path, b": errno ", decimal(e as u64, &mut digits), b"\n"]);
     exit(1)
 }
 

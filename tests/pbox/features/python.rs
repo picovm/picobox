@@ -885,6 +885,34 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
+/// A job left by an earlier command still has both output channels.
+/// The sparse artifact takes more than one scheduler slice to copy, so
+/// the job wakes during each transfer without any host timing assumption.
+#[test]
+fn background_logs_stay_out_of_file_transfers() {
+    let script = r#"
+import picobox, sys, tempfile, pathlib
+with tempfile.TemporaryDirectory() as d, picobox.create(sys.argv[1]) as env:
+    assert env.exec(["truncate", "-s", "40M", "/artifact"]).exit_code == 0
+    log = "(while sleep 0.001; do echo log; echo noise >&2; done) &"
+    assert env.exec(["sh", "-c", log]).exit_code == 0
+    size = 40 << 20
+    def check(data):
+        assert len(data) == size and data.count(0) == size
+    check(env.read("/artifact"))
+    dest = pathlib.Path(d) / "copy"
+    env.download("/artifact", dest)
+    check(dest.read_bytes())
+    try:
+        env.read("/absent")
+        raise AssertionError("read a missing file")
+    except FileNotFoundError as e:
+        assert "noise" not in str(e), e
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// A child still running or left as a zombie has a /proc entry.
 fn assert_reaped(script: &str) {
     let check = r#"

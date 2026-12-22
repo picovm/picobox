@@ -57,7 +57,7 @@ codegen-units = 1
 # optimized for size and stripped in a debug build too, so it fits; its
 # release is built for speed, and fits as it is.
 [profile.dev.package.picobox-init]
-opt-level = "s"
+opt-level = "z"
 debug = false
 strip = true
 [profile.release.package.picobox-init]

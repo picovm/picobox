@@ -8,7 +8,9 @@ use crate::counts::{self, TimedCounter};
 use crate::live::{HostIo, Input, Live, epoll_of};
 use crate::record::Recorder;
 use picobox_abi::Channel;
-use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, head, payload_len};
+use picobox_abi::control::{
+    GET, HEAD, MOST_STDIN, SIGNAL, STDERR, STDIN, STDOUT, head, payload_len,
+};
 use picobox_client::protocol::{self, is_readable, message, read_message, reply, request};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
@@ -190,7 +192,9 @@ impl Server {
                     // from here until its EXITED.
                     let open = || counts::timed_counter().ok();
                     let counter = counted.then(open);
-                    self.command = Command::For { client, writing: true, feeding: false, counter };
+                    let get = payload.first().is_some_and(|b| b & GET != 0);
+                    self.command =
+                        Command::For { client, get, writing: true, feeding: false, counter };
                     // Its watch failed (no memory for it): the client let
                     // go, as one cut short, and the guest runs on.
                     if self.watch(libc::EPOLL_CTL_ADD).is_err() {
@@ -374,6 +378,7 @@ enum Command {
     /// host has them, read at its end.
     For {
         client: UnixStream,
+        get: bool,
         writing: bool,
         feeding: bool,
         counter: Option<Option<TimedCounter>>,
@@ -389,11 +394,15 @@ enum Command {
 impl HostIo for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.console) {
+            (Channel::STDOUT | Channel::STDERR, _)
+                if matches!(self.command, Command::For { get: true, .. }) => {}
             (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
-            // Init's: a STDIN taken, or a command's end.
-            (Channel::CONTROL, _) if bytes.first() == Some(&STDIN) => self.taken()?,
-            (Channel::CONTROL, _) => self.exited(bytes),
+            (Channel::CONTROL, _) => match bytes.split_first_chunk::<HEAD>() {
+                Some(([STDIN, ..], _)) => self.taken()?,
+                Some(([kind @ (STDOUT | STDERR), ..], data)) => self.send(*kind, data),
+                _ => self.exited(bytes),
+            },
             (_, Some(console)) => console.write_all(bytes)?,
             (_, None) => {}
         }

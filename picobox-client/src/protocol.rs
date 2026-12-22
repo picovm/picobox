@@ -58,7 +58,7 @@ impl Exec {
         Ok(())
     }
 
-    /// Its EXEC: flags (`TERMINAL`, `COUNTED`, both or neither), then the
+    /// Its EXEC: flags (`TERMINAL`, `COUNTED` or init's `GET`), then the
     /// command. The server forwards this request from the API socket to
     /// init with `COUNTED` removed, followed by the STDIN messages (at
     /// most `MOST_STDIN` bytes each, an empty one last).
@@ -193,9 +193,7 @@ pub mod request {
 /// across the API and init's messages: `EXITED` is init's, its payload
 /// init's code and more.
 pub mod reply {
-    pub use picobox_abi::control::EXITED;
-    pub const STDOUT: u8 = b'o';
-    pub const STDERR: u8 = b'r';
+    pub use picobox_abi::control::{EXITED, STDERR, STDOUT};
     pub const TAKEN: u8 = b't';
     pub const STOPPED: u8 = b's';
     pub const FROZEN: u8 = b'f';
