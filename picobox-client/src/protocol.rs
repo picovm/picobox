@@ -128,6 +128,7 @@ pub mod reply {
     pub const STDERR: u8 = b'r';
     pub const TAKEN: u8 = b't';
     pub const STOPPED: u8 = b's';
+    pub const FROZEN: u8 = b'f';
     pub const MADE: u8 = b'm';
 }
 

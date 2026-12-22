@@ -133,8 +133,8 @@ All branches resume a frozen state. A direct branch from a checkpoint or journal
 | Pair | Save | Use | Host (`picobox-client` and `picobox-runtime/src/env/`) | VMM |
 |---|---|---|---|---|
 | Snapshot & branch | `pbox snapshot`: live → snapshot | `pbox branch`: snapshot, live env, checkpoint, or journal `--at` → live | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch`, `picobox_client::branch` → `Env` | `Vm::prepare_fork`, `Vm::into_state` → `VmState`; `VmState::resume` |
-| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox restore`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `picobox_client::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
-| Record & replay | Opt in with `--journal` | `pbox replay <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `picobox_client::snapshot` → `Snapshot` | None |
+| Checkpoint & restore | `pbox checkpoint`: snapshot or live → file | `pbox snapshot`: file → snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `picobox_client::snapshot` → `Snapshot` | Serializes and deserializes `VmState` |
+| Record & replay | Opt in with `--journal` | `pbox snapshot <journal> --at <index>`: prefix → snapshot | `record::Recorder`; `replay::Replay`, `picobox_client::snapshot` → `Snapshot` | None |
 
 ### Images mapped in place
 
@@ -173,7 +173,7 @@ Picobox shines when a workload needs several of these properties together. If yo
 | Personal-assistant sandbox | S, B, J | Small boundary; undo steps by branching prior snapshots (processes included); no host mounts; replayable inputs |
 | RL rollouts and search (GRPO, best-of-N, tree search) | B, D, S | Millisecond resets and branches; deterministic rewards |
 | Counterfactual training data | B, D | Branch at step *k* to try another action and observe the true outcome |
-| Debugging agent failures | J, D | Exact offline replay; branch from any point with `pbox replay <journal> --at <index>` ([journals.md](journals.md)) |
+| Debugging agent failures | J, D | Exact offline replay; branch from any point with `pbox branch <journal> --at <index>` ([journals.md](journals.md)) |
 | Verifiable benchmark results | J, D | Submissions ship journals; anyone can replay to verify rewards and inspect commands |
 | Deterministic performance rewards | D | Guest instruction counts repeat exactly, avoiding wall-clock noise |
 | Analyzing untrusted packages (`pip`, `npm`) | V, J, S | Sleep-evasion malware wakes immediately; every network response is captured |

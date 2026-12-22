@@ -29,7 +29,7 @@ pub struct Env {
 /// (`Env::snapshot`), a checkpoint's (`restore`), or a recording's
 /// (`replay`). It runs nothing, and makes environments (`branch`) and
 /// checkpoints until it is stopped, or dropped if this process made it, as
-/// an `Env`. Its API socket is `<name>.snap`.
+/// an `Env`. Its API socket is `<name>.sock`.
 pub struct Snapshot {
     socket: Socket,
 }
@@ -69,11 +69,6 @@ impl Socket {
             if e.kind() != io::ErrorKind::NotFound {
                 return Err(e);
             }
-            // An exec by name can find a killed snapshot's files instead.
-            let snapshot = path.with_extension("snap");
-            if snapshot != path && snapshot.exists() {
-                let _ = remove_gone(&snapshot);
-            }
             return Err(missing(&path));
         }
         // SAFETY: a new fd, owned by nothing else.
@@ -81,8 +76,15 @@ impl Socket {
         Ok(Socket { path, file, opener: process::id(), ownership: Mutex::new(ownership) })
     }
 
-    pub(super) fn adopt(&self, child: Child) {
-        *self.ownership.lock().unwrap() = Ownership::Child(child);
+    pub(super) fn named(data: &Path, name: &str) -> io::Result<Self> {
+        if name.contains('/') {
+            return Err(io::Error::other("a name cannot contain '/'"));
+        }
+        Self::open(data.join("run").join(format!("{name}.sock")), Ownership::Borrowed)
+    }
+
+    pub(super) fn adopt(&mut self, child: Child) {
+        *self.ownership.get_mut().unwrap() = Ownership::Child(child);
     }
 
     /// A forked process borrows the server. Never take a lock inherited held.
@@ -169,10 +171,9 @@ fn missing(socket: &Path) -> io::Error {
 }
 
 impl Env {
-    /// The live environment `name`, in the data directory `data` (a
-    /// snapshot's name is none).
+    /// Attach to a named server. A snapshot rejects exec and snapshot requests.
     pub fn open(data: &Path, name: &str) -> io::Result<Env> {
-        Ok(Env { socket: socket(data, name, "sock")?.into() })
+        Socket::named(data, name).map(Self::from)
     }
 
     /// The record (`pbox ps`'s) of the environment that has its name now, if
@@ -186,21 +187,26 @@ impl Env {
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
-        let path = self.socket.path.with_file_name(format!("{name}.snap"));
-        Ok(Snapshot { socket: Socket::open(path, Ownership::Copy)? })
+        let path = self.socket.path.with_file_name(format!("{name}.sock"));
+        Socket::open(path, Ownership::Copy).map(Snapshot::from)
     }
 }
 
-impl Snapshot {
-    /// The snapshot `name`, in the data directory `data`.
-    pub fn open(data: &Path, name: &str) -> io::Result<Snapshot> {
-        Ok(Snapshot { socket: socket(data, name, "snap")? })
+impl From<Socket> for Env {
+    fn from(socket: Socket) -> Self {
+        Self { socket: socket.into() }
+    }
+}
+
+impl From<Socket> for Snapshot {
+    fn from(socket: Socket) -> Self {
+        Self { socket }
     }
 }
 
 /// What a live environment and a snapshot share: a name, the environments
 /// and checkpoints made of them, and their end.
-pub trait Source {
+pub trait Source: From<Socket> {
     /// Its API socket, for this trait's own methods: no caller needs it.
     #[doc(hidden)]
     fn socket(&self) -> &Socket;
@@ -233,7 +239,7 @@ pub trait Source {
         let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
         let copy = |name: &String| {
             let path = self.socket().path.with_file_name(format!("{name}.sock"));
-            Ok(Env { socket: Socket::open(path, Ownership::Copy)?.into() })
+            Socket::open(path, Ownership::Copy).map(Env::from)
         };
         let opened: io::Result<Vec<Env>> = names.iter().map(copy).collect();
         let why = match opened {
@@ -269,10 +275,7 @@ pub trait Source {
     /// Leave an in-memory branch or snapshot running when dropped.
     /// A kept copy still watches its original owner. An error consumes
     /// the handle too. Dropping the last handle stops and reaps a direct child.
-    fn keep(self) -> io::Result<Self>
-    where
-        Self: Sized,
-    {
+    fn keep(self) -> io::Result<Self> {
         if let Some(mut owner) = self.socket().owned()
             && matches!(*owner, Ownership::Copy)
         {
@@ -316,23 +319,6 @@ impl Source for Snapshot {
 /// healthy one on a loaded host can take seconds, and a kill may cut its
 /// journal short.
 const TAKEN_WITHIN: Duration = Duration::from_secs(10);
-
-/// The environment or the snapshot `name`, whichever it is: what `pbox
-/// branch`, `pbox checkpoint` and `pbox stop` take.
-pub fn open(data: &Path, name: &str) -> io::Result<Box<dyn Source>> {
-    match Env::open(data, name) {
-        Ok(env) => Ok(Box::new(env)),
-        Err(_) => Ok(Box::new(Snapshot::open(data, name)?)),
-    }
-}
-
-/// The API socket of `name` in the data directory `data`, `<name>.<kind>`.
-fn socket(data: &Path, name: &str, kind: &str) -> io::Result<Socket> {
-    if name.contains('/') {
-        return Err(io::Error::other("a name cannot contain '/'"));
-    }
-    Socket::open(data.join("run").join(format!("{name}.{kind}")), Ownership::Borrowed)
-}
 
 /// The names (a checkpoint's path) of what the server at `socket` made for
 /// an ask of `kind` and `payload`, read to the connection's end, each

@@ -182,7 +182,7 @@ pub fn sweep(data: &Path, mut live: impl FnMut(Listing)) -> io::Result<Vec<PathB
     for entry in entries {
         let path = entry?.path();
         let kind = path.extension().and_then(|kind| kind.to_str());
-        if !matches!(kind, Some("sock" | "snap" | "json")) {
+        if !matches!(kind, Some("sock" | "json")) {
             continue;
         }
         let record = path.with_extension("json");

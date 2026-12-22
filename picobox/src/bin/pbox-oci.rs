@@ -7,7 +7,7 @@
 mod args;
 
 use args::{reference, usage, value};
-use picobox_runtime::env::memory_size;
+use picobox_client::memory_size;
 use picobox_runtime::store;
 use std::error::Error;
 use std::io;

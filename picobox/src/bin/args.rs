@@ -18,15 +18,12 @@ Environments:
   pbox ps
 
 Snapshots and branches:
-  pbox snapshot <name>                  a live environment, frozen in memory
-  pbox branch <snapshot>                a live copy of it
+  pbox snapshot <env> | <checkpoint> | <journal> --at <index>
+  pbox branch <env> | <snapshot> | <checkpoint> | <journal> --at <index>
   pbox checkpoint <source> <name>       save an environment or snapshot beside its journal
-  pbox restore <file>                   bytes back to a snapshot
-  pbox branch <file> | <journal> --at <index>   restored or replayed, then branched
 
 Journals:
   pbox replay [--console] [--trace] [--stat[=json]] <journal>
-  pbox replay <journal> --at <index>    its first events to a snapshot
   pbox journal <file>
 
 Images:

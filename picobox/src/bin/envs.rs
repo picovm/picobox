@@ -1,5 +1,4 @@
-//! `pbox ps` and `pbox cp` (both ways), and what `branch`, `restore`, and
-//! `replay --at` share (`pbox.rs` makes each in its arm).
+//! `pbox ps`, file transfers, and options shared by branch and snapshot.
 
 use super::args::usage;
 use super::{pid, print_name};
@@ -53,8 +52,7 @@ pub(super) fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
     print_name(copy.name())
 }
 
-/// `restore`'s, `replay --at`'s, and `branch <file>`'s or `--at`'s owner: none,
-/// or `--end-with <pid>`.
+/// A server started from a file can follow an owner process.
 pub(super) fn end_with(owner: &[&str]) -> Result<Option<u32>, Box<dyn Error>> {
     match owner {
         [] => Ok(None),

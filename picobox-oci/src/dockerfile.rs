@@ -451,7 +451,7 @@ impl Building<'_> {
         let config = EnvConfig {
             image: image.into(),
             journal: journal.map(String::from),
-            memory: self.memory.map(|bytes| bytes.to_string()),
+            memory: self.memory,
             ..EnvConfig::default()
         };
         pbox(Request::Create(config))
@@ -618,7 +618,7 @@ fn replay_step(
 /// killed mid-step takes it with it.
 fn pbox(request: Request) -> Result<Env, Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
-    Ok(request.start(&pbox, None, None, Env::open)?)
+    Ok(request.start(&pbox, None, None)?)
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts

@@ -56,7 +56,7 @@ pub(super) fn run_command(
             ("--journal", _) => env.journal = Some(value(&mut args).into()),
             ("-w", _) => env.workdir = Some(value(&mut args).into()),
             ("-e", _) => vars.push(value(&mut args)),
-            ("-m", _) => env.memory = Some(value(&mut args).into()),
+            ("-m", _) => env.memory = Some(picobox_client::memory_size(value(&mut args))?),
             (image, _) => break reference(image).into(),
         }
     };

@@ -156,8 +156,8 @@ When an environment branches, the copy claims its own host address and
 re-listens on every port the original was listening on before resuming. If a
 port cannot be bound, the branch continues with that listener guest-only and
 reports `port P isn't reachable in the copy: <error>` in its record and on
-`pbox branch`'s stderr. Restored or replayed snapshots (`pbox restore`,
-`pbox replay --at`) do not re-create host listeners; existing listeners continue
+`pbox branch`'s stderr. Snapshots from checkpoints or journals
+do not re-create host listeners; existing listeners continue
 guest-only after `POLL` reports their host channel gone (an `accept` blocked at
 the checkpoint sees `ECONNRESET` first).
 

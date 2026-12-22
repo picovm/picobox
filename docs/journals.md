@@ -142,7 +142,7 @@ A journal **index** is the count of events delivered so far. Because a VM stops
 only after a hypercall response ([vmm.md](vmm.md)), replay can stop at any
 event—even mid-command.
 
-`pbox replay <journal> --at <index>` (`picobox_runtime::env::Saved::snapshot`) produces a
+`pbox snapshot <journal> --at <index>` (`picobox_runtime::env::Saved::snapshot`) produces a
 snapshot of the environment as it stood after `<index>` events, even long after
 the environment itself has stopped, and prints the snapshot's name:
 
@@ -181,7 +181,7 @@ and removes the new branch journal.
 
 `pbox journal FILE` (`journal::show` over `journal::read`) inspects a journal
 without booting a VM, one line per event, starting with its index (passing that
-index to `pbox replay FILE --at` stops right before that event):
+index to `pbox snapshot FILE --at` stops right before that event):
 
 - Event index
 - Seconds since the first host timestamp (`-` if none)

@@ -2,7 +2,7 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
-use picobox::{Env, Exec, ExecOptions, Exited, Packed, Snapshot, Source, Stdin};
+use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::BootConfig;
 use picobox_runtime::checkpoint::Checkpoint;
@@ -829,7 +829,7 @@ fn a_failed_branch_leaves_no_journal() {
 fn a_checkpoint_cut_short_fails() {
     let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
     fs::create_dir_all(dir.join("run")).unwrap();
-    let listener = UnixListener::bind(dir.join("run/cut.snap")).unwrap();
+    let listener = UnixListener::bind(dir.join("run/cut.sock")).unwrap();
     let writer = thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         let mut ask = Vec::new();
@@ -837,7 +837,7 @@ fn a_checkpoint_cut_short_fails() {
         // The name, after the ask's type (a byte) and length (a u32).
         assert_eq!(&ask[1 + 4..], b"cut", "the name");
     });
-    let snapshot = Snapshot::open(&dir, "cut").unwrap();
+    let snapshot = Env::open(&dir, "cut").unwrap();
     let err = snapshot.checkpoint("cut").unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
     writer.join().unwrap();

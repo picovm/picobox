@@ -94,15 +94,15 @@ impl Fork {
         let image = std::mem::take(&mut server.image);
         let console = server.console.take();
         drop(server);
-        let launch = |kind| -> io::Result<Launch> {
+        let launch = || -> io::Result<Launch> {
             let parent = Parent { name: name_of(&path).to_owned(), index: snapshot.source.index };
             path.set_file_name(random_name()?);
-            path.set_extension(kind);
+            path.set_extension("sock");
             Ok(Launch { path, parent: Some(parent), image, owner, console })
         };
         match self {
             Self::Branch(_) => {
-                let made = launch("sock")
+                let made = launch()
                     .map_err(Into::into)
                     .and_then(|dest| dest.branch(snapshot.state.resume()?, snapshot.source));
                 tell(client, made.as_ref().map(|(_, outside)| outside.host.source.name()));
@@ -111,8 +111,8 @@ impl Fork {
                 serve(vm, outside).map(exit_before_teardown)
             }
             Self::Snapshot => {
-                let made = launch("snap")
-                    .and_then(|dest| dest.bind(&snapshot.source.header.image, None, &[]));
+                let made =
+                    launch().and_then(|dest| dest.bind(&snapshot.source.header.image, None, &[]));
                 tell(client, made.as_ref().map(Server::name));
                 drop(named);
                 serve_snapshot(snapshot, made?)
@@ -132,7 +132,7 @@ impl Fork {
 /// beside it, `<journal>.<name>.checkpoint`, its owner's alone; its path
 /// returned once it is there. Written with no name (O_TMPFILE) and named
 /// once whole, never over a file there: whoever dies midway, no reader
-/// (`pbox replay --at`, a restore mapping it) finds one cut short. Only a
+/// (`pbox snapshot <journal> --at <index>`, a restore mapping it) finds one cut short. Only a
 /// recorded environment has one.
 fn write_checkpoint(snapshot: &Snapshot, name: &[u8]) -> Result<String, Box<dyn Error>> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -285,7 +285,10 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), B
         // A client gone: the snapshot stays for the next.
         let Some((mut client, ask)) = next else { continue };
         let request = match ask {
-            Ask::Exec(_) | Ask::Fork(Fork::Snapshot) => continue,
+            Ask::Exec(_) | Ask::Fork(Fork::Snapshot) => {
+                let _ = client.write_all(&message(reply::FROZEN, b"the source is a snapshot"));
+                continue;
+            }
             Ask::Fork(fork) => fork,
             Ask::Stop => {
                 // Our memory freed and socket removed before `client` is

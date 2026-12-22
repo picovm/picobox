@@ -4,7 +4,6 @@
 use picobox_client as client;
 use picobox_client::{
     Check, EnvConfig, Exec, ExecOptions, Failed, InitialCommand, Packed, Request, Source, Stdin,
-    data_dir,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -117,14 +116,6 @@ macro_rules! source {
 
         #[pymethods]
         impl $name {
-            #[staticmethod]
-            fn open(name: &str) -> PyResult<Self> {
-                if name.is_empty() || name.contains('/') {
-                    return Err(PyValueError::new_err("invalid environment name"));
-                }
-                client::$name::open(&data_dir(), name).map(Self).map_err(client_error)
-            }
-
             #[getter]
             fn name(&self) -> &str {
                 self.0.name()
@@ -261,14 +252,13 @@ fn start<S: Source + Send>(
     pbox: PathBuf,
     request: Request,
     timeout: Option<f64>,
-    open: fn(&std::path::Path, &str) -> io::Result<S>,
 ) -> PyResult<S> {
     let limit = limit(timeout)?;
     let error = |e: io::Error| match e.kind() {
         io::ErrorKind::TimedOut => Timeout::new_err(e.to_string()),
         _ => client_error(e),
     };
-    interruptible(py, error, |check| request.start(&pbox, limit, Some(check), open))
+    interruptible(py, error, |check| request.start(&pbox, limit, Some(check)))
 }
 
 #[pyfunction]
@@ -278,7 +268,7 @@ fn create(
     pbox: PathBuf,
     image: String,
     command: Option<Vec<String>>,
-    memory: Option<String>,
+    memory: Option<&str>,
     publish: bool,
     journal: Option<String>,
     name: Option<String>,
@@ -288,24 +278,24 @@ fn create(
     let config = EnvConfig {
         image,
         command: command.map_or(InitialCommand::Idle, InitialCommand::Image),
-        memory,
+        memory: memory.map(client::memory_size).transpose().map_err(Error::new_err)?,
         no_publish: !publish,
         journal,
         name,
         console,
         workdir: None,
     };
-    start(py, pbox, Request::Create(config), timeout, client::Env::open).map(Env)
+    start(py, pbox, Request::Create(config), timeout).map(Env)
 }
 
 #[pyfunction]
 fn branch(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> PyResult<Env> {
-    start(py, pbox, Request::Branch { path, at }, None, client::Env::open).map(Env)
+    start(py, pbox, Request::Branch { path, at }, None).map(Env)
 }
 
 #[pyfunction]
 fn snapshot(py: Python<'_>, pbox: PathBuf, path: String, at: Option<usize>) -> PyResult<Snapshot> {
-    start(py, pbox, Request::Snapshot { path, at }, None, client::Snapshot::open).map(Snapshot)
+    start(py, pbox, Request::Snapshot { path, at }, None).map(Snapshot)
 }
 
 #[pymodule]

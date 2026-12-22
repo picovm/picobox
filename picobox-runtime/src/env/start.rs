@@ -39,11 +39,9 @@ pub fn plan(data: &Path, opts: &mut EnvConfig) -> Result<Option<Planned>, Box<dy
     if let Some(dir) = opts.workdir.take() {
         run.exec.cwd = dir;
     }
-    if let Some(size) = &opts.memory {
+    if let Some(size) = opts.memory {
         // Whole 2 MiB pages, the host's unit of RAM (`Memory::new`).
-        run.ram = memory_size(size)?
-            .checked_next_multiple_of(HUGE_PAGE_SIZE)
-            .ok_or("RAM size too large")?;
+        run.ram = size.checked_next_multiple_of(HUGE_PAGE_SIZE).ok_or("RAM size too large")?;
     }
     // A journal is never written over, so what points at one (a branch,
     // a checkpoint beside it) finds its prefix as it was. A FIFO holds
@@ -54,20 +52,6 @@ pub fn plan(data: &Path, opts: &mut EnvConfig) -> Result<Option<Planned>, Box<dy
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
     }
     Ok(Some((image, Header { image: hex, run })))
-}
-
-/// A size as docker's `-m` takes it: bytes, or with b, k, m, or g.
-pub fn memory_size(size: &str) -> Result<u64, Box<dyn Error>> {
-    let digits = size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len());
-    let unit = match &size[digits..].to_ascii_lowercase()[..] {
-        "" | "b" => 1,
-        "k" => 1 << 10,
-        "m" => 1 << 20,
-        "g" => 1 << 30,
-        _ => return Err(format!("{size}: not a size (512m, 2g)").into()),
-    };
-    let n: u64 = size[..digits].parse().map_err(|_| format!("{size}: not a size"))?;
-    Ok(n.checked_mul(unit).ok_or(format!("{size}: too large"))?)
 }
 
 /// Serve a planned run in the background, either in this process or
@@ -147,7 +131,7 @@ pub enum ServerMode {
 impl Saved<'_> {
     /// Start one live environment, without publishing a temporary snapshot.
     pub fn branch(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {
-        let path = saved_socket(data, "sock")?;
+        let path = saved_socket(data)?;
         let ready = |owner| {
             let (loaded, source) = self.load(data)?;
             let vm = match loaded {
@@ -172,7 +156,7 @@ impl Saved<'_> {
 
     /// Keep a frozen server for repeated branches.
     pub fn snapshot(self, data: &Path, start: ServerMode) -> Result<(), Box<dyn Error>> {
-        let path = saved_socket(data, "snap")?;
+        let path = saved_socket(data)?;
         let ready = |owner| {
             let (loaded, source) = self.load(data)?;
             let state = match loaded {
@@ -204,10 +188,10 @@ impl Launch {
     }
 }
 
-fn saved_socket(data: &Path, kind: &str) -> io::Result<std::path::PathBuf> {
+fn saved_socket(data: &Path) -> io::Result<std::path::PathBuf> {
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!("{}.{kind}", random_name()?)))
+    Ok(dir.join(format!("{}.sock", random_name()?)))
 }
 
 /// A child serves in this process. Only a detached start forks and

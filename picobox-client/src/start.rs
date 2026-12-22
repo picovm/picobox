@@ -1,6 +1,7 @@
 //! Starting an environment or a snapshot: a `pbox` process asked for one,
 //! which watches this process through a pidfd.
 
+use crate::env::Socket;
 use crate::{Check, Env, Snapshot, Source, Waiting, data_dir};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -32,13 +33,27 @@ impl InitialCommand {
     }
 }
 
+/// A size as docker's `-m` takes it: bytes, or with b, k, m, or g.
+pub fn memory_size(size: &str) -> Result<u64, String> {
+    let digits = size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len());
+    let unit = match &size[digits..].to_ascii_lowercase()[..] {
+        "" | "b" => 1,
+        "k" => 1 << 10,
+        "m" => 1 << 20,
+        "g" => 1 << 30,
+        _ => return Err(format!("{size}: not a size (512m, 2g)")),
+    };
+    let n: u64 = size[..digits].parse().map_err(|_| format!("{size}: not a size"))?;
+    n.checked_mul(unit).ok_or_else(|| format!("{size}: too large"))
+}
+
 /// Settings for an environment. By default only init runs.
 #[derive(Default, Deserialize, Serialize)]
 pub struct EnvConfig {
     pub image: String,
     pub command: InitialCommand,
-    /// RAM's size, as docker's `-m` takes it (`memory_size`).
-    pub memory: Option<String>,
+    /// Guest RAM in bytes, rounded up to whole huge pages at boot.
+    pub memory: Option<u64>,
     /// Keep guest servers off the host network.
     pub no_publish: bool,
     pub journal: Option<String>,
@@ -58,9 +73,6 @@ pub enum Request {
     Branch { path: String, at: Option<usize> },
     Snapshot { path: String, at: Option<usize> },
 }
-
-/// How a kind of server is opened by name: `Env::open`, `Snapshot::open`.
-type Open<S> = fn(&Path, &str) -> io::Result<S>;
 
 // A pull can print progress and then stall. Keep the deadline and signal
 // checks active until EOF, even after the first diagnostic.
@@ -84,7 +96,6 @@ impl Request {
         pbox: &Path,
         limit: Option<Duration>,
         check: Option<Check>,
-        open: Open<S>,
     ) -> io::Result<S> {
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
         let mut child = self.launch(Command::new(pbox))?;
@@ -104,7 +115,10 @@ impl Request {
             {
                 let threads = threads(child.id());
                 let limit = limit.as_secs_f64();
-                return io::Error::new(why.kind(), format!("pbox run passed {limit} s{threads}"));
+                return io::Error::new(
+                    why.kind(),
+                    format!("pbox startup passed {limit} s{threads}"),
+                );
             }
             why
         });
@@ -115,13 +129,14 @@ impl Request {
             let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
             return Err(io::Error::other(why.to_owned()));
         }
-        let source =
-            reply.and_then(|(name, _)| open(&data_dir(), name.trim())).inspect_err(|_| {
+        let mut socket = reply
+            .and_then(|(name, _)| Socket::named(&data_dir(), name.trim()))
+            .inspect_err(|_| {
                 let _ = child.kill();
                 let _ = child.wait();
             })?;
-        source.socket().adopt(child);
-        Ok(source)
+        socket.adopt(child);
+        Ok(socket.into())
     }
 
     /// `pbox` spawned and sent this.
@@ -141,19 +156,19 @@ impl EnvConfig {
     /// Start an environment with the `pbox` on PATH, stopped when dropped.
     /// The server watches this process at control waits.
     pub fn start(self) -> io::Result<Env> {
-        Request::Create(self).start(Path::new("pbox"), None, None, Env::open)
+        Request::Create(self).start(Path::new("pbox"), None, None)
     }
 }
 
 /// A live branch of a checkpoint, or of a journal at an index.
 pub fn branch(path: &str, at: Option<usize>) -> io::Result<Env> {
-    Request::Branch { path: path.into(), at }.start(Path::new("pbox"), None, None, Env::open)
+    Request::Branch { path: path.into(), at }.start(Path::new("pbox"), None, None)
 }
 
 /// A retained snapshot of a checkpoint, or of a journal at an index.
 pub fn snapshot(path: &str, at: Option<usize>) -> io::Result<Snapshot> {
     let request = Request::Snapshot { path: path.into(), at };
-    request.start(Path::new("pbox"), None, None, Snapshot::open)
+    request.start(Path::new("pbox"), None, None)
 }
 
 /// What each thread of process `pid` is doing, for a start or a command

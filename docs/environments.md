@@ -30,8 +30,8 @@ that owner process. Every server watches the same process through a pidfd.
 Owner exit wakes an idle server or one waiting for command input. At the
 next control read, init sees EOF. A snapshot exits at its request wait.
 This is cooperative. A guest spinning without a control read, a blocked
-host operation or an unfinished replay can outlive its owner. `pbox replay <journal> --at`,
-`pbox branch <journal> --at` or `<file>`, and `pbox restore <file>` accept
+host operation or an unfinished replay can outlive its owner. `pbox snapshot <journal> --at`,
+`pbox branch <journal> --at` or `<file>`, and `pbox snapshot <file>` accept
 `--end-with` as well; without it, a snapshot lives until explicitly stopped.
 
 With `--console`, kernel console output goes to `run/<name>.console`.
@@ -80,14 +80,13 @@ that needs a handle opens the socket by name.
 - `run` (`pbox create`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`
   directly. Its `snapshot` keeps a frozen server for repeated branches
-  (`pbox restore` or `pbox replay --at`).
-- `Env` (`Env::open`, `run/<name>.sock`) runs commands (`exec`) and takes
-  snapshots (`snapshot`).
-- `Snapshot` (`Snapshot::open`, `run/<name>.snap`) runs no command, so `pbox
-  exec` on a snapshot name reports no such environment.
+  (from a checkpoint file or a journal with `--at`).
+- `Env::open` connects to either server by name on `run/<name>.sock`.
+  Live environments accept commands and can make snapshots. A frozen
+  server rejects both operations. Python handles come from creation,
+  branching or taking a snapshot.
 - `Source` is the trait of both: `name`, `branch` and `branches` (returning
   `Env`s), `checkpoint`, and `stop`.
-  `open` finds either by its name.
 
 A handle holds the socket's file open (`O_PATH`) and connects through
 `/proc/self/fd`, so it reaches the server it was opened to or, once that has
@@ -227,8 +226,8 @@ immediately, terminating the VM like `docker kill`.
 
 ## The API socket (`run/<name>.sock`)
 
-Clients talk to a live environment over its Unix stream socket at
-`run/<name>.sock` in the data directory (or `run/<name>.snap` for a snapshot).
+Clients talk to an environment or snapshot over its Unix stream socket at
+`run/<name>.sock` in the data directory.
 This socket speaks **the VM API**—the second of [design.md](design.md)'s three
 interfaces—using the same length-prefixed framing as init (`picobox-client/src/protocol.rs`).
 A message type's letter means one thing in both: `x` is EXEC and `e` EXITED in
@@ -236,14 +235,15 @@ either, and the API's other letters are none of init's.
 
 Each connection carries a single request and reads replies until the server
 closes the socket. Each blocking request read times out after 1 s (`ASK_WITHIN`), dropping stalled
-clients. Snapshot sockets accept only `branch`, `checkpoint`, and `stop`;
-unknown request types close with no reply.
+clients. Snapshot sockets accept `branch`, `checkpoint`, and `stop`. They
+reply to `exec` and `snapshot` with `f` (frozen) and an error message.
+Unknown request types close with no reply.
 
 | Request | Client messages | Server replies |
 |---|---|---|
 | `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and, only for `COUNTED` (`--stat`), a JSON `Counts` object with `instructions` and `branches` |
 | `branch` | `b` with branch count (`u32`) | From each branch, `m` (`MADE`) with its name (`<name>.sock`) once it is ready, or `r` with why it failed; none from a fork that failed |
-| `snapshot` | `n` | `m` with the snapshot name (`<name>.snap`), or `r` with why it failed; none if the fork failed |
+| `snapshot` | `n` | `m` with the snapshot name (`<name>.sock`), or `r` with why it failed; none if the fork failed |
 | `checkpoint` | `c` with checkpoint name (a filename) | `m` with the path (`<journal>.<name>.checkpoint`) once it is there, whole, or `r` with why it failed; none if the fork failed |
 | `stop` | `s` | `t` once accepted (killed after 10 s if unaccepted), then `s` once the journal is complete and the socket is removed |
 
@@ -382,7 +382,7 @@ included ([time.md](time.md)).
 Taking a snapshot pauses and forks the environment just like a branch, except
 the child drops its KVM VM (`Vm::into_state`) instead of resuming. It holds
 only the copy-on-write guest RAM, image mappings, and saved vCPU state, and
-serves `run/<name>.snap`. Restores and replays start the same snapshot server
+serves `run/<name>.sock`. Restores and replays start the same snapshot server
 directly.
 
 A snapshot handles three requests, forking a child for each branch or
@@ -428,7 +428,7 @@ Key properties:
   must support it) and links it to its name only once it is whole; the link
   fails if the name exists (a name taken or invalid is refused before
   writing, too). A writer that fails or is killed midway leaves nothing, so
-  `pbox replay --at` and restores never find a partial checkpoint. Because
+  `pbox snapshot <journal> --at <index>` and restores never find a partial checkpoint. Because
   restores map the file directly, checkpoints are never overwritten or
   truncated in place.
 - **Single-pass streaming:** The child writes the format documented
@@ -452,9 +452,9 @@ Key properties:
 **Costs:** File size is roughly the amount of memory the guest has written.
 Writing takes milliseconds to ~0.1 s; mapped restores take milliseconds.
 
-## Restore (`picobox_runtime::env::Saved::snapshot`, `pbox restore <file>`)
+## Restore (`picobox_runtime::env::Saved::snapshot`, `pbox snapshot <file>`)
 
-`pbox restore <file>` loads a checkpoint into a snapshot (requiring the image
+`pbox snapshot <file>` loads a checkpoint into a snapshot (requiring the image
 to be present in the local store) and prints its name. Every restore, including a direct
 `pbox branch <file>` or a replay starting at a checkpoint, maps the saved
 pages copy-on-write. Clean pages can be shared through the host page cache.
@@ -468,7 +468,7 @@ with host connections reset and the original boot console setting (`--console`
 cannot be changed after boot). `--end-with <pid>` binds the snapshot and its
 branches to an owner process.
 
-## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox replay <journal> --at <index>`)
+## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox snapshot <journal> --at <index>`)
 
 `picobox-runtime/src/env/restore.rs` finds the nearest usable checkpoint and replays any remaining events. The launcher in `start.rs` decides whether to run the resulting VM or keep it frozen for repeated branches.
 

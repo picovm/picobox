@@ -68,7 +68,7 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     let kept = found.branch().unwrap().keep().unwrap().name().to_owned();
     drop(found);
     assert!(Env::open(data(), &dropped).is_err(), "a dropped copy runs");
-    assert!(picobox::Snapshot::open(data(), &snapshot).is_err(), "a dropped snapshot is held");
+    assert!(Env::open(data(), &snapshot).is_err(), "a dropped snapshot is held");
     for name in [&name, &kept] {
         let running = Env::open(data(), name).unwrap_or_else(|e| panic!("stopped: {e}"));
         running.stop().unwrap();

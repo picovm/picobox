@@ -18,7 +18,7 @@ const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 
 /// What the scripts that look at a server from outside the module start
 /// with, as the module has no `ps`: `record`, the record
-/// `pbox run` wrote (`pid`, `addr`); `up`, the environments and snapshots
+/// `pbox create` wrote (`pid`, `addr`); `up`, the environments and snapshots
 /// whose API sockets are there; `pbox_stop`, `pbox stop` of one.
 const RECORDS: &str = r#"
 import json, os, subprocess, picobox
@@ -27,7 +27,7 @@ def record(name):
     with open(os.path.join(RUN, name + ".json")) as f:
         return json.load(f)
 def up():
-    return {f.rsplit(".", 1)[0] for f in os.listdir(RUN) if f.endswith((".sock", ".snap"))}
+    return {f.rsplit(".", 1)[0] for f in os.listdir(RUN) if f.endswith(".sock")}
 def pbox_stop(name):
     pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
     subprocess.run([pbox, "stop", name], check=True, capture_output=True)
@@ -110,17 +110,9 @@ assert [c.exec(["test", "-f", "/made"]).exit_code for c in copies] == [0, 0]
 for c in copies:
     c.stop()
 snapshot = env.snapshot()
-with picobox.Env.open(env.name) as attached:
-    assert attached.exec(["test", "-f", "/made"]).exit_code == 0
-    try:
-        attached.exec(["true"], timeout=1)
-        raise AssertionError("timeout on borrowed environment")
-    except ValueError:
-        pass
-with picobox.Snapshot.open(snapshot.name) as held, held.branch() as copy:
+with snapshot.branch() as copy:
     assert copy.exec(["test", "-f", "/made"]).exit_code == 0
 assert repr(snapshot) == f"<picobox.Snapshot {snapshot.name}>", repr(snapshot)
-del attached, held
 env.exec(["rm", "/made"])
 started = snapshot.branches(2)
 assert [s.exec(["test", "-f", "/made"]).exit_code for s in started] == [0, 0]
@@ -201,15 +193,14 @@ with picobox.create(image, name=new.name) as replacement:
 import signal
 for kill in [False, True]:
     old = picobox.create(image)
-    borrowed = picobox.Env.open(old.name)
     if kill:
         os.kill(record(old.name)["pid"], signal.SIGKILL)
         os.waitid(os.P_PID, record(old.name)["pid"], os.WEXITED | os.WNOWAIT)
     else:
         old.stop()
     with picobox.create(image, name=old.name) as new:
-        for ask in [lambda: old.exec(["true"]), lambda: borrowed.exec(["true"]),
-                    old.branch, old.snapshot, lambda: borrowed.write("/stale", b"x"), old.stop]:
+        for ask in [lambda: old.exec(["true"]),
+                    old.branch, old.snapshot, lambda: old.write("/stale", b"x"), old.stop]:
             try:
                 ask()
                 raise AssertionError("a handle reached another environment")
@@ -428,7 +419,7 @@ time.sleep(600)
             let said = exec.args(["exec", name, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{name}: {why}");
-            for kind in ["sock", "snap", "json"] {
+            for kind in ["sock", "json"] {
                 assert!(!run.join(format!("{name}.{kind}")).exists(), "{name}.{kind} is left");
             }
         }
@@ -649,10 +640,10 @@ except picobox.Error as e:
     assert "not an image" in str(e), e
 # A diagnostic larger than the stderr pipe must reach the caller.
 try:
-    picobox.create(image, memory="x" * 1_000_000, timeout=3)
-    raise AssertionError("accepted invalid memory")
+    picobox.create(image, name="/" + "x" * 1_000_000, timeout=3)
+    raise AssertionError("started")
 except picobox.Error as e:
-    assert type(e) is picobox.Error and "not a size" in str(e), type(e)
+    assert type(e) is picobox.Error and "x" * 1_000_000 in str(e), type(e)
 # A pull can print progress before stalling.
 launcher = os.path.join(dir, "pbox")
 with open(launcher, "w") as f:

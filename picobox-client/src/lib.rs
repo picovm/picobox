@@ -12,13 +12,13 @@ pub mod registry;
 mod start;
 mod transfer;
 
-pub use env::{Env, Snapshot, Source, open};
+pub use env::{Env, Snapshot, Source};
 pub use exec::{Exec, ExecOptions, Stdin};
 pub use protocol::{Count, Counts, Exited};
 pub use registry::{Listing, list};
 #[doc(hidden)]
 pub use start::Request;
-pub use start::{EnvConfig, InitialCommand, branch, snapshot};
+pub use start::{EnvConfig, InitialCommand, branch, memory_size, snapshot};
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

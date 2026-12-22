@@ -13,8 +13,8 @@
 //! (`write_record`), which `list` (`pbox ps`) reads.
 //!
 //! An in-memory branch or snapshot is made with the VM stopped between commands, in
-//! a forked child that serves an API socket of its own (`branch.rs`), a
-//! snapshot's `<name>.snap`. A saved state starts either server
+//! a forked child that serves an API socket of its own (`branch.rs`), also
+//! at `<name>.sock`. A saved state starts either server
 //! directly (`restore.rs` recovers its state, `start.rs` launches it).
 
 mod address;
@@ -28,7 +28,7 @@ use picobox_client::is_readable;
 use picobox_client::registry::{self, name_of};
 pub use restore::Saved;
 pub use serve::{Server, serve};
-pub use start::{ServerMode, memory_size, plan, run};
+pub use start::{ServerMode, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};

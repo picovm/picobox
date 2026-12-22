@@ -151,7 +151,7 @@ cargo install --locked --path picobox --target x86_64-unknown-linux-musl   # pbo
 |---|---|
 | `pbox create <image>`, `pbox exec <env> <cmd>` | Start a live environment and run commands in it |
 | `pbox branch <env>` | Fork a running copy (processes and files) |
-| `pbox snapshot <env>`, `pbox checkpoint`, `pbox restore` | Freeze in memory, save to disk, and restore |
+| `pbox snapshot <env>`, `pbox checkpoint <env> <name>`, `pbox snapshot <checkpoint>` | Freeze in memory, save to disk, and restore |
 | `pbox run --journal <file>`, `pbox replay <file>` | Record external inputs and replay offline |
 | `pbox branch <journal> --at <index>`, `pbox journal <file>` | Branch live from a past step, and inspect steps |
 | `pbox ps`, `pbox stop <env>` | List and stop environments |

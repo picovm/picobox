@@ -153,6 +153,9 @@ fn replies(
             reply::EXITED => {
                 return protocol::read_exited(&payload).ok_or_else(ended);
             }
+            reply::FROZEN => {
+                return Err(io::Error::other(String::from_utf8_lossy(&payload).into_owned()));
+            }
             reply::STDERR => err,
             _ => out,
         };

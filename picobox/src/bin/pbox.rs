@@ -12,6 +12,7 @@ mod exec;
 mod run;
 
 use picobox::{Env, Source};
+use picobox_client::registry::if_there;
 use picobox_runtime::counts;
 use picobox_runtime::env::{Saved, ServerMode::Detached};
 use picobox_runtime::{COMMIT, store};
@@ -58,35 +59,38 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         }
         ["create", rest @ ..] => run::run_command(data, rest, run::Mode::Serve(Detached(None))),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
-        ["stop", name] => Ok(picobox::open(data, name)?.stop()?),
+        ["stop", name] => Ok(Env::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps"] => envs::ps(data),
         // Snapshots and branches
-        ["snapshot", name] => print_name(Env::open(data, name)?.snapshot()?.keep()?.name()),
-        ["branch", name] if let Ok(source) = picobox::open(data, name) => {
-            envs::print_copy(&source.branch()?.keep()?)
+        [action @ ("branch" | "snapshot"), name]
+            if !name.contains('/')
+                && let Some(source) = if_there(Env::open(data, name))? =>
+        {
+            if *action == "branch" {
+                envs::print_copy(&source.branch()?.keep()?)
+            } else {
+                print_name(source.snapshot()?.keep()?.name())
+            }
         }
-        ["branch", journal, "--at", n, owner @ ..] => {
+        [action @ ("branch" | "snapshot"), file, flags @ ..] => {
+            let (at, owner) = match flags {
+                ["--at", n, rest @ ..] => (Some(envs::at(n)?), rest),
+                _ => (None, flags),
+            };
             let start = Detached(envs::end_with(owner)?);
-            let saved = Saved { file: journal, at: Some(envs::at(n)?) };
-            saved.branch(data, start)
-        }
-        ["branch", file, owner @ ..] => {
-            Saved { file, at: None }.branch(data, Detached(envs::end_with(owner)?))
+            let saved = Saved { file, at };
+            if *action == "branch" {
+                saved.branch(data, start)
+            } else {
+                saved.snapshot(data, start)
+            }
         }
         ["checkpoint", name, checkpoint] => {
-            println!("{}", picobox::open(data, name)?.checkpoint(checkpoint)?.display());
+            println!("{}", Env::open(data, name)?.checkpoint(checkpoint)?.display());
             Ok(())
         }
-        ["restore", file, owner @ ..] => {
-            Saved { file, at: None }.snapshot(data, Detached(envs::end_with(owner)?))
-        }
         // Journals
-        ["replay", journal, "--at", n, owner @ ..] => {
-            let start = Detached(envs::end_with(owner)?);
-            let saved = Saved { file: journal, at: Some(envs::at(n)?) };
-            saved.snapshot(data, start)
-        }
         ["replay", flags @ .., file] => run::replay(data, flags, file),
         ["journal", file] => run::journal(file),
         _ => exec_pbox_oci(),
