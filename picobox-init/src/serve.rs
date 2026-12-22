@@ -217,7 +217,6 @@ impl Child {
 /// File children never exec. Both reply on a dup of CONTROL.
 /// PUT takes its stdin pipe in place of fd 0 and closes the writer
 /// so it sees EOF on a short transfer.
-#[optimize(size)]
 fn transfer(flags: u8, args: &[usize], user: &crate::user::User) -> Option<Child> {
     let pipe = if flags & GET == 0 {
         if args.is_empty() {

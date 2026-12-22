@@ -172,7 +172,7 @@ Every image gets an extra top layer—the **init layer**—cached by the digest 
   `/dev/shm`, and `/proc/self/fd` links) and constant `/proc` files.
 - Sysfs CPU topology lists (`/sys/devices/system/cpu/{possible,present,online}`).
 - Docker-style `/etc/hosts` and `/etc/resolv.conf` ([network.md](network.md)).
-- `/pbox-init` ([environments.md](environments.md)), zero-padded to 32 KiB
+- `/pbox-init` ([environments.md](environments.md)), zero-padded to 64 KiB
   (`INIT_ROOM`) so rebuilding init only updates the init layer's blocks without
   invalidating merged image metadata.
 

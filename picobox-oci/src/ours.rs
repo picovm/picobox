@@ -33,7 +33,7 @@ pub(crate) fn paths() -> io::Result<Vec<String>> {
 /// so our layer's changeset, and so every image's metadata, stay the same as
 /// init changes, and only our layer's blocks are kept per init (by
 /// picobox-runtime's `INIT_DIGEST`).
-pub(crate) const INIT_ROOM: usize = 32 << 10;
+pub(crate) const INIT_ROOM: usize = 64 << 10;
 const _: () = assert!(
     INIT.len() <= INIT_ROOM,
     "init outgrew INIT_ROOM: raise INIT_ROOM, and bump picobox-runtime's META (every image's metadata changes)"

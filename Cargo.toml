@@ -53,11 +53,8 @@ opt-level = 1
 # One unit, as release: with more, the debug kernel barely fits its room.
 codegen-units = 1
 
-# Our init, a file of our layer (32 KiB at most, picobox-oci's `INIT_ROOM`):
-# optimized for size and stripped in a debug build too, so it fits; its
-# release is built for speed, and fits as it is.
 [profile.dev.package.picobox-init]
-opt-level = "z"
+opt-level = 2
 debug = false
 strip = true
 [profile.release.package.picobox-init]

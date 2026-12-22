@@ -112,7 +112,7 @@ pub fn get(source: Option<(&[u8], Format)>) -> ! {
     } else {
         dump.changed();
     }
-    zeros(2 * BLOCK, &mut |b| dump.out.put(b));
+    dump.out.put(&[0; 2 * BLOCK]);
     dump.out.flush();
     exit(0)
 }
@@ -162,7 +162,7 @@ impl Dump {
             at += cstr(records[at..].as_ptr()).len() + 1;
         }
         let starts = &mut starts[..count];
-        sort(starts, |a, b| order(&records[a as usize..], &records[b as usize..]).is_lt());
+        starts.sort_unstable_by(|&a, &b| order(&records[a as usize..], &records[b as usize..]));
         // The last name added, whose entry had all under it.
         let mut added: Option<&[u8]> = None;
         for &at in starts.iter() {
@@ -299,7 +299,6 @@ impl Dump {
     /// and link's entries, if long), its data; its statx.
     // Not inlined: its buffers stay off the walk's stack, a frame each level.
     #[inline(never)]
-    #[optimize(size)]
     fn write(&mut self, end: usize) -> statx {
         let x = self.statx(end);
         let kind = x.stx_mode as u32 & S_IFMT;
@@ -333,7 +332,7 @@ impl Dump {
         tar::put(&head, name, link, &mut |b| self.out.put(b));
         if kind == FILE {
             self.copy(end, head.size);
-            zeros(padding(head.size), &mut |b| self.out.put(b));
+            self.out.put(&[0; BLOCK][..padding(head.size)]);
         }
         x
     }
@@ -435,35 +434,6 @@ fn order(a: &[u8], b: &[u8]) -> Ordering {
     let path = |r: &[u8]| cstr(r[1..].as_ptr()).iter().map(|&c| byte(c));
     let kind = |r: &[u8]| [DELETED, ADDED, CHANGED].iter().position(|&k| k == r[0]);
     path(a).cmp(path(b)).then(kind(a).cmp(&kind(b)))
-}
-
-/// `items` in order by `less`: a heapsort, as core's sort takes init past
-/// its room (picobox-oci's `INIT_ROOM`).
-fn sort(items: &mut [u32], less: impl Fn(u32, u32) -> bool) {
-    let sift = |items: &mut [u32], mut root: usize, end: usize| {
-        loop {
-            let mut child = 2 * root + 1;
-            if child >= end {
-                return;
-            }
-            if child + 1 < end && less(items[child], items[child + 1]) {
-                child += 1;
-            }
-            if !less(items[root], items[child]) {
-                return;
-            }
-            items.swap(root, child);
-            root = child;
-        }
-    };
-    let n = items.len();
-    for root in (0..n / 2).rev() {
-        sift(items, root, n);
-    }
-    for end in (1..n).rev() {
-        items.swap(0, end);
-        sift(items, 0, end);
-    }
 }
 
 /// A single CONTROL frame.

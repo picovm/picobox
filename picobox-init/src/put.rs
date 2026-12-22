@@ -40,7 +40,6 @@ fn copy(fd: usize, name: &[u8], len: u64, data: &mut [u8]) {
     }
 }
 
-#[optimize(size)]
 pub fn put(dest: &[u8], basename: Option<&[u8]>) -> ! {
     let mut bytes = [0; FileHeader::LEN];
     read_exact(&mut bytes);
@@ -126,7 +125,6 @@ pub fn put(dest: &[u8], basename: Option<&[u8]>) -> ! {
     }
 }
 
-#[optimize(size)]
 fn next_entry(name: &mut [u8], link: &mut [u8], data: &mut [u8]) -> Head {
     let (mut name_len, mut link_len) = (None, None);
     loop {

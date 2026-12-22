@@ -5,9 +5,7 @@
 //! then its data padded to a block; a name or link past its field's 100
 //! bytes comes first as an entry of its own (`LONG_NAME`, `LONG_LINK`),
 //! and a number past its field in base 256. Only what a copy or a layer
-//! needs: no owner names, no device numbers. Its functions, and init's
-//! `Dump::write` and `put`, are optimized for size: at opt-level 3, their
-//! inlined copies took init past its room (picobox-oci's `INIT_ROOM`).
+//! needs: no owner names, no device numbers.
 
 use core::ops::Range;
 
@@ -52,8 +50,6 @@ pub struct Head {
 impl Head {
     /// Its header block, named `name` and linked to `link` (each cut to
     /// its field: a longer one goes in an entry before it).
-    #[inline(never)]
-    #[optimize(size)]
     fn block(&self, name: &[u8], link: &[u8]) -> [u8; BLOCK] {
         let mut b = [0u8; BLOCK];
         let name = &name[..name.len().min(FIELD)];
@@ -75,8 +71,6 @@ impl Head {
     }
 
     /// The header in `b`; its name and link are `name(b)` and `link(b)`.
-    #[inline(never)]
-    #[optimize(size)]
     pub fn of(b: &[u8; BLOCK]) -> Head {
         Head {
             kind: b[KIND],
@@ -91,7 +85,6 @@ impl Head {
 
 /// An entry's header to `out`, named `name` and linked to `link`, each
 /// first in an entry of its own if past its field.
-#[optimize(size)]
 pub fn put(head: &Head, name: &[u8], link: &[u8], out: &mut impl FnMut(&[u8])) {
     for (kind, long) in [(LONG_NAME, name), (LONG_LINK, link)] {
         if long.len() > FIELD {
@@ -99,19 +92,10 @@ pub fn put(head: &Head, name: &[u8], link: &[u8], out: &mut impl FnMut(&[u8])) {
             let head = Head { kind, size, ..Head::default() };
             out(&head.block(b"././@LongLink", b""));
             out(long);
-            zeros(1 + padding(size), out);
+            out(&[0; BLOCK][..1 + padding(size)]);
         }
     }
     out(&head.block(name, link));
-}
-
-/// `n` zeros to `out` (a tar's padding and end), from no constant: init's
-/// room is small.
-#[optimize(size)]
-pub fn zeros(n: usize, out: &mut impl FnMut(&[u8])) {
-    for _ in 0..n {
-        out(&[0]);
-    }
 }
 
 /// The name in header `b` (up to its first NUL).
@@ -136,8 +120,6 @@ pub fn padding(size: u64) -> usize {
 
 /// `v` in `field`: octal digits and a NUL, or, past them, base 256 (its
 /// first byte's top bit set, then big-endian).
-#[inline(never)]
-#[optimize(size)]
 fn number(field: &mut [u8], mut v: u64) {
     let digits = field.len() - 1;
     if v >> (3 * digits) == 0 {
@@ -155,8 +137,6 @@ fn number(field: &mut [u8], mut v: u64) {
 }
 
 /// A number field: octal (spaces and NULs around it), or base 256.
-#[inline(never)]
-#[optimize(size)]
 fn parse(field: &[u8]) -> u64 {
     if field[0] & 0x80 != 0 {
         let first = (field[0] & 0x7f) as u64;
