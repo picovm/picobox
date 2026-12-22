@@ -29,7 +29,7 @@ Journals:
 
 Images:
   pbox pull <image>
-  pbox import-image <image>             docker save's output, on stdin
+  pbox import <image>                   docker save's output, on stdin
   pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>]
              <context>
   pbox gc [<image>...]

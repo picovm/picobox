@@ -7,7 +7,7 @@
 `cargo install --path picobox --target x86_64-unknown-linux-musl` installs the `picobox` crate's two binaries side by side, statically linked as released (its `src/bin/`; without `--target`, they link glibc dynamically):
 
 - **`pbox`** runs, drives, and inspects environments and serves every VM.
-- **`pbox-oci`** handles image commands (`pull`, `import-image`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s and `COPY`s, so it boots no VM itself.
+- **`pbox-oci`** handles image commands (`pull`, `import`, `build`, `local`, and `gc`). `pbox` execs it on demand, keeping TLS, HTTP, archive, and build code out of the VM-serving binary; `pbox-oci` in turn spawns the `pbox` beside it for a build's `RUN`s and `COPY`s, so it boots no VM itself.
 
 Built for musl, neither binary loads a shared library, so they run on any x86-64 Linux host; both are linked non-PIE (`.cargo/config.toml`), so a start applies no relocations, and their addresses are not randomized. `pbox-oci` looks up a registry's name with musl's resolver, which reads `/etc/hosts` and the nameservers in `/etc/resolv.conf` (systemd-resolved's stub among them), not the host's NSS modules.
 

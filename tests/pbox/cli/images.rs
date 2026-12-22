@@ -175,10 +175,10 @@ fn on(store: &std::path::Path, mut command: Command) -> Command {
     command
 }
 
-/// `pbox import-image reference` of `save`, on its stdin, into the data directory `store`.
+/// `pbox import reference` of `save`, on its stdin, into the data directory `store`.
 fn load(store: &std::path::Path, reference: &str, save: &[u8]) -> std::process::Output {
     let mut load = on(store, pbox_command());
-    load.args(["import-image", reference]);
+    load.args(["import", reference]);
     load.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = load.spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(save).unwrap();

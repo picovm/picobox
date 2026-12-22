@@ -57,7 +57,7 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     }
 }
 
-/// `pbox import-image`: the image `docker save` writes to `save` (an OCI layout
+/// `pbox import`: the image `docker save` writes to `save` (an OCI layout
 /// as a tar, its one manifest the image's, or an index of it and buildx's
 /// attestation: `amd64`), its blobs that aren't here stored as they come
 /// (`store_blob`), each checked against its digest (a stream cut short

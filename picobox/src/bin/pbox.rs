@@ -101,7 +101,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// The commands of images (pull, import-image, build, local, and gc): exec
+/// The commands of images (pull, import, build, local, and gc): exec
 /// `pbox-oci`, so `pbox` links none of their code (running.md).
 fn exec_pbox_oci() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;
