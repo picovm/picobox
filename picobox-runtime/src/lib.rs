@@ -4,7 +4,7 @@
 //! - `env` starts and serves VMs and frozen snapshots. The CLI, Python
 //!   and image builder reach them through `picobox-client`.
 //! - the engine: a VM with our kernel, booted (`boot`) and run (`run`) with
-//!   what answers its calls, a `picobox_vmm::Responder`: a live host,
+//!   what answers its calls, a `picobox_vmm::Responder`: a live host (`live`),
 //!   recorded (`record`) to a journal (`journal`), or a journal's
 //!   (`replay`); checkpoints, counts and traces of it. `pbox`'s foreground
 //!   run and replay use it too. The VM's own types are `picobox_vmm`'s.
@@ -20,6 +20,7 @@ pub mod counts;
 pub mod env;
 pub mod image;
 pub mod journal;
+pub mod live;
 pub mod record;
 pub mod replay;
 pub mod store;

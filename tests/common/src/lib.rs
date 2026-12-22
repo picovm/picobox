@@ -7,10 +7,10 @@ use picobox_oci::{Changeset, Kind, LayerBuilder, Node};
 use picobox_runtime::counts::{self, Count, timed_counter};
 use picobox_runtime::image::EARLIEST;
 use picobox_runtime::journal::{self, Header};
+use picobox_runtime::live::{HostIo, Input, Live};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
 use picobox_runtime::{BootConfig, Exec, Image, ImageFile};
-use picobox_vmm::live::{HostIo, Input, Live};
 use picobox_vmm::{Exit, Ran, Responder, Vm};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -200,8 +200,8 @@ impl HostIo for Captured {
         Ok(Input::Read(n))
     }
     /// No real time: the same run twice reads the same clock.
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(0)
+    fn now(&self) -> u64 {
+        0
     }
 }
 
@@ -238,7 +238,7 @@ impl HostIo for Piped {
     fn stdin_fd(&self) -> Option<i32> {
         Some(self.stdin.as_raw_fd())
     }
-    fn now(&mut self) -> io::Result<u64> {
+    fn now(&self) -> u64 {
         self.captured.now()
     }
 }

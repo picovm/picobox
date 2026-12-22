@@ -2,8 +2,8 @@
 //! as it comes (the format is journal.rs's).
 
 use crate::journal::{Header, Prefix};
+use crate::live::is_timed_out;
 use picobox_abi::*;
-use picobox_vmm::live::is_timed_out;
 use picobox_vmm::{Answer, Responder};
 use std::io::{self, IoSlice, Write};
 

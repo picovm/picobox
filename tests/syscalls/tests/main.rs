@@ -7,9 +7,9 @@
 
 use picobox_runtime::Image;
 use picobox_runtime::journal::Header;
+use picobox_runtime::live::Live;
 use picobox_runtime::record::Recorder;
 use picobox_vmm::Exit;
-use picobox_vmm::live::Live;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};

@@ -150,7 +150,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     use picobox_abi::{Channel, Hypercall};
     use picobox_vmm::Answer;
     /// Counts the POLLs a run makes, and its DIALs.
-    struct Waits<'a>(picobox_vmm::live::Live<Captured>, &'a mut [usize; 2]);
+    struct Waits<'a>(picobox_runtime::live::Live<Captured>, &'a mut [usize; 2]);
 
     impl picobox_vmm::Responder for Waits<'_> {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
@@ -171,7 +171,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     let cmd = vec!["python3".into(), "-c".into(), script];
     let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
     let mut counts = [0; 2];
-    let counting = Waits(picobox_vmm::live::Live::new(Captured::default()), &mut counts);
+    let counting = Waits(picobox_runtime::live::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -240,7 +240,7 @@ print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
 fn a_connect_whose_channel_is_gone_fails() {
     use picobox_abi::{Channel, Hypercall, Response};
     use picobox_vmm::Answer;
-    struct Undialed(picobox_vmm::live::Live<Captured>);
+    struct Undialed(picobox_runtime::live::Live<Captured>);
 
     impl picobox_vmm::Responder for Undialed {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
@@ -269,7 +269,7 @@ except OSError as e: print(type(e).__name__)",
     let reference = reference("python");
     let cmd = vec!["python3".into(), "-c".into(), script];
     let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
-    let host = Undialed(picobox_vmm::live::Live::new(Captured::default()));
+    let host = Undialed(picobox_runtime::live::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -416,7 +416,7 @@ print(got, time.monotonic() - start < 1)",
 
 /// A connected UDP socket is connected on the host too: it takes only its
 /// peer's datagrams. (A port with nothing there, ECONNREFUSED at its next
-/// receive: picobox-vmm's calls.rs.)
+/// receive: picobox-runtime's calls.rs.)
 #[test]
 fn a_connected_udp_socket_takes_its_peer_alone() {
     let host = host_address();
@@ -476,7 +476,7 @@ print(len(first) == 65500, set(first), second)",
 /// host's `ping_group_range`: Wine's ping, busybox's and iputils') is the
 /// host's, as a UDP socket is: an echo to the host gets its reply,
 /// connected or disconnected (AF_UNSPEC: still a ping socket). (A host
-/// whose ping_group_range refuses the user: picobox-vmm's calls.rs.)
+/// whose ping_group_range refuses the user: picobox-runtime's calls.rs.)
 #[test]
 fn a_ping_socket_gets_the_hosts_reply() {
     let host = host_address();

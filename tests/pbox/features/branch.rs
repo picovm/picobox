@@ -27,7 +27,7 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 /// that socket.
 fn branch(
     mut vm: Vm,
-    host: &mut picobox_vmm::live::Live<Captured>,
+    host: &mut picobox_runtime::live::Live<Captured>,
     input: &str,
 ) -> (Vm, libc::pid_t, UnixStream) {
     let (from_copy, mut to_original) = UnixStream::pair().unwrap();
@@ -35,7 +35,7 @@ fn branch(
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         let mut vm = vm.into_state(state).resume().unwrap();
-        host.net = picobox_vmm::live::Net::default(); // the original's sockets are not the copy's
+        host.net = picobox_runtime::live::Net::default(); // the original's sockets are not the copy's
         host.source.input.push_back(Some(input.as_bytes().to_vec()));
         let code = match picobox_runtime::run(&mut vm, host) {
             Ok(Ran::Exited(Exit::Code(code))) => code.into(),

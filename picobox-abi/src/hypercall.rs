@@ -152,7 +152,7 @@ const NO_FIXED: Fixed = ([0; SOCKADDR_IN6_SIZE], 0);
 /// again (a stream's says how its connect goes, as the repeated
 /// connect(2)); `Listen` makes a listener at
 /// `port` on the host, at the environment's own loopback address (EACCES
-/// with `--no-publish`: the VMM's `live.rs`), whose `Accept`s take each
+/// with `--no-publish`: the runtime's `live.rs`), whose `Accept`s take each
 /// connection on a channel of the guest's choice; a `Send` goes to its
 /// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
 /// `Hangup` ends a direction or the channel; a `Poll` lists its channels,

@@ -7,8 +7,8 @@
 //! Addresses go to the host's calls as they are: where they lead is the
 //! host network's to say (design.md's "Limits").
 
-use crate::{Answer, Responder};
 use picobox_abi::*;
+use picobox_vmm::{Answer, Responder};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -30,7 +30,7 @@ const GIVE_BACK_AFTER_MS: i32 = 1_000;
 /// Whether a response is a POLL's own timeout: no error and nothing ready.
 /// The guest can predict it, so it carries no host time, and a journal
 /// holds it as its channel count alone.
-pub fn is_timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
+pub(crate) fn is_timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     let poll_done = matches!(call, Hypercall::Poll { .. }) && result == 0;
     poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned
 }
@@ -61,8 +61,8 @@ pub trait HostIo {
     }
     /// When the input just read came, in ns since 1970, or 0 for no real
     /// time: the guest's wall clock catches up to it.
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(host_time())
+    fn now(&self) -> u64 {
+        host_time()
     }
     /// A response is being given: a live environment counts them.
     fn responded(&mut self) {}
@@ -117,7 +117,7 @@ impl<S: HostIo> Responder for Live<S> {
             Input::NoneYet => return Ok(Answer { response: none_yet, len: 0, stop: false }),
             Input::Pause => return Ok(Answer { response: none_yet, len: 0, stop: true }),
         };
-        let response = Response::to(&call, len as i64, self.source.now()?);
+        let response = Response::to(&call, len as i64, self.source.now());
         Ok(Answer { response, len, stop: false })
     }
 }
@@ -184,7 +184,7 @@ impl Net {
     /// On `channel`, a non-blocking TCP listener at `port` on `listen_at`.
     /// SO_REUSEADDR, as servers set it, so a guest's server listening again
     /// binds past its old connections' TIME_WAIT.
-    pub fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
+    pub(crate) fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
         let Some(address) = self.listen_at else { return Err(-libc::EACCES as i64) };
         let (at, len) = sockaddr(SocketAddr::new(address.into(), port));
         if self.listeners().len() == MAX_LISTENERS {
@@ -201,7 +201,7 @@ impl Net {
     }
 
     /// The host's listeners: each one's channel and port.
-    pub fn listeners(&self) -> Vec<(u32, u16)> {
+    pub(crate) fn listeners(&self) -> Vec<(u32, u16)> {
         let port = |(&channel, dialed): (&u32, &HostSocket)| match dialed.kind {
             SocketKind::Listener { port } => Some((channel, port)),
             _ => None,
@@ -242,7 +242,7 @@ impl Net {
 
     /// Serve a call on the network, or a POLL (`stdin` polled for CONTROL),
     /// its response's data in `out`: the result, and the data's length.
-    pub(crate) fn respond(
+    fn respond(
         &mut self,
         call: Hypercall,
         out: &mut [u8],
@@ -401,7 +401,7 @@ impl Net {
 }
 
 /// A new epoll of `fds`, each awaited for `events`.
-pub fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
+pub(crate) fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.
     let epoll = ok_or_errno(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
     // SAFETY: a new fd, owned by nothing else.

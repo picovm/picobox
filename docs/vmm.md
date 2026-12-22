@@ -2,7 +2,7 @@
 
 `picobox-vmm` turns KVM into the smallest virtual machine Picobox's kernel needs: one vCPU, guest RAM, and a read-only image mapped after it. The guest communicates with the host through seven hypercalls (each a write to a single I/O port) and exits with a `hlt` instruction.
 
-The VMM is the security boundary. Whatever the guest does, it can reach the host only through those seven hypercalls and `hlt`. Of the three interfaces in [design.md](design.md), this document covers **the hypercalls** between the kernel and the VMM; the VM API and exec protocol above it are in [running.md](running.md) and [environments.md](environments.md).
+The VMM and the runtime's live responder form the security boundary. Whatever the guest does, it can reach the host only through those seven hypercalls and `hlt`. Of the three interfaces in [design.md](design.md), this document covers **the hypercalls** between the kernel and the VMM; the VM API and exec protocol above it are in [running.md](running.md) and [environments.md](environments.md).
 
 `picobox-runtime` boots and serves VMs with `picobox-vmm`. For foreground runs and offline replay, the CLI passes terminal and tracing options to the runtime (`env::Foreground`). Tests that drive a VM directly also use VMM types.
 
@@ -11,12 +11,12 @@ The VMM is the security boundary. Whatever the guest does, it can reach the host
 | `picobox-vmm/src/lib.rs` | Security policy (`request_len`, `free_ranges`, `end`), `Responder`, `Vm::run`, and `hypercall`. Debug exits are returned directly as `Ran::Debug` so `picobox-runtime/src/trace.rs` can manage probes through the `Vm`'s `vcpu`. |
 | `picobox-vmm/src/cpu.rs` | vCPU lifecycle (`prepare_fork`, `restore_cpu`, `Cpu`, `into_state`, `VmState::resume`) and x86/KVM setup: pinned CPUID (`PINNED`), 64-bit vCPU initialization (`create_vcpu`), KVM memory slots (`kvm_vm`), and the MSR filter (`msr_filter`). |
 | `picobox-vmm/src/memory.rs` | Guest memory (`Memory` over `Mmap`), image file mappings (`ImageFiles`), free 2 MiB page reclamation (`give_back`), and copy-on-write checkpoint mappings (`map_file`). |
-| `picobox-vmm/src/live.rs` | Live responder (`Live`) connecting `HostIo` (`output`, `stdin`, `stdin_fd`, `now`) and host sockets (`Net`). Translates dialed channels to host sockets, handles `POLL` (including `EDGE` and `stdin_fd`), and triggers idle memory give-back after 1 s (`GIVE_BACK_AFTER_MS`). |
+| `picobox-runtime/src/live.rs` | Live responder (`Live`) connecting `HostIo` (`output`, `stdin`, `stdin_fd`, `now`) and host sockets (`Net`). Translates dialed channels to host sockets, handles `POLL` (including `EDGE` and `stdin_fd`), and triggers idle memory give-back after 1 s (`GIVE_BACK_AFTER_MS`). |
 | `picobox-abi` | Shared contract re-exported at the crate root: `hypercall.rs` (port, ops, `CallArea`, `Channel`, `DialKind`, `How`, `Hypercall`, `Request`, `Response`), `address.rs` (`inet_addr`, `sockaddr`), `memory.rs` (layout constants, `HUGE_PAGES`, `HugePage`, `RAM_START`, limits), `boot.rs` (boot block, CPU startup constants, `GUEST_MSRS`, `INIT_NAME`), and `proofs.rs` (Kani proofs); beside them, not re-exported, `control.rs` (the exec protocol with our init, [environments.md](environments.md)), and `diff.rs` (`/proc/diff`'s kinds, [files.md](files.md)). |
 
 ## The boundary
 
-The VMM (`picobox-vmm`) is the security boundary; the guest kernel (`picobox-kernel`) is not. The kernel trusts user programs—syscall pointers are probed, then accessed directly, and bad pointers are `EFAULT` ([kernel.md](kernel.md))—so a malicious program could take over the kernel. That cannot compromise the host, though a compromised kernel could break determinism (for example, by reading the real timestamp counter).
+The security boundary includes the KVM engine (`picobox-vmm`) and the live responder (`picobox-runtime::live`) that passes decoded requests to the host. Both count toward the VMM line budget. The kernel trusts user programs—syscall pointers are probed, then accessed directly, and bad pointers are `EFAULT` ([kernel.md](kernel.md))—so a malicious program could take over the kernel. That cannot compromise the host, though a compromised kernel could break determinism (for example, by reading the real timestamp counter).
 
 The host and its journals are trusted. The VMM validates response shapes only enough to fail loudly on a corrupted journal.
 
@@ -141,7 +141,7 @@ Every guest-supplied number that indexes or addresses host memory is bounds-chec
 | `Memory::give_back_top` | Top 2 MiB page free list (`head`, `FRAMES` links) | Walks at most 512 links, checking each full 32-bit link before following it within the top page. |
 | `picobox-runtime/src/trace.rs` `kernel_word` | Kernel-half virtual address | Checked against `Vm`'s memory (`guest_bytes`); returns `None` if out of range. |
 
-**Verification**: `picobox-vmm/fuzz` provides two `cargo-fuzz` targets (`./test.sh fuzz-vmm`): `vmm` fuzzes `hypercall` against a mock `Responder` to verify no panics and no writes outside the response area, and `calls` fuzzes guest call sequences against `Live` without KVM (`picobox-vmm/fuzz/harness.rs`, regressions replayed in `picobox-vmm/tests/calls.rs`). Kani proves `decode` memory safety and `encode`/`decode` round-tripping for requests up to 64 bytes (`picobox-abi/src/proofs.rs`, `./test.sh kani`).
+**Verification**: `picobox-vmm/fuzz` provides two `cargo-fuzz` targets (`./test.sh fuzz-vmm`): `vmm` fuzzes `hypercall` against a mock `Responder` to verify no panics and no writes outside the response area, and `calls` fuzzes guest call sequences against `Live` without KVM (`picobox-vmm/fuzz/harness.rs`, regressions replayed in `picobox-runtime/tests/calls.rs`). Kani proves `decode` memory safety and `encode`/`decode` round-tripping for requests up to 64 bytes (`picobox-abi/src/proofs.rs`, `./test.sh kani`).
 
 **Network scope**: The host creates only TCP, UDP, and ICMP datagram (ping) sockets—never raw sockets. Destination addresses in `DIAL` and `SEND` are passed to the host network stack unfiltered, as in a container; a compromised guest kernel could reach host loopback services ([network.md](network.md); [design.md](design.md)).
 

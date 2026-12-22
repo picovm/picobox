@@ -1,5 +1,5 @@
 //! All a guest hands the VMM, from any bytes (harness.rs), and a live
-//! host's responses to it (`picobox_vmm::live`), its sockets all closed once
+//! host's responses to it (`picobox_runtime::live`), its sockets all closed once
 //! the VM is gone.
 #![no_main]
 

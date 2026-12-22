@@ -950,7 +950,7 @@ impl Served {
             move || {
                 let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
-                let mut env = picobox_vmm::live::Live::new(
+                let mut env = picobox_runtime::live::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 if listening {

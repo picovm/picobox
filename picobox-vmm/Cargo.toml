@@ -8,7 +8,7 @@ repository.workspace = true
 readme.workspace = true
 publish = true
 
-# The VMM: the whole boundary between the guest and the host.
+# The KVM run loop, guest memory and validated hypercalls.
 [lib]
 doctest = false
 

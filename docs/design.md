@@ -65,7 +65,7 @@ The bet: agent workloads exercise a measurable slice of Linux (shells, Python, `
 
 The guest kernel implements Linux syscalls as real images need them (`tests/images/images.json`) and returns `ENOSYS` (logged once) for the rest. The guest kernel is *not* the security boundary: it trusts userspace (a bad user pointer is found by a probe before the syscall acts, and the syscall returns `EFAULT`; see [kernel.md](kernel.md)). Programs still execute in ring 3 for Linux semantics—a stray write into kernel memory raises `SIGSEGV` instead of corrupting kernel state.
 
-The VMM is the security boundary. A guest can send output, dial and close connections, receive stdin and network data, and exit. The host also reads the kernel's free-page accounting while the vCPU is stopped to reclaim memory. Any unexpected VM exit ends the VM. There are no virtual devices, host mounts, or shared directories—the OCI image is the only host data the guest reads. A compromised guest kernel can break its own determinism, not the host.
+The VMM and the runtime's live responder form the security boundary. A guest can send output, dial and close connections, receive stdin and network data, and exit. The host also reads the kernel's free-page accounting while the vCPU is stopped to reclaim memory. Any unexpected VM exit ends the VM. There are no virtual devices, host mounts, or shared directories—the OCI image is the only host data the guest reads. A compromised guest kernel can break its own determinism, not the host.
 
 Owning the kernel makes everything else simple: the scheduler, clock, RNG, filesystem, and address-space layout are deterministic by design rather than by interception.
 
@@ -190,7 +190,7 @@ Picobox shines when a workload needs several of these properties together. If yo
 | [processes.md](processes.md) | Threads, cooperative scheduling, blocking, signals, IDs | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | [files.md](files.md) | Filesystem over images, fds, pipes, PTYs, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | [time.md](time.md) | Virtual clocks, real-time sync, deterministic RNG | `time.rs` |
-| [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
+| [network.md](network.md) | Host-backed sockets, loopback, host addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-runtime/src/live.rs` |
 | [images.md](images.md) | Pulling, layer conversion, image format | `picobox-abi/src/image.rs`, `picobox-runtime/src/store.rs`, `picobox-oci` |
 | [journals.md](journals.md) | Record and replay format and verification | `picobox-runtime/src/journal.rs`, `record.rs`, `replay.rs` |
 | [running.md](running.md) | `pbox` CLI, `--stat`, `--trace`, Python and Rust clients, file transfer, `pbox build`, GUIs | `picobox`, `picobox-client`, `picobox-runtime`, `picobox-oci`, `picobox-py`, `picobox-init/src/tar.rs` |

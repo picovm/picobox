@@ -280,9 +280,9 @@ pub(crate) fn diverged(what: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::{HostIo, Input, Live};
     use crate::record::Recorder;
     use crate::replay::Replay;
-    use picobox_vmm::live::{HostIo, Input, Live};
     use picobox_vmm::{Answer, Exit, Ran, Responder};
     use std::fs::File;
     use std::io::Write;

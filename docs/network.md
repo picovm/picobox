@@ -2,7 +2,7 @@
 
 The guest has no TCP/IP stack and no virtual NIC. Instead, internet sockets are
 proxied at the socket level: each connection is a byte channel backed by a real
-host socket in the VMM, letting the host's TCP/IP stack handle the protocols.
+host socket in the runtime, letting the host's TCP/IP stack handle the protocols.
 
 - **Loopback stays inside the guest**: `127.0.0.1` and `::1` never reach the
   host's loopback services or other environments.
@@ -13,7 +13,7 @@ host socket in the VMM, letting the host's TCP/IP stack handle the protocols.
   `127.0.0.1` for foreground runs or the environment's own loopback
   address for `pbox create`, unless `--no-publish` is passed.
 
-## Internet sockets (`socket.rs`, `inet.rs`, `picobox-vmm/src/live.rs`)
+## Internet sockets (`socket.rs`, `inet.rs`, `picobox-runtime/src/live.rs`)
 
 A socket's `State` (`socket.rs`) is one of three kinds:
 1. **In-guest**: unconnected, listening, loopback TCP, Unix stream/seqpacket/datagram,

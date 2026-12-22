@@ -7,9 +7,9 @@ use super::serve::{Ask, Fork, Outside, Server, exit, exit_before_teardown, next_
 use super::{is_readable, name_of, private_file, random_name};
 use crate::checkpoint;
 use crate::journal::{Header, Prefix};
+use crate::live::{Live, Net};
 use crate::record::Recorder;
 use picobox_client::protocol::{message, reply};
-use picobox_vmm::live::{Live, Net};
 use picobox_vmm::{Vm, VmState};
 use std::error::Error;
 use std::ffi::CString;

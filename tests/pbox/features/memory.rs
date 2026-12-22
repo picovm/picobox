@@ -817,7 +817,7 @@ fn ended(code: &[u8]) -> Exit {
     let mut image = image(&reference("busybox")).for_vm(data()).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    match picobox_runtime::run(&mut vm, &mut picobox_vmm::live::Live::new(Captured::default()))
+    match picobox_runtime::run(&mut vm, &mut picobox_runtime::live::Live::new(Captured::default()))
         .unwrap()
     {
         Ran::Exited(exit) => exit,

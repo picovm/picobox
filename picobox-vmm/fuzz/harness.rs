@@ -1,12 +1,19 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
 //! fuzz target `calls` beside it) and replaying what it found
-//! (picobox-vmm/tests/calls.rs's `found_by_fuzzing`): whatever the guest
-//! does, the VMM and a live host (`picobox_vmm::live`) respond or refuse it
+//! (picobox-runtime/tests/calls.rs's `found_by_fuzzing`): whatever the guest
+//! does, the VMM and a live host (`picobox_runtime::live`) respond or refuse it
 //! (`Exit::Violation`), never a panic or the host's error. Its `take` and `word`
 //! read the fuzz target `vmm`'s bytes too.
 
 use picobox_abi::*;
-use picobox_vmm::live::{HostIo, Input, Live};
+// Fuzz the live responder without building the runtime's bare-metal artifacts.
+#[cfg(not(test))]
+#[allow(dead_code)] // The fake stdin never blocks, so it does not use Input::NoneYet.
+#[path = "../../picobox-runtime/src/live.rs"]
+mod live;
+use live::{HostIo, Input, Live};
+#[cfg(test)]
+use picobox_runtime::live;
 use picobox_vmm::{Memory, Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;

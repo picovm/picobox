@@ -4,8 +4,8 @@
 //! asks for exactly the responses recorded, then exits by itself.
 
 use crate::journal::{Event, call_name, diverged, event, parse};
+use crate::live::HostIo;
 use picobox_abi::*;
-use picobox_vmm::live::HostIo;
 use picobox_vmm::{Answer, Responder};
 use std::error::Error;
 use std::io;

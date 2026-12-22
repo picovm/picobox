@@ -8,7 +8,7 @@ repository.workspace = true
 readme.workspace = true
 publish = true
 
-# The host's side but for the VMM: the store (src/store.rs, and the OCI
+# The runtime over the KVM engine: the store (src/store.rs, and the OCI
 # images in it as `pbox` reads them, src/image/), journals, live
 # environments, and the kernel a VM boots. The `pbox` command over them
 # is the picobox crate's; pulls, loads and builds are picobox-oci's.

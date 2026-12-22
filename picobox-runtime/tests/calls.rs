@@ -4,14 +4,14 @@
 //! bring something from outside carry the host's time.
 
 use picobox_abi::*;
-use picobox_vmm::live::{self, HostIo, Live};
+use picobox_runtime::live::{self, HostIo, Live};
 use picobox_vmm::{Answer, Exit, Memory, Ran, Responder, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-#[path = "../fuzz/harness.rs"]
+#[path = "../../picobox-vmm/fuzz/harness.rs"]
 mod harness;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
@@ -29,8 +29,8 @@ impl HostIo for Input {
         self.1 += 1;
         Ok(live::Input::Read(n))
     }
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(7)
+    fn now(&self) -> u64 {
+        7
     }
 }
 
@@ -509,7 +509,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 /// panic or an error of the host's.
 #[test]
 fn found_by_fuzzing() {
-    let found = std::fs::read_dir("fuzz/found").unwrap();
+    let found = std::fs::read_dir("../picobox-vmm/fuzz/found").unwrap();
     for input in found {
         harness::steps(&std::fs::read(input.unwrap().path()).unwrap());
     }
