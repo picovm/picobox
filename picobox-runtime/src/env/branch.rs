@@ -276,7 +276,7 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Endpoint) -> Result<(),
         if fds[1].revents != 0 {
             return Ok(()); // its socket removed with `server`, as a stop's
         }
-        let Ok(next) = next_ask(&server.listener) else {
+        let Ok(next) = next_ask(&server.listener, Vec::new()) else {
             // Out of fds (EMFILE): the client waits, and the listener is
             // still readable, so a pause before the next try, not a spin.
             std::thread::sleep(std::time::Duration::from_millis(100));

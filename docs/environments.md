@@ -121,8 +121,11 @@ starts the stream with a `FileHeader` instead. These lengths let the receiver
 detect short files. The client consumes GET replies as a reader, checking the
 exit status even when a tar ends early. A build
 copy between VMs feeds that reader to the destination's scoped sender.
-The server reuses one buffer for EXEC, stdin and signals. It reads the
-header first, then just that message. While init feeds stdin into a pipe,
+The server forwards the complete EXEC frame to init after clearing the
+host-only counting flag. It reuses that buffer for stdin and signals.
+For output it writes the client header and guest bytes together without
+copying the payload. The header length comes from the actual byte count.
+While init feeds stdin into a pipe,
 a following signal can still pass through. Another stdin payload waits for
 acknowledgement. The server releases oversized buffers at command exit.
 The reply carries stdout and stderr chunks in deterministic write order,

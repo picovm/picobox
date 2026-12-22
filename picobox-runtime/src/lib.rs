@@ -30,7 +30,7 @@ use counts::{Calls, Counting};
 use picobox_abi::*;
 use picobox_vmm::{Exit, Ran, Responder, Vm};
 use std::error::Error;
-use std::io::Write;
+use std::io::{self, IoSlice, Write};
 use std::path::Path;
 use trace::Trace;
 
@@ -63,6 +63,23 @@ const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 pub const RAM_SIZE: u64 = 2 << 30;
 // RAM is whole 2 MiB pages, the host's unit of it (`-m` is rounded up to one too).
 const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
+
+/// Write a frame without copying its parts into a contiguous allocation.
+fn write_parts<const N: usize>(out: &mut impl Write, buffers: [&[u8]; N]) -> io::Result<()> {
+    let mut slices = buffers.map(IoSlice::new);
+    let mut parts = &mut slices[..];
+    while !parts.is_empty() {
+        let written = match out.write_vectored(parts) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            written => written?,
+        };
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        IoSlice::advance_slices(&mut parts, written);
+    }
+    Ok(())
+}
 
 /// An empty argument list starts init as a command server.
 #[derive(Clone, Debug, PartialEq)]

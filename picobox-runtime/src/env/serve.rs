@@ -7,11 +7,12 @@ use super::registry::remove_own;
 use crate::counts::{self, TimedCounter};
 use crate::live::{HostIo, Input, Live, epoll_of};
 use crate::record::Recorder;
+use crate::write_parts;
 use picobox_abi::Channel;
 use picobox_abi::control::{
     GET, HEAD, MOST_STDIN, PUT, SIGNAL, STDERR, STDIN, STDOUT, head, payload_len,
 };
-use picobox_client::protocol::{self, is_readable, message, read_message, reply, request};
+use picobox_client::protocol::{self, is_readable, message, read_frame, reply, request};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
@@ -118,17 +119,9 @@ impl Server {
     /// out) has it cancelled.
     fn send(&mut self, kind: u8, bytes: &[u8]) {
         let Command::For { client, .. } = &mut self.command else { return };
-        if client.write_all(&message(kind, bytes)).is_err() {
+        if write_parts(client, [&head(kind, bytes.len()), bytes]).is_err() {
             self.cancel(false);
         }
-    }
-
-    fn deliver(&mut self, kind: u8, bytes: &[u8]) {
-        self.input.clear();
-        self.input.reserve(HEAD + bytes.len());
-        self.input.extend(head(kind, bytes.len()));
-        self.input.extend_from_slice(bytes);
-        self.remaining = self.input.len();
     }
 
     /// The command cancelled: a SIGKILL for the guest's next read (`now`),
@@ -137,7 +130,8 @@ impl Server {
         let (Command::For { .. } | Command::Gone) = self.command else { return };
         self.command = if now { Command::Cancelled } else { Command::Gone };
         if now {
-            self.deliver(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+            self.input = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+            self.remaining = self.input.len();
         }
     }
 
@@ -163,7 +157,8 @@ impl Server {
         if let Command::For { mut client, counter, .. } = command {
             let counts = counter.map(|counter| counts::read(&counter));
             let reply = protocol::exited(code, self.index, counts);
-            let _ = client.write_all(&message(reply::EXITED, &reply));
+            let header = head(reply::EXITED, reply.len());
+            let _ = write_parts(&mut client, [&header, &reply]);
         }
     }
 
@@ -177,17 +172,19 @@ impl Server {
             if self.is_orphaned() {
                 return Ok(Some(Input::Read(0))); // end of input, as a stop's
             }
-            let Ok(next) = next_ask(&self.endpoint.listener) else {
+            let Ok(next) = next_ask(&self.endpoint.listener, std::mem::take(&mut self.input))
+            else {
                 // Out of fds (EMFILE, the guest's sockets at the hard
                 // limit): the client waits, and the guest runs on.
                 return Ok(Some(Input::NoneYet));
             };
             let Some((client, ask)) = next else { continue };
             match ask {
-                Ask::Exec(mut payload) => {
+                Ask::Exec(mut frame) => {
+                    let payload = &mut frame[HEAD..];
                     // Init ignores the flag; it goes so that a counted EXEC's
                     // journal is byte for byte an uncounted one's.
-                    let counted = protocol::uncounted(&mut payload);
+                    let counted = protocol::uncounted(payload);
                     // This thread is the vCPU's: the guest's counts
                     // from here until its EXITED.
                     let open = || counts::timed_counter().ok();
@@ -201,7 +198,8 @@ impl Server {
                         self.command = Command::Idle;
                         continue;
                     }
-                    self.deliver(request::EXEC, &payload);
+                    self.input = frame;
+                    self.remaining = self.input.len();
                     return Ok(None);
                 }
                 Ask::Stop => {
@@ -308,7 +306,7 @@ impl Server {
 
 /// A client's ask, read whole.
 pub(super) enum Ask {
-    /// Run a command: its EXEC's payload (`Exec::message`).
+    /// The complete frame for init.
     Exec(Vec<u8>),
     Fork(Fork),
     /// A stop, the client told `TAKEN`.
@@ -326,15 +324,15 @@ pub(super) enum Fork {
 }
 
 impl Ask {
-    /// The ask a message of `kind` and `payload` is, if any a server takes.
-    pub(super) fn read(kind: u8, payload: Vec<u8>) -> Option<Ask> {
-        Some(match kind {
-            request::EXEC => Ask::Exec(payload),
+    fn read(frame: Vec<u8>) -> Option<Ask> {
+        let payload = &frame[HEAD..];
+        Some(match frame[0] {
+            request::EXEC => Ask::Exec(frame),
             request::BRANCH => {
                 Ask::Fork(Fork::Branch(u32::from_le_bytes(payload.try_into().ok()?)))
             }
             request::SNAPSHOT => Ask::Fork(Fork::Snapshot),
-            request::CHECKPOINT => Ask::Fork(Fork::Checkpoint(payload)),
+            request::CHECKPOINT => Ask::Fork(Fork::Checkpoint(payload.to_vec())),
             request::STOP => Ask::Stop,
             _ => return None,
         })
@@ -356,11 +354,16 @@ const ASK_WITHIN: Duration = Duration::from_secs(1);
 /// The next client on `listener`, and its ask, read whole: an error for
 /// none taken (EMFILE), none for one gone, its ask cut short or late
 /// (`ASK_WITHIN`), or an ask no server takes.
-pub(super) fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
+pub(super) fn next_ask(
+    listener: &UnixListener,
+    mut frame: Vec<u8>,
+) -> io::Result<Option<(UnixStream, Ask)>> {
     let (mut client, _) = listener.accept()?;
     client.set_read_timeout(Some(ASK_WITHIN))?;
-    let Ok((kind, payload)) = read_message(&mut client) else { return Ok(None) };
-    let Some(ask) = Ask::read(kind, payload) else { return Ok(None) };
+    if read_frame(&mut client, &mut frame).is_err() {
+        return Ok(None);
+    }
+    let Some(ask) = Ask::read(frame) else { return Ok(None) };
     if let Ask::Stop = ask {
         let _ = client.write_all(&message(reply::TAKEN, &[]));
     }
@@ -400,6 +403,7 @@ impl HostIo for Server {
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
             (Channel::CONTROL, _) => match bytes.split_first_chunk::<HEAD>() {
                 Some(([STDIN, ..], _)) => self.taken()?,
+                // Use the actual length, never a guest-supplied size on the client socket.
                 Some(([kind @ (STDOUT | STDERR), ..], data)) => self.send(*kind, data),
                 _ => self.exited(bytes),
             },
@@ -702,5 +706,24 @@ mod tests {
             let Input::Read(n) = server.stdin(&mut buf).unwrap() else { panic!("frame blocked") };
             assert_eq!(&buf[..n], frame);
         }
+    }
+    #[test]
+    fn an_abandoned_exec_releases_its_frame() {
+        let path = std::env::temp_dir().join(format!("pbox-abandoned-{}.sock", process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut server =
+            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        client.write_all(&head(request::EXEC, 2 * MOST_STDIN)).unwrap();
+        drop(client);
+        assert!(matches!(server.ask(), Ok(Some(Input::NoneYet))));
+        assert!(server.input.capacity() <= HEAD + MOST_STDIN);
+
+        let mut client = UnixStream::connect(path).unwrap();
+        let exec = crate::Exec::default().message(0);
+        client.write_all(&exec).unwrap();
+        let mut buf = [0; 64];
+        let Input::Read(n) = server.stdin(&mut buf).unwrap() else { panic!("no exec") };
+        assert_eq!(&buf[..n], exec);
     }
 }

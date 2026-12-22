@@ -157,16 +157,27 @@ pub fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
 /// anything is taken for it.
 const MOST_PAYLOAD: usize = 4 << 20;
 
-/// The next message from `from`, its type and payload; one past
-/// `MOST_PAYLOAD` is an error.
-pub fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+fn read_head(from: &mut impl Read) -> io::Result<[u8; HEAD]> {
     let mut head = [0u8; HEAD];
     from.read_exact(&mut head)?;
     let len = payload_len(&head);
     if len > MOST_PAYLOAD {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut payload = vec![0; len];
+    Ok(head)
+}
+
+/// Keep the header with the payload when forwarding a request to init.
+pub fn read_frame(from: &mut impl Read, frame: &mut Vec<u8>) -> io::Result<()> {
+    let head = read_head(from)?;
+    frame.resize(HEAD + payload_len(&head), 0);
+    frame[..HEAD].copy_from_slice(&head);
+    from.read_exact(&mut frame[HEAD..])
+}
+
+pub fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let head = read_head(from)?;
+    let mut payload = vec![0; payload_len(&head)];
     from.read_exact(&mut payload)?;
     Ok((head[0], payload))
 }

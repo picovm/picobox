@@ -5,7 +5,7 @@ use crate::journal::{Header, Prefix};
 use crate::live::is_timed_out;
 use picobox_abi::*;
 use picobox_vmm::{Answer, Responder};
-use std::io::{self, IoSlice, Write};
+use std::io::{self, Write};
 
 /// Records a run to `out` while `host` serves it, an event per write, so
 /// a journal is whole up to the last event even if the run dies.
@@ -79,21 +79,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         };
         let event_len = written_head.len() + written_data.len();
         let len = (event_len as u32).to_le_bytes();
-        // `framed`'s bytes in one writev, the data not copied (a RECV's is
-        // up to MAX_RECV): a response is in the file whole or not at all.
-        let mut event =
-            [IoSlice::new(&len), IoSlice::new(written_head), IoSlice::new(written_data)];
-        let mut parts = &mut event[..];
-        while !parts.is_empty() {
-            let written = match out.write_vectored(parts) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                written => written?,
-            };
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            IoSlice::advance_slices(&mut parts, written);
-        }
+        crate::write_parts(out, [&len, written_head, written_data])?;
         if let Some(journal) = &mut self.journal {
             journal.end += (len.len() + event_len) as u64;
         }
