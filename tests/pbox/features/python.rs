@@ -705,14 +705,12 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// An environment with no command (`picobox.create`, `pbox create`,
-/// or an image with none: FROM scratch, busybox's binary alone, no shell
-/// or sleep) runs nothing and is up until stopped; so is one whose
-/// command has ended.
+/// Idle init needs no shell and ignores the image command. Only run
+/// interprets ENTRYPOINT and CMD.
 #[test]
 fn no_command_runs_nothing() {
     let script = r#"
-import os, subprocess, sys, time, picobox
+import os, subprocess, sys, picobox
 image, dir = sys.argv[1:]
 made = f"localhost/py-idle-{os.getpid()}"
 context = os.path.join(dir, "context")
@@ -721,30 +719,16 @@ with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f"FROM {image} AS bb\nFROM scratch\nCOPY --from=bb /bin/busybox /busybox\n")
 pbox = os.path.join(os.path.dirname(picobox.__file__), "pbox")
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
-none = picobox.create(made, command=picobox.IMAGE_CMD)
-idle = picobox.create(image, publish=False)
-# The image's command (busybox's sh, its stdin closed) ended, pid 2, the
-# environment up after it: this command pid 3.
-with picobox.create(image, command=picobox.IMAGE_CMD) as env:
-    time.sleep(0.2)
-    pids = env.exec(["ls", "/proc"]).stdout.split()
-    assert [p for p in pids if p.isdigit()] == [b"1", b"3"], pids
-for env, ls in [(none, ["/busybox", "ls", "/proc"]), (idle, ["ls", "/proc"])]:
-    with env:
-        time.sleep(0.2)  # an entrypoint, had there been one, has ended
-        # Init and this command alone, pid 2: an entrypoint, even one that
-        # failed to exec, would have taken pid 2 before it (a count of
-        # processes would not tell).
-        pids = env.exec(ls).stdout.split()
-        assert [p for p in pids if p.isdigit()] == [b"1", b"2"], pids
-# A service can use the image entrypoint with caller-supplied arguments.
+with picobox.create(made) as env:
+    assert env.exec(["/busybox", "echo", "ok"]).stdout == b"ok\n"
 with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
-    dockerfile.write(f'FROM {image}\nENTRYPOINT ["/bin/sh", "-c"]\n')
+    dockerfile.write(f'FROM {image}\nENTRYPOINT ["/bin/echo", "default"]\n')
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
-assert picobox.run(made, ["echo foreground"]).stdout == b"foreground\n"
-with picobox.create(made, command=["echo service > /started"]) as env:
-    r = env.exec(["sh", "-c", "until test -f /started; do sleep 0.1; done; cat /started"], timeout=3)
-    assert r.stdout == b"service\n", r
+assert picobox.run(made).stdout == b"default\n"
+assert picobox.run(made, ["foreground"]).stdout == b"default foreground\n"
+with picobox.create(made) as env:
+    # A background command, even one that had already exited, would take pid 2.
+    assert env.exec(["sh", "-c", "echo $$"]).stdout == b"2\n"
 print("ok")
 "#;
     let dir = scratch("idle");

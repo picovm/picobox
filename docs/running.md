@@ -1,6 +1,6 @@
 # Running: `pbox run`, the Python client, files, images, and GUIs
 
-`pbox` runs OCI images like `docker run`, keeps detached environments alive for `pbox exec` like `docker run -d`, and branches live environments copy-on-write between commands. This document covers CLI usage, the Python client, file transfers, image builds, and GUI access. For how live environments and branching work internally, see [environments.md](environments.md).
+`pbox run` runs an image in the foreground. For a series of commands, start an idle environment with `pbox create` and use `pbox exec`. This document covers CLI usage, the Python client, file transfers, image builds, and GUI access. For how live environments and branching work internally, see [environments.md](environments.md).
 
 ### Binaries
 
@@ -21,7 +21,8 @@ For a checkout with prepared local images, `cargo build --release --target x86_6
 
 `pbox run` starts an OCI image using its stored configuration (entrypoint, command, environment, and working directory; see [images.md](images.md)).
 
-- `--entrypoint` and positional arguments override the image's entrypoint and command.
+- By default the image runs its `ENTRYPOINT` followed by its `CMD`. Arguments after the image replace `CMD` and keep `ENTRYPOINT`. An explicit `--entrypoint` clears `CMD`. Use `--entrypoint ''` to supply the entire command yourself.
+- TCP listeners are published on the host at `127.0.0.1` on the same ports when available. Use `--no-publish` to keep them guest-only. [Network details](network.md#host-published-listeners).
 - `-m <size>` sets guest RAM (default `2g`, e.g., `512m` or `8g`). Image files are mapped read-only and do not count against this limit; files written during the run do.
 - `-e K=V` adds or overrides environment variables (init also sets Docker's defaults; see [environments.md](environments.md#init)).
 - The configured working directory is passed via the boot block and created if missing.
@@ -34,12 +35,11 @@ Run `pbox --help` for the full command list, and `pbox --version` for the build 
 
 ## Commands in an environment (`pbox exec`)
 
-`pbox create IMAGE` prints the name of a new idle environment. Use
-`pbox create --image-cmd IMAGE` to run its default command in the background.
-Arguments after the image replace its CMD and keep its ENTRYPOINT. The
-environment stays alive after that command exits.
+`pbox create IMAGE` prints the name of a new idle environment. It starts
+only init, skipping both `ENTRYPOINT` and `CMD`. The image's working
+directory, user and environment variables still apply.
 
-Run commands in a live environment with `pbox exec <name> <command>...`. Stdout and stderr are streamed separately, and `pbox exec` exits with the command's exit code.
+`pbox exec <name> <command>...` executes the supplied command directly. Stdout and stderr are streamed separately, and `pbox exec` exits with the command's exit code.
 
 For many short commands, keep an `Env` in Python or Rust. Each `exec` connects directly to the VM socket and returns its own exit status and journal index. Each CLI call also starts a host process. The [static release binaries](#binaries) avoid loading shared libraries on every call.
 
@@ -116,13 +116,13 @@ or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 
 ### Module functions
 
-- `picobox.run(image, args=(), *, stdin=None, memory=None, journal=None, entrypoint=None, timeout=None) -> Result` runs the foreground `pbox run` command. It uses the image defaults unless overridden. Pass arguments as a sequence and stdin as bytes. The result has `exit_code`, `stdout` and `stderr`, including CLI diagnostics on startup failure. `index` and `instructions` are `None`. A timeout covers the entire run and raises `picobox.Timeout` with partial output.
-- `picobox.create(image, *, command=None, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment. Use `command=picobox.IMAGE_CMD` (an empty tuple) to run the image defaults or `command=["sleep", "infinity"]` to supply arguments to the image entrypoint. The environment stays alive after its initial command exits. The timeout covers startup only.
+- `picobox.run(image, args=(), *, stdin=None, memory=None, journal=None, publish=True, entrypoint=None, timeout=None) -> Result` runs the foreground `pbox run` command. It uses the image defaults unless overridden. Pass arguments as a sequence and stdin as bytes. The result has `exit_code`, `stdout` and `stderr`, including CLI diagnostics on startup failure. `index` and `instructions` are `None`. A timeout covers the entire run and raises `picobox.Timeout` with partial output.
+- `picobox.create(image, *, memory=None, publish=True, journal=None, name=None, console=False, timeout=None) -> Env` starts an idle environment without running `ENTRYPOINT` or `CMD`. The timeout covers startup only.
 - `picobox.branch(path, *, at=None) -> Env` starts a live branch directly from a checkpoint, or from a journal when given an index with `at`.
 - `picobox.snapshot(path, *, at=None) -> Snapshot` retains a checkpoint (omit `at`) or a journal position (pass `at=index`) for repeated branches. Use `branch` for a single runnable copy.
 - `picobox.__version__` is the Python package version. Use `pbox --version` for the launcher commit.
 
-`run` and `create` accept `memory` in bytes or as a size string like `"8g"`. By default `create` gives the environment its own loopback address. Pass `publish=False` for `--no-publish`. If startup exceeds `timeout` seconds, Picobox kills the spawned `pbox` process and raises `picobox.Timeout`.
+`run` and `create` accept `memory` in bytes or as a size string like `"8g"`. By default `run` publishes listeners on `127.0.0.1` and `create` gives the environment its own loopback address. Pass `publish=False` for `--no-publish`. If the command (`run`) or startup (`create`) exceeds `timeout` seconds, Picobox kills the spawned `pbox` process and raises `picobox.Timeout`.
 
 ### `Env` and `Snapshot`
 
@@ -225,7 +225,9 @@ The following are rejected with an error message: `FROM` flags (`--platform`), `
 
 GUI applications run inside the guest using an X server and a VNC server in the image. Because each guest TCP listener is also bound on the host at the environment's loopback address ([network.md](network.md)), you can view it from a remote machine via SSH port forwarding.
 
-Find the environment's address with `pbox ps` (for example, `127.0.81.1`), forward the VNC port, and connect your VNC client to `localhost:5900`:
+For `pbox run selenium/standalone-chrome`, open [noVNC](http://127.0.0.1:7900/) on the host.
+
+For a service started via `exec`, find the environment's address with `pbox ps` (for example, `127.0.81.1`), forward the VNC port, and connect your VNC client to `localhost:5900`:
 
 ```bash
 ssh -L 5900:127.0.81.1:5900 <dev-machine>

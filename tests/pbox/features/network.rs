@@ -169,8 +169,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     }
     let reference = reference("python");
     let cmd = vec!["python3".into(), "-c".into(), script];
-    let run = tests_common::config(tests_common::data(), &reference)
-        .run(picobox::InitialCommand::Exec(cmd));
+    let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
     let mut counts = [0; 2];
     let counting = Waits(picobox_vmm::live::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
@@ -219,8 +218,7 @@ print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
     });
     let reference = reference("python");
     let cmd = vec!["python3".into(), "-c".into(), script];
-    let run = tests_common::config(tests_common::data(), &reference)
-        .run(picobox::InitialCommand::Exec(cmd));
+    let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
     let header = Header { image: String::new(), run };
     let (got, journal) = record(image(&reference), &header, Captured::default(), true);
     drop(serving.join().unwrap());
@@ -270,8 +268,7 @@ except OSError as e: print(type(e).__name__)",
     );
     let reference = reference("python");
     let cmd = vec!["python3".into(), "-c".into(), script];
-    let run = tests_common::config(tests_common::data(), &reference)
-        .run(picobox::InitialCommand::Exec(cmd));
+    let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
     let host = Undialed(picobox_vmm::live::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
@@ -1031,7 +1028,7 @@ fn record_all<const N: usize>(
                     image(&reference); // pulled first
                     let config = tests_common::config(tests_common::data(), &reference);
                     let args = cmd.iter().map(|s| s.to_string()).collect();
-                    let run = config.run(picobox::InitialCommand::Exec(args));
+                    let run = config.exec(args);
                     let header = Header { image: reference, run };
                     let ((got, log), journal) =
                         record(image(&header.image), &header, Captured::default(), true);

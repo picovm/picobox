@@ -2,14 +2,13 @@
 
 use super::config_blob;
 use crate::{BootConfig, Exec, RAM_SIZE};
-use picobox_client::InitialCommand;
 use serde_json::Value;
 use std::error::Error;
 use std::path::Path;
 
 /// How an image says to start it (the OCI image config).
 pub struct Config {
-    entrypoint: Vec<String>,
+    pub entrypoint: Vec<String>,
     cmd: Vec<String>,
     pub env: Vec<String>,
     pub cwd: String,
@@ -25,17 +24,23 @@ pub struct Config {
 pub const EARLIEST: u64 = 1_767_225_600_000_000_000;
 
 impl Config {
-    pub fn run(self, command: InitialCommand) -> BootConfig {
-        let Config { env, cwd, user, created, .. } = self;
-        let argv = match command {
-            InitialCommand::Idle => Vec::new(),
-            InitialCommand::Exec(argv) => argv,
-            InitialCommand::Image(args) => {
-                let mut argv = self.entrypoint;
-                argv.extend(if args.is_empty() { self.cmd } else { args });
-                argv
+    /// Arguments replace CMD. An explicit entrypoint also clears CMD.
+    pub fn run(mut self, mut args: Vec<String>, entrypoint: Option<String>) -> BootConfig {
+        match entrypoint {
+            Some(program) if program.is_empty() => {}
+            Some(program) => args.insert(0, program),
+            None => {
+                if args.is_empty() {
+                    args = std::mem::take(&mut self.cmd);
+                }
+                args.splice(..0, self.entrypoint.drain(..));
             }
-        };
+        }
+        self.exec(args)
+    }
+
+    pub fn exec(self, argv: Vec<String>) -> BootConfig {
+        let Config { env, cwd, user, created, .. } = self;
         let exec = Exec { cwd, user, argv, env };
         BootConfig { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
     }

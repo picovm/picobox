@@ -2,7 +2,7 @@
 //! CONTROL, the host's messages (picobox-abi's `control`), close-on-exec; 1 and 2 are stdout
 //! and stderr. The first message, an EXEC, is the entrypoint: in the
 //! foreground, init becomes its program, the rest of CONTROL its stdin; in
-//! the background, init starts it and serves until CONTROL ends, running
+//! server mode, init serves until CONTROL ends, running
 //! each EXEC's command in turn (serve.rs), each with a stdin pipe of its
 //! own, so a job a command left reads none of the next one's. Here the
 //! start; spawn.rs a command's process, user.rs its ids, dump.rs the tools.

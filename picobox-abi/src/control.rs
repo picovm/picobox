@@ -14,8 +14,7 @@ pub const HEAD: usize = 5;
 /// is the entrypoint, whose variables and user every later command's
 /// default to; a later one's stdin comes in STDIN.
 pub const EXEC: u8 = b'x';
-/// The entrypoint's flag: init's child, its stdio /dev/null, while init
-/// serves the EXECs after it; without it, exec'd in init's place.
+/// Start init as a command server. The first EXEC supplies only defaults.
 pub const BACKGROUND: u8 = 1;
 /// A later command's flag: on a pseudo-terminal, its stdio and controlling
 /// terminal. The top bit is taken too, by the API socket's EXECs

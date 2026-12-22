@@ -27,8 +27,6 @@ pub struct Spawn<'a> {
 
 /// A child's stdio, by fds of init's (close-on-exec, dup'd into place).
 pub enum Stdio {
-    /// The entrypoint's: all three /dev/null, this fd.
-    Null(usize),
     /// A command's: its stdin this fd (a pipe's read end, or /dev/null);
     /// fds 1 and 2 init's.
     Stdin(usize),
@@ -53,7 +51,6 @@ pub fn spawn(spawn: &Spawn, stack: &mut [u8]) -> isize {
 pub extern "C" fn child(spawn: &Spawn) -> ! {
     syscall!(__NR_setsid);
     let (stdin, fds) = match spawn.stdio {
-        Stdio::Null(null) => (null, 0..3),
         Stdio::Stdin(stdin) => (stdin, 0..1),
         Stdio::Terminal(pts) => {
             // Its group the terminal's foreground one: a typed ^C its SIGINT.

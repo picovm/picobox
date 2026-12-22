@@ -5,7 +5,10 @@ use super::*;
 use std::io::Read;
 #[test]
 fn create_starts_only_init_by_default() {
-    let env = Stopping::run(&[&reference("busybox")]);
+    let image = reference("busybox");
+    let invalid = pbox_command().args(["create", &image, "true"]).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    let env = Stopping::run(&[&image]);
     assert_eq!(pbox(&["exec", &env, "sh", "-c", "echo $$"]), "2\n");
 }
 

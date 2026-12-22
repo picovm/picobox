@@ -2,9 +2,7 @@
 //! those this process made, and speaks their protocol.
 
 use picobox_client as client;
-use picobox_client::{
-    Check, EnvConfig, Exec, ExecOptions, Failed, InitialCommand, Packed, Request, Source, Stdin,
-};
+use picobox_client::{Check, EnvConfig, Exec, ExecOptions, Failed, Packed, Request, Source, Stdin};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -267,7 +265,6 @@ fn create(
     py: Python<'_>,
     pbox: PathBuf,
     image: String,
-    command: Option<Vec<String>>,
     memory: Option<&str>,
     publish: bool,
     journal: Option<String>,
@@ -277,7 +274,6 @@ fn create(
 ) -> PyResult<Env> {
     let config = EnvConfig {
         image,
-        command: command.map_or(InitialCommand::Idle, InitialCommand::Image),
         memory: memory.map(client::memory_size).transpose().map_err(Error::new_err)?,
         no_publish: !publish,
         journal,

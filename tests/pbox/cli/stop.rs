@@ -3,17 +3,17 @@
 
 use super::*;
 
-/// A stop ends the environment at once, as `docker kill` does: an
-/// entrypoint that ignores SIGTERM and spins on syscalls doesn't hold it.
+/// A stop ends the environment at once, as `docker kill` does: a
+/// background job that ignores SIGTERM and spins on syscalls doesn't hold it.
 /// At stop's answer the socket is gone; its VM's process (the default
 /// forked server's) exits after, in KVM's teardown (environments.md),
 /// given five seconds on a loaded host.
 #[test]
-fn a_stop_waits_for_no_entrypoint() {
-    let script = "trap '' TERM; while :; do echo > /dev/null; done";
+fn a_stop_waits_for_no_background_job() {
+    let script = "(trap '' TERM; while :; do echo; done) >/dev/null 2>&1 &";
     let name = format!("spinning-{}", std::process::id());
-    let name =
-        Stopping::start(&["create", "--name", &name, &reference("busybox"), "sh", "-c", script]);
+    let name = Stopping::start(&["create", "--name", &name, &reference("busybox")]);
+    assert!(exec_within(10, &name, &["sh", "-c", script]).status.success());
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
     let [pid] = tests_common::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
     // SAFETY: pidfd_open takes no pointers.
@@ -27,7 +27,7 @@ fn a_stop_waits_for_no_entrypoint() {
         }
         if start.elapsed().as_secs() >= 5 {
             pbox(&["stop", &name]);
-            panic!("the stop waits on the entrypoint");
+            panic!("the stop waits on the background job");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
@@ -120,8 +120,7 @@ fn a_failed_stop_fails() {
     mkfifo(&fifo);
     let out = std::fs::File::create(&read).unwrap();
     let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
-    let name =
-        Stopping::start(&["create", "--image-cmd", "--journal", &fifo, &reference("busybox")]);
+    let name = Stopping::start(&["create", "--journal", &fifo, &reference("busybox")]);
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
     // With the reader stopped and the FIFO full, the stop is taken and its
     // next record waits until the reader is gone.
@@ -235,8 +234,7 @@ fn recording_to_a_fifo(fifo: &str) -> (Stopping, std::fs::File, Vec<u8>) {
     mkfifo(fifo);
     let mut ends = std::fs::File::options();
     let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
-    let name =
-        Stopping::start(&["create", "--image-cmd", "--journal", fifo, &reference("busybox")]);
+    let name = Stopping::start(&["create", "--journal", fifo, &reference("busybox")]);
     let journal = until_waiting(|journal| drain(&pipe, journal));
     (name, pipe, journal)
 }
@@ -257,19 +255,13 @@ fn mkfifo(path: &str) {
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
 }
 
-/// The journal `read` gives once it reaches the environment's first wait
-/// for a command: init has found CONTROL empty (-EAGAIN) twice, before its
-/// first wait and after the entrypoint's exit. A count of events, not a
-/// pause in the writing, which a preempted VMM thread can fake.
+/// Wait for init's first empty CONTROL read. A pause in the writing
+/// could just mean the VMM was preempted.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
-    let none_yet = -libc::EAGAIN as i64;
-    let reads_before_the_wait = 2;
     let waiting = |journal: &[u8]| {
         picobox_runtime::journal::parse(journal).is_ok_and(|(_, events)| {
-            let responses = events_of(events);
-            let empty_reads = responses.iter().filter(|(result, _)| *result == none_yet).count();
-            empty_reads >= reads_before_the_wait
+            events_of(events).iter().any(|(result, _)| *result == -libc::EAGAIN as i64)
         })
     };
     tests_common::wait_for("the journal to reach the first wait for a command", || {

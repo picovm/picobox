@@ -8,8 +8,8 @@
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use picobox_client::{EnvConfig, InitialCommand};
-use picobox_runtime::env::plan;
+use picobox_client::EnvConfig;
+use picobox_runtime::env::{Foreground, Mode, plan};
 use picobox_vmm::Exit;
 use serde_json::Value;
 use std::fs;
@@ -108,9 +108,13 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     image(&case.reference); // pulls it, once for all its cases
     let data = tests_common::data();
     // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
-    let command = InitialCommand::from_image(case.cmd.clone(), case.entrypoint.clone());
-    let mut opts = EnvConfig { image: case.reference.clone(), command, ..EnvConfig::default() };
-    let (mapped, header) = plan(data, &mut opts).unwrap().unwrap();
+    let mut mode = Mode::Foreground(Foreground {
+        args: case.cmd.clone(),
+        entrypoint: case.entrypoint.clone(),
+        ..Default::default()
+    });
+    let mut opts = EnvConfig { image: case.reference.clone(), ..EnvConfig::default() };
+    let (mapped, header) = plan(data, &mut opts, &mut mode).unwrap().unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
     let (got, log) = vm_header(&mapped, &header, stdin);
     let missing = tests_common::missing(&log);

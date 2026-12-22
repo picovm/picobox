@@ -288,7 +288,7 @@ fn next_reply(s: &mut impl Read) -> (u8, Vec<u8>) {
 }
 
 /// A command's variables (`pbox exec -e`'s) are added to the
-/// environment's, the image's Config Env that the entrypoint's EXEC
+/// environment's, the image's Config Env that the initial EXEC
 /// brought, and override one of the same name.
 #[test]
 fn exec_variables_add_to_the_images() {
@@ -439,24 +439,23 @@ fn the_background_runs_between_commands() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A command is answered beside a main process that never blocks but
+/// A command is answered beside a background job that never blocks but
 /// makes syscalls: the guest looks at CONTROL at each slice's end
 /// (sched.rs's `SLICE`), so the wait is a slice's worth, not forever (one
 /// making no syscalls still holds it). The second command is timed, the
 /// first having waited out the boot.
 #[test]
-fn a_command_runs_beside_a_busy_main_process() {
-    let busy = ["sh", "-c", "while :; do echo; done >/dev/null"];
-    let served = Served::start_on("busy-main", "busybox", &busy, false);
+fn a_command_runs_beside_a_busy_job() {
+    let served = Served::start("busy-job");
+    let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
     let (answered, answer) = std::sync::mpsc::channel();
     let env = served.env.clone();
     thread::spawn(move || {
-        for _ in 0..2 {
-            answered.send(run(&env, "", &["true"])).unwrap();
-        }
+        answered.send(run(&env, "", &busy)).unwrap();
+        answered.send(run(&env, "", &["true"])).unwrap();
     });
     let boot = std::time::Duration::from_secs(5);
-    assert_eq!(answer.recv_timeout(boot), Ok(out("", 0)), "the first true");
+    assert_eq!(answer.recv_timeout(boot), Ok(out("", 0)), "starting the busy job");
     let within = std::time::Duration::from_millis(100);
     assert_eq!(answer.recv_timeout(within), Ok(out("", 0)), "true not answered within {within:?}");
     served.stop();
@@ -901,18 +900,16 @@ struct Served {
 
 impl Served {
     fn start(name: &str) -> Served {
-        Served::start_on(name, "busybox", &["true"], false)
+        Served::start_on(name, "busybox", false)
     }
 
     /// Of python, its listeners the host's too at `LISTEN_AT`, as an
     /// environment's are at its address.
     fn listening(name: &str) -> Served {
-        Served::start_on(name, "python", &["true"], true)
+        Served::start_on(name, "python", true)
     }
 
-    /// Of `image`, its own command `cmd` (`true` ends at once; the
-    /// environment lives on).
-    fn start_on(name: &str, image: &str, cmd: &[&str], listening: bool) -> Served {
+    fn start_on(name: &str, image: &str, listening: bool) -> Served {
         let one = FORKING.lock().unwrap_or_else(PoisonError::into_inner);
         // Short: a socket's path has at most 107 bytes.
         let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
@@ -920,7 +917,7 @@ impl Served {
         fs::create_dir_all(dir.join("run")).unwrap();
         let header = Header {
             image: reference(image),
-            run: BootConfig { serve: true, ..test_run(cmd, &[&PATH], "/") },
+            run: BootConfig { serve: true, ..test_run(&[], &[&PATH], "/") },
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }

@@ -117,14 +117,14 @@ any other run, and `pbox replay` replays them without a server
 
 ### Idle behavior, background jobs, and stopping
 
-By default `pbox create` and `picobox.create` start only init. An explicit
-image command runs in the background. The environment accepts commands
-even after that program exits. It needs no placeholder process.
+`pbox create` and `picobox.create` start only init. A command can leave
+a background job running, for example by starting a service in a shell
+and redirecting its standard streams.
 
 Commands execute one at a time in arrival order:
 
 - **Between commands:** Init reads `CONTROL`, gets `-EAGAIN`, and waits in
-  `POLL`. Background jobs (entrypoints, tmux panes, daemons) continue running
+  `POLL`. Background jobs (tmux panes, daemons) continue running
   in real time. If the guest stays idle for 1 s with no command, the host
   reclaims its free memory ([memory.md](memory.md)). `pbox run -i` uses the
   same idle `POLL`.
@@ -195,12 +195,12 @@ user's `HOME`, `HOSTNAME` (`picobox`), and on a terminal `TERM=xterm`.
 - **Foreground (`pbox run`):** Init execs the command directly as pid 1. The
   remainder of `CONTROL` becomes its read-only stdin (writes fail with
   `EBADF`).
-- **Background (`pbox create`):** Init spawns the entrypoint (if any) with
-  stdio redirected to `/dev/null` and enters its command-serving loop.
+- **Server (`pbox create`):** The initial EXEC has no arguments. Init
+  keeps the image defaults and waits for the first command.
 
 ### Serving commands
 
-In background mode, init loops reading `EXEC` messages containing flags (none
+In server mode, init loops reading `EXEC` messages containing flags (none
 or `TERMINAL`), arguments, directory, user, and additional environment
 variables. Fields are NUL-delimited with no shell parsing (an embedded NUL in
 any field is rejected before boot or a later exec with `InvalidInput`).

@@ -11,28 +11,6 @@ use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The command init starts before accepting exec requests.
-#[derive(Default, Deserialize, Serialize)]
-pub enum InitialCommand {
-    #[default]
-    Idle,
-    /// Keep the image entrypoint. Empty arguments use its CMD.
-    Image(Vec<String>),
-    /// Ignore the image entrypoint and CMD.
-    Exec(Vec<String>),
-}
-
-impl InitialCommand {
-    /// Apply an explicit entrypoint before sending the command to the VM.
-    pub fn from_image(mut args: Vec<String>, entrypoint: Option<String>) -> Self {
-        let Some(program) = entrypoint else { return Self::Image(args) };
-        if !program.is_empty() {
-            args.insert(0, program);
-        }
-        Self::Exec(args)
-    }
-}
-
 /// A size as docker's `-m` takes it: bytes, or with b, k, m, or g.
 pub fn memory_size(size: &str) -> Result<u64, String> {
     let digits = size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len());
@@ -47,11 +25,10 @@ pub fn memory_size(size: &str) -> Result<u64, String> {
     n.checked_mul(unit).ok_or_else(|| format!("{size}: too large"))
 }
 
-/// Settings for an environment. By default only init runs.
+/// Settings for an environment. Only init runs until the first exec.
 #[derive(Default, Deserialize, Serialize)]
 pub struct EnvConfig {
     pub image: String,
-    pub command: InitialCommand,
     /// Guest RAM in bytes, rounded up to whole huge pages at boot.
     pub memory: Option<u64>,
     /// Keep guest servers off the host network.

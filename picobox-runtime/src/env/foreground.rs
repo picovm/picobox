@@ -20,6 +20,8 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub struct Foreground {
+    pub args: Vec<String>,
+    pub entrypoint: Option<String>,
     pub stdin: bool,
     pub trace: bool,
     pub stat: Option<counts::Form>,
@@ -37,7 +39,11 @@ impl Foreground {
         let vm = boot(data, image, &header.run, opts.console)?;
         let terminal = Terminal { console: opts.console, stdin: self.stdin };
         let out = start::journal(opts.journal.as_deref())?;
-        let record = start::record(Live::new(terminal), header, out)?;
+        let mut live = Live::new(terminal);
+        if !opts.no_publish {
+            live.net.listen_at = Some(std::net::Ipv4Addr::LOCALHOST);
+        }
+        let record = start::record(live, header, out)?;
         self.run_to_exit(vm, record, started, Recorder::finish)
     }
 

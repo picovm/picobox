@@ -20,7 +20,7 @@ At the same time, the sandbox has to run unmodified images such as SWE-bench ima
 
 Inside the VM, execution is deterministic: one vCPU, cooperative thread switching at system calls, virtual time, and randomness from a fixed seed. Everything the guest receives from outside—stdin, network traffic, and host timestamps—arrives in hypercall responses. Recording those responses in a journal is enough to replay the run bit-for-bit.
 
-`pbox run` ends with its program. `pbox create` creates an **environment**, a VM and its host process serving commands until stopped. The journal belongs to the environment, and a live environment can be branched copy-on-write in milliseconds.
+`pbox run` honors the image entrypoint and ends with its program. `pbox create` skips the entrypoint and starts an idle **environment**, a VM and its host process serving commands until stopped. The journal belongs to the environment, and a live environment can be branched copy-on-write in milliseconds.
 
 Three interfaces cross the system's boundaries:
 
@@ -201,7 +201,7 @@ Picobox shines when a workload needs several of these properties together. If yo
 ### In scope
 
 - **Local daemons** serving clients inside the environment over loopback or Unix sockets (mail servers, `sshd`, local web servers for tests).
-- **Host access to guest TCP listeners.** Each environment and branch has a host loopback address of its own, where its guest's TCP listeners (noVNC, dev servers, Jupyter) are reachable unless it runs with `--no-publish` ([network.md](network.md#loopback-and-host-publishing)).
+- **Host access to guest TCP listeners.** Foreground `run` publishes on `127.0.0.1`. Each created environment and branch has its own loopback address. To keep listeners guest-only, use `--no-publish` ([network.md](network.md#loopback-and-host-publishing)).
 - **Background daemons between commands.** While the environment waits for the next command, daemon timers advance in real time alongside socket polls. With nothing running in the background, the VM sleeps in a single `POLL`.
 
 ### Out of scope

@@ -3,16 +3,11 @@
 
 use picobox::EnvConfig;
 use picobox_client::Request;
-use picobox_runtime::env::{self, Foreground, Saved, ServerMode};
+use picobox_runtime::env::{self, Mode, Saved, ServerMode};
 use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
 use std::{io, process};
-
-pub(super) enum Mode {
-    Serve(ServerMode),
-    Foreground(Foreground),
-}
 
 pub(super) fn serve(
     data: &Path,
@@ -30,10 +25,10 @@ pub(super) fn image(
     data: &Path,
     mut env: EnvConfig,
     vars: &[(&str, &str)],
-    mode: Mode,
+    mut mode: Mode,
 ) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
-    let (image, mut header) = if let Some(plan) = env::plan(data, &mut env)? {
+    let (image, mut header) = if let Some(plan) = env::plan(data, &mut env, &mut mode)? {
         plan
     } else {
         // Pull a missing image or rebuild its files with the current init.
@@ -41,7 +36,7 @@ pub(super) fn image(
         if !status.success() {
             process::exit(status.code().unwrap_or(1));
         }
-        env::plan(data, &mut env)?.ok_or("the image made local is gone")?
+        env::plan(data, &mut env, &mut mode)?.ok_or("the image made local is gone")?
     };
     if header.run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {
         eprintln!("pbox: the image has no command; give one");

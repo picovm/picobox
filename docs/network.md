@@ -10,8 +10,8 @@ host socket in the VMM, letting the host's TCP/IP stack handle the protocols.
   reached as the host reaches it, unfiltered (see [design.md](design.md)'s
   Limits).
 - **Published TCP listeners**: Guest TCP listeners are also bound on the host at
-  the environment's own loopback address (like `docker run -p 127.x.y.z:P:P`
-  for every port), unless `--no-publish` is passed.
+  `127.0.0.1` for foreground runs or the environment's own loopback
+  address for `pbox create`, unless `--no-publish` is passed.
 
 ## Internet sockets (`socket.rs`, `inet.rs`, `picobox-vmm/src/live.rs`)
 
@@ -141,6 +141,9 @@ address):
 
 ### Addresses on the host
 
+Foreground runs share `127.0.0.1`. When a port is occupied, connecting to
+that host port still reaches the previous listener.
+
 Each `pbox create` and each branch claims an unused address in
 `127.0.81.1`–`127.0.255.255` (`reserve_address`), trying first one its
 process's pid picks, so about one bind whatever the environments
@@ -149,8 +152,7 @@ environment process reserves its address by holding a host UDP socket on port
 `65535`, which is released automatically on exit.
 
 Because published listeners bind to the host's loopback, any local user on the
-host can reach them. On shared machines, start environments with `--no-publish`
-(repeating it exits with status `2`) and reach the guest via `exec`.
+host can reach them. On shared machines, use `--no-publish` with `run` or `create` to keep listeners guest-only.
 
 When an environment branches, the copy claims its own host address and
 re-listens on every port the original was listening on before resuming. If a

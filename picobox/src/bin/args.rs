@@ -7,10 +7,10 @@ use std::process;
 pub const USAGE: &str = "usage: pbox <command> (docs/running.md and environments.md say more)
 
 Environments:
-  pbox run [-i] [--entrypoint <cmd>] [-e K=V]... [-w <dir>] [-m <size>]
+  pbox run [-i] [--no-publish] [--entrypoint <cmd>] [-e K=V]... [-w <dir>] [-m <size>]
            [--journal <file>] [--console] [--trace] [--stat[=json]] <image> [args]...
   pbox create [--name <name>] [--no-publish] [-e K=V]... [-w <dir>] [-m <size>]
-              [--journal <file>] [--console] <image> [args]... | --image-cmd <image>
+              [--journal <file>] [--console] <image>
   pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>]
             [--stat[=json]] <name> <cmd>...
   pbox cp <name>:<path> <dest> | pbox cp <src> <name>:<path>

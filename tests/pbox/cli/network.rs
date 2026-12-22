@@ -210,3 +210,31 @@ for _ in range(200):
     assert!(unreachable.starts_with(&why), "{record}");
     assert_eq!(answered, "guest\n");
 }
+
+/// A foreground service is reachable at localhost until it exits.
+#[test]
+fn foreground_listener() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{TcpListener, TcpStream};
+    let addr = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let script = "import socket,sys
+s = socket.socket()
+s.bind(('0.0.0.0', int(sys.argv[1])))
+s.listen()
+print('ready', flush=True)
+s.accept()[0].sendall(b'hello')";
+    let mut child = pbox_command()
+        .args(["run", &reference("python"), "python3", "-c", script, &addr.port().to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map(Owned::new)
+        .unwrap();
+    let mut reply = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut reply).unwrap();
+    assert_eq!(reply, "ready\n");
+    let mut stream = TcpStream::connect(addr).unwrap();
+    reply.clear();
+    stream.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply, "hello");
+    assert!(child.wait_with_output().unwrap().status.success());
+}

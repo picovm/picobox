@@ -73,10 +73,8 @@ pub struct BootConfig {
     pub boot_time_ns: u64,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
-    /// A live environment's (`pbox create`): our init runs `exec` in the
-    /// background, its stdio /dev/null, and serves commands on CONTROL
-    /// (`env/`); else init execs it in its place, its stdin and output
-    /// the run's.
+    /// Serve commands on CONTROL using the initial EXEC's defaults.
+    /// Otherwise init becomes the supplied program.
     pub serve: bool,
 }
 

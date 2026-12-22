@@ -1,6 +1,4 @@
-//! Live environments, as `docker run -d` / `docker exec` make them: our
-//! init serves them (picobox-init, `BootConfig::serve`), running the image's
-//! command in the background, then each command that comes on CONTROL,
+//! Live environments: init serves each command that comes on CONTROL,
 //! one at a time, its output on stdout and stderr and its exit code back
 //! on CONTROL. So the commands and their output are the VM's stdin and
 //! output, journaled like any.
@@ -28,7 +26,7 @@ use picobox_client::is_readable;
 use picobox_client::registry::{self, name_of};
 pub use restore::Saved;
 pub use serve::{Server, serve};
-pub use start::{ServerMode, plan, run};
+pub use start::{Mode, ServerMode, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};

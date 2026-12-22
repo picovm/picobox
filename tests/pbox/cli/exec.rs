@@ -227,24 +227,20 @@ fn exec_t_without_a_tty() {
     assert_eq!(t.status.code(), Some(0));
 }
 
-/// The background entrypoint's variables and a command's, each set once:
+/// A command's variables, each set once:
 /// its own, the environment's it doesn't set (PATH_X sets no PATH), then
 /// Docker's defaults, HOME its own user's.
 #[test]
 fn variables_are_set_once() {
-    let script = "env > /tmp/part; mv /tmp/part /tmp/entry";
-    let set = ["-e", "A=env", "-e", "PATH=/bin"];
-    let env = Stopping::run(&[&set[..], &[&reference("busybox"), "sh", "-c", script]].concat());
+    let env = Stopping::run(&["-e", "A=env", "-e", "PATH=/bin", &reference("busybox")]);
     let sorted = |shown: Output| {
         assert!(shown.status.success(), "{shown:?}");
         let shown = String::from_utf8(shown.stdout).unwrap();
-        let of_the_shell = |var: &&str| var.starts_with("SHLVL=") || var.starts_with("PWD=");
-        let mut vars: Vec<_> = shown.lines().filter(|var| !of_the_shell(var)).collect();
+        let mut vars: Vec<_> = shown.lines().collect();
         vars.sort();
         vars.join(" ")
     };
-    let written = "until [ -e /tmp/entry ]; do sleep 0.01; done; cat /tmp/entry";
-    let entry = sorted(exec_within(10, &env, &["sh", "-c", written]));
+    let entry = sorted(exec_within(10, &env, &["env"]));
     assert_eq!(entry, "A=env HOME=/root HOSTNAME=picobox PATH=/bin");
     let mut command = pbox_command();
     command.args(["exec", "-u", "1000:1000", "-e", "A=own", "-e", "PATH_X=1", &env, "env"]);
@@ -367,31 +363,16 @@ fn modes(terminal: &std::fs::File) -> [libc::tcflag_t; 3] {
     [t.c_iflag, t.c_oflag, t.c_lflag]
 }
 
-/// pid 1 is our init (`/pbox-init`) and an orphan's parent; the image's
-/// command runs in the background, its output dropped, and the environment
-/// lives on after it ends, or when it doesn't exist.
+/// pid 1 is our init (`/pbox-init`) and an orphan's parent.
 #[test]
 fn pid_1_is_our_init() {
-    let name = format!("init-{}", std::process::id());
-    let entrypoint = "echo out; echo err >&2; echo started > /tmp/e";
-    let _env = Stopping::start(&[
-        "create",
-        "--name",
-        &name,
-        &reference("busybox"),
-        "sh",
-        "-c",
-        entrypoint,
-    ]);
+    let env = Stopping::run(&[&reference("busybox")]);
     let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /pbox-init'; \
-        (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
-    let shown = pbox_command().args(["exec", &name, "sh", "-c", script]).output().unwrap();
+        (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5";
+    let shown = exec_within(10, &env, &["sh", "-c", script]);
     let out = String::from_utf8_lossy(&shown.stdout);
-    assert_eq!(out, "/pbox-init\0\n1\nPPid:\t1\nstarted\n");
+    assert_eq!(out, "/pbox-init\0\n1\nPPid:\t1\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
-    let none = Stopping::start(&["create", &reference("busybox"), "nosuch"]);
-    let next = pbox_command().args(["exec", &none, "echo", "next"]).output().unwrap();
-    assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
 }
 
 /// A command whose client hung up is cancelled, its process group

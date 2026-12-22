@@ -24,18 +24,30 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
 
+pub enum Mode {
+    Serve(ServerMode),
+    Foreground(super::Foreground),
+}
+
 /// A planned run's image and header.
 pub(super) type Planned = (Image, Header);
 
 /// Plan a run from local files, or return None if pbox-oci needs to
 /// pull the image or rebuild its layers. An environment may have no command.
 /// Takes the command and working directory only after finding the image.
-pub fn plan(data: &Path, opts: &mut EnvConfig) -> Result<Option<Planned>, Box<dyn Error>> {
+pub fn plan(
+    data: &Path,
+    opts: &mut EnvConfig,
+    mode: &mut Mode,
+) -> Result<Option<Planned>, Box<dyn Error>> {
     let Some(hex) = image::resolve(data, &opts.image)? else { return Ok(None) };
     let manifest = image::read_json(data, &hex)?;
     let Some(image) = Image::open(data, &hex, &manifest)? else { return Ok(None) };
     let config = image::config(data, &manifest)?;
-    let mut run = config.run(std::mem::take(&mut opts.command));
+    let mut run = match mode {
+        Mode::Serve(_) => config.exec(Vec::new()),
+        Mode::Foreground(f) => config.run(std::mem::take(&mut f.args), f.entrypoint.take()),
+    };
     if let Some(dir) = opts.workdir.take() {
         run.exec.cwd = dir;
     }

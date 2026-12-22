@@ -22,7 +22,7 @@ struct Child {
     master: Option<usize>,
 }
 
-/// `pbox create`'s pid 1: the entrypoint (if any) in the background, then each
+/// `pbox create`'s pid 1: each
 /// EXEC's command, its end said on CONTROL, STDIN messages fed to it;
 /// orphans reaped; at CONTROL's end (a stop), the VM's end at once.
 pub fn serve(memory: &mut Memory) -> ! {
@@ -36,14 +36,6 @@ pub fn serve(memory: &mut Memory) -> ! {
     syscall!(__NR_rt_sigaction, SIGCHLD, action.as_ptr(), 0, 8);
     syscall!(__NR_fcntl, CONTROL, F_SETFL, O_NONBLOCK);
     let null = syscall!(__NR_open, c"/dev/null".as_ptr(), O_RDWR | O_CLOEXEC) as usize;
-    if memory.argv[0] != 0 {
-        let user = &memory.entry_user;
-        let defaults = defaults(user, &memory.hostname, false);
-        variables(&mut memory.envp, 0, &memory.base_env, &defaults);
-        let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
-        let (cwd, stdio) = (c"".as_ptr().cast(), Stdio::Null(null));
-        spawn(&Spawn { argv, envp, cwd, stdio, user }, &mut memory.stack);
-    }
     let mut running: Option<Child> = None;
     loop {
         reap(&mut running);

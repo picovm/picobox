@@ -1,9 +1,9 @@
 //! Command-line options for running an image or replaying a journal.
 use super::args::{reference, usage, value};
-use super::launch::{self, Mode};
+use super::launch;
 use super::{pid, stat_form};
-use picobox::{EnvConfig, InitialCommand};
-use picobox_runtime::env::{Foreground, ServerMode};
+use picobox::EnvConfig;
+use picobox_runtime::env::{Foreground, Mode, ServerMode};
 use picobox_runtime::journal;
 use std::error::Error;
 use std::path::Path;
@@ -15,8 +15,6 @@ pub(super) fn run_command(
     mut mode: Mode,
 ) -> Result<(), Box<dyn Error>> {
     let mut env = EnvConfig::default();
-    let mut entrypoint = None;
-    let mut image_cmd = matches!(mode, Mode::Foreground(_));
     let mut vars = Vec::new();
     let mut args = rest.iter().copied();
     env.image = loop {
@@ -25,10 +23,9 @@ pub(super) fn run_command(
             ("-i", Mode::Foreground(f)) => f.stdin = true,
             ("--trace", Mode::Foreground(f)) => f.trace = true,
             (flag, Mode::Foreground(f)) if let Some(form) = stat_form(flag) => f.stat = Some(form),
-            ("--entrypoint", Mode::Foreground(_)) => entrypoint = Some(value(&mut args).into()),
-            ("--image-cmd", Mode::Serve(_)) => image_cmd = true,
+            ("--entrypoint", Mode::Foreground(f)) => f.entrypoint = Some(value(&mut args).into()),
             ("--name", Mode::Serve(_)) => env.name = Some(value(&mut args).into()),
-            ("--no-publish", Mode::Serve(_)) => env.no_publish = true,
+            ("--no-publish", _) => env.no_publish = true,
             ("--end-with", Mode::Serve(start)) => {
                 *start = ServerMode::Child(pid(value(&mut args))?);
             }
@@ -44,9 +41,10 @@ pub(super) fn run_command(
             (image, _) => break reference(image).into(),
         }
     };
-    let args: Vec<_> = args.map(String::from).collect();
-    if image_cmd || !args.is_empty() {
-        env.command = InitialCommand::from_image(args, entrypoint);
+    match &mut mode {
+        Mode::Foreground(f) => f.args = args.map(String::from).collect(),
+        Mode::Serve(_) if args.next().is_some() => usage(),
+        Mode::Serve(_) => {}
     }
     launch::image(data, env, &vars, mode)
 }

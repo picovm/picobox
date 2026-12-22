@@ -44,11 +44,10 @@ A tiny Rust kernel (7.9k lines) and VMM (0.8k) that run unmodified container ima
 
 ### OCI compatibility
 
-`pbox` is a drop-in for `docker run` and pulls unmodified images from Docker
-Hub or any OCI registry:
+`pbox run` pulls unmodified images from Docker Hub or another OCI registry.
+It uses the image's entrypoint and passes along any arguments you supply.
 
 ```console
-$ pbox create --image-cmd selenium/standalone-chrome    # GUI Chrome over noVNC (port 7900)
 $ pbox run python:3-slim python3 -V
 Python 3.15.3
 $ pbox run node:22-slim node -p process.version
@@ -59,6 +58,13 @@ $ pbox run jrottenberg/ffmpeg -version | head -1
 ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers
 $ pbox run alpine/git clone --depth 1 https://github.com/octocat/Hello-World
 Cloning into 'Hello-World'...
+```
+
+For a foreground service, run the image with its default command. Open
+[noVNC](http://127.0.0.1:7900/) on the host while Selenium runs. Make sure port 7900 is free first.
+
+```console
+$ pbox run selenium/standalone-chrome
 ```
 
 ![One picoVM running an Xfce desktop with VS Code, Firefox with JupyterLab, and LibreOffice Calc on Picobox's own kernel](docs/one-picovm.png)
@@ -149,7 +155,7 @@ cargo install --locked --path picobox --target x86_64-unknown-linux-musl   # pbo
 
 | Command | Action |
 |---|---|
-| `pbox create <image>`, `pbox exec <env> <cmd>` | Start a live environment and run commands in it |
+| `pbox create <image>`, `pbox exec <env> <cmd>` | Start an idle environment and execute commands directly |
 | `pbox branch <env>` | Fork a running copy (processes and files) |
 | `pbox snapshot <env>`, `pbox checkpoint <env> <name>`, `pbox snapshot <checkpoint>` | Freeze in memory, save to disk, and restore |
 | `pbox run --journal <file>`, `pbox replay <file>` | Record external inputs and replay offline |

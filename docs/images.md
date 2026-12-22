@@ -202,9 +202,9 @@ them (`Image::open` on run, replay, and restore):
 ### Image configuration
 
 `image::config` reads the image's entrypoint, command, environment, working
-directory, and creation time on the host and passes them in the boot block; the
-kernel never parses OCI config JSON. Our init (`picobox-init`) resolves the
-command on its `PATH`, as Docker does.
+directory, and creation time on the host. Only `pbox run` passes a program
+in the boot block. Init resolves it on its `PATH`. For `pbox create`, init
+waits for commands supplied through `exec`.
 
 Init creates the working directory if it is missing, matching Docker. If
 the path traverses a non-directory or lands on a file or dangling symlink, the

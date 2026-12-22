@@ -16,6 +16,7 @@ use picobox::{Env, Source};
 use picobox_client::Request;
 use picobox_client::registry::if_there;
 use picobox_runtime::counts;
+use picobox_runtime::env::Mode;
 use picobox_runtime::env::ServerMode::{Child, Detached};
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
@@ -59,10 +60,8 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         // Environments
-        ["run", rest @ ..] => {
-            run::run_command(data, rest, launch::Mode::Foreground(Default::default()))
-        }
-        ["create", rest @ ..] => run::run_command(data, rest, launch::Mode::Serve(Detached(None))),
+        ["run", rest @ ..] => run::run_command(data, rest, Mode::Foreground(Default::default())),
+        ["create", rest @ ..] => run::run_command(data, rest, Mode::Serve(Detached(None))),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
         ["stop", name] => Ok(Env::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),

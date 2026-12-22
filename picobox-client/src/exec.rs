@@ -33,7 +33,7 @@ impl Exec {
         Ok(())
     }
 
-    /// Its EXEC: `flags` (an entrypoint's `BACKGROUND`, a command's
+    /// Its EXEC: `flags` (idle init's `BACKGROUND`, a command's
     /// `TERMINAL` and `COUNTED`, or 0), then the command. A client's ask
     /// on the API socket too, which the server puts through to init,
     /// `COUNTED` taken off, as it does the STDIN messages after it (at most
