@@ -115,9 +115,10 @@ The client sends `Stdin::Slices` up to one frame (64 KiB total) with the
 request. A partial write or larger input uses a scoped sender that borrows
 the slices until the command returns. Only a `Stdin::Stream` reader can
 outlive the call because its source may block independently of the VM.
-Each get, put or write uses one exec request. A write sends a little-endian
-`u64` length followed by the file bytes on stdin. The length lets init detect
-a short stream. The client consumes GET replies as a reader, checking the
+GET and PUT use the same EXEC envelope. A plain read or write streams a
+little-endian `u64` length followed by the bytes. A copy in either direction
+starts the stream with a `FileHeader` instead. These lengths let the receiver
+detect short files. The client consumes GET replies as a reader, checking the
 exit status even when a tar ends early. A build
 copy between VMs feeds that reader to the destination's scoped sender.
 The server reuses one buffer for EXEC, stdin and signals. It reads the
@@ -216,18 +217,25 @@ user's `HOME`, `HOSTNAME` (`picobox`), and on a terminal `TERM=xterm`.
 
 ### Serving commands
 
-In server mode, init loops reading `EXEC` messages containing flags (none,
-`TERMINAL` or `GET`), arguments, directory, user, and additional environment
-variables. Fields are NUL-delimited with no shell parsing (an embedded NUL in
-any field is rejected before boot or a later exec with `InvalidInput`).
+In server mode, the first byte of each `EXEC` payload selects a command,
+`GET` or `PUT`. A command can request a `TERMINAL` and carries arguments,
+directory, user and additional environment variables. Strings are
+NUL-delimited with no shell parsing. The client rejects an embedded NUL
+before boot or a later request with `InvalidInput`.
 
-For `GET`, argv holds the path and optionally `file` to require a regular file.
-Init forks a child that reads from the guest filesystem as root relative
-to `/`. It keeps CONTROL and never executes a guest program. It writes each
-output or diagnostic frame to CONTROL in a single write. The server forwards
-these as `o` and `r` replies and ignores ordinary stdout and stderr during GET.
-The child can be killed and reaped like other commands. Replaying a journal
-repeats the read without printing the private response to the terminal.
+A file request chooses content or copy format. It uses the argument
+strings for a path relative to `/` and, for Dockerfile COPY into a
+directory, a basename. A `GET` reads that path as root. A `GET` without a
+path exports the layer tar as the environment's user. A `PUT` writes
+content as that user or unpacks a copy as root.
+
+Init forks a child for each file request. It duplicates CONTROL onto fd 2
+before replacing fd 0 with a pipe for PUT. It never executes a guest
+program. It writes each output or diagnostic frame to CONTROL in a single
+write. The server forwards these as `o` and `r` replies and ignores ordinary
+stdout and stderr during either transfer. The child can be killed and
+reaped like other commands. Replay repeats the request without printing
+its private response to the terminal.
 
 Each ordinary command runs as a `vfork`'d child in its own session and process group:
 

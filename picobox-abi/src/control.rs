@@ -15,9 +15,16 @@ pub const HEAD: usize = 5;
 /// default to. With no arguments, the first starts a command server.
 /// A later command receives stdin in STDIN.
 pub const EXEC: u8 = b'x';
-/// Run init's GET directly (argv: path, optionally `file`). Its output goes over CONTROL, separate
-/// from any background processes still writing stdout and stderr.
+/// File requests share EXEC's envelope, stdin and cancellation.
 pub const GET: u8 = 1;
+pub const PUT: u8 = 4;
+/// In copy format, a FileHeader precedes the bytes or directory tar.
+/// Content format carries only the length and raw bytes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Format {
+    Content = 0,
+    Copy = 8,
+}
 pub const STDOUT: u8 = b'o';
 pub const STDERR: u8 = b'r';
 /// A later command's flag: on a pseudo-terminal, its stdio and controlling

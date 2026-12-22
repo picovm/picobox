@@ -1,11 +1,11 @@
-//! `/pbox-init get <path>` sends a FileHeader and raw file bytes or a
+//! GET in copy format sends a FileHeader and raw file bytes or a
 //! directory tar. `put` consumes the same stream. A file-only request
 //! rejects directories before walking them. The path itself, if a
 //! symlink, is what it leads to (a COPY --from's source, a download's);
 //! symlinks under it stay symlinks. A directory is named `.`, what is in
 //! it by its names under it, and its entry comes again after them, for
 //! the times what went in changed. /proc, /dev and
-//! /sys are skipped, and sockets left out. `changes` writes what
+//! /sys are skipped, and sockets left out. A GET with no path writes what
 //! the run changed instead, from the kernel's /proc/diff, as a layer: a
 //! name gone a whiteout (`.wh.<name>`), names from the root (docs/images.md,
 //! "Building layers"). An error ends the tool, its path and errno on
@@ -17,10 +17,9 @@ use core::cmp::Ordering;
 use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ops::Range;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{HEAD, STDERR, STDOUT, head};
+use picobox_abi::control::{Format, HEAD, STDERR, STDOUT, head};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -36,7 +35,7 @@ const D_TYPE: usize = offset_of!(linux_dirent64, d_type);
 
 struct Dump {
     /// The end of `get <path>`'s path in `path`, whose statx follows a
-    /// symlink; 0 for `changes`.
+    /// symlink; 0 for a layer.
     top: usize,
     /// Where an entry's name starts in `path`.
     start: usize,
@@ -62,34 +61,10 @@ struct Link {
     len: u32,
 }
 
-/// `args`: init's after its name.
-pub fn tool(args: &[*const u8]) -> ! {
-    let mut args = args.iter().map(|&arg| cstr(arg));
-    let (command, path, option) = (args.next(), args.next(), args.next());
-    match (command, path, option, args.next()) {
-        (Some(b"write"), Some(path), None, None) => crate::put::write(path),
-        (Some(b"put"), Some(dest), name, None) => crate::put::put(dest, name),
-        (Some(b"get"), Some(_), None | Some(b"file"), None)
-        | (Some(b"changes"), None, None, None) => {}
-        _ => {
-            say(&[b"usage: /pbox-init get <path> [file] | write <path> | put <dest> [basename] | changes\n"]);
-            exit(2)
-        }
-    }
-    dump(path, option.is_some())
-}
+/// A file child keeps CONTROL here, even while reading a PUT on fd 0.
+pub const REPLY: usize = 2;
 
-// Set only in init's forked reader. Errors deep in a directory walk
-// must travel on the same private channel as the file data.
-static PRIVATE: AtomicBool = AtomicBool::new(false);
-
-pub fn get(path: &[u8], file_only: bool) -> ! {
-    PRIVATE.store(true, Relaxed);
-    check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
-    dump(Some(path), file_only)
-}
-
-fn dump(path: Option<&[u8]>, file_only: bool) -> ! {
+pub fn get(source: Option<(&[u8], Format)>) -> ! {
     let mut dump = Dump {
         top: 0,
         start: 1,
@@ -100,23 +75,27 @@ fn dump(path: Option<&[u8]>, file_only: bool) -> ! {
         names: &mut [],
         named: 0,
     };
-    if let Some(path) = path {
+    if let Some((path, format)) = source {
         let end = dump.set_path(path);
         dump.top = end;
         let x = dump.statx(end);
         let kind = x.stx_mode as u32 & S_IFMT;
-        if file_only && kind != S_IFREG {
-            report(&[path, b": not a file\n"]);
-            exit(1)
+        if format == Format::Content {
+            if kind != S_IFREG {
+                report(&[path, b": not a file\n"]);
+                exit(1)
+            }
+            dump.out.put(&x.stx_size.to_le_bytes());
+        } else {
+            let file = picobox_abi::control::FileHeader {
+                size: x.stx_size,
+                mode: x.stx_mode.into(),
+                uid: x.stx_uid,
+                gid: x.stx_gid,
+                mtime: x.stx_mtime.tv_sec.max(0) as u64,
+            };
+            dump.out.put(&file.encode());
         }
-        let file = picobox_abi::control::FileHeader {
-            size: x.stx_size,
-            mode: x.stx_mode.into(),
-            uid: x.stx_uid,
-            gid: x.stx_gid,
-            mtime: x.stx_mtime.tv_sec.max(0) as u64,
-        };
-        dump.out.put(&file.encode());
         if kind == S_IFREG {
             dump.copy(end, x.stx_size);
             dump.out.flush();
@@ -487,7 +466,7 @@ fn sort(items: &mut [u32], less: impl Fn(u32, u32) -> bool) {
     }
 }
 
-/// A single CONTROL frame, or plain bytes when invoked as a command.
+/// A single CONTROL frame.
 struct Out {
     kind: u8,
     bytes: [u8; 1 << 16],
@@ -512,30 +491,15 @@ impl Out {
     }
 
     fn flush(&mut self) {
-        if PRIVATE.load(Relaxed) {
-            self.bytes[..HEAD].copy_from_slice(&head(self.kind, self.used - HEAD));
-            if write_all(CONTROL, &self.bytes[..self.used]).is_err() {
-                exit(1)
-            }
-        } else {
-            write_or_fail(1, b"stdout", &self.bytes[HEAD..self.used]);
+        self.bytes[..HEAD].copy_from_slice(&head(self.kind, self.used - HEAD));
+        if write_all(REPLY, &self.bytes[..self.used]).is_err() {
+            exit(1)
         }
         self.used = HEAD;
     }
 }
 
-/// `bytes` to `fd` (`name`): a write that fails ends the tool, so no
-/// stream is cut short unsaid.
-pub fn write_or_fail(fd: usize, name: &[u8], bytes: &[u8]) {
-    if let Err(e) = write_all(fd, bytes) {
-        fail(name, e)
-    }
-}
-
 fn report(parts: &[&[u8]]) {
-    if !PRIVATE.load(Relaxed) {
-        return say(parts);
-    }
     let mut err = Out::new(STDERR);
     for part in parts {
         err.put(part);

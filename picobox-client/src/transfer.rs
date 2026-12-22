@@ -1,11 +1,11 @@
 //! Init's put and get share one stream (FileHeader, then a file or
 //! a directory tar). copy_to pipes them together. The guest needs no
 //! image tools. All input travels through exec so replay sees it too.
-//! The changes tool always emits an OCI layer tar.
+//! A GET without a path emits an OCI layer tar.
 
 use super::{Env, ExecOptions, Exited, Stdin};
 use crate::Exec;
-use picobox_abi::control::{FileHeader, GET, MOST_STDIN};
+use picobox_abi::control::{FileHeader, Format, GET, MOST_STDIN, PUT};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -17,11 +17,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use tar::{Archive, Builder, EntryType, Header};
 
 impl Env {
-    /// What this environment's run changed (init's `changes`): a
+    /// What this environment's run changed: a
     /// layer's tar of each entry it changed and a whiteout for each name
     /// gone, to `out`.
     pub fn changed(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
-        self.tool(command("", "changes", &[]), None, out).map(drop)
+        self.get(&[], Format::Copy, |input| {
+            io::copy(input, out)?;
+            Ok(())
+        })
     }
 
     /// Copy to exactly `path`, following guest symlinks and merging
@@ -41,7 +44,7 @@ impl Env {
                 Content::BuildFile(bytes) => {
                     let header = head(bytes.len() as u64);
                     let name = name.to_str().ok_or("invalid COPY basename")?;
-                    return self.put(&[path, name], Stdin::Slices(&[&header, bytes]));
+                    return self.put(&[path, name], Format::Copy, Stdin::Slices(&[&header, bytes]));
                 }
                 Content::File(source) => source,
                 _ => return Err("source changed during upload".into()),
@@ -52,10 +55,10 @@ impl Env {
             if size <= (MOST_STDIN - header.len()) as u64 {
                 let mut data = vec![0; size as usize];
                 file.read_exact(&mut data)?;
-                return self.put(&[path], Stdin::Slices(&[&header, &data]));
+                return self.put(&[path], Format::Copy, Stdin::Slices(&[&header, &data]));
             }
             let stream = io::Cursor::new(header).chain(file.take(size));
-            return self.put(&[path], Stdin::Stream(Box::new(stream)));
+            return self.put(&[path], Format::Copy, Stdin::Stream(Box::new(stream)));
         }
         let (tar, mut out) = io::pipe()?;
         // Made as it is sent, so no second copy of the files is held. A
@@ -65,7 +68,7 @@ impl Env {
             out.write_all(&tree.encode())?;
             write_tar(&entries, true, out)
         })?;
-        let at = self.put(&[path], Stdin::Stream(Box::new(tar)));
+        let at = self.put(&[path], Format::Copy, Stdin::Stream(Box::new(tar)));
         // `put` may exit before it has read the tar's last block. Any
         // other error left the tar short, though the crate still ends it.
         match made.join().unwrap() {
@@ -81,22 +84,23 @@ impl Env {
     /// links, using the source basename if the target is a directory.
     pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap();
-        self.get(&[path], |input| other.put(&[dest, name], Stdin::Transfer(input)))
+        self.get(&[path], Format::Copy, |input| {
+            other.put(&[dest, name], Format::Copy, Stdin::Transfer(input))
+        })
     }
 
     /// The environment's `path` copied out to the host's `local` (`get
     /// <path>`, then `receive`): a file as the file `local`, a directory's
     /// contents into the directory `local`, made if missing.
     pub fn download(&self, path: &str, local: &Path) -> Result<(), Box<dyn Error>> {
-        self.get(&[path], |input| receive(input, local))
+        self.get(&[path], Format::Copy, |input| receive(input, local))
     }
 
     /// Create or truncate `path` as the environment's user, following
     /// symlinks. Its parent must exist. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
         let size = (data.len() as u64).to_le_bytes();
-        let input = Stdin::Slices(&[&size, data]);
-        self.tool(command("", "write", &[path]), Some(input), &mut io::sink())
+        self.put(&[path], Format::Content, Stdin::Slices(&[&size, data]))
     }
 
     /// Read a regular file by its reported size, following symlinks.
@@ -119,10 +123,12 @@ impl Env {
         if ["/proc/", "/sys/"].iter().any(|kernel| path.starts_with(kernel)) {
             return Err(format!("{path}: the kernel's, read it with the image's cat").into());
         }
-        self.get(&[path, "file"], |input| {
-            let head = read_header(input)?;
-            let mut file = input.take(head.size);
-            let result = read(head.size as usize, &mut file);
+        self.get(&[path], Format::Content, |input| {
+            let mut size = [0; 8];
+            input.read_exact(&mut size)?;
+            let size = u64::from_le_bytes(size);
+            let mut file = input.take(size);
+            let result = read(size as usize, &mut file);
             if file.limit() != 0 || input.read(&mut [0])? != 0 {
                 return Err("read size mismatch".into());
             }
@@ -130,19 +136,28 @@ impl Env {
         })
     }
 
-    /// Use the numeric uid even in images without /etc/passwd.
-    fn put(&self, args: &[&str], input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
-        self.tool(command("0", "put", args), Some(input), &mut io::sink())
+    fn put(&self, args: &[&str], format: Format, input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
+        let request = file_request(args);
+        let options = ExecOptions { stdin: Some(input), ..ExecOptions::default() };
+        let mut err = Vec::new();
+        let ran = self.run(&request, options, PUT | format as u8, |mut replies| {
+            while replies.stdout(&mut err)?.is_some() {}
+            Ok(replies.exit.take().unwrap())
+        })?;
+        match ran {
+            Exited { code: 0, index, .. } => Ok(index),
+            Exited { code, .. } => Err(failed("put", code, &err).into()),
+        }
     }
 
     fn get<T>(
         &self,
         args: &[&str],
+        format: Format,
         read: impl FnOnce(&mut Input) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        let argv = args.iter().map(|s| s.to_string()).collect();
-        let request = Exec { argv, ..Exec::default() };
-        let replies = self.run(&request, ExecOptions::default(), GET, Ok)?;
+        let request = file_request(args);
+        let replies = self.run(&request, ExecOptions::default(), GET | format as u8, Ok)?;
         let mut input = Input { replies, chunk: io::Cursor::default(), err: Vec::new() };
         let result = read(&mut input);
         // A tar reader can stop before the last padding. Still wait for exit.
@@ -156,28 +171,12 @@ impl Env {
         }
         result
     }
-
-    /// Init's tool with `stdin` as input,
-    /// to `out`: the journal's index after it.
-    fn tool(
-        &self,
-        command: Exec,
-        stdin: Option<Stdin<'_>>,
-        out: &mut dyn Write,
-    ) -> Result<u64, Box<dyn Error>> {
-        let mut err = Vec::new();
-        let options = ExecOptions { stdin, ..ExecOptions::default() };
-        match self.exec(&command, options, out, &mut err)? {
-            Exited { code: 0, index, .. } => Ok(index),
-            Exited { code, .. } => Err(failed(&command.argv[1], code, &err).into()),
-        }
-    }
 }
 
-fn command(user: &str, tool: &str, args: &[&str]) -> Exec {
-    let init = format!("/{}", picobox_abi::INIT_NAME);
-    let argv = [init, tool.into()].into_iter().chain(args.iter().map(|s| s.to_string())).collect();
-    Exec { cwd: "/".into(), user: user.into(), argv, env: Vec::new() }
+/// The arguments are a path and optional COPY basename, or none for a layer.
+fn file_request(args: &[&str]) -> Exec {
+    let argv = args.iter().map(|s| s.to_string()).collect();
+    Exec { argv, ..Exec::default() }
 }
 
 /// The stdout of a running GET, consumed one exec message at a time.

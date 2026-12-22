@@ -3,7 +3,9 @@
 //! (`FORKING`): a branch forks the process.
 
 use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
-use picobox_abi::control::{EXEC, FLAGS, FileHeader, HEAD, STDIN, head, payload_len};
+use picobox_abi::control::{
+    self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, STDIN, head, payload_len,
+};
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Endpoint;
 use picobox_runtime::journal::{self, Header};
@@ -1028,7 +1030,7 @@ fn out(s: &str, code: i32) -> (String, i32) {
     (s.to_string(), code)
 }
 
-/// `/pbox-init get <path>`, run as a command, writes the tree whole as
+/// GET in copy format writes the tree whole as
 /// a tar (picobox-init's tar.rs), the directory `.` and what is in it by
 /// its names under it, each directory again after what is in it: modes, owners,
 /// times, hard links, symlinks, a fifo, an empty directory, a file past
@@ -1045,7 +1047,7 @@ fn get_writes_a_directory_tar() {
          && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
     );
     assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
-    let (tar, errors, code) = dumped(env, &["get", "/d"]);
+    let (tar, errors, code) = transfer(&served, GET | Format::Copy as u8, "/d", &[]);
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
@@ -1108,7 +1110,7 @@ fn a_tree_goes_in_and_out_the_same() {
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
     // Reject the directory before sending any of its contents.
-    let (out, errors, code) = dumped(env, &["get", "/up", "file"]);
+    let (out, errors, code) = transfer(&served, GET, "/up", &[]);
     assert!(out.is_empty());
     assert_eq!(code, 1);
     assert_eq!(errors, b"/up: not a file\n");
@@ -1179,25 +1181,47 @@ fn kind(header: &tar::Header) -> char {
     }
 }
 
-/// `/pbox-init put` fails a tar cut short (EIO) rather than ending as if
+/// The writer yields while init feeds its pipe. A job logging in those
+/// gaps must not contribute to the PUT diagnostic or to the layer tar.
+#[test]
+fn background_logs_stay_out_of_put_and_layer_export() {
+    let served = Served::start("private");
+    let env = &served.env;
+    let log = "(while sleep 0.001; do echo log; echo noise >&2; done) &";
+    assert_eq!(run(env, "", &["sh", "-c", log]).1, 0);
+    let size = 8u64 << 20;
+    let mut input = (size + 1).to_le_bytes().to_vec();
+    input.resize(8 + size as usize, 0);
+    let (out, err, code) = transfer(&served, PUT, "/artifact", &input);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert_eq!(err, b"/pbox-init: stdin: errno 5\n");
+    let layer = served.dir.join("layer");
+    env.changed(&mut File::create(&layer).unwrap()).unwrap();
+    let tar = fs::read(layer).unwrap();
+    assert_eq!(entries(&tar)[0].3, input[8..]);
+    served.stop();
+}
+
+/// PUT fails a tar cut short (EIO) rather than ending as if
 /// it were whole, and a name past a path's 4,096 bytes, its NUL too
 /// (ENAMETOOLONG).
 #[test]
 fn put_fails_a_stream_cut_short() {
     let served = Served::start("put-cut");
-    let put = ["/pbox-init", "put", "/up"];
+    // Reopening the private reply channel would send unframed bytes to init's host.
+    assert!(served.env.write("/proc/self/fd/2", b"").is_err());
+    let put = PUT | Format::Copy as u8;
     let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
-    let write = ["/pbox-init", "write", "/file"];
-    let (out, err, code) = streams(&served.env, "", &write, &1u64.to_le_bytes());
-    assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
-    let (out, err, code) = streams(&served.env, "", &put, &[b'f'; 10]);
-    assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
+    let (out, err, code) = transfer(&served, PUT, "/file", &1u64.to_le_bytes());
+    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), cut);
+    let (out, err, code) = transfer(&served, put, "/up", &[b'f'; 10]);
+    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), cut);
     let file = FileHeader { mode: libc::S_IFREG, size: 2, ..FileHeader::default() };
     let mut input = file.encode().to_vec();
     input.push(b'x');
-    let (out, err, code) = streams(&served.env, "", &put, &input);
-    assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
-    let put = ["/pbox-init", "put", "/tree"];
+    let (out, err, code) = transfer(&served, put, "/up", &input);
+    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), cut);
     let mut long = tar::Header::new_gnu();
     long.set_entry_type(tar::EntryType::GNULongName);
     long.set_size(4097);
@@ -1208,8 +1232,8 @@ fn put_fails_a_stream_cut_short() {
     input.extend([b'n'; 4097]);
     input.resize(input.len().next_multiple_of(512), 0);
     let too_long = (String::new(), "/pbox-init: stdin: errno 36\n".to_string(), 1);
-    let (out, err, code) = streams(&served.env, "", &put, &input);
-    assert_eq!((String::from_utf8(out).unwrap(), err, code), too_long);
+    let (out, err, code) = transfer(&served, put, "/tree", &input);
+    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), too_long);
     served.stop();
 }
 
@@ -1236,11 +1260,12 @@ fn changes_writes_the_layer() {
     let (nlink, code) = run(env, "", &["sh", "-c", change]);
     assert_eq!(code, 0, "{nlink}");
     let nlink: usize = nlink.trim().parse().unwrap();
-    let (tar, errors, code) = dumped(env, &["changes"]);
-    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&errors));
+    let layer = served.dir.join("layer");
+    env.changed(&mut File::create(&layer).unwrap()).unwrap();
+    let tar = fs::read(layer).unwrap();
     // /dev is the kernel's, left out of the changes, but `get <path>`
     // still writes a regular file there without tar framing.
-    let (shm, _, _) = dumped(env, &["get", "/dev/shm/x"]);
+    let (shm, _, _) = transfer(&served, GET | Format::Copy as u8, "/dev/shm/x", &[]);
     let head = FileHeader::decode(shm[..FileHeader::LEN].try_into().unwrap());
     assert_eq!(head.size, 2);
     assert_eq!(&shm[FileHeader::LEN..], b"s\n");
@@ -1296,10 +1321,29 @@ fn changes_writes_the_layer() {
     assert!(bin.contains(&"h bin/sh -> aa/h".to_string()), "{bin:?}");
 }
 
-/// `/pbox-init` with `args`: its output, its errors, and its code.
-fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
-    let dump = exec(&[&["/pbox-init"], args].concat());
+/// Exercise the wire stream directly, including deliberately short PUTs.
+fn transfer(served: &Served, flags: u8, path: &str, data: &[u8]) -> (Vec<u8>, Vec<u8>, i32) {
+    let mut s = std::os::unix::net::UnixStream::connect(served.dir.join("run/env.sock")).unwrap();
+    let mut msg = exec(&[path]).message(flags);
+    for data in data.chunks(control::MOST_STDIN) {
+        msg.extend(head(STDIN, data.len()));
+        msg.extend(data);
+    }
+    msg.extend(head(STDIN, 0));
+    s.write_all(&msg).unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let ran = env.exec(&dump, ExecOptions::default(), &mut out, &mut err).unwrap();
-    (out, err, ran.code)
+    loop {
+        let mut head = [0; HEAD];
+        s.read_exact(&mut head).unwrap();
+        let mut bytes = vec![0; payload_len(&head)];
+        s.read_exact(&mut bytes).unwrap();
+        match head[0] {
+            control::STDOUT => out.extend(bytes),
+            control::STDERR => err.extend(bytes),
+            control::EXITED => {
+                return (out, err, i32::from_le_bytes(bytes[..4].try_into().unwrap()));
+            }
+            other => panic!("unexpected reply {other}"),
+        }
+    }
 }

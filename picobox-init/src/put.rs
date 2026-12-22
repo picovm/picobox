@@ -1,9 +1,9 @@
-//! `/pbox-init put <dest>` receives one file or directory tar on stdin.
+//! PUT receives one file or directory tar on stdin.
 //! Only Dockerfile COPY supplies a basename for a directory destination.
 //! Directory copies merge contents and keep the destination's metadata.
 //! File ownership, mode and mtime apply equally to raw and tar entries.
 
-use crate::dump::{PATH_MAX, check, fail, write_or_fail};
+use crate::dump::{PATH_MAX, check, fail};
 use crate::sys::*;
 use crate::tar::{self, *};
 use linux_raw_sys::errno::*;
@@ -21,11 +21,21 @@ pub fn write(path: &[u8]) -> ! {
 }
 
 fn copy(fd: usize, name: &[u8], len: u64, data: &mut [u8]) {
+    // A path may reopen a boot socket through /proc/self/fd, including
+    // the reply channel. Never send unframed bytes there.
+    // SAFETY: stat contains only integers.
+    let mut st: stat = unsafe { core::mem::zeroed() };
+    check(name, syscall!(__NR_fstat, fd, &raw mut st));
+    if st.st_mode & S_IFMT == S_IFSOCK {
+        fail(name, ENXIO)
+    }
     let mut left = len;
     while left > 0 {
         let n = left.min(data.len() as u64) as usize;
         read_exact(&mut data[..n]);
-        write_or_fail(fd, name, &data[..n]);
+        if let Err(e) = write_all(fd, &data[..n]) {
+            fail(name, e)
+        }
         left -= n as u64;
     }
 }

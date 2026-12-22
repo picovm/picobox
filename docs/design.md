@@ -28,7 +28,7 @@ Three interfaces cross the system's boundaries:
 - **The VM API** ([environments.md](environments.md)) uses each server's Unix socket for `branch`, `snapshot`, `save`, `stop`, and `exec`.
 - **The exec protocol** (`picobox-abi`'s `control`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
-The VM socket and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so `exec` messages pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
+The VM socket and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so commands and file requests pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
 
 ## The one cut: self-contained in-memory state
 
@@ -240,4 +240,4 @@ Programs can expect:
 - **Secrets are journaled.** Journals record all commands, `exec -e` environment variables (including API keys), and network responses.
 - **Unfiltered host network egress.** The VMM dials guest-requested addresses directly on host sockets as `pbox`'s user. The guest can reach the internet, host non-loopback services (such as Docker's `172.17.0.1` bridge or the LAN), and cloud metadata (`169.254.169.254`), just like an unfirewalled Docker container. Guest `127.0.0.1` stays inside the guest kernel, though a compromised guest kernel could still request host loopback from the VMM. When running untrusted code, restrict egress with a network namespace or host firewall rules.
 - **Unconfined VMM.** The VMM has no seccomp filter or jail and runs with all privileges of `pbox`'s user. Confine that user on the host when running untrusted workloads.
-- **Forged command output.** A background process left behind by an earlier command and still holding stdout can write into a later command's output. Picobox sends exit codes and GET responses over `CONTROL`, which programs cannot open ([environments.md](environments.md)).
+- **Forged command output.** A background process left behind by an earlier command and still holding stdout can write into a later command's output. Picobox sends exit codes, GET responses and PUT diagnostics over `CONTROL`, which programs cannot open ([environments.md](environments.md)).

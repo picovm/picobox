@@ -151,9 +151,9 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     let Some(command) = Command::read(&memory.exec[..len]) else {
         return exited(126);
     };
-    let get = command.flags & GET != 0;
+    let flags = command.flags;
     let argc = command.argc;
-    let terminal = command.flags & TERMINAL != 0;
+    let terminal = flags & TERMINAL != 0;
     let envc = command.envc;
     // More strings than an exec takes (E2BIG): `envp` has room for that
     // many of its own, as many of the environment's, and the defaults.
@@ -163,21 +163,8 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     let Some((cwd, user)) = parse(command, &mut memory.argv, &mut memory.envp) else {
         return exited(126);
     };
-    if get {
-        // A cancellable child, with no exec and no CONTROL fd passed to guest code.
-        if !matches!(argc, 1 | 2) {
-            return exited(126);
-        }
-        let pid = syscall!(__NR_fork);
-        if pid < 0 {
-            return exited(126);
-        }
-        if pid == 0 {
-            syscall!(__NR_setsid);
-            let path = cstr(memory.argv[0] as *const u8);
-            crate::dump::get(path, argc == 2);
-        }
-        return Some(Child { pid, stdin: None, feeding: 0..0, master: None });
+    if flags & (GET | PUT) != 0 {
+        return transfer(flags, &memory.argv[..argc], &memory.entry_user);
     }
     // Its user, if it names one, else the entrypoint's.
     let user = if user.is_empty() {
@@ -212,13 +199,66 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     if let Some(fd) = theirs {
         close(fd);
     }
-    let mut command = Child { pid, stdin, feeding: 0..0, master };
-    if command.pid < 0 {
-        end_input(&mut command);
-        end_terminal(&mut command);
-        return exited(126);
+    Child::new(pid, stdin, master)
+}
+
+impl Child {
+    fn new(pid: isize, stdin: Option<usize>, master: Option<usize>) -> Option<Self> {
+        let mut command = Child { pid, stdin, feeding: 0..0, master };
+        if command.pid < 0 {
+            end_input(&mut command);
+            end_terminal(&mut command);
+            return exited(126);
+        }
+        Some(command)
     }
-    Some(command)
+}
+
+/// File children never exec. Both reply on a dup of CONTROL.
+/// PUT takes its stdin pipe in place of fd 0 and closes the writer
+/// so it sees EOF on a short transfer.
+#[optimize(size)]
+fn transfer(flags: u8, args: &[usize], user: &crate::user::User) -> Option<Child> {
+    let pipe = if flags & GET == 0 {
+        if args.is_empty() {
+            return exited(126);
+        }
+        let Some(ends) = stdin_pipe() else { return exited(126) };
+        Some(ends)
+    } else {
+        None
+    };
+    let pid = syscall!(__NR_fork);
+    if pid == 0 {
+        syscall!(__NR_setsid);
+        syscall!(__NR_dup2, CONTROL, crate::dump::REPLY);
+        crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
+        let Some(&path) = args.first() else {
+            user.take();
+            crate::dump::get(None)
+        };
+        let path = cstr(path as *const u8);
+        let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
+        let Some([read, write]) = pipe else { crate::dump::get(Some((path, format))) };
+        close(write);
+        syscall!(__NR_dup2, read, CONTROL);
+        close(read);
+        match format {
+            Format::Content => {
+                user.take();
+                crate::put::write(path)
+            }
+            Format::Copy => {
+                let name = args.get(1).map(|&p| cstr(p as *const u8));
+                crate::put::put(path, name)
+            }
+        }
+    }
+    let stdin = pipe.map(|[read, write]| {
+        close(read);
+        write
+    });
+    Child::new(pid, stdin, None)
 }
 
 /// A pipe for a command's stdin, its ends: the read end blocking, as a

@@ -58,7 +58,7 @@ impl Exec {
         Ok(())
     }
 
-    /// Its EXEC: flags (`TERMINAL`, `COUNTED` or init's `GET`), then the
+    /// Its EXEC: flags (a terminal, counts, or a file request), then the
     /// command. The server forwards this request from the API socket to
     /// init with `COUNTED` removed, followed by the STDIN messages (at
     /// most `MOST_STDIN` bytes each, an empty one last).

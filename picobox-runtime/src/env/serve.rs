@@ -9,7 +9,7 @@ use crate::live::{HostIo, Input, Live, epoll_of};
 use crate::record::Recorder;
 use picobox_abi::Channel;
 use picobox_abi::control::{
-    GET, HEAD, MOST_STDIN, SIGNAL, STDERR, STDIN, STDOUT, head, payload_len,
+    GET, HEAD, MOST_STDIN, PUT, SIGNAL, STDERR, STDIN, STDOUT, head, payload_len,
 };
 use picobox_client::protocol::{self, is_readable, message, read_message, reply, request};
 use picobox_vmm::{Ran, Vm};
@@ -192,9 +192,9 @@ impl Server {
                     // from here until its EXITED.
                     let open = || counts::timed_counter().ok();
                     let counter = counted.then(open);
-                    let get = payload.first().is_some_and(|b| b & GET != 0);
+                    let transfer = payload.first().is_some_and(|b| b & (GET | PUT) != 0);
                     self.command =
-                        Command::For { client, get, writing: true, feeding: false, counter };
+                        Command::For { client, transfer, writing: true, feeding: false, counter };
                     // Its watch failed (no memory for it): the client let
                     // go, as one cut short, and the guest runs on.
                     if self.watch(libc::EPOLL_CTL_ADD).is_err() {
@@ -378,7 +378,7 @@ enum Command {
     /// host has them, read at its end.
     For {
         client: UnixStream,
-        get: bool,
+        transfer: bool,
         writing: bool,
         feeding: bool,
         counter: Option<Option<TimedCounter>>,
@@ -395,7 +395,7 @@ impl HostIo for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.console) {
             (Channel::STDOUT | Channel::STDERR, _)
-                if matches!(self.command, Command::For { get: true, .. }) => {}
+                if matches!(self.command, Command::For { transfer: true, .. }) => {}
             (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
             (Channel::CONTROL, _) => match bytes.split_first_chunk::<HEAD>() {
