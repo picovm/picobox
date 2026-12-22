@@ -10,6 +10,26 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::control::FileHeader;
 
+/// Like shell redirection. The length catches a pipe cut short.
+pub fn write(path: &[u8]) -> ! {
+    let mut size = [0; 8];
+    read_exact(&mut size);
+    let flags = O_WRONLY | O_CREAT | O_TRUNC;
+    let fd = check(path, syscall!(__NR_open, path.as_ptr(), flags, 0o666)) as usize;
+    copy(fd, path, u64::from_le_bytes(size), &mut [0; 1 << 16]);
+    exit(0)
+}
+
+fn copy(fd: usize, name: &[u8], len: u64, data: &mut [u8]) {
+    let mut left = len;
+    while left > 0 {
+        let n = left.min(data.len() as u64) as usize;
+        read_exact(&mut data[..n]);
+        write_or_fail(fd, name, &data[..n]);
+        left -= n as u64;
+    }
+}
+
 #[optimize(size)]
 pub fn put(dest: &[u8], basename: Option<&[u8]>) -> ! {
     let mut bytes = [0; FileHeader::LEN];
@@ -57,13 +77,7 @@ pub fn put(dest: &[u8], basename: Option<&[u8]>) -> ! {
                 // set-id bits a chown clears).
                 check(name, syscall!(__NR_fchown, fd, uid, gid));
                 check(name, syscall!(__NR_fchmod, fd, mode));
-                let mut left = head.size;
-                while left > 0 {
-                    let n = left.min(data.len() as u64) as usize;
-                    read_exact(&mut data[..n]);
-                    write_or_fail(fd, name, &data[..n]);
-                    left -= n as u64;
-                }
+                copy(fd, name, head.size, &mut data);
                 if !single {
                     read_exact(&mut data[..padding(head.size)]);
                 }

@@ -67,11 +67,12 @@ pub fn tool(args: &[*const u8]) -> ! {
     let mut args = args.iter().map(|&arg| cstr(arg));
     let (command, path, option) = (args.next(), args.next(), args.next());
     match (command, path, option, args.next()) {
+        (Some(b"write"), Some(path), None, None) => crate::put::write(path),
         (Some(b"put"), Some(dest), name, None) => crate::put::put(dest, name),
         (Some(b"get"), Some(_), None | Some(b"file"), None)
         | (Some(b"changes"), None, None, None) => {}
         _ => {
-            say(&[b"usage: /pbox-init get <path> [file] | put <dest> [basename] | changes\n"]);
+            say(&[b"usage: /pbox-init get <path> [file] | write <path> | put <dest> [basename] | changes\n"]);
             exit(2)
         }
     }

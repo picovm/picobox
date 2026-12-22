@@ -1187,6 +1187,9 @@ fn put_fails_a_stream_cut_short() {
     let served = Served::start("put-cut");
     let put = ["/pbox-init", "put", "/up"];
     let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
+    let write = ["/pbox-init", "write", "/file"];
+    let (out, err, code) = streams(&served.env, "", &write, &1u64.to_le_bytes());
+    assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
     let (out, err, code) = streams(&served.env, "", &put, &[b'f'; 10]);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
     let file = FileHeader { mode: libc::S_IFREG, size: 2, ..FileHeader::default() };

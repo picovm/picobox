@@ -1090,6 +1090,22 @@ fn a_named_user_has_its_home_and_group() {
     assert_eq!(exec(&["--user", "alice:extra"], "id -u; id -g"), "1001\n1003\n");
     assert_eq!(exec(&["-u", "1001"], "id -g; echo $HOME"), "1002\n/home/alice\n");
     assert_eq!(exec(&["-u", "1000:1000"], "id -u; id -g; echo $HOME"), "1000\n1000\n/\n");
+    env.write("/tmp/script", b"old contents").unwrap();
+    assert_eq!(exec(&[], "stat -c '%u:%g %a' /tmp/script"), "1001:1002 644\n");
+    let setup = "cd /tmp && chown 0:1002 script && chmod 775 script \
+                 && ln script alias && ln -s script link";
+    exec(&["-u", "root"], setup);
+    env.write("/tmp/link", b"new").unwrap();
+    assert_eq!(env.read("/tmp/alias").unwrap(), b"new");
+    assert_eq!(exec(&[], "stat -c '%u:%g %a' /tmp/script"), "0:1002 775\n");
+    // Move guest time ahead of both the previous write and the host.
+    let seconds = |cmd| exec(&[], cmd).trim().parse::<u64>().unwrap();
+    let before = seconds("sleep 2 && date +%s");
+    env.write("/tmp/script", b"").unwrap();
+    assert_eq!(env.read("/tmp/alias").unwrap(), b"");
+    let mtime = seconds("stat -c %Y /tmp/script");
+    let after = seconds("date +%s");
+    assert!(before <= mtime && mtime <= after);
 }
 
 /// A user or group no file names fails, as docker's: `pbox run`'s start

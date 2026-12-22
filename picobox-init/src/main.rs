@@ -7,6 +7,7 @@
 //! own, so a job a command left reads none of the next one's. Here the
 //! start; spawn.rs a command's process, user.rs its ids, dump.rs the tools.
 
+#![feature(int_from_ascii)]
 #![no_std]
 #![no_main]
 

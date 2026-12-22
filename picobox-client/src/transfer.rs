@@ -91,13 +91,12 @@ impl Env {
         self.get(&[path], |input| receive(input, local))
     }
 
-    /// Replace exactly `path`, following symlinks. Root-owned, mode
-    /// 0644 and the current host mtime. Return the journal index.
+    /// Create or truncate `path` as the environment's user, following
+    /// symlinks. Its parent must exist. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
-        file_dest(path)?;
-        let mtime = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
-        let head = file_header(0o644, mtime, data.len() as u64);
-        self.put(&[path], Stdin::Slices(&[&head, data]))
+        let size = (data.len() as u64).to_le_bytes();
+        let input = Stdin::Slices(&[&size, data]);
+        self.tool(command("", "write", &[path]), Some(input), &mut io::sink())
     }
 
     /// Read a regular file by its reported size, following symlinks.

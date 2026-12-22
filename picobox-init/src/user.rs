@@ -102,9 +102,8 @@ fn entry<'a>(
 /// A decimal id, digits alone, at most runc's 2^31 - 1 (setuid would
 /// take 2^32 - 1 as -1, no change: root).
 fn number(digits: &[u8]) -> Option<usize> {
-    if !digits.iter().all(u8::is_ascii_digit) {
+    if !digits.first()?.is_ascii_digit() {
         return None;
     }
-    let text = core::str::from_utf8(digits).ok()?;
-    text.parse::<i32>().ok().map(|n| n as usize)
+    i32::from_ascii_bytes(digits).ok().map(|n| n as usize)
 }

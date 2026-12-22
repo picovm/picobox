@@ -811,13 +811,20 @@ with picobox.create(image) as env:
     except NotADirectoryError as e:
         assert "/pbox-init: /up/a: errno 20" in str(e), e
     data = bytes(range(256)) * 3
-    env.write("/w/bytes", b"longer than what replaces it")
-    env.write("/w/bytes", data)  # in a directory made, a file there replaced
     try:
-        env.write("/w", b"wrong")
-        raise AssertionError("wrote inside a directory")
-    except IsADirectoryError:
+        env.write("/w/bytes", data)
+        raise AssertionError("created a missing parent")
+    except FileNotFoundError:
         pass
+    assert env.exec(["mkdir", "/w"]).exit_code == 0
+    env.write("/w/bytes", b"longer than what replaces it")
+    env.write("/w/bytes", data)
+    for path in ("/w", "/w/"):
+        try:
+            env.write(path, b"wrong")
+            raise AssertionError("wrote inside a directory")
+        except IsADirectoryError:
+            pass
     env.write("/w/empty", b"")
     assert env.read("/w/empty") == b""
     try:
@@ -846,11 +853,6 @@ with picobox.create(image) as env:
         raise AssertionError("uploaded a host file not there")
     except FileNotFoundError:
         pass
-    try:
-        env.write("/w/", b"")
-        raise AssertionError("wrote a directory")
-    except picobox.Error as e:
-        assert "names no file" in str(e), e
     paths = ["/up/a", "/up/sub", "/up/sub/x", "/up/one", "/w/bytes"]
     stat = env.exec(["stat", "-c", "%n %a %u %g", *paths]).stdout.decode()
     times = env.exec(["stat", "-c", "%Y", "/up/sub/x", "/up/sub"]).stdout.split()
