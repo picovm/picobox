@@ -4,7 +4,7 @@
 use picobox::EnvConfig;
 use picobox_client::Request;
 use picobox_client::registry::name_of;
-use picobox_runtime::env::{self, Mode, Saved, Started};
+use picobox_runtime::env::{self, Saved, Started};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -13,6 +13,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Instant;
 use std::{io, process};
+
+pub(super) enum Mode {
+    Serve(Option<OwnedFd>),
+    Foreground(env::Foreground),
+}
 
 pub(super) fn managed(data: &Path, pid: u32) -> Result<(), Box<dyn Error>> {
     let owner = env::pidfd(pid)?;
@@ -46,15 +51,22 @@ pub(super) fn image(
     mut mode: Mode,
 ) -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
-    let (image, mut header) = if let Some(plan) = env::plan(data, &mut env, &mut mode)? {
-        plan
+    let mut plan = |opts: &mut EnvConfig| {
+        let foreground = match &mut mode {
+            Mode::Foreground(f) => Some(f),
+            Mode::Serve(_) => None,
+        };
+        env::plan(data, opts, foreground)
+    };
+    let (image, mut header) = if let Some(local) = plan(&mut env)? {
+        local
     } else {
         // Pull a missing image or rebuild its files with the current init.
         let status = oci()?.args(["local", &env.image]).status()?;
         if !status.success() {
             process::exit(status.code().unwrap_or(1));
         }
-        env::plan(data, &mut env, &mut mode)?.ok_or("the image made local is gone")?
+        plan(&mut env)?.ok_or("the image made local is gone")?
     };
     if header.run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {
         eprintln!("pbox: the image has no command; give one");

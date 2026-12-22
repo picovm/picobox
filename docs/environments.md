@@ -12,8 +12,10 @@ one request to its child, decoded by `picobox-client/src/start.rs`.
 Both enter `picobox/src/bin/launch.rs` for image preparation and file
 starts. Only a missing or outdated image needs the separate OCI helper.
 A foreground run connects the VM to the terminal and exits with the guest.
-The launcher handles forking and readiness. The runtime boots the image
-or loads saved state and serves requests in the process it was given.
+The launcher chooses foreground or server mode and handles forking and
+readiness. Image planning only needs the optional foreground command.
+The runtime boots the image or loads saved state, then serves requests
+in the process it was given.
 
 ### Server lifecycle and ownership
 

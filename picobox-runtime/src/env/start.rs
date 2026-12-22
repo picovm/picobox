@@ -23,11 +23,6 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::path::PathBuf;
 
-pub enum Mode {
-    Serve(Option<OwnedFd>),
-    Foreground(super::Foreground),
-}
-
 /// A planned run's image and header.
 pub(super) type Planned = (Image, Header);
 
@@ -37,15 +32,15 @@ pub(super) type Planned = (Image, Header);
 pub fn plan(
     data: &Path,
     opts: &mut EnvConfig,
-    mode: &mut Mode,
+    foreground: Option<&mut super::Foreground>,
 ) -> Result<Option<Planned>, Box<dyn Error>> {
     let Some(hex) = image::resolve(data, &opts.image)? else { return Ok(None) };
     let manifest = image::read_json(data, &hex)?;
     let Some(image) = Image::open(data, &hex, &manifest)? else { return Ok(None) };
     let config = image::config(data, &manifest)?;
-    let mut run = match mode {
-        Mode::Serve(_) => config.exec(Vec::new()),
-        Mode::Foreground(f) => config.run(std::mem::take(&mut f.args), f.entrypoint.take()),
+    let mut run = match foreground {
+        None => config.exec(Vec::new()),
+        Some(f) => config.run(std::mem::take(&mut f.args), f.entrypoint.take()),
     };
     if let Some(dir) = opts.workdir.take() {
         run.exec.cwd = dir;

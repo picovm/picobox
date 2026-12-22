@@ -558,9 +558,9 @@ fn a_dockerfile_builds() {
     // blocks and changeset); the image runs from those alone, all there.
     let data = tests_common::data();
     let mut run = picobox::EnvConfig { image: image.clone(), ..Default::default() };
-    let mut mode = picobox_runtime::env::Mode::Foreground(Default::default());
+    let mut foreground = Default::default();
     assert!(
-        picobox_runtime::env::plan(data, &mut run, &mut mode).unwrap().is_some(),
+        picobox_runtime::env::plan(data, &mut run, Some(&mut foreground)).unwrap().is_some(),
         "named incomplete"
     );
     let base = picobox_runtime::image::resolve(data, &reference("busybox")).unwrap().unwrap();

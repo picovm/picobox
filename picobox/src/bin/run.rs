@@ -1,9 +1,9 @@
 //! Command-line options for running an image or replaying a journal.
 use super::args::{reference, usage, value};
-use super::launch;
+use super::launch::{self, Mode};
 use super::stat_form;
 use picobox::EnvConfig;
-use picobox_runtime::env::{Foreground, Mode};
+use picobox_runtime::env::Foreground;
 use picobox_runtime::journal;
 use std::error::Error;
 use std::path::Path;

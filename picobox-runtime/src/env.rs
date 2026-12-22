@@ -26,7 +26,7 @@ use picobox_client::is_readable;
 use picobox_client::registry::{self, name_of};
 pub use restore::Saved;
 pub use serve::{Server, serve};
-pub use start::{Mode, Started, plan, run};
+pub use start::{Started, plan, run};
 
 use std::fs::File;
 use std::io::{self, Read};

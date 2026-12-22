@@ -12,11 +12,11 @@ mod exec;
 mod launch;
 mod run;
 
+use launch::Mode;
 use picobox::{Env, Source};
 use picobox_client::Request;
 use picobox_client::registry::if_there;
 use picobox_runtime::counts;
-use picobox_runtime::env::Mode;
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
 use std::io::{self, Write};
