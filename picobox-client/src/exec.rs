@@ -2,7 +2,7 @@
 
 use crate::protocol::{self, Exited, read_message, reply};
 use crate::{Check, Env, Exec, Source, Waiting};
-use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
+use picobox_abi::control::{EMPTY_STDIN, MOST_STDIN, TERMINAL};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -66,21 +66,16 @@ impl Env {
         command.validate()?;
         let tty = if terminal { TERMINAL } else { 0 };
         let counts = if stat { protocol::COUNTED } else { 0 };
-        let mut request = command.message(flags | tty | counts);
+        let empty = if input.is_none() { EMPTY_STDIN } else { 0 };
+        let mut request = command.message(flags | tty | counts | empty);
         if let Some(Stdin::Slices(parts)) = &input {
             let len = parts.iter().map(|part| part.len()).sum::<usize>();
             if len <= MOST_STDIN {
-                if len != 0 {
-                    request.extend_from_slice(&head(STDIN, len));
-                    for part in *parts {
-                        request.extend_from_slice(part);
-                    }
+                for part in *parts {
+                    request.extend_from_slice(part);
                 }
                 input = None;
             }
-        }
-        if input.is_none() {
-            request.extend_from_slice(&head(STDIN, 0));
         }
         // Never block a caller sending input while the command waits for it to read output.
         s.set_nonblocking(true)?;
@@ -92,35 +87,31 @@ impl Env {
         let receive =
             |s| receive(Replies { s, waiting: Waiting::new(deadline, check), exit: None });
         if sent == request.len() && input.is_none() {
+            if empty == 0 {
+                s.shutdown(std::net::Shutdown::Write)?;
+            }
             return receive(s);
         }
         let mut to = s.try_clone()?;
         let send = move |input: Option<Stdin<'_>>| -> io::Result<()> {
             to.write_all(&request[sent..])?;
             drop(request);
-            let Some(input) = input else { return Ok(()) };
-            let mut buf = vec![0; HEAD + MOST_STDIN];
-            let mut forward = |reader: &mut dyn Read| -> io::Result<()> {
-                loop {
-                    let n = match reader.read(&mut buf[HEAD..]) {
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Ok(0) | Err(_) => return Ok(()),
-                        Ok(n) => n,
-                    };
-                    buf[..HEAD].copy_from_slice(&head(STDIN, n));
-                    to.write_all(&buf[..HEAD + n])?;
-                }
-            };
             match input {
-                Stdin::Transfer(reader) => forward(reader)?,
-                Stdin::Stream(mut reader) => forward(&mut reader)?,
-                Stdin::Slices(parts) => {
-                    for mut part in parts.iter().copied() {
-                        forward(&mut part)?;
+                None => {}
+                Some(Stdin::Transfer(reader)) => {
+                    let _ = io::copy(reader, &mut to);
+                }
+                Some(Stdin::Stream(reader)) => {
+                    let mut reader = io::BufReader::with_capacity(MOST_STDIN, reader);
+                    let _ = io::copy(&mut reader, &mut to);
+                }
+                Some(Stdin::Slices(parts)) => {
+                    for part in parts {
+                        to.write_all(part)?;
                     }
                 }
             }
-            to.write_all(&head(STDIN, 0))
+            to.shutdown(std::net::Shutdown::Write)
         };
         let thread = std::thread::Builder::new();
         // A stream can block on input even after the command exits.

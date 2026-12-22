@@ -111,7 +111,7 @@ wrappers around these requests (`branch`, `save`, and `stop` accept
 either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
 An `exec` request sends the command and reads output while feeding stdin.
-The client sends `Stdin::Slices` up to one frame (64 KiB total) with the
+The client sends `Stdin::Slices` up to 64 KiB with the
 request. A partial write or larger input uses a scoped sender that borrows
 the slices until the command returns. Only a `Stdin::Stream` reader can
 outlive the call because its source may block independently of the VM.
@@ -122,12 +122,14 @@ detect short files. The client consumes GET replies as a reader, checking the
 exit status even when a tar ends early. A build
 copy between VMs feeds that reader to the destination's scoped sender.
 The server forwards the complete EXEC frame to init after clearing the
-host-only counting flag. It reuses that buffer for stdin and signals.
+host-only counting flag. For `EMPTY_STDIN`, init closes the input writer
+at launch. Otherwise the server reads raw bytes directly into the guest
+response buffer after the `STDIN` header. A socket write half-close ends
+the input stream. The server can still send output and the exit status.
 For output it writes the client header and guest bytes together without
 copying the payload. The header length comes from the actual byte count.
-While init feeds stdin into a pipe,
-a following signal can still pass through. Another stdin payload waits for
-acknowledgement. The server releases oversized buffers at command exit.
+After each nonempty chunk the server waits for init's acknowledgement
+before reading again. It watches for disconnects throughout.
 The reply carries stdout and stderr chunks in deterministic write order,
 followed by the exit code and the post-command journal index. Because commands arrive over
 VM stdin and return over VM output, `--journal` records live environments like
@@ -245,11 +247,11 @@ its private response to the terminal.
 Each ordinary command runs as a `vfork`'d child in its own session and process group:
 
 - **Pipes (default):** `stdout` and `stderr` map to channels 1 and 2, keeping
-  the two streams separate. `stdin` is a per-command pipe fed by `STDIN`
-  messages (up to `MOST_STDIN` each, terminated by an empty message). Init
-  acknowledges each chunk only after writing it to the pipe, applying
-  backpressure to slow readers without blocking `CONTROL` so a client
-  disconnect's `SIGKILL` is never delayed.
+  the two streams separate. Each command gets its own stdin pipe.
+  With `EMPTY_STDIN`, init closes the writer at launch. Otherwise init
+  acknowledges each nonempty `STDIN` chunk (up to 64 KiB) once written or
+  discarded because the reader closed. An empty chunk ends the stream.
+  Init can handle cancellation even when the pipe is full.
 - **Pseudo-terminal (`TERMINAL`):** Init opens a 24×80 PTY (not resized) as
   the child's controlling terminal. `STDIN` messages act as typed input (`^C`
   sends `SIGINT`) and terminal output streams to `stdout`.
@@ -261,10 +263,10 @@ that cannot be executed (including `E2BIG`).
 
 When a command finishes (exit code `128 + signal` if killed by a signal), init
 sends an out-of-band `EXITED` message on `CONTROL`, preventing command output
-from spoofing exit markers. A `SIGNAL` message delivers a signal to the
-command's process group; if the client disconnects while a command is running
-(e.g., harness timeout or killed `pbox exec`), the server sends `SIGKILL` and
-the environment continues. When `CONTROL` closes on stop, init exits
+from spoofing exit markers. When a client disconnects, the server
+sends `CANCEL` to init. Init sends `SIGKILL` to the command's process group
+and to the command itself if it left the group. The environment continues.
+When `CONTROL` closes on stop, init exits
 immediately, terminating the VM like `docker kill`.
 
 ## The API socket (`run/<name>.sock`)
@@ -274,7 +276,7 @@ Clients talk to an environment or snapshot over its Unix stream socket at
 This socket speaks **the VM API**—the second of [design.md](design.md)'s three
 interfaces—using the same length-prefixed framing as init (`picobox-client/src/protocol.rs`).
 A message type's letter means one thing in both: `x` is EXEC and `e` EXITED in
-either, and the API's other letters are none of init's.
+either protocol. Both use `o` and `r` for output.
 
 Each connection carries a single request and reads replies until the server
 closes the socket. Each blocking request read times out after 1 s (`ASK_WITHIN`), dropping stalled
@@ -284,7 +286,7 @@ Unknown request types close with no reply.
 
 | Request | Client messages | Server replies |
 |---|---|---|
-| `exec` | `EXEC` (`x`), then `STDIN` (`i`, up to `MOST_STDIN` = 64 KiB each, ending with an empty message), and optional `SIGNAL` (`k`) | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and, only for `COUNTED` (`--stat`), a JSON `Counts` object with `instructions` and `branches` |
+| `exec` | `EXEC` (`x`), then raw stdin until a write half-close, omitted with `EMPTY_STDIN` | `o` (stdout) and `r` (stderr) byte chunks in write order; then `EXITED` (`e`) with exit code (`i32`), journal index (`u64`), and, only for `COUNTED` (`--stat`), a JSON `Counts` object with `instructions` and `branches` |
 | `branch` | `b` with branch count (`u32`) | From each branch, `m` (`MADE`) with its name (`<name>.sock`) once it is ready, or `r` with why it failed; none from a fork that failed |
 | `snapshot` | `n` | `m` with the snapshot name (`<name>.sock`), or `r` with why it failed; none if the fork failed |
 | `save` | `CHECKPOINT` (`c`) with checkpoint name (a filename) | `m` with the path (`<journal>.checkpoints/<name>`) once it is there, whole, or `r` with why it failed; none if the fork failed |

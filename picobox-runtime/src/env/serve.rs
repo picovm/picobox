@@ -1,5 +1,5 @@
 //! The server of a live environment's API socket: its requests, each a
-//! command for init (EXEC, then its stdin and signals) or a pause the VM
+//! command for init (EXEC followed by raw stdin) or a pause the VM
 //! stops for, a copy then made in a forked child (`branch.rs`); its
 //! replies, the command's output and end.
 
@@ -10,7 +10,7 @@ use crate::record::Recorder;
 use crate::write_parts;
 use picobox_abi::Channel;
 use picobox_abi::control::{
-    GET, HEAD, MOST_STDIN, PUT, SIGNAL, STDERR, STDIN, STDOUT, head, payload_len,
+    CANCEL, EMPTY_STDIN, GET, HEAD, MOST_STDIN, PUT, STDERR, STDIN, STDOUT, head,
 };
 use picobox_client::protocol::{self, is_readable, message, read_frame, reply, request};
 use picobox_vmm::{Ran, Vm};
@@ -68,7 +68,6 @@ impl Endpoint {
             wait,
             command_wait,
             input: Vec::new(),
-            received: 0,
             remaining: 0,
             command: Command::Idle,
             asked: None,
@@ -86,7 +85,6 @@ pub struct Server {
     /// One frame at a time. Receive its header and payload, then pass the
     /// complete message to init in pieces as it reads CONTROL.
     input: Vec<u8>,
-    received: usize,
     remaining: usize,
     /// The command running, if one is, and its client.
     command: Command,
@@ -130,7 +128,7 @@ impl Server {
         let (Command::For { .. } | Command::Gone) = self.command else { return };
         self.command = if now { Command::Cancelled } else { Command::Gone };
         if now {
-            self.input = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+            self.input = message(CANCEL, &[]);
             self.remaining = self.input.len();
         }
     }
@@ -140,7 +138,6 @@ impl Server {
     /// CONTROL is dropped.
     fn exited(&mut self, exited: &[u8]) {
         // Keep small buffers across commands. Release a large EXEC after use.
-        self.received = 0;
         self.remaining = 0;
         if self.input.capacity() > HEAD + MOST_STDIN {
             self.input = Vec::new();
@@ -189,9 +186,10 @@ impl Server {
                     // from here until its EXITED.
                     let open = || counts::timed_counter().ok();
                     let counter = counted.then(open);
-                    let transfer = payload.first().is_some_and(|b| b & (GET | PUT) != 0);
-                    self.command =
-                        Command::For { client, transfer, writing: true, feeding: false, counter };
+                    let flags = payload.first().copied().unwrap_or_default();
+                    let transfer = flags & (GET | PUT) != 0;
+                    let reading = flags & EMPTY_STDIN == 0;
+                    self.command = Command::For { client, transfer, reading, counter };
                     // Its watch failed (no memory for it): the client let
                     // go, as one cut short, and the guest runs on.
                     if self.watch(libc::EPOLL_CTL_ADD).is_err() {
@@ -214,86 +212,40 @@ impl Server {
         }
     }
 
-    /// The command's client's next message (its stdin, or a signal), the
-    /// guest's to read (None), once it has come whole, a STDIN once init
-    /// has taken the one before (`feeding`); else none yet. Its client hung
-    /// up, or sending a message past `MOST_STDIN`, the command is killed.
-    fn take_from_client(&mut self) -> io::Result<Option<Input>> {
-        loop {
-            let Command::For { client, writing, feeding, .. } = &mut self.command else {
-                unreachable!()
-            };
-            let end = if let Some(head) = self.input[..self.received].first_chunk::<HEAD>() {
-                let whole = HEAD + payload_len(head);
-                if whole > HEAD + MOST_STDIN {
-                    self.cancel(true);
-                    return Ok(None);
-                }
-                let stdin = head[0] == STDIN;
-                // Keep reading signals while init feeds the previous STDIN.
-                // Only another STDIN must wait for its acknowledgement.
-                if stdin && *feeding {
-                    self.watch(libc::EPOLL_CTL_MOD)?;
-                    break;
-                }
-                if self.received == whole {
-                    *feeding |= stdin;
-                    self.remaining = whole;
-                    self.received = 0;
-                    return Ok(None);
-                }
-                whole
-            } else {
-                HEAD
-            };
-            if !*writing {
-                break;
-            }
-            // The owner alone can wake command_wait. Read only a ready client.
-            if !is_readable(client.as_raw_fd(), 0) {
+    /// Frame the raw stream for init. While the pipe is full, and after
+    /// EOF, only a disconnected client or a dead owner wakes CONTROL.
+    fn take_from_client(&mut self, buf: &mut [u8]) -> io::Result<Option<Input>> {
+        let Command::For { client, reading, .. } = &mut self.command else { unreachable!() };
+        if !*reading {
+            if !is_readable(self.command_wait.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
-            self.input.resize(end, 0);
-            match client.read(&mut self.input[self.received..]) {
-                // Its writing ended, and its command's input with it, as an
-                // empty STDIN would end it; mid-message, the command is
-                // killed, as no more of that message can come.
-                Ok(0) if self.received == 0 => {
-                    *writing = false;
-                    self.input[..HEAD].copy_from_slice(&head(STDIN, 0));
-                    self.received = HEAD;
-                    self.watch(libc::EPOLL_CTL_MOD)?;
-                }
-                Ok(0) | Err(_) => {
-                    self.cancel(true);
-                    return Ok(None);
-                }
-                Ok(n) => self.received += n,
-            }
-        }
-        // Watching for hangup alone while waiting for init or after EOF.
-        if is_readable(self.command_wait.as_raw_fd(), 0) {
             self.cancel(true);
             return Ok(None);
         }
-        Ok(Some(Input::NoneYet))
-    }
-
-    /// Init has taken the STDIN it was given (its empty STDIN back): the
-    /// client's next may go.
-    fn taken(&mut self) -> io::Result<()> {
-        if let Command::For { feeding, .. } = &mut self.command {
-            *feeding = false;
+        if !is_readable(client.as_raw_fd(), 0) {
+            return Ok(Some(Input::NoneYet));
         }
-        self.watch(libc::EPOLL_CTL_MOD)
+        // The kernel requests MAX_RECV. A shorter buffer must still fit
+        // a header and at least one byte to distinguish a read from EOF.
+        if buf.len() <= HEAD {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (header, data) = buf.split_at_mut(HEAD);
+        let most = data.len().min(MOST_STDIN);
+        let Ok(n) = client.read(&mut data[..most]) else {
+            self.cancel(true);
+            return Ok(None);
+        };
+        header.copy_from_slice(&head(STDIN, n));
+        *reading = false;
+        self.watch(libc::EPOLL_CTL_MOD)?;
+        Ok(Some(Input::Read(HEAD + n)))
     }
 
-    /// The command's client added to `command_wait`, or its entry changed
-    /// (`op`). Disable reads at EOF or on a second STDIN until init
-    /// acknowledges the first. Hangup is always reported.
     fn watch(&self, op: i32) -> io::Result<()> {
-        let Command::For { client, writing, feeding, .. } = &self.command else { return Ok(()) };
-        let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
+        let Command::For { client, reading, .. } = &self.command else { return Ok(()) };
+        let events = if *reading { libc::EPOLLIN as u32 } else { 0 };
         let mut event = libc::epoll_event { events, u64: 0 };
         let (epoll, fd) = (self.command_wait.as_raw_fd(), client.as_raw_fd());
         // SAFETY: the kernel reads `event`.
@@ -375,15 +327,13 @@ pub(super) fn next_ask(
 /// wait for init, and always for hangup, which kills the command.
 enum Command {
     Idle,
-    /// Running, for `client`; `feeding`: init holds a STDIN of its client's
-    /// not yet taken, and its next waits (init's flow control).
+    /// Read stdin until EOF, pausing until init acknowledges each chunk.
     /// `counter`: with `pbox exec --stat`, the guest's counters, if this
     /// host has them, read at its end.
     For {
         client: UnixStream,
         transfer: bool,
-        writing: bool,
-        feeding: bool,
+        reading: bool,
         counter: Option<Option<TimedCounter>>,
     },
     /// Its client gone: SIGKILL is the guest's next read, once it has read
@@ -402,7 +352,12 @@ impl HostIo for Server {
             (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
             (Channel::CONTROL, _) => match bytes.split_first_chunk::<HEAD>() {
-                Some(([STDIN, ..], _)) => self.taken()?,
+                Some(([STDIN, ..], _)) => {
+                    if let Command::For { reading, .. } = &mut self.command {
+                        *reading = true;
+                        self.watch(libc::EPOLL_CTL_MOD)?;
+                    }
+                }
                 // Use the actual length, never a guest-supplied size on the client socket.
                 Some(([kind @ (STDOUT | STDERR), ..], data)) => self.send(*kind, data),
                 _ => self.exited(bytes),
@@ -413,16 +368,14 @@ impl HostIo for Server {
         Ok(())
     }
 
-    /// Init reads CONTROL: the messages it is given, or else the next ask, a
-    /// client's, if one is there; while a command runs, its client's next
-    /// message, or a SIGKILL once its client has gone. With none, the guest
-    /// runs on and waits (`stdin_fd`).
+    /// CONTROL carries the next request, then stdin or cancellation.
+    /// With nothing ready the guest runs on and waits (`stdin_fd`).
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
         if self.remaining == 0 {
             let next = match &self.command {
                 Command::Idle => self.ask()?,
                 _ if self.is_orphaned() => Some(Input::Read(0)),
-                Command::For { .. } => self.take_from_client()?,
+                Command::For { .. } => self.take_from_client(buf)?,
                 Command::Cancelled => Some(Input::NoneYet),
                 Command::Gone => {
                     self.cancel(true);
@@ -664,7 +617,7 @@ mod tests {
         let mut server =
             Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
         let exec = crate::Exec { argv: vec!["yes".into()], ..Default::default() }.message(0);
-        let kill = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
+        let kill = message(CANCEL, &[]);
         // The client goes with all of its EXEC read, or part of it.
         for read_before in [exec.len(), HEAD] {
             let mut client = UnixStream::connect(&path).unwrap();
@@ -692,21 +645,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_signal_can_follow_full_stdin_before_init_takes_it() {
-        let path = std::env::temp_dir().join(format!("pbox-signal-{}.sock", process::id()));
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut client = UnixStream::connect(&path).unwrap();
-        let mut server = Endpoint::new(listener, path, None, String::new()).live(false).unwrap();
-        let mut buf = vec![0; HEAD + MOST_STDIN];
-        let stdin = message(STDIN, &vec![0; MOST_STDIN]);
-        let kill = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
-        for frame in [crate::Exec::default().message(0), stdin, kill] {
-            client.write_all(&frame).unwrap();
-            let Input::Read(n) = server.stdin(&mut buf).unwrap() else { panic!("frame blocked") };
-            assert_eq!(&buf[..n], frame);
-        }
-    }
     #[test]
     fn an_abandoned_exec_releases_its_frame() {
         let path = std::env::temp_dir().join(format!("pbox-abandoned-{}.sock", process::id()));

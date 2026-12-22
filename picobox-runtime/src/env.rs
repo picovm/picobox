@@ -5,7 +5,7 @@
 //!
 //! Clients (`Env`) reach the environment's `Server` over its API socket,
 //! `run/<name>.sock`: a request is a message (its type a `request` byte;
-//! for a command, init's EXEC and STDIN messages), and the answer `reply`
+//! for a command, init's EXEC followed by raw stdin), and the answer `reply`
 //! messages (`docs/environments.md`, "The API socket").
 //! Beside the socket is the server's record, `run/<name>.json`
 //! (`write_record`), which `list` (`pbox ps`) reads.

@@ -1,7 +1,7 @@
 //! The exec protocol between the host and our init (picobox-init's
 //! main.rs and serve.rs): messages, each its type (a byte), its payload's
 //! length (a u32), and the payload; numbers little-endian. CONTROL
-//! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, SIGNAL) and
+//! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, CANCEL) and
 //! takes init's (STDIN, STDOUT, STDERR, EXITED).
 
 use alloc::string::String;
@@ -31,16 +31,16 @@ pub const STDERR: u8 = b'r';
 /// terminal. The top bit is taken too, by the API socket's EXECs
 /// (picobox-client's `COUNTED`), and never reaches init.
 pub const TERMINAL: u8 = 2;
+/// No STDIN messages follow this EXEC. Init closes the writer at startup.
+pub const EMPTY_STDIN: u8 = 16;
 /// Bytes of stdin for the command running; empty, the end of its input.
-/// Init's, always empty: the host's last STDIN taken (written whole to the
+/// Init's, always empty: the last nonempty STDIN taken (written whole to the
 /// pipe, or dropped), so its next may come.
 pub const STDIN: u8 = b'i';
-/// The most bytes a STDIN message carries: init reads each whole before
-/// writing it to the pipe, and the host's server ends the command of a
-/// client that sends one longer.
+/// Init reads one chunk whole before feeding the command's pipe.
 pub const MOST_STDIN: usize = 64 << 10;
-/// A signal's number (a u32), for the command running: its process group.
-pub const SIGNAL: u8 = b'k';
+/// Client disconnected. Kill the running command and its process group.
+pub const CANCEL: u8 = b'k';
 /// Init's: the command ended, its code (an i32: its own, or 128 + the
 /// signal that killed it).
 pub const EXITED: u8 = b'e';

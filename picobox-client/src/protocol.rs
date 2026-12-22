@@ -60,8 +60,8 @@ impl Exec {
 
     /// Its EXEC: flags (a terminal, counts, or a file request), then the
     /// command. The server forwards this request from the API socket to
-    /// init with `COUNTED` removed, followed by the STDIN messages (at
-    /// most `MOST_STDIN` bytes each, an empty one last).
+    /// init with `COUNTED` removed. Raw stdin follows on the socket unless
+    /// `EMPTY_STDIN` is set. A write half-close ends the stream.
     pub fn message(&self, flags: u8) -> Vec<u8> {
         let Exec { cwd, user, argv, env } = self;
         control::Command::message(flags, cwd, user, argv, env)

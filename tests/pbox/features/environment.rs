@@ -4,7 +4,7 @@
 
 use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
 use picobox_abi::control::{
-    self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, STDIN, head, payload_len,
+    self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, head, payload_len,
 };
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Endpoint;
@@ -64,6 +64,12 @@ fn commands() {
     let env = &served.env;
     let echo = ["sh", "-c", "echo out; echo err >&2; exit 3"];
     assert_eq!(streams(env, "", &echo, b""), ("out\n".into(), "err\n".into(), 3));
+    // No input still gives the child a pipe at EOF.
+    let eof = exec(&["sh", "-c", "test -p /proc/self/fd/0 && ! read line"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let opts = ExecOptions { deadline: Some(deadline), ..Default::default() };
+    let result = env.exec(&eof, opts, &mut io::sink(), &mut io::sink()).unwrap();
+    assert_eq!(result.code, 0);
     // The two in one writer come in the order the command wrote them.
     let both = RefCell::new(Vec::new());
     let mut out_half = Both(&both);
@@ -243,28 +249,28 @@ fn an_exec_without_input_makes_no_thread() {
     served.stop();
 }
 
-/// A client's stdin streams: each STDIN message reaches the command as it
-/// comes; a client that shuts its writing ends the input as an empty STDIN
-/// would; and a STDIN message past 64 KiB ends its command alone.
+/// A write half-close ends raw stdin while the command can still reply.
 #[test]
 fn stdin_streams_as_it_comes() {
     let served = Served::start("streaming");
     let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
     let mut s = connected(&served);
     s.write_all(&tests_common::exec_message(&["sh", "-c", script])).unwrap();
-    s.write_all(&stdin(b"a\n")).unwrap();
+    s.write_all(b"a\n").unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
-    s.write_all(&stdin(b"b\n")).unwrap();
+    s.write_all(b"b\n").unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got b\n".to_vec()));
     s.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
     assert_eq!(next_reply(&mut s).0, b'e');
+    // A control frame in the byte stream is ordinary input.
     let mut s = connected(&served);
+    let bytes = head(control::CANCEL, 0);
     s.write_all(&tests_common::exec_message(&["cat"])).unwrap();
-    s.write_all(&head(STDIN, (64 << 10) + 1)).unwrap();
-    let mut rest = Vec::new();
-    s.read_to_end(&mut rest).unwrap(); // the server lets the client go
-    assert_eq!(rest, b"", "a reply to an ask past its bound");
+    s.write_all(&bytes).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(next_reply(&mut s), (b'o', bytes.to_vec()));
+    assert_eq!(next_reply(&mut s).0, b'e');
     assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }
@@ -272,11 +278,6 @@ fn stdin_streams_as_it_comes() {
 /// A connection to `served`'s API socket.
 fn connected(served: &Served) -> std::os::unix::net::UnixStream {
     std::os::unix::net::UnixStream::connect(served.dir.join("run/env.sock")).unwrap()
-}
-
-/// A STDIN message of `bytes`.
-fn stdin(bytes: &[u8]) -> Vec<u8> {
-    [&head(STDIN, bytes.len())[..], bytes].concat()
 }
 
 /// The next reply message on `s`: its type and payload.
@@ -343,7 +344,7 @@ fn a_hung_up_client_kills_a_command_that_reads_nothing() {
     let mut to = s.try_clone().unwrap();
     // 8 MiB, more than any pipe and buffer between holds: the writes block.
     let sending = thread::spawn(move || {
-        let chunk = stdin(&vec![b'x'; 64 << 10]);
+        let chunk = vec![b'x'; 64 << 10];
         for _ in 0..128 {
             if to.write_all(&chunk).is_err() {
                 return;
@@ -393,7 +394,7 @@ fn a_left_job_reads_no_later_stdin() {
     served.stop();
 }
 
-/// A command's stdin of many STDIN messages (9 MiB, 64 KiB a message)
+/// A command's stdin larger than the socket buffer (9 MiB)
 /// streams through to it whole (an agent harness uploads files so), and
 /// one that stops reading early leaves the rest to no later command.
 #[test]
@@ -1325,12 +1326,9 @@ fn diagnostic(errno: i32, path: &[u8]) -> Vec<u8> {
 fn transfer(served: &Served, flags: u8, path: &str, data: &[u8]) -> (Vec<u8>, Vec<u8>, i32) {
     let mut s = std::os::unix::net::UnixStream::connect(served.dir.join("run/env.sock")).unwrap();
     let mut msg = exec(&[path]).message(flags);
-    for data in data.chunks(control::MOST_STDIN) {
-        msg.extend(head(STDIN, data.len()));
-        msg.extend(data);
-    }
-    msg.extend(head(STDIN, 0));
+    msg.extend(data);
     s.write_all(&msg).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     loop {
         let mut head = [0; HEAD];

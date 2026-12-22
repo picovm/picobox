@@ -72,7 +72,7 @@ fn reap(running: &mut Option<Child>) {
 
 /// CONTROL's next message done: false if none is there yet; CONTROL's
 /// end ends init. Read
-/// while a STDIN message is fed too, so a SIGNAL never waits behind stdin
+/// while a STDIN message is fed too, so a CANCEL never waits behind stdin
 /// a command doesn't take (the host sends the next STDIN only once this
 /// one is taken).
 fn take_message(memory: &mut Memory, running: &mut Option<Child>, null: usize) -> bool {
@@ -88,19 +88,16 @@ fn take_message(memory: &mut Memory, running: &mut Option<Child>, null: usize) -
     let len = payload_len(&head);
     match (head[0], running) {
         (EXEC, running @ None) => *running = start(memory, len, null),
-        (STDIN, Some(command)) if len == 0 => {
-            end_input(command);
-            taken();
-        }
+        (STDIN, Some(command)) if len == 0 => end_input(command),
         (STDIN, Some(command)) if command.feeding.is_empty() => {
             read_exact(&mut memory.chunk[..len]);
             command.feeding = 0..len;
             feed(command, &memory.chunk);
         }
-        (SIGNAL, Some(command)) if len == 4 => {
-            let mut signal = [0u8; 4];
-            read_exact(&mut signal);
-            signal_group(command.pid, u32::from_le_bytes(signal) as usize);
+        (CANCEL, Some(command)) if len == 0 => {
+            syscall!(__NR_kill, -command.pid, SIGKILL);
+            // The command may have left its original group.
+            syscall!(__NR_kill, command.pid, SIGKILL);
         }
         _ => drop_bytes(len),
     }
@@ -127,15 +124,6 @@ fn wait(running: &mut Option<Child>, chunk: &[u8]) {
     }
     if fds[2].revents != 0 {
         show(command);
-    }
-}
-
-/// `signal` to the process group `pid` leads, and to `pid` itself if it
-/// has left that group (once, so a handler runs once).
-fn signal_group(pid: isize, signal: usize) {
-    syscall!(__NR_kill, -pid, signal);
-    if syscall!(__NR_getpgid, pid) != pid {
-        syscall!(__NR_kill, pid, signal);
     }
 }
 
@@ -199,14 +187,16 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     if let Some(fd) = theirs {
         close(fd);
     }
-    Child::new(pid, stdin, master)
+    Child::new(pid, stdin, master, flags)
 }
 
 impl Child {
-    fn new(pid: isize, stdin: Option<usize>, master: Option<usize>) -> Option<Self> {
+    fn new(pid: isize, stdin: Option<usize>, master: Option<usize>, flags: u8) -> Option<Self> {
         let mut command = Child { pid, stdin, feeding: 0..0, master };
-        if command.pid < 0 {
+        if command.pid < 0 || flags & EMPTY_STDIN != 0 {
             end_input(&mut command);
+        }
+        if command.pid < 0 {
             end_terminal(&mut command);
             return exited(126);
         }
@@ -257,7 +247,7 @@ fn transfer(flags: u8, args: &[usize], user: &crate::user::User) -> Option<Child
         close(read);
         write
     });
-    Child::new(pid, stdin, None)
+    Child::new(pid, stdin, None, flags)
 }
 
 /// A pipe for a command's stdin, its ends: the read end blocking, as a
@@ -334,7 +324,7 @@ fn feed(child: &mut Child, chunk: &[u8]) {
         end_input(child);
     }
     if child.feeding.is_empty() {
-        taken();
+        let _ = write_all(CONTROL, &head(STDIN, 0));
     }
 }
 
@@ -347,12 +337,6 @@ fn end_terminal(command: &mut Child) {
     if let Some(master) = command.master.take() {
         close(master);
     }
-}
-
-/// A STDIN message taken, said on CONTROL (an empty STDIN of init's): the
-/// host's next may come.
-fn taken() {
-    let _ = write_all(CONTROL, &head(STDIN, 0));
 }
 
 /// The child's input ended: its pipe closed.
