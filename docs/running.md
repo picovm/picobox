@@ -179,7 +179,7 @@ builds the Python package and its extension using maturin. Put the matching
 
 ## Files in and out (`pbox cp` and transfer APIs)
 
-File transfers run over the command channel with no host mounts (`picobox-client/src/transfer.rs`). They invoke Picobox's init binary (`/pbox-init`) directly in its tool modes (`dump` and `load`, which write and read GNU tar, `picobox-init/src/tar.rs`, which the host reads and writes with the `tar` crate), so transfers work even in minimal images without `sh`, `cat`, or `tar`.
+The client invokes `/pbox-init` directly, so transfers work without host mounts or an image's `sh`, `cat` or `tar`. The `read` command sends a regular file's bytes directly and rejects directories before walking them. The `dump` and `load` commands exchange GNU tar archives for copies and writes. A write whose archive fits in one stdin frame uses the same inline input path as a small command.
 
 Transfers run as ordinary `exec` requests. They wait for the current command to finish and leave the VM running. Uploads travel over stdin and enter the journal. Downloads travel over stdout and their contents stay out of the journal. An interrupted download can leave a partial local file. Transfers run as root (UID 0), so images without `/etc/passwd` are supported.
 

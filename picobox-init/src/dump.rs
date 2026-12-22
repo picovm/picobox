@@ -1,5 +1,6 @@
 //! `/pbox-init dump <path>` writes what is under the path to stdout as a
-//! tar (tar.rs); `load` (load.rs) reads one. The path itself, if a
+//! tar (tar.rs); `load` (load.rs) reads one. `read` writes only a regular
+//! file's bytes. The path itself, if a
 //! symlink, is what it leads to (a COPY --from's source, a download's);
 //! symlinks under it stay symlinks. A directory is named `.`, what is in
 //! it by its names under it, and its entry comes again after them, for
@@ -62,33 +63,43 @@ struct Link {
 /// `args`: init's after its name.
 pub fn tool(args: &[*const u8]) -> ! {
     let mut args = args.iter().map(|&arg| cstr(arg));
-    let path = match (args.next(), args.next(), args.next()) {
+    let command = args.next();
+    let path = match (command, args.next(), args.next()) {
         (Some(b"load"), Some(dest), None) => crate::load::load(dest),
-        (Some(b"dump"), Some(path), None) => Some(path),
+        (Some(b"dump" | b"read"), Some(path), None) => Some(path),
         (Some(b"changes"), None, None) => None,
         _ => {
-            say(&[b"usage: /pbox-init dump <path> | changes | load <dest>\n"]);
+            say(&[b"usage: /pbox-init dump <path> | changes | load <dest> | read <path>\n"]);
             exit(2)
         }
     };
-    let name = path.unwrap_or(b"/proc/diff");
     let mut dump = Dump {
         top: 0,
         start: 1,
         path: [0; PATH_MAX + 1],
         out: Out { bytes: [0; 1 << 16], used: 0 },
-        links: mapped(LINKS, name),
+        links: &mut [],
         linked: 0,
-        names: mapped(LINKS, name),
+        names: &mut [],
         named: 0,
     };
     if let Some(path) = path {
         let end = dump.set_path(path);
         dump.top = end;
+        let x = dump.statx(end);
+        let kind = x.stx_mode as u32 & S_IFMT;
+        if command == Some(b"read") {
+            if kind != S_IFREG {
+                say(&[path, b": not a file\n"]);
+                exit(1)
+            }
+            dump.copy(end, x.stx_size);
+            dump.out.flush();
+            exit(0)
+        }
         // A directory's names start after its own `/`; a file's, after
         // its directory's.
-        let is_dir = dump.statx(end).stx_mode as u32 & S_IFMT == S_IFDIR;
-        dump.start = if !is_dir {
+        dump.start = if kind != S_IFDIR {
             path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1)
         } else if path.ends_with(b"/") {
             end
@@ -334,6 +345,10 @@ impl Dump {
     /// The first name written of `x`'s file, if `path[name]` is a later
     /// one; `path[name]` kept in `links` either way.
     fn first_name(&mut self, x: &statx, name: Range<usize>) -> Option<Range<usize>> {
+        if self.links.is_empty() {
+            self.links = mapped(LINKS, &self.path[name.clone()]);
+            self.names = mapped(LINKS, &self.path[name.clone()]);
+        }
         let first = self.names_of(x.stx_ino).next();
         let (at, len) = (self.named, name.len());
         if at + len > LINKS {

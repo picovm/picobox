@@ -1,6 +1,7 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
-//! load.rs), each a tar: `dump <path>` writes the path's files, for copies
-//! out (`Env::download`, `Env::read`), and `changes` what the run
+//! load.rs). `read` takes a single file as raw bytes.
+//! Trees use tar: `dump <path>` writes the path's files, for copies
+//! out (`Env::download`), and `changes` what the run
 //! changed as a layer, for a RUN's (`Env::changed`); `load <path>` reads
 //! one on stdin, for copies in (`Env::upload`, `Env::write`), and
 //! `Env::copy_to` is one into the other. A tar of a directory names it
@@ -9,7 +10,7 @@
 //! binary, so an image without a shell or tar takes them; what goes in is
 //! a command's stdin, so the journal keeps it.
 
-use super::{Env, ExecOptions, Exited};
+use super::{Env, ExecOptions, Exited, Stdin};
 use crate::Exec;
 use picobox_abi::control::MOST_STDIN;
 use std::error::Error;
@@ -44,7 +45,7 @@ impl Env {
         // Made as it is sent, so no second copy of the files is held. A
         // `load` that fails stops reading, which ends this thread.
         let made = std::thread::Builder::new().spawn(move || write_tar(&entries, true, out))?;
-        let at = self.load(path, Box::new(tar))?;
+        let at = self.load(path, Stdin::Stream(Box::new(tar)))?;
         // `load` may exit before it has read the tar's last block. Any
         // other error left the tar short, though the crate still ends it.
         match made.join().unwrap() {
@@ -61,7 +62,7 @@ impl Env {
     /// out (init's `dump` here into its `load` there). `other`'s journal
     /// index after it.
     pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
-        self.dumped(path, |tar| other.load(dest, Box::new(tar)))
+        self.dumped(path, |tar| other.load(dest, Stdin::Stream(Box::new(tar))))
     }
 
     /// The environment's `path` copied out to the host's `local` (`dump
@@ -84,27 +85,24 @@ impl Env {
         let head = header(EntryType::Regular, 0o644, mtime);
         let mut tar = Builder::new(Vec::new());
         append(&mut tar, head, name.as_bytes(), data)?;
-        self.load(path, Box::new(io::Cursor::new(tar.into_inner()?)))
+        let bytes = tar.into_inner()?;
+        let input = if bytes.len() <= MOST_STDIN {
+            Stdin::Bytes(&bytes)
+        } else {
+            Stdin::Stream(Box::new(io::Cursor::new(bytes)))
+        };
+        self.load(path, input)
     }
 
-    /// The bytes of the environment's file `path`, a symlink followed:
-    /// `download` to memory (`dump <path>`), as many bytes as its size
-    /// says: none of /proc's or /sys's, which are refused.
+    /// Read a regular file by its reported size, following symlinks.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
         // The kernel's files say no size: refused, not read as empty.
         if ["/proc/", "/sys/"].iter().any(|kernel| path.starts_with(kernel)) {
             return Err(format!("{path}: the kernel's, read it with the image's cat").into());
         }
         let mut out = Vec::new();
-        self.tool("0", &["dump", path], None, &mut out)?;
-        let mut tar = Archive::new(&out[..]);
-        let mut file = tar.entries()?.next().ok_or("an empty dump")??;
-        if !file.header().entry_type().is_file() {
-            return Err(format!("{path}: not a file").into());
-        }
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)?;
-        Ok(data)
+        self.tool("0", &["read", path], None, &mut out)?;
+        Ok(out)
     }
 
     /// Init's `load` of the tar `input` at `path`: a directory's entries
@@ -112,7 +110,7 @@ impl Env {
     /// `path` that is a directory or ends in `/`, inside it. As root (as
     /// docker cp's), by its uid: an image may have no /etc/passwd. The
     /// journal's index after it.
-    fn load(&self, path: &str, input: Box<dyn Read + Send>) -> Result<u64, Box<dyn Error>> {
+    fn load(&self, path: &str, input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
         self.tool("0", &["load", path], Some(input), &mut io::sink())
     }
 
@@ -146,7 +144,7 @@ impl Env {
         &self,
         user: &str,
         args: &[&str],
-        stdin: Option<Box<dyn Read + Send>>,
+        stdin: Option<Stdin<'_>>,
         out: &mut dyn Write,
     ) -> Result<u64, Box<dyn Error>> {
         let init = format!("/{}", picobox_abi::INIT_NAME);
@@ -154,8 +152,7 @@ impl Env {
             [init].into_iter().chain(args.iter().map(|s| s.to_string())).collect();
         let command = Exec { cwd: "/".into(), user: user.into(), argv, env: Vec::new() };
         let mut err = Vec::new();
-        let options =
-            ExecOptions { stdin: stdin.map(super::Stdin::Stream), ..ExecOptions::default() };
+        let options = ExecOptions { stdin, ..ExecOptions::default() };
         match self.exec(&command, options, out, &mut err)? {
             Exited { code: 0, index, .. } => Ok(index),
             Exited { code, .. } => Err(failed(args[0], code, &err).into()),

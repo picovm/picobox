@@ -1107,6 +1107,11 @@ fn a_tree_goes_in_and_out_the_same() {
     env.upload(Packed::of(&from).unwrap(), "/up").unwrap();
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
+    // Reject the directory before sending any of its contents.
+    let (out, errors, code) = dumped(env, &["read", "/up"]);
+    assert!(out.is_empty());
+    assert_eq!(code, 1);
+    assert_eq!(errors, b"/up: not a file\n");
     // A layer export would return the first changed file instead.
     env.write("/!first", b"other").unwrap();
     env.write("--changed", b"literal").unwrap();
