@@ -18,7 +18,7 @@ Recording, replay, and the binary format live in `picobox-runtime/src/record.rs`
 of events:
 
 1. **Origin header:** Tagged with one of two kinds:
-   - **Boot header:** The image manifest digest plus the ABI boot block handed
+   - **Boot header:** The host publish setting, image manifest digest and ABI boot block handed
      to the guest ([vmm.md](vmm.md): command, environment, working
      directory, boot wall-clock time, and RAM size). Its console flag, the
      one host-local field, is zeroed: a replay writes its console as it

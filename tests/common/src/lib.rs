@@ -298,7 +298,7 @@ pub fn vm_console(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let header = Header { image: String::new(), run: test_run(cmd, env, cwd) };
+    let header = Header { publish: true, image: String::new(), run: test_run(cmd, env, cwd) };
     vm_header(image, &header, stdin)
 }
 

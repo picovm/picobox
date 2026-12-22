@@ -284,7 +284,8 @@ fn signals_traced() {
         return;
     }
     let image = image("signals");
-    let header = Header { image: String::new(), run: test_run(&["/signals"], &[], "/") };
+    let header =
+        Header { publish: true, image: String::new(), run: test_run(&["/signals"], &[], "/") };
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
@@ -847,7 +848,8 @@ fn inet() {
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
-    let header = Header { image: String::new(), run: test_run(&["/zeroread"], &[], "/") };
+    let header =
+        Header { publish: true, image: String::new(), run: test_run(&["/zeroread"], &[], "/") };
     let image = image("zeroread");
     let (host, _writer) = Piped::new();
     let ((vm, _), _) = record(image, &header, host, true);
@@ -860,7 +862,8 @@ fn zeroread() {
 /// the same.
 #[test]
 fn stdinpoll() {
-    let header = Header { image: String::new(), run: test_run(&["/stdinpoll"], &[], "/") };
+    let header =
+        Header { publish: true, image: String::new(), run: test_run(&["/stdinpoll"], &[], "/") };
     let image = image("stdinpoll");
     let (host, mut writer) = Piped::new();
     writer.write_all(b"ab").unwrap();
@@ -876,7 +879,8 @@ fn stdinpoll() {
 /// still fits. Logged once.
 #[test]
 fn manychannels() {
-    let header = Header { image: String::new(), run: test_run(&["/manychannels"], &[], "/") };
+    let header =
+        Header { publish: true, image: String::new(), run: test_run(&["/manychannels"], &[], "/") };
     let image = image("manychannels");
     let (host, _writer) = Piped::new();
     let (first, journal) = record(image, &header, host, true);

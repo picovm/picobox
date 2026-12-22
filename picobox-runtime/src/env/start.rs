@@ -57,7 +57,7 @@ pub fn plan(
     {
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
     }
-    Ok(Some((image, Header { image: hex, run })))
+    Ok(Some((image, Header { image: hex, run, publish: !opts.no_publish })))
 }
 
 /// Once bound, the launcher can announce the socket and enter the server.
@@ -87,7 +87,7 @@ pub fn run(
         return Err(format!("{name} exists (pbox stop {name})").into());
     }
     let journal = opts.journal.as_deref().map(absolute).transpose()?;
-    let place = (!opts.no_publish).then(reserve_address).transpose()?;
+    let place = header.publish.then(reserve_address).transpose()?;
     let addr = place.as_ref().map(|&(address, _)| address);
     // The environment ready to serve: its VM booted, its socket bound here
     // (so `pbox stop` can kill this pid if it is too busy to answer), and

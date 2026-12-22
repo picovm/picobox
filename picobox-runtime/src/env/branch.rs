@@ -37,11 +37,8 @@ pub(super) struct BranchState {
     /// The responses the VM had been given: the index there.
     pub(super) index: u64,
     pub(super) console: bool,
-    /// Its guest's listeners, each its channel and port, which a branch
-    /// listens on again at an address of its own (`listen_again`); none
-    /// for an environment at no address (`--no-publish`, or a copy that
-    /// found none free), whose branches' servers are their own.
-    pub(super) listeners: Option<Vec<(u32, u16)>>,
+    /// Host listeners to rebind on the same channels and ports.
+    pub(super) listeners: Vec<(u32, u16)>,
 }
 
 impl Outside {
@@ -50,7 +47,7 @@ impl Outside {
     pub(super) fn freeze(self, state: VmState) -> (Snapshot, Endpoint) {
         let Recorder { host: live, header, journal, .. } = self;
         let Live { source: server, net } = live;
-        let listeners = net.listen_at.is_some().then(|| net.listeners());
+        let listeners = net.listeners();
         let console = server.console.is_some();
         let source = BranchState { header, journal, index: server.index, console, listeners };
         let snapshot = Snapshot { state, source };
@@ -195,7 +192,7 @@ impl Launch {
     pub fn branch(self, vm: Vm, source: BranchState) -> Result<(Vm, Outside), Box<dyn Error>> {
         let BranchState { header, journal, index, console, listeners } = source;
         let mut net = Net::default();
-        let (held, unreachable) = listen_again(&mut net, listeners);
+        let (held, unreachable) = listen_again(&mut net, header.publish.then_some(listeners));
         let mut server = self.bind(&header.image, net.listen_at, &unreachable)?.live(console)?;
         server.held = held;
         server.index = index;

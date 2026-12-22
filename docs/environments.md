@@ -300,7 +300,7 @@ Each JSON record contains:
 - `started`: Unix timestamp in seconds.
 - `parent`: `{"name", "index"}` for a branch or snapshot, or `null`. A direct branch from a file records its basename and the saved index.
 - `addr`: host loopback address for published ports ([network.md](network.md)),
-  or `null` for `--no-publish` and snapshots.
+  or `null` for snapshots, `--no-publish` or a branch with no available address.
 - `unreachable`: any branch listeners that could not be rebound on the host
   ([network.md](network.md)); `pbox branch` prints these to stderr.
 - `memory`: `0` on disk; populated with `VmRSS` in bytes when listed.

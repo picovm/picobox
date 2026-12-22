@@ -40,7 +40,7 @@ impl Foreground {
         let terminal = Terminal { console: opts.console, stdin: self.stdin };
         let out = start::journal(opts.journal.as_deref())?;
         let mut live = Live::new(terminal);
-        if !opts.no_publish {
+        if header.publish {
             live.net.listen_at = Some(std::net::Ipv4Addr::LOCALHOST);
         }
         let record = start::record(live, header, out)?;

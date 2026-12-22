@@ -657,7 +657,7 @@ fn mem_total_is_ram_s_size() {
 /// same process killed.
 fn in_128_mib(script: &str) -> Outcome {
     let run = BootConfig { ram: 128 << 20, ..test_run(&["sh", "-c", script], &[&PATH], "/") };
-    let header = picobox_runtime::journal::Header { image: String::new(), run };
+    let header = picobox_runtime::journal::Header { publish: true, image: String::new(), run };
     vm_header(image(&reference("python")), &header, None).0
 }
 
@@ -1013,7 +1013,7 @@ fn the_console_is_no_part_of_a_run() {
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = BootConfig { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
-    let header = picobox_runtime::journal::Header { image: String::new(), run };
+    let header = picobox_runtime::journal::Header { publish: true, image: String::new(), run };
     for recorded in [false, true] {
         let (first, journal) = record(busybox, &header, Captured::default(), recorded);
         assert!(first.0.output.contains("records out"), "{}", first.0.output);

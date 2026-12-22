@@ -219,7 +219,7 @@ print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
     let reference = reference("python");
     let cmd = vec!["python3".into(), "-c".into(), script];
     let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
-    let header = Header { image: String::new(), run };
+    let header = Header { publish: true, image: String::new(), run };
     let (got, journal) = record(image(&reference), &header, Captured::default(), true);
     drop(serving.join().unwrap());
     assert_eq!(got, replay(image(&reference), &journal, true), "its replay differs");
@@ -1029,7 +1029,7 @@ fn record_all<const N: usize>(
                     let config = tests_common::config(tests_common::data(), &reference);
                     let args = cmd.iter().map(|s| s.to_string()).collect();
                     let run = config.exec(args);
-                    let header = Header { image: reference, run };
+                    let header = Header { publish: true, image: reference, run };
                     let ((got, log), journal) =
                         record(image(&header.image), &header, Captured::default(), true);
                     assert_eq!(got, want, "{log}");

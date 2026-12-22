@@ -242,3 +242,26 @@ s.accept()[0].sendall(b'hello')";
     assert_eq!(reply, "hello");
     assert!(child.wait_with_output().unwrap().status.success());
 }
+
+#[test]
+fn branches_inherit_publish_policy() {
+    for publish in [false, true] {
+        let dir =
+            format!("{}/publish-{publish}-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = format!("{dir}/journal");
+        let flags: &[&str] = if publish { &[] } else { &["--no-publish"] };
+        let env = Stopping::run(&[flags, &["--journal", &journal, &reference("busybox")]].concat());
+        let copy = Stopping::start(&["branch", &journal, "--at", "0"]);
+        assert_eq!(record(&copy)["addr"].is_string(), publish);
+        drop(copy);
+        let snapshot = Stopping::start(&["snapshot", &env]);
+        let file = pbox(&["save", &snapshot, "saved"]);
+        let loaded = Stopping::start(&["load", file.trim()]);
+        for source in [&*snapshot, file.trim(), &*loaded] {
+            let copy = Stopping::start(&["branch", source]);
+            assert_eq!(record(&copy)["addr"].is_string(), publish, "{source}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

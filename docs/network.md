@@ -144,7 +144,7 @@ address):
 Foreground runs share `127.0.0.1`. When a port is occupied, connecting to
 that host port still reaches the previous listener.
 
-Each `pbox create` and each branch claims an unused address in
+With publishing enabled, each `pbox create` and each branch claims an unused address in
 `127.0.81.1`–`127.0.255.255` (`reserve_address`), trying first one its
 process's pid picks, so about one bind whatever the environments
 listening; `pbox ps` and the environment's record say which. The
@@ -154,7 +154,11 @@ environment process reserves its address by holding a host UDP socket on port
 Because published listeners bind to the host's loopback, any local user on the
 host can reach them. On shared machines, use `--no-publish` with `run` or `create` to keep listeners guest-only.
 
-When an environment branches, the copy claims its own host address and
+Branches inherit the publish setting, including through `save`, `load` and
+`--at`. If address allocation fails in a branch, its own branches can
+still try again.
+
+With publishing enabled, a live copy claims its own host address and
 re-listens on every port the original was listening on before resuming. If a
 port cannot be bound, the branch continues with that listener guest-only and
 reports `port P isn't reachable in the copy: <error>` in its record and on

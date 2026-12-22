@@ -2,7 +2,7 @@
 //! guest in order, and nothing from it.
 //!
 //! First a header framed by its length (u32): a
-//! run from boot's `BOOT`, the image's name, NUL-ended, and the boot block
+//! run from boot's `BOOT`, a publish byte, the image's name, NUL-ended, and the boot block
 //! the guest is handed first. A branch has its parent's kind, end (a
 //! u64) and filename. Then the events, each a response from outside
 //! (`Responder::respond`'s: stdin, the network, and the host's time where
@@ -26,6 +26,8 @@ pub struct Header {
     /// The image: its manifest digest (hex), as `pbox run` records it.
     pub image: String,
     pub run: BootConfig,
+    /// Whether branches should request a host address for guest listeners.
+    pub publish: bool,
 }
 
 /// The journal `name` (beside the file that names it, or a full path) up
@@ -50,7 +52,7 @@ impl Header {
     /// Image and boot block, with the console off for replay.
     pub(crate) fn boot_frame(&self) -> Vec<u8> {
         let boot = self.run.boot_block(false);
-        framed(&[&[BOOT], self.image.as_bytes(), &[0], &boot].concat())
+        framed(&[&[BOOT, self.publish as u8], self.image.as_bytes(), &[0], &boot].concat())
     }
 }
 
@@ -177,13 +179,14 @@ fn entrypoint(command: control::Command<'_>) -> Exec {
 /// block by abi's `read_boot` (its run in the entrypoint's EXEC,
 /// CONTROL's first message).
 pub(crate) fn boot_header(frame: &[u8]) -> Option<Header> {
-    let bytes = frame.strip_prefix(&[BOOT])?;
+    let [BOOT, publish, bytes @ ..] = frame else { return None };
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let (boot, control) = read_boot(&bytes[nul + 1..]);
     let entry = control::Command::read(&control[control::HEAD..]).unwrap();
     let run =
         BootConfig { exec: entrypoint(entry), boot_time_ns: boot.boot_time_ns, ram: boot.ram };
-    Some(Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run })
+    let image = String::from_utf8(bytes[..nul].to_vec()).unwrap();
+    Some(Header { image, run, publish: *publish != 0 })
 }
 
 /// An event of a journal: a response and its data, or a POLL's own
@@ -342,7 +345,7 @@ mod tests {
             env: vec!["A=b".into()],
         };
         let run = BootConfig { exec, boot_time_ns: 7, ram: 1 << 30 };
-        Header { image: "ab".into(), run }
+        Header { image: "ab".into(), run, publish: true }
     }
 
     /// A run of `guest`.
@@ -395,7 +398,7 @@ mod tests {
     #[test]
     fn a_header_of_any_console_reads() {
         let frame = header().boot_frame();
-        let boot = frame.iter().skip(5).position(|&b| b == 0).unwrap() + 5 + 1;
+        let boot = frame.len() - header().run.boot_block(false).len();
         let mut console = frame.clone();
         let console_at = size_of::<u64>() + size_of::<u32>(); // after the clock and the length
         console[boot + console_at] = 2;
