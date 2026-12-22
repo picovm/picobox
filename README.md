@@ -1,6 +1,6 @@
 # Picobox: Deterministic, Branchable, Linux-Compatible Environments for AI Agents [![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603) [![Open in Codespaces](https://img.shields.io/badge/Open_in-Codespaces-2ea44f?logo=github)](https://codespaces.new/picovm/picobox)
 
-A tiny Rust kernel (7.9k lines) and VMM (0.8k) that run unmodified container images as deterministic, branchable environments for AI agents.
+A tiny Rust kernel (7.9k lines) and VMM that run unmodified container images as deterministic, branchable environments for AI agents.
 
 - *Lightweight:* **1.58 ms** cold start, **~1 MB** per idle Python
   environment, **25.6k** launched in 30 s.
@@ -228,11 +228,11 @@ event journal that rebuilds any past state offline.
 ![An environment as a state machine: snapshots and branches in memory, checkpoints and the event journal on disk](docs/state-model.png)
 
 Inside the guest, unmodified x86-64 Linux applications run on a 7.9k-line Rust
-kernel (~165 syscalls). On the host, a 0.8k-line deviceless VMM handles the
-seven hypercalls, delegates external sockets to the host network, and records
+kernel (~165 syscalls). On the host, a deviceless VMM handles the
+seven hypercalls. The runtime connects sockets to the host network and records
 hypercall responses into the journal.
 
-<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the VMM records and replays an event journal"></p>
+<p align="center"><img src="docs/architecture.png" width="60%" alt="Picobox's architecture: the guest kernel talks to a deviceless VMM over hypercalls; guest memory holds RAM and the read-only image; the runtime records and replays an event journal"></p>
 
 **Host-coordinated memory.** Guest RAM is backed by the host's demand-zeroed
 anonymous memory: metadata tables encode zero as empty, so initialization takes
