@@ -4,7 +4,7 @@ use picobox::Source;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
-use tests_common::{detached, reference, served};
+use tests_common::reference;
 
 mod binary;
 mod exec;
@@ -80,26 +80,13 @@ struct Stopping(String);
 impl Stopping {
     /// The one `pbox <args>` starts (`create`, `branch`, `snapshot`).
     fn start(args: &[&str]) -> Stopping {
-        Stopping(pbox(args).trim().to_owned())
+        let out = pbox_command().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        Stopping(String::from_utf8(out.stdout).unwrap().trim().to_owned())
     }
 
-    /// The environment `pbox create <args>` starts, ending with this process.
     fn run(args: &[&str]) -> Stopping {
-        Stopping(served(&mut detached(args)))
-    }
-}
-
-/// What `pbox <args> --end-with <pid> <rest>` starts ends once that
-/// process does.
-fn ends_with_its_owner(args: &[&str], rest: &[&str]) {
-    let owner = Owned::new(Command::new("sleep").arg("60").spawn().unwrap());
-    let owned = Stopping::start(&[args, &["--end-with", &owner.id().to_string()], rest].concat());
-    assert_eq!(pbox(&["exec", &owned, "echo", "up"]), "up\n", "{args:?}");
-    drop(owner);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while run_dir().join(format!("{}.sock", &*owned)).exists() {
-        assert!(std::time::Instant::now() < deadline, "{args:?} outlived its owner");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        Self::start(&[&["create"], args].concat())
     }
 }
 
@@ -194,10 +181,12 @@ fn checkpoint(file: &str) -> picobox_runtime::checkpoint::Checkpoint {
     picobox_runtime::checkpoint::Checkpoint::open(file).unwrap()
 }
 
-/// `pbox create args` (`detached`): a new environment.
-fn start(args: &[&str]) -> picobox::Env {
-    let name = served(&mut detached(args));
-    picobox::Env::open(tests_common::data(), &name).unwrap()
+fn busybox(name: Option<&str>) -> picobox::Env {
+    tests_common::start(picobox::EnvConfig {
+        image: reference("busybox"),
+        name: name.map(str::to_owned),
+        ..Default::default()
+    })
 }
 
 /// Held by the tests whose `pbox ps` sweeps run/.

@@ -10,6 +10,7 @@ use pyo3::types::PyBytes;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 create_exception!(picobox, Error, PyRuntimeError, "A request failed.");
@@ -256,7 +257,7 @@ fn start<S: Source + Send>(
         io::ErrorKind::TimedOut => Timeout::new_err(e.to_string()),
         _ => client_error(e),
     };
-    interruptible(py, error, |check| request.start(&pbox, limit, Some(check)))
+    interruptible(py, error, |check| request.start(Command::new(pbox), limit, Some(check)))
 }
 
 #[pyfunction]

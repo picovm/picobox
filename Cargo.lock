@@ -479,6 +479,7 @@ dependencies = [
  "libc",
  "picobox",
  "picobox-abi",
+ "picobox-client",
  "picobox-oci",
  "picobox-runtime",
  "picobox-vmm",

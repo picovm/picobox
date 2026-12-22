@@ -187,8 +187,8 @@ fn a_killed_stop_fails_its_socket_swept() {
 #[test]
 fn a_stopped_name_is_free_at_once() {
     let name = format!("teardown-{}", std::process::id());
-    start(&["--name", &name, &reference("busybox")]).stop().unwrap();
-    start(&["--name", &name, &reference("busybox")]).stop().unwrap();
+    busybox(Some(&name)).stop().unwrap();
+    busybox(Some(&name)).stop().unwrap();
 }
 
 /// A name with only a socket left, its server dead and its record gone,
@@ -199,7 +199,7 @@ fn a_dead_socket_leaves_its_name_free() {
     let run = tests_common::data().join("run");
     std::fs::create_dir_all(&run).unwrap();
     drop(std::os::unix::net::UnixListener::bind(run.join(format!("{name}.sock"))).unwrap());
-    start(&["--name", &name, &reference("busybox")]).stop().unwrap();
+    busybox(Some(&name)).stop().unwrap();
 }
 
 /// A start that fails once its journal is open leaves a FIFO journal, the
@@ -216,7 +216,9 @@ fn a_failed_start_leaves_a_fifo_journal() {
     let console = tests_common::data().join(format!("run/{name}.console"));
     std::fs::create_dir_all(&console).unwrap();
     let busybox = reference("busybox");
-    let run = detached(&["--name", &name, "--console", "--journal", &fifo, &busybox]).output();
+    let run = pbox_command()
+        .args(["create", "--name", &name, "--console", "--journal", &fifo, &busybox])
+        .output();
     let run = run.unwrap();
     let why = String::from_utf8_lossy(&run.stderr);
     assert!(!run.status.success() && why.contains("didn't start"), "{why}");

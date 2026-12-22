@@ -2,12 +2,6 @@
 //! and what ends it (a misuse, too little RAM, memory running out).
 
 use super::*;
-use std::io::Read;
-
-#[test]
-fn create_watches_an_independent_owner() {
-    ends_with_its_owner(&["create"], &[&reference("busybox")]);
-}
 
 #[test]
 fn create_starts_only_init_by_default() {
@@ -178,22 +172,17 @@ fn ram_and_command_must_fit() {
 
 /// A name is refused empty, with whitespace at either end, or with a '/',
 /// before anything is made: with a '/' its socket and record would be
-/// outside run/ (`../x`), or nowhere one can make (`/x`). One wrongly
-/// started ends with this process (`detached`).
+/// outside run/ (`../x`), or nowhere one can make (`/x`).
 #[test]
 fn a_name_is_refused_empty_spaced_or_with_a_slash() {
     let busybox = reference("busybox");
     let outside = format!("../slashed-{}", std::process::id());
     for name in ["", "a ", " a", "a\n", "a/b", &outside, "/slashed"] {
-        let mut run = detached(&["--name", name, &busybox]);
-        let mut run = run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let mut started = String::new();
-        run.stdout.take().unwrap().read_to_string(&mut started).unwrap();
-        if !started.is_empty() {
-            let _ = run.kill();
-            panic!("{name:?} started {started:?}");
+        let out = pbox_command().args(["create", "--name", name, &busybox]).output().unwrap();
+        if out.status.success() {
+            let _started = Stopping(String::from_utf8(out.stdout).unwrap().trim().to_owned());
+            panic!("{name:?} accepted");
         }
-        let out = run.wait_with_output().unwrap();
         let why = String::from_utf8(out.stderr).unwrap();
         assert_eq!(out.status.code(), Some(1), "{name:?}: {why}");
         assert!(why.contains("a name is not empty"), "{name:?}: {why}");

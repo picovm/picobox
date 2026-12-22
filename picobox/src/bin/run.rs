@@ -1,9 +1,9 @@
 //! Command-line options for running an image or replaying a journal.
 use super::args::{reference, usage, value};
 use super::launch;
-use super::{pid, stat_form};
+use super::stat_form;
 use picobox::EnvConfig;
-use picobox_runtime::env::{Foreground, Mode, ServerMode};
+use picobox_runtime::env::{Foreground, Mode};
 use picobox_runtime::journal;
 use std::error::Error;
 use std::path::Path;
@@ -26,9 +26,6 @@ pub(super) fn run_command(
             ("--entrypoint", Mode::Foreground(f)) => f.entrypoint = Some(value(&mut args).into()),
             ("--name", Mode::Serve(_)) => env.name = Some(value(&mut args).into()),
             ("--no-publish", _) => env.no_publish = true,
-            ("--end-with", Mode::Serve(start)) => {
-                *start = ServerMode::Detached(Some(pid(value(&mut args))?));
-            }
             ("--console", _) => env.console = true,
             ("--journal", _) => env.journal = Some(value(&mut args).into()),
             ("-w", _) => env.workdir = Some(value(&mut args).into()),

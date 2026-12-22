@@ -61,9 +61,13 @@ fn rust_client() {
 #[test]
 fn a_dropped_rust_handle_stops_what_it_made() {
     use picobox::{Env, Source};
-    use tests_common::{data, detached, reference, served};
-    let name = served(&mut detached(&[&reference("busybox")]));
-    let found = Env::open(data(), &name).unwrap();
+    use tests_common::{data, reference};
+    let vm = tests_common::start(picobox::EnvConfig {
+        image: reference("busybox"),
+        ..Default::default()
+    });
+    let name = vm.name();
+    let found = Env::open(data(), name).unwrap();
     assert!(found.keep().is_err());
     let dropped = found.branch().unwrap().name().to_owned();
     let snapshot = found.snapshot().unwrap().name().to_owned();
@@ -71,7 +75,7 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     drop(found);
     assert!(Env::open(data(), &dropped).is_err(), "a dropped copy runs");
     assert!(Env::open(data(), &snapshot).is_err(), "a dropped snapshot is held");
-    for name in [&name, &kept] {
+    for name in [name, &kept] {
         let running = Env::open(data(), name).unwrap_or_else(|e| panic!("stopped: {e}"));
         running.stop().unwrap();
     }

@@ -10,7 +10,7 @@ Environments:
   pbox run [-i] [--no-publish] [--entrypoint <cmd>] [-e K=V]... [-w <dir>] [-m <size>]
            [--journal <file>] [--console] [--trace] [--stat[=json]] <image> [args]...
   pbox create [--name <name>] [--no-publish] [-e K=V]... [-w <dir>] [-m <size>]
-              [--journal <file>] [--console] [--end-with <pid>] <image>
+              [--journal <file>] [--console] <image>
   pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>]
             [--stat[=json]] <name> <cmd>...
   pbox cp <name>:<path> <dest> | pbox cp <src> <name>:<path>
@@ -20,7 +20,6 @@ Environments:
 Snapshots and branches:
   pbox snapshot <env> | <checkpoint> | <journal> --at <index>
   pbox branch <env> | <snapshot> | <checkpoint> | <journal> --at <index>
-  For checkpoint and journal sources, append [--end-with <pid>].
   pbox checkpoint <source> <name>       save an environment or snapshot beside its journal
 
 Journals:

@@ -5,7 +5,7 @@ use picobox::{Env, Exec, ExecOptions, Exited, Source};
 use std::fs;
 use std::io;
 use std::time::{Duration, Instant};
-use tests_common::{data, detached, exec, pbox, served, target};
+use tests_common::{data, exec, pbox, target};
 
 /// stress-ng's image, its linux/amd64 manifest.
 const IMAGE: &str = "colinianking/stress-ng@sha256:cdd4634a3ac6983afa08788a6a8bc5cf78a9e3dace97a443e7785e747441fe2a";
@@ -41,9 +41,12 @@ fn stress() {
     fs::create_dir_all(&dir).unwrap();
     let journal = dir.join("run.pbox");
     let _ = fs::remove_file(&journal);
-    let recorded = journal.to_str().unwrap();
-    let mut run = detached(&["--console", "--journal", recorded, IMAGE]);
-    let env = Env::open(data(), &served(&mut run)).unwrap();
+    let env = tests_common::start(picobox::EnvConfig {
+        image: IMAGE.into(),
+        journal: Some(journal.to_str().unwrap().into()),
+        console: true,
+        ..Default::default()
+    });
     let mut argv = vec!["stress-ng".to_string()];
     for stressor in STRESSORS {
         argv.extend([format!("--{stressor}"), "1".into(), format!("--{stressor}-ops"), OPS.into()]);

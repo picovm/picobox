@@ -50,7 +50,8 @@ fn a_request_cut_short_is_dropped() {
 fn many_sockets_under_a_low_fd_limit() {
     use std::os::unix::process::CommandExt;
     let id = format!("fds-{}", std::process::id());
-    let mut run = detached(&["--name", &id, &reference("python")]);
+    let mut run = pbox_command();
+    run.args(["create", "--name", &id, &reference("python")]);
     let _env = Stopping(id.clone());
     let soft_limit = || {
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -60,7 +61,7 @@ fn many_sockets_under_a_low_fd_limit() {
         Ok(())
     };
     unsafe { run.pre_exec(soft_limit) };
-    served(&mut run);
+    assert!(run.status().unwrap().success());
     let script = "import os, socket, time
 held = []
 try:
@@ -97,7 +98,8 @@ fn an_environment_drops_inherited_fds() {
     let id = format!("inherited-{}", std::process::id());
     let file = format!("{}/{id}", env!("CARGO_TARGET_TMPDIR"));
     std::fs::File::create(&file).unwrap();
-    let mut run = detached(&["--name", &id, &reference("busybox")]);
+    let mut run = pbox_command();
+    run.args(["create", "--name", &id, &reference("busybox")]);
     let _env = Stopping(id.clone());
     const INHERITED: i32 = 77; // not one a launcher's shell picks (10 up)
     // Opened in pbox's process alone, so no fork of ours has it.
@@ -110,7 +112,7 @@ fn an_environment_drops_inherited_fds() {
         },
     };
     unsafe { run.pre_exec(open) };
-    served(&mut run);
+    assert!(run.status().unwrap().success());
     let [server] = tests_common::pids_with(&["--name", &id])[..] else { panic!("its server") };
     let inode = |m: &std::fs::Metadata| (m.dev(), m.ino());
     let ours = inode(&std::fs::metadata(&file).unwrap());

@@ -724,19 +724,9 @@ pub fn pids_with(args: &[&str]) -> Vec<u32> {
     pids.filter(holds).collect()
 }
 
-/// Tie the server to the test process so a killed test leaves none.
-pub fn detached(args: &[&str]) -> Command {
-    let owner = std::process::id().to_string();
-    let mut run = command(pbox());
-    run.args(["create", "--end-with", &owner]).args(args);
-    run
-}
-
-/// Wait for the launcher to report the ready server's name and exit.
-pub fn served(cmd: &mut Command) -> String {
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{cmd:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+/// A managed environment in this test process's store.
+pub fn start(config: picobox_client::EnvConfig) -> picobox_client::Env {
+    picobox_client::Request::Create(config).start(command(pbox()), None, None).unwrap()
 }
 
 /// Whether the host has a PMU for the guest-instruction counter (perf's

@@ -2,12 +2,13 @@
 //! which watches this process through a pidfd.
 
 use crate::env::Socket;
-use crate::{Check, Env, Snapshot, Source, Waiting, data_dir};
+use crate::{Check, Env, Snapshot, Source, Waiting};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
 use std::process::{self, Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -53,13 +54,13 @@ pub enum Request {
 
 // A pull can print progress and then stall. Keep the deadline and signal
 // checks active until EOF, even after the first diagnostic.
-fn read_pipe(mut pipe: impl Read + AsRawFd, wait: &mut Waiting<'_>) -> io::Result<String> {
+fn read_pipe(mut pipe: impl Read + AsRawFd, wait: &mut Waiting<'_>) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     loop {
         wait.readable(pipe.as_raw_fd())?;
         match pipe.read(&mut buf) {
-            Ok(0) => return String::from_utf8(bytes).map_err(io::Error::other),
+            Ok(0) => return Ok(bytes),
             Ok(n) => bytes.extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
@@ -77,21 +78,21 @@ impl Request {
 
     pub fn start<S: Source>(
         self,
-        pbox: &Path,
+        pbox: Command,
         limit: Option<Duration>,
         check: Option<Check>,
     ) -> io::Result<S> {
         let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
-        let mut child = self.launch(Command::new(pbox))?;
-        // Only the socket name goes to stdout. A diagnostic can fill stderr
+        let mut child = self.launch(pbox)?;
+        // Only the socket path goes to stdout. A diagnostic can fill stderr
         // before the child closes stdout, so drain stderr first.
         let stderr = child.stderr.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let mut wait = Waiting::new(deadline, check);
         let reply = || {
             let why = read_pipe(stderr, &mut wait)?;
-            let name = read_pipe(stdout, &mut wait)?;
-            Ok((name, why))
+            let path = read_pipe(stdout, &mut wait)?;
+            Ok((path, why))
         };
         let reply = reply().map_err(|why: io::Error| {
             if why.kind() == io::ErrorKind::TimedOut
@@ -106,15 +107,16 @@ impl Request {
             }
             why
         });
-        if let Ok((name, why)) = &reply
-            && name.is_empty()
+        if let Ok((path, why)) = &reply
+            && path.is_empty()
         {
             let _ = child.wait();
+            let why = String::from_utf8_lossy(why);
             let why = if why.is_empty() { "pbox ended without a reply" } else { why.trim() };
             return Err(io::Error::other(why.to_owned()));
         }
         let mut socket = reply
-            .and_then(|(name, _)| Socket::named(&data_dir(), name.trim()))
+            .and_then(|(path, _)| Socket::borrowed(OsString::from_vec(path).into()))
             .inspect_err(|_| {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -126,7 +128,7 @@ impl Request {
     /// `pbox` spawned and sent this.
     fn launch(self, mut pbox: Command) -> io::Result<Child> {
         let request = serde_json::to_string(&self)?;
-        pbox.args(["--launch", "--end-with"]).arg(process::id().to_string());
+        pbox.arg("--launch").arg(process::id().to_string());
         pbox.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let failed = |e| io::Error::other(format!("pbox not started: {e}"));
         let mut child = pbox.spawn().map_err(failed)?;
@@ -140,19 +142,19 @@ impl EnvConfig {
     /// Start an environment with the `pbox` on PATH, stopped when dropped.
     /// The server watches this process at control waits.
     pub fn start(self) -> io::Result<Env> {
-        Request::Create(self).start(Path::new("pbox"), None, None)
+        Request::Create(self).start(Command::new("pbox"), None, None)
     }
 }
 
 /// A live branch of a checkpoint, or of a journal at an index.
 pub fn branch(path: &str, at: Option<usize>) -> io::Result<Env> {
-    Request::Branch { path: path.into(), at }.start(Path::new("pbox"), None, None)
+    Request::Branch { path: path.into(), at }.start(Command::new("pbox"), None, None)
 }
 
 /// A retained snapshot of a checkpoint, or of a journal at an index.
 pub fn snapshot(path: &str, at: Option<usize>) -> io::Result<Snapshot> {
     let request = Request::Snapshot { path: path.into(), at };
-    request.start(Path::new("pbox"), None, None)
+    request.start(Command::new("pbox"), None, None)
 }
 
 /// What each thread of process `pid` is doing, for a start or a command

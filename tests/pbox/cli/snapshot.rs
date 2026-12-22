@@ -9,8 +9,7 @@ use super::*;
 fn snapshot_and_branch() {
     use picobox::{Env, ExecOptions};
     let data = tests_common::data();
-    let env = start(&[&reference("busybox")]);
-    let _env = Stopping(env.name().to_owned());
+    let env = busybox(None);
     let run = |env: &Env, cmd: &str| {
         let command = tests_common::exec(&["sh", "-c", cmd]);
         let mut out = Vec::new();
@@ -74,8 +73,7 @@ fn a_snapshot_stops_by_name() {
 #[test]
 fn a_snapshot_out_of_fds_waits_idle() {
     let data = tests_common::data();
-    let env = start(&[&reference("busybox")]);
-    let _env = Stopping(env.name().to_owned());
+    let env = busybox(None);
     let snapshot = env.snapshot().unwrap();
     // Its server's pid from its record (read, not listed: a list sweeps).
     let record = data.join("run").join(format!("{}.json", snapshot.name()));
@@ -108,7 +106,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
     assert!(spent < 10, "{spent} ticks of a second spent waiting");
 }
 
-/// `pbox ps` (and `ls`) lists environments and snapshots a line each, a
+/// `pbox ps` lists environments and snapshots a line each, a
 /// copy with its source and the index it was copied at, as the records
 /// `picobox::list` reads hold them. Copies still name a
 /// stopped source.
@@ -116,8 +114,8 @@ fn a_snapshot_out_of_fds_waits_idle() {
 fn ps_lists_each_with_its_source() {
     let _alone = sweeps_alone();
     let image = reference("busybox");
-    let env = served(&mut detached(&[&image]));
-    let _env = Stopping(env.clone());
+    let source = busybox(None);
+    let env = source.name().to_owned();
     pbox(&["exec", &env, "true"]);
     let branch = pbox(&["branch", &env]).trim().to_owned();
     let snapshot = pbox(&["snapshot", &env]).trim().to_owned();
@@ -279,7 +277,6 @@ fn restore_a_checkpoint() {
     assert_eq!(pbox(&["exec", name, "cat", "/f"]), "changed\n");
     let one_step = Stopping::start(&["branch", &file]);
     assert_eq!(pbox(&["exec", &one_step, "sh", "-c", state]), kept);
-    ends_with_its_owner(&["branch", &file], &[]);
     let moved = format!("{journal}-moved");
     std::fs::rename(&journal, &moved).unwrap();
     let missing = pbox_command().args(["snapshot", &file]).output().unwrap();

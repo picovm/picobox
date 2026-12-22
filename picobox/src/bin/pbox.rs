@@ -47,8 +47,8 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let data = &store::data_dir();
     match args.as_slice() {
-        ["--launch", "--end-with", owner] => {
-            let mode = Child(pid(owner)?);
+        ["--launch", owner] => {
+            let mode = Child(owner.parse()?);
             launch::serve(data, Request::read_stdin()?, mode)
         }
         ["--version"] => {
@@ -61,7 +61,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         }
         // Environments
         ["run", rest @ ..] => run::run_command(data, rest, Mode::Foreground(Default::default())),
-        ["create", rest @ ..] => run::run_command(data, rest, Mode::Serve(Detached(None))),
+        ["create", rest @ ..] => run::run_command(data, rest, Mode::Serve(Detached)),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
         ["stop", name] => Ok(Env::open(data, name)?.stop()?),
         ["cp", from, dest] => envs::cp(data, from, dest),
@@ -78,9 +78,10 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             }
         }
         [action @ ("branch" | "snapshot"), file, flags @ ..] => {
-            let (at, owner) = match flags {
-                ["--at", n, rest @ ..] => (Some(envs::at(n)?), rest),
-                _ => (None, flags),
+            let at = match flags {
+                [] => None,
+                ["--at", n] => Some(envs::at(n)?),
+                _ => args::usage(),
             };
             let path = (*file).to_owned();
             let request = if *action == "branch" {
@@ -88,7 +89,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             } else {
                 Request::Snapshot { path, at }
             };
-            launch::serve(data, request, Detached(envs::end_with(owner)?))
+            launch::serve(data, request, Detached)
         }
         ["checkpoint", name, checkpoint] => {
             println!("{}", Env::open(data, name)?.checkpoint(checkpoint)?.display());
@@ -116,11 +117,6 @@ fn stat_form(flag: &str) -> Option<counts::Form> {
         "--stat=json" => Some(counts::Form::Json),
         _ => None,
     }
-}
-
-/// A process id, `--end-with`'s.
-fn pid(n: &str) -> Result<u32, Box<dyn Error>> {
-    Ok(n.parse().map_err(|_| format!("{n}: not a process id"))?)
 }
 
 /// A new environment's or snapshot's name, printed (as `pbox create`'s is).

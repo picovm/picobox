@@ -3,6 +3,7 @@
 //! apart, Ubuntu 26.04's uutils coreutils, an image built from a
 //! Dockerfile (`pbox build`), and an image's USER.
 
+use picobox::Source;
 use picobox_abi::image::{Meta, ROOT};
 use picobox_runtime::Image;
 use picobox_vmm::Exit;
@@ -13,7 +14,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tests_common::{Outcome, PATH, image, reference, served, vm, vm_console, with_meta};
+use tests_common::{Outcome, PATH, image, reference, vm, vm_console, with_meta};
 
 fn busybox() -> &'static Image {
     image(&reference("busybox"))
@@ -471,18 +472,18 @@ fn a_write_to_urandom_reseeds() {
 #[test]
 fn a_run_layer_matches_the_environment() {
     let image = format!("localhost/pbox-test-roundtrip:{}", std::process::id());
-    let mut owned = Owned::scratch("roundtrip", &image);
+    let owned = Owned::scratch("roundtrip", &image);
     let dir = owned.dir.clone();
     let busybox = reference("busybox");
-    let id = started(&busybox);
-    owned.envs.push(id.clone());
+    let live = started(&busybox);
+    let id = live.name();
     let change = "mkdir /new && echo made > /new/file && echo more >> /etc/group \
         && chmod 600 /etc/passwd && rm /etc/shadow && rm -r /var/spool \
         && mv /etc/localtime /root/zone && mv /etc/network /network \
         && echo hook > /network/if-up.d/hook && ln -s ../etc/passwd /new/sym \
         && ln /new/file /new/hard && mkdir /new/empty && seq 30000 > /new/big \
         && mkdir /etc/network && ln /bin/sh /new/sh && touch -d @1000000000 /bin/sh";
-    pbox(&["exec", &id, "sh", "-c", change]);
+    pbox(&["exec", id, "sh", "-c", change]);
     let context = dir.join("context");
     fs::create_dir_all(&context).unwrap();
     fs::write(context.join("Dockerfile"), format!("FROM {busybox}\nRUN {change}\n")).unwrap();
@@ -497,12 +498,11 @@ fn a_run_layer_matches_the_environment() {
     let want = "made\nmore\n600\nno /etc/shadow\nno /var/spool\nno /etc/localtime\n\
         TZif\nif-down.d\nif-post-down.d\nif-pre-up.d\nif-up.d\nhook\n\
         ../etc/passwd\nlinked\nempty\n168894\nremade\none file\n";
-    assert_eq!(pbox(&["exec", &id, "sh", "-c", check]), want, "the environment");
+    assert_eq!(pbox(&["exec", id, "sh", "-c", check]), want, "the environment");
     assert_eq!(pbox(&["run", &image, "sh", "-c", check]), want, "the new image");
 
     let copy = started(&image);
-    owned.envs.push(copy.clone());
-    let [env, new] = [(&id, dir.join("env")), (&copy, dir.join("image"))].map(|(id, at)| {
+    let [env, new] = [(id, dir.join("env")), (copy.name(), dir.join("image"))].map(|(id, at)| {
         fs::create_dir_all(&at).unwrap();
         pbox(&["cp", &format!("{id}:/"), at.to_str().unwrap()]);
         described(&at)
@@ -519,8 +519,8 @@ fn a_run_layer_matches_the_environment() {
     // And in: a host file into a directory there, under its own name.
     fs::write(dir.join("back"), "in\n").unwrap();
     pbox(&["cp", dir.join("back").to_str().unwrap(), &format!("{id}:/new")]);
-    assert_eq!(pbox(&["exec", &id, "cat", "/new/back"]), "in\n");
-    drop(owned);
+    assert_eq!(pbox(&["exec", id, "cat", "/new/back"]), "in\n");
+    drop((copy, live, owned));
     let data = tests_common::data();
     assert_eq!(
         picobox_runtime::image::resolve(data, &image).unwrap(),
@@ -670,7 +670,7 @@ fn a_killed_build_leaves_no_environment() {
     let mut build = build.spawn().unwrap();
     // The RUN's server, the `pbox` the build started to end with it.
     let owner = build.id().to_string();
-    let server = || tests_common::pids_with(&["--end-with", &owner]);
+    let server = || tests_common::pids_with(&["--launch", &owner]);
     // Killed mid-RUN: once its command has begun (its output on the build's stderr).
     let stderr = std::io::BufReader::new(build.stderr.take().unwrap());
     let mut lines = std::io::BufRead::lines(stderr).map_while(Result::ok);
@@ -1072,13 +1072,13 @@ fn a_named_user_has_its_home_and_group() {
         "{users}USER alice\nRUN id -u > /tmp/built\n\
         ENTRYPOINT [\"sh\", \"-c\", \"cat /tmp/built; id -u; id -g; id -G; echo $HOME\"]\n"
     );
-    let (image, mut owned) = built("named-user", &steps);
+    let (image, _owned) = built("named-user", &steps);
     let alice = "1001\n1001\n1002\n1002\n/home/alice\n";
     assert_eq!(run(&["run", &image]), (0, alice.into(), String::new()));
-    let name = started(&image);
-    owned.envs.push(name.clone());
+    let env = started(&image);
+    let name = env.name();
     let exec = |user: &[&str], cmd: &str| {
-        let args = [&["exec"], user, &[&name, "sh", "-c", cmd]].concat();
+        let args = [&["exec"], user, &[name, "sh", "-c", cmd]].concat();
         run(&args).1
     };
     assert_eq!(exec(&[], "id -u; echo $HOME"), "1001\n/home/alice\n");
@@ -1095,15 +1095,12 @@ fn an_unknown_user_fails() {
     let (image, _owned) = built("unknown-user", "USER nosuch\nENTRYPOINT [\"true\"]\n");
     let said = "unable to find user nosuch: no matching entries in passwd file\n";
     assert_eq!(run(&["run", &image]), (125, String::new(), said.into()));
-    let (fine, mut owned) = built("unknown-group", "ENTRYPOINT [\"true\"]\n");
-    let name = started(&fine);
-    owned.envs.push(name.clone());
-    assert_eq!(run(&["exec", "-u", "nosuch", &name, "true"]), (1, String::new(), said.into()));
+    let (fine, _owned) = built("unknown-group", "ENTRYPOINT [\"true\"]\n");
+    let env = started(&fine);
+    let name = env.name();
+    assert_eq!(run(&["exec", "-u", "nosuch", name, "true"]), (1, String::new(), said.into()));
     let group = "unable to find group nosuch: no matching entries in group file\n";
-    assert_eq!(
-        run(&["exec", "-u", "root:nosuch", &name, "true"]),
-        (1, String::new(), group.into())
-    );
+    assert_eq!(run(&["exec", "-u", "root:nosuch", name, "true"]), (1, String::new(), group.into()));
 }
 
 /// An image's ENV HOME is every user's, the image's and an exec's; an
@@ -1111,12 +1108,12 @@ fn an_unknown_user_fails() {
 #[test]
 fn an_image_s_home_is_every_user_s() {
     let steps = format!("USER 1000:1000\nENV HOME=/data\n{IDS}\n");
-    let (image, mut owned) = built("image-home", &steps);
+    let (image, _owned) = built("image-home", &steps);
     assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/data\n".into(), String::new()));
-    let name = started(&image);
-    owned.envs.push(name.clone());
+    let env = started(&image);
+    let name = env.name();
     let home =
-        |args: &[&str]| run(&[&["exec"], args, &[&name, "sh", "-c", "echo $HOME"]].concat()).1;
+        |args: &[&str]| run(&[&["exec"], args, &[name, "sh", "-c", "echo $HOME"]].concat()).1;
     assert_eq!(home(&["-u", "root"]), "/data\n");
     assert_eq!(home(&["-u", "root", "-e", "HOME=/mine"]), "/mine\n");
 }
@@ -1128,10 +1125,8 @@ fn pbox(args: &[&str]) -> String {
     out
 }
 
-/// The environment `pbox create` starts of `image`, ending with this
-/// process (`--end-with`), so a test run killed leaves none.
-fn started(image: &str) -> String {
-    served(&mut tests_common::detached(&[image]))
+fn started(image: &str) -> picobox::Env {
+    tests_common::start(picobox::EnvConfig { image: image.into(), ..Default::default() })
 }
 
 /// A command's large stdin leaves its server no bigger once it ends: the
@@ -1139,9 +1134,9 @@ fn started(image: &str) -> String {
 /// smaps' Anonymous, less the guest's mapping.
 #[test]
 fn a_large_stdin_leaves_its_server_no_bigger() {
-    let id = started(&reference("busybox"));
-    pbox(&["exec", &id, "true"]);
-    let env = picobox::Env::open(tests_common::data(), &id).unwrap();
+    let env = started(&reference("busybox"));
+    let id = env.name();
+    pbox(&["exec", id, "true"]);
     let pid = env.status().unwrap().pid;
     let own = || {
         let (mut kb, mut guest) = (0, false);
@@ -1161,12 +1156,12 @@ fn a_large_stdin_leaves_its_server_no_bigger() {
     };
     let before = own();
     let mut exec = tests_common::command(tests_common::pbox());
-    exec.args(["exec", "-i", &id, "sh", "-c", "cat > /dev/null"]);
+    exec.args(["exec", "-i", id, "sh", "-c", "cat > /dev/null"]);
     let mut child = exec.stdin(std::process::Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), &vec![0; 8_000_000]).unwrap();
     assert!(child.wait().unwrap().success());
     let after = own();
-    pbox(&["stop", &id]);
+    env.stop().unwrap();
     assert!(after < before + 192, "the server grew from {before} to {after} KiB");
 }
 
@@ -1179,11 +1174,8 @@ fn zombies_of(pid: u32) -> usize {
     stats.filter(|fields| fields[0] == "Z" && fields[1] == us).count()
 }
 
-/// The environments a test started, the image it named, and its scratch
-/// directory: stopped, forgotten and removed when it ends, passed or
-/// failed.
+/// Forget the test image and remove its scratch directory on drop.
 struct Owned {
-    envs: Vec<String>,
     image: String,
     dir: PathBuf,
 }
@@ -1195,18 +1187,12 @@ impl Owned {
         let dir = std::env::temp_dir().join(format!("pbox-{name}-{}", std::process::id()));
         remove(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Owned { envs: Vec::new(), image: image.to_string(), dir }
+        Owned { image: image.to_string(), dir }
     }
 }
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        let pbox = tests_common::pbox();
-        for id in &self.envs {
-            if !tests_common::command(pbox).args(["stop", id]).status().is_ok_and(|s| s.success()) {
-                eprintln!("{id}: not stopped");
-            }
-        }
         let forgotten = match self.image.as_str() {
             "" => Ok(()), // named none
             image => picobox_runtime::image::forget(tests_common::data(), image),

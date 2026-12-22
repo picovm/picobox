@@ -25,6 +25,7 @@ use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
 /// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
@@ -618,7 +619,7 @@ fn replay_step(
 /// killed mid-step takes it with it.
 fn pbox(request: Request) -> Result<Env, Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
-    Ok(request.start(&pbox, None, None)?)
+    Ok(request.start(Command::new(pbox), None, None)?)
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts

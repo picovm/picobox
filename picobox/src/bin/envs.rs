@@ -1,7 +1,7 @@
 //! `pbox ps`, file transfers, and options shared by branch and snapshot.
 
 use super::args::usage;
-use super::{pid, print_name};
+use super::print_name;
 use picobox::{Env, Packed, Source};
 use std::error::Error;
 use std::path::Path;
@@ -50,15 +50,6 @@ pub(super) fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
         eprintln!("{why}");
     }
     print_name(copy.name())
-}
-
-/// A server started from a file can follow an owner process.
-pub(super) fn end_with(owner: &[&str]) -> Result<Option<u32>, Box<dyn Error>> {
-    match owner {
-        [] => Ok(None),
-        ["--end-with", n] => Ok(Some(pid(n)?)),
-        _ => usage(),
-    }
 }
 
 /// `--at`'s index.

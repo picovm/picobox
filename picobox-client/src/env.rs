@@ -75,11 +75,8 @@ impl Socket {
         Ok(Socket { path, file, opener: process::id(), ownership: Mutex::new(ownership) })
     }
 
-    pub(super) fn named(data: &Path, name: &str) -> io::Result<Self> {
-        if name.contains('/') {
-            return Err(io::Error::other("a name cannot contain '/'"));
-        }
-        Self::open(data.join("run").join(format!("{name}.sock")), Ownership::Borrowed)
+    pub(super) fn borrowed(path: PathBuf) -> io::Result<Self> {
+        Self::open(path, Ownership::Borrowed)
     }
 
     pub(super) fn adopt(&mut self, child: Child) {
@@ -172,7 +169,10 @@ fn missing(socket: &Path) -> io::Error {
 impl Env {
     /// Attach to a named server. A snapshot rejects exec and snapshot requests.
     pub fn open(data: &Path, name: &str) -> io::Result<Env> {
-        Socket::named(data, name).map(Self::from)
+        if name.contains('/') {
+            return Err(io::Error::other("a name cannot contain '/'"));
+        }
+        Socket::borrowed(data.join("run").join(format!("{name}.sock"))).map(Self::from)
     }
 
     /// The record (`pbox ps`'s) of the environment that has its name now, if
@@ -398,7 +398,7 @@ mod tests {
     fn deadline_while_sending_exec() {
         let path = std::env::temp_dir().join(format!("busy-client-{}.sock", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
-        let env = Env { socket: Socket::open(path.clone(), Ownership::Borrowed).unwrap().into() };
+        let env = Env { socket: Socket::borrowed(path.clone()).unwrap().into() };
         let (done, wait) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let _ = wait.recv_timeout(Duration::from_secs(2));

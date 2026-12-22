@@ -20,6 +20,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process;
@@ -132,12 +133,11 @@ fn serve_live((vm, host): (Vm, Outside)) -> ! {
     exit(serve(vm, host).map(exit_before_teardown))
 }
 
-/// Both modes print the server name once ready. Child serves in the
-/// launcher and watches its parent. Detached forks a background server
-/// that can optionally follow another process.
+/// Child serves in the launcher and watches its parent. Detached forks
+/// a background server.
 pub enum ServerMode {
     Child(u32),
-    Detached(Option<u32>),
+    Detached,
 }
 
 impl Saved<'_> {
@@ -218,20 +218,17 @@ fn start_server<T>(
         close_inherited()?;
         ready(owner)
     };
-    let owner = match start {
-        ServerMode::Child(pid) => {
-            let owner = pidfd(pid)?;
-            // Check after opening the pidfd in case the starter's pid was reused.
-            if std::os::unix::process::parent_id() != pid {
-                return Err("its starter has ended".into());
-            }
-            let state =
-                prepare(Some(owner)).map_err(|e| format!("the environment didn't start: {e}"))?;
-            let_go(Some(name_of(path)))?;
-            serve(state)
+    if let ServerMode::Child(pid) = start {
+        let owner = pidfd(pid)?;
+        // Check after opening the pidfd in case the starter's pid was reused.
+        if std::os::unix::process::parent_id() != pid {
+            return Err("its starter has ended".into());
         }
-        ServerMode::Detached(owner) => owner.map(pidfd).transpose()?,
-    };
+        let state =
+            prepare(Some(owner)).map_err(|e| format!("the environment didn't start: {e}"))?;
+        let_go(Some(path))?;
+        serve(state)
+    }
     let (mut from_child, mut to_parent) = UnixStream::pair()?;
     // SAFETY: one thread runs here (any scoped ones joined), so the child
     // has every lock and allocator state as it was.
@@ -252,7 +249,7 @@ fn start_server<T>(
                 _ => unsafe { libc::_exit(0) },
             }
             // Its terminal let go before the starter returns.
-            let ready = prepare(owner).and_then(|ready| {
+            let ready = prepare(None).and_then(|ready| {
                 let_go(None)?;
                 Ok(ready)
             });
@@ -274,14 +271,9 @@ fn start_server<T>(
     let mut status = String::new();
     from_child.read_to_string(&mut status)?;
     match status.as_str() {
-        "up" => Ok(announce(name_of(path))?),
+        "up" => Ok(writeln!(io::stdout(), "{}", name_of(path))?),
         why => Err(format!("the environment didn't start: {why}").into()),
     }
-}
-
-fn announce(name: &str) -> io::Result<()> {
-    writeln!(io::stdout(), "{name}")?;
-    io::stdout().flush()
 }
 
 /// A server lets go of its starter's terminal: a process group of its
@@ -290,12 +282,16 @@ fn announce(name: &str) -> io::Result<()> {
 /// session of its own (setsid): with autogroups on, a session gets its own
 /// scheduler group per host CPU, and the servers would no longer share
 /// their starter's session's CPU share.
-fn let_go(name: Option<&str>) -> io::Result<()> {
+fn let_go(socket: Option<&Path>) -> io::Result<()> {
     // SAFETY: no memory involved; this process's own group.
     unsafe { libc::setpgid(0, 0) };
     let null = File::options().read(true).write(true).open("/dev/null")?;
-    if let Some(name) = name {
-        announce(name)?;
+    if let Some(socket) = socket {
+        // The client and launcher can have different stores and working directories.
+        let path = std::path::absolute(socket)?;
+        let mut out = io::stdout().lock();
+        out.write_all(path.as_os_str().as_bytes())?;
+        out.flush()?;
     }
     for fd in 0..3 {
         // SAFETY: stdio's fds, which std's handles go on using: now

@@ -390,7 +390,7 @@ time.sleep(600)
             _ => 1,
         };
         assert_eq!(names.len(), expected, "{line}");
-        let started = Killing(pids_with(&["--end-with", *pid]));
+        let started = Killing(pids_with(&["--launch", *pid]));
         assert_eq!(started.0.len(), names.len(), "{:?}", started.0);
         // Keep stdin open in a separate client so its hangup cannot end the command.
         let client = matches!(copies, "busy" | "copies").then(|| {
@@ -543,7 +543,7 @@ checkpoint = env.checkpoint("kept")
 env.exec(["sh", "-c", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done"])
 slow = env.exec(["true"]).index
 def servers():
-    owner, found = b"--end-with\0%d\0" % os.getpid(), 0
+    owner, found = b"--launch\0%d\0" % os.getpid(), 0
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:

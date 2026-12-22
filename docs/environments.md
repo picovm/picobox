@@ -30,13 +30,10 @@ once the VM is ready. The server detaches immediately so callers reading
 - `pbox` raises its soft `RLIMIT_NOFILE` to the hard limit, since each guest
   socket uses two host file descriptors.
 
-To end a detached server with another process, pass `--end-with <pid>`
-before the image for `create` or after the checkpoint or journal arguments
-for `branch` and `snapshot`. The owner need not be the caller. Copies of
-live environments or snapshots inherit their source's owner, if any.
-
-The Rust client and Python binding instead start and reap their own child
-for image and file launches. That child watches its parent.
+CLI servers run independently until stopped. The Rust client and Python
+binding start and reap a direct child for image and file launches.
+That child watches its parent. Copies of live environments or snapshots
+inherit their source's owner, if any.
 
 Every owned server watches its owner through a pidfd.
 Owner exit wakes an idle server or one waiting for command input. At the
@@ -63,7 +60,7 @@ building those tools. The default features build both binaries.
 PATH as a direct child. For file starts, pass `None` for a checkpoint or
 `Some(index)` for a journal. The client sends one internal request over
 stdin (`picobox-client/src/start.rs`). The child becomes the server and
-prints its name when ready.
+returns its absolute socket path on stdout when ready.
 
 A handle knows whether its process made the server. One from a start, a
 branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
@@ -72,8 +69,8 @@ process forked from the maker it stops nothing. A handle found by name
 (`Env::open`) stops its server only by `Source::stop`.
 
 `Source::keep` lets an owned in-memory branch or snapshot run after the
-handle drops, as `pbox branch` and `pbox snapshot` do. It consumes the
-handle and returns an error for any other source. Keep the handle itself
+handle drops, as `pbox branch` and `pbox snapshot` do. For other sources
+it returns an error and leaves the handle unchanged. Keep the handle itself
 for a direct child (including a server started from a file) so the client
 can reap it.
 
@@ -84,8 +81,8 @@ startup timeout or interruption, including during replay.
 The server side lives in `picobox_runtime::env`. It boots, records,
 forks and resumes VMs. A single-threaded launcher can serve the VM
 itself (`ServerMode::Child`) or fork a background server
-(`ServerMode::Detached`). Both print the name on readiness. Only a client
-that needs a handle opens the socket by name.
+(`ServerMode::Detached`). The detached launcher prints the name for the CLI.
+The SDK opens the socket at the path its child returned.
 
 - `run` (`pbox create`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`
@@ -475,8 +472,7 @@ Restore verifies that the companion journal file exists beside the checkpoint
 without reading it; the checkpoint already stores the journal index and byte
 offset needed for new branch journals (`<root>.<name>`). Branches resume
 with host connections reset and the original boot console setting (`--console`
-cannot be changed after boot). `--end-with <pid>` binds the snapshot and its
-branches to an owner process.
+cannot be changed after boot).
 
 ## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox snapshot <journal> --at <index>`)
 
