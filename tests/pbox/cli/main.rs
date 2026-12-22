@@ -89,14 +89,13 @@ impl Stopping {
     }
 }
 
-/// What `pbox <args> --end-with <a process>` starts ends once that
+/// What `pbox <args> --end-with <pid> <rest>` starts ends once that
 /// process does.
-fn ends_with_its_owner(args: &[&str]) {
-    let mut owner = Command::new("sleep").arg("60").spawn().unwrap();
-    let owned = Stopping::start(&[args, &["--end-with", &owner.id().to_string()]].concat());
+fn ends_with_its_owner(args: &[&str], rest: &[&str]) {
+    let owner = Owned::new(Command::new("sleep").arg("60").spawn().unwrap());
+    let owned = Stopping::start(&[args, &["--end-with", &owner.id().to_string()], rest].concat());
     assert_eq!(pbox(&["exec", &owned, "echo", "up"]), "up\n", "{args:?}");
-    owner.kill().unwrap();
-    owner.wait().unwrap();
+    drop(owner);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while run_dir().join(format!("{}.sock", &*owned)).exists() {
         assert!(std::time::Instant::now() < deadline, "{args:?} outlived its owner");

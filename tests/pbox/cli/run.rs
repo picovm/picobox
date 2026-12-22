@@ -3,6 +3,12 @@
 
 use super::*;
 use std::io::Read;
+
+#[test]
+fn create_watches_an_independent_owner() {
+    ends_with_its_owner(&["create"], &[&reference("busybox")]);
+}
+
 #[test]
 fn create_starts_only_init_by_default() {
     let image = reference("busybox");

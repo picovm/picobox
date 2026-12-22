@@ -279,7 +279,7 @@ fn restore_a_checkpoint() {
     assert_eq!(pbox(&["exec", name, "cat", "/f"]), "changed\n");
     let one_step = Stopping::start(&["branch", &file]);
     assert_eq!(pbox(&["exec", &one_step, "sh", "-c", state]), kept);
-    ends_with_its_owner(&["branch", &file]);
+    ends_with_its_owner(&["branch", &file], &[]);
     let moved = format!("{journal}-moved");
     std::fs::rename(&journal, &moved).unwrap();
     let missing = pbox_command().args(["snapshot", &file]).output().unwrap();

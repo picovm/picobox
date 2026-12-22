@@ -27,7 +27,7 @@ pub(super) fn run_command(
             ("--name", Mode::Serve(_)) => env.name = Some(value(&mut args).into()),
             ("--no-publish", _) => env.no_publish = true,
             ("--end-with", Mode::Serve(start)) => {
-                *start = ServerMode::Child(pid(value(&mut args))?);
+                *start = ServerMode::Detached(Some(pid(value(&mut args))?));
             }
             ("--console", _) => env.console = true,
             ("--journal", _) => env.journal = Some(value(&mut args).into()),

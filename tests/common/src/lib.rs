@@ -724,9 +724,7 @@ pub fn pids_with(args: &[&str]) -> Vec<u32> {
     pids.filter(holds).collect()
 }
 
-/// `pbox create <args>` ending with this process (`--end-with`), so a
-/// killed test run leaves none. Some cases start the default forked server
-/// instead, so it stays tested too.
+/// Tie the server to the test process so a killed test leaves none.
 pub fn detached(args: &[&str]) -> Command {
     let owner = std::process::id().to_string();
     let mut run = command(pbox());
@@ -734,35 +732,11 @@ pub fn detached(args: &[&str]) -> Command {
     run
 }
 
-/// The name `cmd`, a `pbox create --end-with` this process, prints once its
-/// environment is up. Its server is waited for by one thread for all
-/// (`reap`), so a stopped one leaves no zombie.
+/// Wait for the launcher to report the ready server's name and exit.
 pub fn served(cmd: &mut Command) -> String {
-    let mut child = cmd.stdout(process::Stdio::piped()).spawn().unwrap();
-    let mut name = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut name).unwrap();
-    SERVERS.lock().unwrap().push(child);
-    REAPER.call_once(|| {
-        std::thread::spawn(reap);
-    });
-    assert!(!name.is_empty(), "{cmd:?} failed");
-    name.trim().to_owned()
-}
-
-/// The servers `served` started that haven't been waited for.
-static SERVERS: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
-static REAPER: std::sync::Once = std::sync::Once::new();
-
-/// Waits for `SERVERS` as they end, looking once a second; one whose wait
-/// fails is no longer ours to wait for. One thread for all, as a thread a
-/// server would make every fork copy thousands of stacks. Not
-/// waitpid(-1): it would take the children other threads wait for.
-fn reap() {
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let mut servers = SERVERS.lock().unwrap();
-        servers.retain_mut(|server| matches!(server.try_wait(), Ok(None)));
-    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{cmd:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
 /// Whether the host has a PMU for the guest-instruction counter (perf's

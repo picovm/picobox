@@ -1170,33 +1170,6 @@ fn a_large_stdin_leaves_its_server_no_bigger() {
     assert!(after < before + 192, "the server grew from {before} to {after} KiB");
 }
 
-/// The servers `served` started are waited for by one thread, not a
-/// thread each, as a caller with thousands up would fork slowly with all
-/// their stacks. A thread is named as the one that started it, so the
-/// threads named as this test's are its own and the reaper.
-#[test]
-fn servers_are_waited_for_by_one_thread() {
-    let busybox = reference("busybox");
-    let ids: Vec<String> = (0..8).map(|_| started(&busybox)).collect();
-    let ours = fs::read_to_string("/proc/thread-self/comm").unwrap();
-    let tasks = fs::read_dir("/proc/self/task").unwrap();
-    let comms = tasks.filter_map(|t| fs::read_to_string(t.ok()?.path().join("comm")).ok());
-    let named_as_ours = comms.filter(|comm| *comm == ours).count();
-    let mut servers = Vec::new();
-    for id in &ids {
-        let env = picobox::Env::open(tests_common::data(), id).unwrap();
-        servers.push(env.status().unwrap().pid);
-        pbox(&["stop", id]);
-    }
-    assert!(named_as_ours <= 2, "{named_as_ours} threads of 8 servers");
-    // Both a live child and an unreaped zombie still have a proc entry.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while let Some(pid) = servers.iter().find(|pid| tests_common::stat_fields(pid).is_some()) {
-        assert!(Instant::now() < deadline, "server {pid} not reaped");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// How many of process `pid`'s children are zombies.
 fn zombies_of(pid: u32) -> usize {
     let us = pid.to_string();

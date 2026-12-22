@@ -17,7 +17,7 @@ Detached and client launches share the server startup path in
 
 ### Server lifecycle and ownership
 
-By default `pbox create` forks a serving process that boots the VM, binds its API socket
+`pbox create` forks a serving process that boots the VM, binds its API socket
 at `run/<name>.sock` in the data directory, and prints the environment name
 once the VM is ready. The server detaches immediately so callers reading
 `pbox create`'s stdout see EOF right away:
@@ -30,15 +30,13 @@ once the VM is ready. The server detaches immediately so callers reading
 - `pbox` raises its soft `RLIMIT_NOFILE` to the hard limit, since each guest
   socket uses two host file descriptors.
 
-With `pbox create --end-with <parent-pid>`, the caller starts the server
-as its own child. The PID must be the caller's. The child prints its name
-and closes stdout when ready, then serves until stopped. The caller must
-reap it. The Rust client and Python binding also manage a child directly.
+To end a detached server with another process, pass `--end-with <pid>`
+before the image for `create` or after the checkpoint or journal arguments
+for `branch` and `snapshot`. The owner need not be the caller. Copies of
+live environments or snapshots inherit their source's owner, if any.
 
-For `pbox branch` and `pbox snapshot` from a checkpoint or journal, a
-trailing `--end-with <pid>` selects an owner for the detached server.
-The PID need not be the caller's. Copies of live environments or snapshots
-always inherit their source's owner, if any.
+The Rust client and Python binding instead start and reap their own child
+for image and file launches. That child watches its parent.
 
 Every owned server watches its owner through a pidfd.
 Owner exit wakes an idle server or one waiting for command input. At the

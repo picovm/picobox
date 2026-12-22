@@ -68,7 +68,7 @@ fn replay_a_recording_at() {
     let start = Stopping::start(&["branch", &journal, "--at", "0"]);
     let start: &str = &start;
     assert_eq!(pbox(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
-    ends_with_its_owner(&["branch", &journal, "--at", "0"]);
+    ends_with_its_owner(&["branch", &journal, "--at", "0"], &[]);
     let past = (index(&journal) + 1).to_string();
     let before = branches_of(&journal);
     let past = pbox_command().args(["snapshot", &journal, "--at", &past]).output().unwrap();

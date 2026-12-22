@@ -9,7 +9,6 @@ use super::*;
 #[test]
 fn a_server_is_not_in_its_starters_group() {
     use std::os::unix::process::CommandExt;
-    // Forked: `--end-with`'s server is its starter's process.
     let mut run = pbox_command();
     run.args(["create", &reference("busybox")]).process_group(0).stdout(Stdio::piped());
     let mut starter = run.spawn().unwrap();
