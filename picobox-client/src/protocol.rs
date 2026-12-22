@@ -142,9 +142,14 @@ pub fn read_exited(payload: &[u8]) -> Option<Exited> {
 /// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
 /// as it takes; false if a signal cut the wait short).
 pub fn is_readable(fd: i32, ms: i32) -> bool {
-    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    poll(fd, libc::POLLIN, ms) != 0
+}
+
+pub(crate) fn poll(fd: i32, events: i16, ms: i32) -> i16 {
+    let mut ready = libc::pollfd { fd, events, revents: 0 };
     // SAFETY: one pollfd, `ready`.
-    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
+    let n = unsafe { libc::poll(&mut ready, 1, ms) };
+    if n > 0 { ready.revents } else { 0 }
 }
 
 /// A message of `kind` and `payload`.

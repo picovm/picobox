@@ -2,7 +2,7 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
-use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
+use picobox::{Env, Exec, ExecOptions, Packed, Source, Stdin};
 use picobox_abi::control::{
     self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, head, payload_len,
 };
@@ -217,11 +217,10 @@ fn a_malformed_exec_fails_alone() {
     served.stop();
 }
 
-/// An exec with no input makes no thread: in a child that may make none
-/// (RLIMIT_NPROC at 1, below this user's count), it runs and answers,
-/// where a thread for its stdin would fail to start.
+/// Neither a plain command nor one with more input than the socket
+/// holds needs a thread. RLIMIT_NPROC prevents starting one.
 #[test]
-fn an_exec_without_input_makes_no_thread() {
+fn a_duplex_exec_makes_no_thread() {
     let served = Served::start("nothread");
     // The server ignores SIGCHLD (its copies are reaped so), so the child
     // says how it went on a pipe, not by its status.
@@ -232,13 +231,18 @@ fn an_exec_without_input_makes_no_thread() {
     if unsafe { libc::fork() } == 0 {
         drop(said);
         let one = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
-        unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &one) };
-        let command = exec(&["true"]);
-        let ran = std::panic::catch_unwind(|| {
-            let (out, err) = (&mut io::sink(), &mut io::sink());
-            served.env.exec(&command, ExecOptions::default(), out, err)
-        });
-        let answered = matches!(ran, Ok(Ok(Exited { code: 0, .. })));
+        let answered = std::panic::catch_unwind(|| {
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &one) }, 0);
+            let command = exec(&["true"]);
+            let opts = ExecOptions::default();
+            let ran = served.env.exec(&command, opts, &mut io::sink(), &mut io::sink()).unwrap();
+            assert_eq!(ran.code, 0);
+            let bytes = vec![0; 4 << 20];
+            let (copy, _, code) = streams(&served.env, "", &["cat"], &bytes);
+            assert_eq!(code, 0);
+            assert!(copy == bytes);
+        })
+        .is_ok();
         let _ = says.write_all(if answered { b"answered" } else { b"failed" });
         unsafe { libc::_exit(0) }
     }

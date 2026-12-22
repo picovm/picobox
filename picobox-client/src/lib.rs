@@ -16,7 +16,6 @@ pub use env::{Env, Snapshot, Source};
 pub use exec::{ExecOptions, Stdin};
 #[doc(hidden)]
 pub use protocol::Request;
-use protocol::is_readable;
 pub use protocol::{Count, Counts, EnvConfig, Exec, Exited};
 pub use registry::{Listing, data_dir, list};
 pub use start::{branch, load, memory_size};
@@ -42,11 +41,11 @@ impl<'a> Waiting<'a> {
         Waiting { deadline, check, next_check: Instant::now() + CHECK_EVERY }
     }
 
-    /// Wait for `fd` to be readable. With no deadline or check, the read
-    /// itself waits.
-    fn readable(&mut self, fd: i32) -> io::Result<()> {
-        if self.deadline.is_none() && self.check.is_none() {
-            return Ok(());
+    fn wait(&mut self, fd: i32, events: i16) -> io::Result<i16> {
+        // An ordinary blocking read can do its own waiting.
+        let unlimited = self.deadline.is_none() && self.check.is_none();
+        if unlimited && events == libc::POLLIN {
+            return Ok(libc::POLLIN);
         }
         loop {
             // Check even when stdout never runs dry. Do not round a short
@@ -63,8 +62,9 @@ impl<'a> Waiting<'a> {
             }
             let until = self.deadline.map_or(self.next_check, |at| at.min(self.next_check));
             let wait = (until - now).as_micros().div_ceil(1000) as i32;
-            if is_readable(fd, wait) && self.deadline.is_none_or(|at| Instant::now() < at) {
-                return Ok(());
+            let ready = protocol::poll(fd, events, if unlimited { -1 } else { wait });
+            if ready != 0 && self.deadline.is_none_or(|at| Instant::now() < at) {
+                return Ok(ready);
             }
         }
     }

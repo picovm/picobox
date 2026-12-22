@@ -3,7 +3,7 @@
 //! image tools. All input travels through exec so replay sees it too.
 //! A GET without a path emits an OCI layer tar.
 
-use super::{Env, Exited, Waiting};
+use super::{Env, Exited};
 use crate::{Exec, exec::Replies};
 use picobox_abi::control::{EMPTY_STDIN, FileHeader, Format, GET, MOST_STDIN, PUT};
 use std::error::Error;
@@ -179,15 +179,15 @@ impl Env {
         result
     }
 
-    fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(Replies<'static>, Vec<u8>)> {
+    fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(Replies, Vec<u8>)> {
         let argv = args.iter().map(|s| s.to_string()).collect();
         let command = Exec { argv, ..Exec::default() };
-        self.request(&command, flags, Waiting::new(None, None))
+        self.request(&command, flags)
     }
 }
 
 struct Input {
-    replies: Replies<'static>,
+    replies: Replies,
     chunk: io::Cursor<Vec<u8>>,
     err: Vec<u8>,
 }

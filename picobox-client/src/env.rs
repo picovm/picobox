@@ -1,7 +1,6 @@
 //! Environment and snapshot handles, their ownership and control requests.
 
-use crate::is_readable;
-use crate::protocol::{message, read_message, reply, request};
+use crate::protocol::{is_readable, message, read_message, reply, request};
 use crate::registry::{Listing, listed, name_of, remove_gone};
 use crate::start::threads;
 use std::ffi::CString;

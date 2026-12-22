@@ -32,7 +32,7 @@ fn read_pipe(mut pipe: impl Read + AsRawFd, wait: &mut Waiting<'_>) -> io::Resul
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     loop {
-        wait.readable(pipe.as_raw_fd())?;
+        wait.wait(pipe.as_raw_fd(), libc::POLLIN)?;
         match pipe.read(&mut buf) {
             Ok(0) => return Ok(bytes),
             Ok(n) => bytes.extend_from_slice(&buf[..n]),

@@ -111,10 +111,11 @@ wrappers around these requests (`branch`, `save`, and `stop` accept
 either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
 An `exec` request sends the command and reads output while feeding stdin.
-The client tries one nonblocking vectored write of the request and
-`Stdin::Bytes`. If any bytes remain, a scoped sender borrows them while
-the caller drains output. Only a `Stdin::Stream` reader can outlive the
-call because its source may block independently of the VM.
+The client tries a nonblocking vectored write of the request and
+`Stdin::Bytes`. After a short write the caller polls the socket for both
+input and output until it finishes sending or the command exits. Only
+`Stdin::Stream` needs a sender thread, since reading from an external
+source can block even after the command has exited.
 GET and PUT use the same EXEC envelope. A plain read or write streams a
 little-endian `u64` length followed by the bytes. A copy in either direction
 starts the stream with a `FileHeader` instead. These lengths let the receiver

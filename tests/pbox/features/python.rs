@@ -690,7 +690,7 @@ fn a_signal_ends_a_command() {
     let script = r#"
 import os, signal, sys, threading, time, picobox
 with picobox.create(sys.argv[1]) as env:
-    for kw in [{}, {"timeout": 60}]:
+    for kw in [{}, {"timeout": 60, "stdin": b"x" * (4 << 20)}]:
         threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
         start = time.monotonic()
         try:
