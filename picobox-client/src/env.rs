@@ -92,21 +92,19 @@ impl Socket {
         (!matches!(*ownership, Ownership::Borrowed)).then_some(ownership)
     }
 
-    fn stop(&self, owned_only: bool) -> io::Result<()> {
-        let owner = self.owned().map(|mut s| mem::replace(&mut *s, Ownership::Stopped));
-        match owner.unwrap_or(Ownership::Borrowed) {
-            Ownership::Stopped => Err(missing(&self.path)),
-            Ownership::Borrowed if owned_only => Ok(()),
-            Ownership::Borrowed | Ownership::Copy => self.ask_stop(),
-            Ownership::Child(mut child) => {
-                let stopped = self.ask_stop();
-                if stopped.is_err() {
-                    let _ = child.kill();
-                }
-                let _ = child.wait();
-                stopped
-            }
+    fn stop_if_owned(&self) -> Option<io::Result<()>> {
+        let owner = mem::replace(&mut *self.owned()?, Ownership::Stopped);
+        if matches!(owner, Ownership::Stopped) {
+            return Some(Err(missing(&self.path)));
         }
+        let stopped = self.ask_stop();
+        if let Ownership::Child(mut child) = owner {
+            if stopped.is_err() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        Some(stopped)
     }
 
     fn ask_stop(&self) -> io::Result<()> {
@@ -157,7 +155,7 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = self.stop(true);
+        let _ = self.stop_if_owned();
     }
 }
 
@@ -263,12 +261,13 @@ pub trait Source: From<Socket> {
     /// without `STOPPED`.
     /// One this process made is stopped once, and reaped if its child.
     fn stop(&self) -> io::Result<()> {
-        self.socket().stop(false)
+        let socket = self.socket();
+        socket.stop_if_owned().unwrap_or_else(|| socket.ask_stop())
     }
 
     #[doc(hidden)]
-    fn stop_owned(&self) -> io::Result<()> {
-        self.socket().stop(true)
+    fn stop_if_owned(&self) -> io::Result<()> {
+        self.socket().stop_if_owned().unwrap_or(Ok(()))
     }
 
     /// Leave an in-memory branch or snapshot running when dropped.

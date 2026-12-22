@@ -109,7 +109,7 @@ macro_rules! source {
         // A stop can block. Release the GIL even on implicit cleanup.
         impl Drop for $name {
             fn drop(&mut self) {
-                Python::try_attach(|py| py.detach(|| _ = self.0.stop_owned()));
+                Python::try_attach(|py| py.detach(|| _ = self.0.stop_if_owned()));
             }
         }
 
@@ -155,7 +155,7 @@ macro_rules! source {
             }
 
             fn stop(&self, py: Python<'_>) -> PyResult<()> {
-                py.detach(|| self.0.stop_owned()).map_err(client_error)
+                py.detach(|| self.0.stop_if_owned()).map_err(client_error)
             }
 
             $($extra)*

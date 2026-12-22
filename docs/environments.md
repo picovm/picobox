@@ -12,15 +12,18 @@ one request to its child, decoded by `picobox-client/src/start.rs`.
 Both enter `picobox/src/bin/launch.rs` for image preparation and file
 starts. Only a missing or outdated image needs the separate OCI helper.
 A foreground run connects the VM to the terminal and exits with the guest.
-Detached and client launches share the server startup path in
-`picobox-runtime/src/env/start.rs`.
+The launcher handles forking and readiness. The runtime boots the image
+or loads saved state and serves requests in the process it was given.
 
 ### Server lifecycle and ownership
 
-`pbox create` forks a serving process that boots the VM, binds its API socket
-at `run/<name>.sock` in the data directory, and prints the environment name
-once the VM is ready. The server detaches immediately so callers reading
-`pbox create`'s stdout see EOF right away:
+`pbox create` and file-based `branch` and `snapshot` fork once. The child
+prepares the VM and binds `run/<name>.sock` in the data directory. Once
+ready, it detaches and sends its name to the parent through a pipe. The
+parent prints the name and exits. If the parent is killed between those
+steps, use `pbox ps` to find the running server and `pbox stop` to end it.
+
+The server releases the caller's terminal and locks before reporting ready.
 
 - Its stdio is redirected to `/dev/null`.
 - It runs in its own process group, so `Ctrl-C` to the caller's group does not
@@ -64,9 +67,10 @@ returns its absolute socket path on stdout when ready.
 
 A handle knows whether its process made the server. One from a start, a
 branch or a snapshot stops it when dropped (an `Env`'s last clone), killing
-it if it doesn't take the stop, and reaping it if it is a child. In a
-process forked from the maker it stops nothing. A handle found by name
-(`Env::open`) stops its server only by `Source::stop`.
+it if it doesn't take the stop, and reaping it if it is a child. A process forked
+from the maker borrows the handle, as does a caller of `Env::open`.
+Dropping a borrowed handle or calling Python's `stop()` on it leaves the
+server running. Rust's explicit `Source::stop` also stops borrowed servers.
 
 `Source::keep` lets an owned in-memory branch or snapshot run after the
 handle drops, as `pbox branch` and `pbox snapshot` do. For other sources
@@ -77,13 +81,6 @@ can reap it.
 The calling thread spawns the server directly and can return or exit
 while the environment runs. The client kills and reaps the child on
 startup timeout or interruption, including during replay.
-
-The runtime boots, records, forks and resumes VMs. For image and file
-starts it takes an optional owner pidfd and returns a bound socket path
-and a ready server. The launcher handles process setup and readiness.
-For CLI starts the launcher forks once, prints the name when the child
-has detached, then exits. The SDK launcher serves in place and reports
-the socket path to its parent.
 
 - `run` (`pbox create`) starts an `Env`. A `Saved` identifies a checkpoint
   file or, with an index, a journal prefix. Its `branch` starts an `Env`
