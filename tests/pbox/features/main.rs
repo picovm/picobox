@@ -71,7 +71,10 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     assert!(found.keep().is_err());
     let dropped = found.branch().unwrap().name().to_owned();
     let snapshot = found.snapshot().unwrap().name().to_owned();
-    let kept = found.branch().unwrap().keep().unwrap().name().to_owned();
+    let copy = found.branch().unwrap();
+    copy.keep().unwrap();
+    let kept = copy.name().to_owned();
+    drop(copy);
     drop(found);
     assert!(Env::open(data(), &dropped).is_err(), "a dropped copy runs");
     assert!(Env::open(data(), &snapshot).is_err(), "a dropped snapshot is held");

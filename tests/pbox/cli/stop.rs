@@ -285,14 +285,28 @@ fn drain(mut pipe: &std::fs::File, into: &mut Vec<u8>) {
 #[test]
 fn a_lost_name_does_not_leave_a_server() {
     let name = format!("lost-name-{}", std::process::id());
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let run = pbox_command()
-        .args(["create", "--name", &name, &reference("busybox")])
-        .stdout(writer)
-        .output()
-        .unwrap();
+    let lost = |args: &[&str]| {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        pbox_command().args(args).stdout(writer).output().unwrap()
+    };
+    let run = lost(&["create", "--name", &name, &reference("busybox")]);
     assert!(!run.status.success());
     assert!(String::from_utf8_lossy(&run.stderr).contains("Broken pipe"));
     assert!(!pbox_command().args(["stop", &name]).output().unwrap().status.success());
+
+    let source = Stopping::run(&[&reference("busybox")]);
+    for action in ["branch", "snapshot"] {
+        let result = lost(&[action, &source]);
+        let _alone = sweeps_alone();
+        let servers = picobox::list(tests_common::data()).unwrap();
+        for server in servers {
+            if server.parent.is_some_and(|p| p.name == source.0) {
+                let leaked = Stopping(server.name);
+                panic!("{action} left {} running", leaked.0);
+            }
+        }
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Broken pipe"));
+    }
 }

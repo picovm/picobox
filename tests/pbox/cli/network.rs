@@ -195,6 +195,11 @@ for _ in range(200):
     let taken: Vec<_> = (first..past)
         .filter_map(|n| std::net::TcpListener::bind((std::net::Ipv4Addr::from(n), port)).ok())
         .collect();
+    let full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let result = pbox_command().args(["branch", &env]).stderr(full).output().unwrap();
+    let named = Stopping(String::from_utf8(result.stdout).unwrap().trim().to_owned());
+    assert!(result.status.success() && !named.is_empty());
+    drop(named);
     let out = pbox_command().args(["branch", &env]).output().unwrap();
     let copy = Stopping(String::from_utf8(out.stdout).unwrap().trim().to_owned());
     let stderr = String::from_utf8(out.stderr).unwrap();

@@ -273,7 +273,7 @@ pub trait Source: From<Socket> {
     /// Leave an in-memory branch or snapshot running when dropped.
     /// A kept copy still watches its original owner. On error the handle
     /// retains its original ownership.
-    fn keep(&self) -> io::Result<&Self> {
+    fn keep(&self) -> io::Result<()> {
         if let Some(mut owner) = self.socket().owned()
             && matches!(*owner, Ownership::Copy)
         {
@@ -281,7 +281,7 @@ pub trait Source: From<Socket> {
         } else {
             return Err(io::Error::other("only an owned in-memory branch or snapshot can be kept"));
         }
-        Ok(self)
+        Ok(())
     }
 
     /// Whether this process made it, so stops it.

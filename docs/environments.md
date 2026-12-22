@@ -73,7 +73,9 @@ Dropping a borrowed handle or calling Python's `stop()` on it leaves the
 server running. Rust's explicit `Source::stop` also stops borrowed servers.
 
 `Source::keep` lets an owned in-memory branch or snapshot run after the
-handle drops, as `pbox branch` and `pbox snapshot` do. For other sources
+handle drops. For live copies, `pbox branch` and `pbox snapshot` call it
+only after printing the name succeeds. If the output pipe is closed,
+dropping the handle stops the unannounced copy. For other sources
 it returns an error and leaves the handle unchanged. Keep the handle itself
 for a direct child (including a server started from a file) so the client
 can reap it.

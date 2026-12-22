@@ -19,6 +19,7 @@ use picobox_runtime::counts;
 use picobox_runtime::env::Mode;
 use picobox_runtime::{COMMIT, store};
 use std::error::Error;
+use std::io::{self, Write};
 use std::process;
 
 fn main() {
@@ -68,9 +69,14 @@ fn pbox() -> Result<(), Box<dyn Error>> {
                 && let Some(source) = if_there(Env::open(data, name))? =>
         {
             if *action == "branch" {
-                envs::print_copy(source.branch()?.keep()?)
+                let copy = source.branch()?;
+                let unreachable = copy.status().map_or_default(|status| status.unreachable);
+                for why in unreachable {
+                    let _ = writeln!(io::stderr(), "{why}");
+                }
+                announce(copy)
             } else {
-                print_name(source.snapshot()?.keep()?.name())
+                announce(source.snapshot()?)
             }
         }
         [action @ ("branch" | "snapshot"), file, flags @ ..] => {
@@ -115,8 +121,8 @@ fn stat_form(flag: &str) -> Option<counts::Form> {
     }
 }
 
-/// A new environment's or snapshot's name, printed (as `pbox create`'s is).
-fn print_name(name: &str) -> Result<(), Box<dyn Error>> {
-    println!("{name}");
-    Ok(())
+/// A failed write drops the copy while the client still owns it.
+fn announce(copy: impl Source) -> Result<(), Box<dyn Error>> {
+    writeln!(io::stdout(), "{}", copy.name())?;
+    Ok(copy.keep()?)
 }

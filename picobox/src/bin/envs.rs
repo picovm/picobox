@@ -1,8 +1,7 @@
 //! `pbox ps`, file transfers, and options shared by branch and snapshot.
 
 use super::args::usage;
-use super::print_name;
-use picobox::{Env, Packed, Source};
+use picobox::{Env, Packed};
 use std::error::Error;
 use std::path::Path;
 
@@ -40,16 +39,6 @@ pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
         println!("{}  {}  {mib:.1} MiB{addr}{from}", status.name, status.image);
     }
     Ok(())
-}
-
-/// A branch's name, printed, and on stderr why each listener the host
-/// couldn't take at its address is the guest's alone (`Listing::unreachable`).
-pub(super) fn print_copy(copy: &Env) -> Result<(), Box<dyn Error>> {
-    let unreachable = copy.status().map_or_default(|status| status.unreachable);
-    for why in unreachable {
-        eprintln!("{why}");
-    }
-    print_name(copy.name())
 }
 
 /// `--at`'s index.
