@@ -20,9 +20,9 @@ of events:
 1. **Origin header:** Tagged with one of two kinds:
    - **Boot header:** The host publish setting, image manifest digest and ABI boot block handed
      to the guest ([vmm.md](vmm.md): command, environment, working
-     directory, boot wall-clock time, and RAM size). Its console flag, the
-     one host-local field, is zeroed: a replay writes its console as it
-     asks. Checkpoints store this same record after a branch header
+     directory, boot wall-clock time, and RAM size). The boot block’s console
+     flag is zeroed so replay can choose its own console. Checkpoints store
+     this same record after a branch header
      pointing at their journal.
    - **Branch header:** Names the parent journal, its kind and byte offset (see
      [Branch journals](#branch-journals)). The image and boot parameters come
@@ -120,7 +120,10 @@ both the parent header and the exact event index.
 Full replay and `pbox journal` follow the chain back to the boot header.
 Each file supplies only its part of the requested history. With a checkpoint,
 `--at` starts at its logical byte offset, skipping earlier events and ancestors
-it does not need. A missing file in the requested range fails with its path.
+it does not need. For an indexed load, the reader follows parent links
+back to the start of replay, then counts frames forward in 64 KiB chunks.
+It stops at the requested event, even if the recording continued after it.
+A missing file in the requested range fails with its path.
 A parent shorter than the required prefix fails as truncated.
 
 ### Immutability and cleanup

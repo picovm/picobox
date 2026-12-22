@@ -52,7 +52,7 @@ impl Saved<'_> {
         };
         let (header, loaded, end, is_branch) = match checkpoint {
             None => {
-                let recorded = journal::read_from(file.as_ref(), 0)?;
+                let recorded = journal::read_from(file.as_ref(), 0, Some(n))?;
                 let (header, events) = journal::parse(&recorded.bytes)?;
                 let image = live_image(&header)?;
                 let vm = crate::boot(data, &image, &header.run, false)?;
@@ -64,8 +64,10 @@ impl Saved<'_> {
                 let image = live_image(&checkpoint.header)?;
                 let state = checkpoint.read(data, &image)?;
                 let (loaded, end) = if checkpoint.index < n {
-                    let suffix = journal::read_from(file.as_ref(), checkpoint.journal.end)?;
-                    let end = checkpoint.journal.end + suffix.bytes.len() as u64;
+                    let start = checkpoint.journal.end;
+                    let count = n - checkpoint.index;
+                    let suffix = journal::read_from(file.as_ref(), start, Some(count))?;
+                    let end = start + suffix.bytes.len() as u64;
                     let replay =
                         Replay::from_events(Quiet, &suffix.bytes, checkpoint.index as usize, end);
                     replay_to(state.resume()?, replay, n)?

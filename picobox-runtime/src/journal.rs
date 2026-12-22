@@ -77,7 +77,7 @@ fn framed(bytes: &[u8]) -> Vec<u8> {
 /// branch's is its parent's up to its end (read so in turn), then the
 /// responses in its file.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    Ok(read_from(path, 0)?.bytes)
+    Ok(read_from(path, 0, None)?.bytes)
 }
 
 pub(crate) fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -99,7 +99,14 @@ pub(crate) struct Recording {
 
 /// Walk back only as far as the requested logical offset. A branch's
 /// events start at its parent's cut, past the branch header on disk.
-pub(crate) fn read_from(path: &Path, start: u64) -> Result<Recording, Box<dyn Error>> {
+pub(crate) fn read_from(
+    path: &Path,
+    start: u64,
+    events: Option<u64>,
+) -> Result<Recording, Box<dyn Error>> {
+    // An indexed read from boot includes the boot frame before event zero.
+    let mut frames = events.map(|n| n.saturating_add(u64::from(start == 0)));
+    let mut tails = Vec::new();
     let mut path = path.to_owned();
     let mut bytes = Vec::new();
     let mut end = None;
@@ -122,17 +129,28 @@ pub(crate) fn read_from(path: &Path, start: u64) -> Result<Recording, Box<dyn Er
         if until > available || start > until {
             return Err(format!("{}: cut short", path.display()).into());
         }
-        // The last file gives the final size. Fill the buffer backwards,
-        // skipping a parent's later writes and whole generations cut away.
         if end.is_none() {
             is_branch = parent.is_some();
-            bytes.resize((until - start) as usize, 0);
+            if frames.is_none() {
+                bytes.resize((until - start) as usize, 0);
+            }
         }
         let from = base.max(start);
         if from < until {
-            file.seek(SeekFrom::Start(offset + (from - base)))?;
-            let range = (from - start) as usize..(until - start) as usize;
-            file.read_exact(&mut bytes[range])?;
+            let pos = offset + (from - base);
+            if let Some(left) = &mut frames {
+                // Cuts give byte offsets, not event counts. Read oldest first.
+                if start >= base {
+                    append_frames(file, pos, until - from, &mut bytes, left)?;
+                } else {
+                    tails.push((path.clone(), pos, until - from));
+                }
+            } else {
+                // Full replay can fill backwards in one pass.
+                file.seek(SeekFrom::Start(pos))?;
+                let range = (from - start) as usize..(until - start) as usize;
+                file.read_exact(&mut bytes[range])?;
+            }
         }
         if start >= base {
             break;
@@ -140,7 +158,44 @@ pub(crate) fn read_from(path: &Path, start: u64) -> Result<Recording, Box<dyn Er
         end = Some(until.min(base));
         path.set_file_name(parent.unwrap());
     }
+    if let Some(mut left) = frames {
+        for (path, pos, len) in tails.into_iter().rev() {
+            if left == 0 {
+                break;
+            }
+            let file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            append_frames(file, pos, len, &mut bytes, &mut left)?;
+        }
+    }
     Ok(Recording { bytes, is_branch })
+}
+
+fn append_frames(
+    mut file: fs::File,
+    pos: u64,
+    len: u64,
+    bytes: &mut Vec<u8>,
+    left: &mut u64,
+) -> io::Result<()> {
+    file.seek(SeekFrom::Start(pos))?;
+    let mut at = bytes.len();
+    let end = at + len as usize;
+    while bytes.len() < end && *left > 0 {
+        let start = bytes.len();
+        bytes.resize(end.min(start + (64 << 10)), 0);
+        file.read_exact(&mut bytes[start..])?;
+        let mut rest = &bytes[at..];
+        while field(&mut rest).is_ok() {
+            *left -= 1;
+            if *left == 0 {
+                bytes.truncate(bytes.len() - rest.len());
+                return Ok(());
+            }
+        }
+        // A frame that crosses the read boundary starts here.
+        at = bytes.len() - rest.len();
+    }
+    Ok(())
 }
 
 /// Split a journal (as `read` gives it, starting with its chain's boot)
@@ -550,6 +605,22 @@ mod tests {
         responses.to_vec()
     }
 
+    #[test]
+    fn indexed_read_crosses_a_split_length() {
+        let dir = scratch("split");
+        let path = dir.join("journal");
+        let mut bytes = header().boot_frame();
+        // Two bytes of the next length fall in each read.
+        let len = (64 << 10) - bytes.len() - 4 - 2;
+        bytes.extend(framed(&vec![0; len]));
+        bytes.extend(framed(b"second"));
+        let end = bytes.len();
+        bytes.extend(framed(b"third"));
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_from(&path, 0, Some(2)).unwrap().bytes, bytes[..end]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// One read of stdin, served by `host`.
     fn take_input(host: &mut dyn Responder) {
         host.respond(STDIN_READ, &mut [0u8; 64], &mut || {}).unwrap();
@@ -596,8 +667,13 @@ mod tests {
         let (found, rest) = parse(&chained).unwrap();
         assert_eq!(found, header());
         assert_eq!(events(rest).count(), 3);
+        let boot = header().boot_frame();
+        assert_eq!(read_from(&b, 0, Some(0)).unwrap().bytes, boot);
+        assert_eq!(read_from(&b, 0, Some(1)).unwrap().bytes, chained[..end as usize]);
+        let second = own(&moved.join("p.a"));
+        assert_eq!(read_from(&b, end, Some(1)).unwrap().bytes, second);
         for start in [0, end - 1, end, end + 1, chained.len() as u64] {
-            assert_eq!(read_from(&b, start).unwrap().bytes, chained[start as usize..]);
+            assert_eq!(read_from(&b, start, None).unwrap().bytes, chained[start as usize..]);
         }
         // Rewinding b into the root skips both intervening tails.
         let early = Prefix { name: name(&b), end, is_branch: true };
@@ -610,7 +686,7 @@ mod tests {
         assert!(read(&child).unwrap_err().to_string().contains("cut short"));
         fs::remove_file(&p).unwrap();
         // A checkpoint at the cut needs no earlier bytes.
-        assert_eq!(read_from(&b, end).unwrap().bytes, chained[end as usize..]);
+        assert_eq!(read_from(&b, end, None).unwrap().bytes, chained[end as usize..]);
         let err = read(&b).unwrap_err().to_string();
         assert!(err.starts_with(p.to_str().unwrap()), "{err}");
         assert_eq!(read(&flat).unwrap(), chained);
