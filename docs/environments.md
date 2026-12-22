@@ -42,7 +42,10 @@ inherit their source's owner, if any.
 
 Every owned server watches its owner through a pidfd.
 Owner exit wakes an idle server or one waiting for command input. At the
-next control read, init sees EOF. A snapshot exits at its request wait.
+next control read, init sees EOF. A snapshot waits directly on its API listener and optional owner pidfd.
+Only a live server creates the two epoll descriptors for idle and command waits.
+A snapshot remembers whether console logging was enabled. Each live branch
+opens its own log.
 This is cooperative. A guest spinning without a control read, a blocked
 host operation or an unfinished replay can outlive its owner.
 

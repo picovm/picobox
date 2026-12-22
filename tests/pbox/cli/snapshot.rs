@@ -9,7 +9,11 @@ use super::*;
 fn snapshot_and_branch() {
     use picobox::{Env, ExecOptions};
     let data = tests_common::data();
-    let env = busybox(None);
+    let env = tests_common::start(picobox::EnvConfig {
+        image: reference("busybox"),
+        console: true,
+        ..Default::default()
+    });
     let run = |env: &Env, cmd: &str| {
         let command = tests_common::exec(&["sh", "-c", cmd]);
         let mut out = Vec::new();
@@ -30,6 +34,7 @@ fn snapshot_and_branch() {
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.name().to_owned();
     let copy = snapshot.branch().unwrap();
+    assert!(data.join(format!("run/{}.console", copy.name())).is_file());
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");

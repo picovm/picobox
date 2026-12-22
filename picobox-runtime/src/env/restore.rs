@@ -80,7 +80,7 @@ impl Saved<'_> {
         let journal = Some(Prefix { name: file, end, is_branch });
         // Restores get an address of their own but inherit no host listeners.
         let listeners = Some(Vec::new());
-        Ok((loaded, BranchState { header, journal, index: n, listeners }))
+        Ok((loaded, BranchState { header, journal, index: n, console: false, listeners }))
     }
 }
 

@@ -3,15 +3,13 @@
 //! stops for, a copy then made in a forked child (`branch.rs`); its
 //! replies, the command's output and end.
 
-use super::branch::Snapshot;
-use super::is_readable;
 use super::registry::remove_own;
 use crate::counts::{self, TimedCounter};
 use crate::live::{HostIo, Input, Live, epoll_of};
 use crate::record::Recorder;
 use picobox_abi::Channel;
 use picobox_abi::control::{HEAD, MOST_STDIN, SIGNAL, STDIN, head, payload_len};
-use picobox_client::protocol::{self, message, read_message, reply, request};
+use picobox_client::protocol::{self, is_readable, message, read_message, reply, request};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
@@ -23,13 +21,65 @@ use std::path::PathBuf;
 use std::process;
 use std::time::Duration;
 
-/// The host side of a live environment: commands from clients become the
-/// VM's stdin, and its output goes back to the client that asked.
-pub struct Server {
+/// A registered API socket, shared by the live and frozen serving paths.
+pub struct Endpoint {
     pub(super) listener: UnixListener,
     /// The API socket's path, removed when the environment is gone;
     /// a forked child gives up the inherited path before dropping it.
     pub(super) path: Option<PathBuf>,
+    /// The owner's pidfd, inherited by each copy and readable on owner exit.
+    pub(super) owner: Option<OwnedFd>,
+    /// Its image, as its record names it (`write_record`), which its copies'
+    /// name too.
+    pub(super) image: String,
+}
+
+impl Endpoint {
+    pub(super) fn name(&self) -> &str {
+        super::name_of(self.path.as_ref().unwrap())
+    }
+
+    pub fn new(
+        listener: UnixListener,
+        path: PathBuf,
+        owner: Option<OwnedFd>,
+        image: String,
+    ) -> Self {
+        Self { listener, path: Some(path), owner, image }
+    }
+
+    pub fn live(self, console: bool) -> io::Result<Server> {
+        let owner_fd = self.owner.as_ref().map(AsRawFd::as_raw_fd);
+        // Each copy needs its own waits because fork shares epoll instances.
+        let fd = self.listener.as_raw_fd();
+        let wait = match owner_fd {
+            Some(owner) => epoll(&[fd, owner])?,
+            None => epoll(&[fd])?,
+        };
+        let command_wait = epoll(owner_fd.as_slice())?;
+        let console = console
+            .then(|| File::create(self.path.as_ref().unwrap().with_extension("console")))
+            .transpose()?;
+        Ok(Server {
+            endpoint: self,
+            wait,
+            command_wait,
+            input: Vec::new(),
+            received: 0,
+            remaining: 0,
+            command: Command::Idle,
+            asked: None,
+            console,
+            index: 0,
+            held: None,
+        })
+    }
+}
+
+/// The host side of a live environment: commands from clients become the
+/// VM's stdin, and its output goes back to the client that asked.
+pub struct Server {
+    pub(super) endpoint: Endpoint,
     /// One frame at a time. Receive its header and payload, then pass the
     /// complete message to init in pieces as it reads CONTROL.
     input: Vec<u8>,
@@ -43,17 +93,12 @@ pub struct Server {
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
     pub(super) index: u64,
-    /// The owner's pidfd, inherited by each copy and readable on owner exit.
-    pub(super) owner: Option<OwnedFd>,
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd.
-    pub(super) wait: OwnedFd,
+    wait: OwnedFd,
     /// What a command's wait polls: one epoll, kept across commands,
     /// holding the owner's pidfd and the current client (`watch`).
     command_wait: OwnedFd,
-    /// Its image, as its record names it (`write_record`), which its copies'
-    /// name too.
-    pub(super) image: String,
     /// The socket holding its address on the host, for it alone
     /// (`reserve_address`); none at no address (`--no-publish`, or a copy
     /// that found none free). Whether it has an address is
@@ -62,45 +107,9 @@ pub struct Server {
 }
 
 impl Server {
-    pub(super) fn name(&self) -> &str {
-        super::name_of(self.path.as_ref().unwrap())
-    }
-
-    pub fn new(
-        listener: UnixListener,
-        path: PathBuf,
-        console: Option<File>,
-        owner: Option<OwnedFd>,
-        image: String,
-    ) -> io::Result<Self> {
-        let owner_fd = owner.as_ref().map(AsRawFd::as_raw_fd);
-        // Each copy needs its own waits because fork shares epoll instances.
-        let fd = listener.as_raw_fd();
-        let wait = match owner_fd {
-            Some(owner) => epoll(&[fd, owner])?,
-            None => epoll(&[fd])?,
-        };
-        Ok(Server {
-            image,
-            wait,
-            command_wait: epoll(owner_fd.as_slice())?,
-            owner,
-            listener,
-            path: Some(path),
-            input: Vec::new(),
-            received: 0,
-            remaining: 0,
-            command: Command::Idle,
-            asked: None,
-            console,
-            index: 0,
-            held: None,
-        })
-    }
-
     /// Whether the owner has ended.
-    pub(super) fn is_orphaned(&self) -> bool {
-        self.owner.as_ref().is_some_and(|owner| is_readable(owner.as_raw_fd(), 0))
+    fn is_orphaned(&self) -> bool {
+        self.endpoint.owner.as_ref().is_some_and(|owner| is_readable(owner.as_raw_fd(), 0))
     }
 
     /// A chunk of the command's output to its client; a client gone (timed
@@ -166,7 +175,7 @@ impl Server {
             if self.is_orphaned() {
                 return Ok(Some(Input::Read(0))); // end of input, as a stop's
             }
-            let Ok(next) = next_ask(&self.listener) else {
+            let Ok(next) = next_ask(&self.endpoint.listener) else {
                 // Out of fds (EMFILE, the guest's sockets at the hard
                 // limit): the client waits, and the guest runs on.
                 return Ok(Some(Input::NoneYet));
@@ -435,7 +444,7 @@ impl HostIo for Server {
     }
 }
 
-impl Drop for Server {
+impl Drop for Endpoint {
     fn drop(&mut self) {
         if let Some(path) = &self.path {
             remove_own(path);
@@ -472,7 +481,7 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         // process while the next is forked.
         if request.fork_copies() {
             drop(sent);
-            let (snapshot, server) = Snapshot::of(vm.into_state(state), outside);
+            let (snapshot, server) = outside.freeze(vm.into_state(state));
             exit(request.run(snapshot, server, client, Some(named)))
         }
         // The parent's client dropped: the children's respond, or none did.
@@ -583,7 +592,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("env.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
+        let mut server =
+            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
         let mut client = UnixStream::connect(&path).unwrap();
         let exec = crate::Exec { argv: vec!["true".into()], ..Default::default() };
         client.write_all(&exec.message(0)).unwrap();
@@ -609,7 +619,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("env.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
+        let mut server =
+            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
         let stalled = UnixStream::connect(&path).unwrap();
         let (done, asked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -637,7 +648,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("env.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
+        let mut server =
+            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
         let exec = crate::Exec { argv: vec!["yes".into()], ..Default::default() }.message(0);
         let kill = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());
         // The client goes with all of its EXEC read, or part of it.
@@ -672,7 +684,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pbox-signal-{}.sock", process::id()));
         let listener = UnixListener::bind(&path).unwrap();
         let mut client = UnixStream::connect(&path).unwrap();
-        let mut server = Server::new(listener, path, None, None, String::new()).unwrap();
+        let mut server = Endpoint::new(listener, path, None, String::new()).live(false).unwrap();
         let mut buf = vec![0; HEAD + MOST_STDIN];
         let stdin = message(STDIN, &vec![0; MOST_STDIN]);
         let kill = message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes());

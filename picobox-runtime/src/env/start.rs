@@ -95,14 +95,10 @@ pub fn run(
     // its recording begun.
     let booted = |out| -> Result<(Vm, Outside), Box<dyn Error>> {
         // From its record on, what is made here is removed by this process
-        // if the start fails (by `Server`'s drop once there is one), never
+        // if the start fails (by `Endpoint`'s drop once there is one), never
         // by the starter, which may find a name another start took.
-        let dest =
-            Launch { path: path.clone(), parent: None, owner, image: opts.image, console: None };
-        let mut server = dest.bind(&header.image, addr, &[])?;
-        if opts.console {
-            server.console = Some(File::create(path.with_extension("console"))?);
-        }
+        let dest = Launch { path: path.clone(), parent: None, owner, image: opts.image };
+        let server = dest.bind(&header.image, addr, &[])?.live(opts.console)?;
         let mut env = Live::new(server);
         if let Some((address, socket)) = place {
             env.net.listen_at = Some(address);
@@ -173,7 +169,7 @@ impl Launch {
         parent: Option<Parent>,
     ) -> Self {
         let image = format!("sha256:{}", header.image);
-        Self { path: path.to_owned(), image, owner, parent, console: None }
+        Self { path: path.to_owned(), image, owner, parent }
     }
 }
 

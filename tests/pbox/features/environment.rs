@@ -6,7 +6,7 @@ use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
 use picobox_runtime::BootConfig;
 use picobox_runtime::checkpoint::Checkpoint;
-use picobox_runtime::env::Server;
+use picobox_runtime::env::Endpoint;
 use picobox_runtime::journal::{self, Header};
 use picobox_runtime::record::Recorder;
 use std::cell::RefCell;
@@ -948,10 +948,9 @@ impl Served {
             let socket = socket.clone();
             let record = record.clone();
             move || {
-                let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
                 let mut env = picobox_runtime::live::Live::new(
-                    Server::new(listener, socket, Some(log), None, digest).unwrap(),
+                    Endpoint::new(listener, socket, None, digest).live(true).unwrap(),
                 );
                 if listening {
                     env.net.listen_at = Some(LISTEN_AT);

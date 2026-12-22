@@ -2,9 +2,9 @@
 //! or write a checkpoint (`Fork::run`).
 
 use super::address::reserve_address;
-use super::registry::{Parent, listen_with_record, remove_own};
-use super::serve::{Ask, Fork, Outside, Server, exit, exit_before_teardown, next_ask, serve};
-use super::{is_readable, name_of, private_file, random_name};
+use super::registry::{Parent, listen_with_record};
+use super::serve::{Ask, Endpoint, Fork, Outside, exit, exit_before_teardown, next_ask, serve};
+use super::{name_of, private_file, random_name};
 use crate::checkpoint;
 use crate::journal::{Header, Prefix};
 use crate::live::{Live, Net};
@@ -36,6 +36,7 @@ pub(super) struct BranchState {
     pub(super) journal: Option<Prefix>,
     /// The responses the VM had been given: the index there.
     pub(super) index: u64,
+    pub(super) console: bool,
     /// Its guest's listeners, each its channel and port, which a branch
     /// listens on again at an address of its own (`listen_again`); none
     /// for an environment at no address (`--no-publish`, or a copy that
@@ -43,19 +44,17 @@ pub(super) struct BranchState {
     pub(super) listeners: Option<Vec<(u32, u16)>>,
 }
 
-impl Snapshot {
-    /// A live environment's, its VM paused in `state`, in a forked child,
-    /// and the server it is a copy of. Its VM's sockets are closed here (a
-    /// call on a channel dialed before is ECONNRESET in a copy), and its
-    /// address let go.
-    pub(super) fn of(state: VmState, outside: Outside) -> (Snapshot, Server) {
-        let Recorder { host: live, header, journal, .. } = outside;
-        let Live { source: mut server, net } = live;
+impl Outside {
+    /// Only the API endpoint survives to hand off the parent identity.
+    /// Drop all live I/O, including the address reservation and open connections.
+    pub(super) fn freeze(self, state: VmState) -> (Snapshot, Endpoint) {
+        let Recorder { host: live, header, journal, .. } = self;
+        let Live { source: server, net } = live;
         let listeners = net.listen_at.is_some().then(|| net.listeners());
-        server.held = None;
-        let source = BranchState { header, journal, index: server.index, listeners };
+        let console = server.console.is_some();
+        let source = BranchState { header, journal, index: server.index, console, listeners };
         let snapshot = Snapshot { state, source };
-        (snapshot, server)
+        (snapshot, server.endpoint)
     }
 }
 
@@ -84,7 +83,7 @@ impl Fork {
     pub(super) fn run(
         self,
         snapshot: Snapshot,
-        mut server: Server,
+        mut server: Endpoint,
         client: UnixStream,
         named: Option<io::PipeWriter>,
     ) -> Result<(), Box<dyn Error>> {
@@ -92,20 +91,19 @@ impl Fork {
         let mut path = server.path.take().unwrap();
         let owner = server.owner.take();
         let image = std::mem::take(&mut server.image);
-        let console = server.console.take();
         drop(server);
         let launch = || -> io::Result<Launch> {
             let parent = Parent { name: name_of(&path).to_owned(), index: snapshot.source.index };
             path.set_file_name(random_name()?);
             path.set_extension("sock");
-            Ok(Launch { path, parent: Some(parent), image, owner, console })
+            Ok(Launch { path, parent: Some(parent), image, owner })
         };
         match self {
             Self::Branch(_) => {
                 let made = launch()
                     .map_err(Into::into)
                     .and_then(|dest| dest.branch(snapshot.state.resume()?, snapshot.source));
-                tell(client, made.as_ref().map(|(_, outside)| outside.host.source.name()));
+                tell(client, made.as_ref().map(|(_, outside)| outside.host.source.endpoint.name()));
                 drop(named);
                 let (vm, outside) = made?;
                 serve(vm, outside).map(exit_before_teardown)
@@ -113,7 +111,7 @@ impl Fork {
             Self::Snapshot => {
                 let made =
                     launch().and_then(|dest| dest.bind(&snapshot.source.header.image, None, &[]));
-                tell(client, made.as_ref().map(Server::name));
+                tell(client, made.as_ref().map(Endpoint::name));
                 drop(named);
                 serve_snapshot(snapshot, made?)
             }
@@ -172,7 +170,6 @@ pub(super) struct Launch {
     pub parent: Option<Parent>,
     pub owner: Option<OwnedFd>,
     pub image: String,
-    pub console: Option<File>,
 }
 
 impl Launch {
@@ -181,29 +178,24 @@ impl Launch {
         hex: &str,
         addr: Option<Ipv4Addr>,
         unreachable: &[String],
-    ) -> io::Result<Server> {
+    ) -> io::Result<Endpoint> {
         let listener =
             listen_with_record(&self.path, &self.image, hex, self.parent, addr, unreachable)?;
-        Server::new(listener, self.path.clone(), self.console, self.owner, self.image)
-            .inspect_err(|_| remove_own(&self.path))
+        Ok(Endpoint::new(listener, self.path, self.owner, self.image))
     }
 
     /// Bind the branch's listeners and continue its recording.
     pub fn branch(self, vm: Vm, source: BranchState) -> Result<(Vm, Outside), Box<dyn Error>> {
-        let BranchState { header, journal, index, listeners } = source;
+        let BranchState { header, journal, index, console, listeners } = source;
         let mut net = Net::default();
         let (held, unreachable) = listen_again(&mut net, listeners);
-        let console = self.console.is_some().then(|| self.path.with_extension("console"));
-        let mut server = self.bind(&header.image, net.listen_at, &unreachable)?;
-        if let Some(console) = console {
-            server.console = Some(File::create(console)?);
-        }
+        let mut server = self.bind(&header.image, net.listen_at, &unreachable)?.live(console)?;
         server.held = held;
         server.index = index;
         let live = Live { source: server, net };
         let mut outside: Outside = Recorder { host: live, out: None, header, journal };
         if let Some(original) = &outside.journal {
-            let name = outside.host.source.name();
+            let name = outside.host.source.endpoint.name();
             let mut path = PathBuf::from(&original.name);
             if original.is_branch {
                 path.set_extension(name);
@@ -265,15 +257,19 @@ fn tell(mut client: UnixStream, made: Result<&str, &impl Display>) {
 /// so the snapshot stays for the next. It has no journal of its own: each
 /// copy's is a branch of the snapshot's (`Launch::branch`), so a snapshot costs
 /// the same whatever the journal's size.
-pub(super) fn serve_snapshot(snapshot: Snapshot, server: Server) -> Result<(), Box<dyn Error>> {
+pub(super) fn serve_snapshot(snapshot: Snapshot, server: Endpoint) -> Result<(), Box<dyn Error>> {
     // As `serve`'s (a restore's or a replay's snapshot never ran it).
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    let poll = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let owner = server.owner.as_ref().map_or(-1, AsRawFd::as_raw_fd);
+    let mut fds = [poll(server.listener.as_raw_fd()), poll(owner)];
     loop {
-        if !is_readable(server.wait.as_raw_fd(), -1) {
+        // SAFETY: both entries are writable. poll ignores a negative fd.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
             continue; // a signal cut the wait short
         }
-        if server.is_orphaned() {
+        if fds[1].revents != 0 {
             return Ok(()); // its socket removed with `server`, as a stop's
         }
         let Ok(next) = next_ask(&server.listener) else {
