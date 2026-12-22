@@ -6,6 +6,7 @@ use picobox::EnvConfig;
 use picobox_runtime::env::Foreground;
 use picobox_runtime::journal;
 use std::error::Error;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 /// Shared flags precede the image. Only run reads stdin or collects stats.
@@ -64,6 +65,9 @@ pub(super) fn replay(data: &Path, flags: &[&str], file: &str) -> Result<(), Box<
 
 /// `pbox journal <file>`: the journal's events, a line each.
 pub(super) fn journal(file: &str) -> Result<(), Box<dyn Error>> {
-    print!("{}", journal::show(&journal::read(file.as_ref())?)?);
+    let (_, events) = journal::open(file.as_ref())?;
+    let mut out = BufWriter::new(io::stdout().lock());
+    journal::show(events, &mut out)?;
+    out.flush()?;
     Ok(())
 }

@@ -168,7 +168,7 @@ fn events(file: &[u8]) -> Vec<(i64, Vec<u8>)> {
 
 /// `events` of a journal's body; a POLL timeout counts as 0.
 fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    let result_and_data = |event| match event {
+    let result_and_data = |event: picobox_runtime::journal::Event<&[u8]>| match event {
         picobox_runtime::journal::Event::Response(head, data) => (head.result, data.to_vec()),
         picobox_runtime::journal::Event::Timeout(_) => (0, Vec::new()),
     };

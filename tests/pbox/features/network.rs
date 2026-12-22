@@ -226,7 +226,10 @@ print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
     let (got, log) = got;
     let want = "False\nFalse\nTrue\nTrue b'x'\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let shown = picobox_runtime::journal::show(&journal).unwrap();
+    let (_, events) = picobox_runtime::journal::parse(&journal).unwrap();
+    let mut shown = Vec::new();
+    picobox_runtime::journal::show(events, &mut shown).unwrap();
+    let shown = String::from_utf8(shown).unwrap();
     let polls = shown.lines().filter(|line| line.contains("POLL on"));
     let answered = polls.filter(|line| !line.contains("timeout")).count();
     assert!(answered < 50, "{answered} POLLs not their own timeouts");

@@ -595,7 +595,7 @@ fn replay_step(
     at: usize,
     layer: &str,
 ) -> Result<(String, u64), Box<dyn Error>> {
-    let (header, _) = journal::parse(&journal::read(journal)?)?;
+    let (header, _) = journal::open(journal)?;
     // The image it ran on with our files of it, which `pbox` writes none of.
     crate::layers(data, &header.image)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;

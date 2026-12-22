@@ -49,8 +49,7 @@ impl Foreground {
 
     pub fn replay(self, data: &Path, file: &str, console: bool) -> Result<(), Box<dyn Error>> {
         let started = Instant::now();
-        let journal = journal::read(file.as_ref())?;
-        let (header, events) = journal::parse(&journal)?;
+        let (header, events) = journal::open(file.as_ref())?;
         let image = store::local_image(data, &header.image)?;
         let vm = boot(data, &image, &header.run, console)?;
         let terminal = Terminal { console, stdin: false };

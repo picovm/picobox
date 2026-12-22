@@ -17,8 +17,8 @@ use crate::{BootConfig, Exec};
 use picobox_abi::*;
 use std::error::Error;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,11 +79,20 @@ fn framed(bytes: &[u8]) -> Vec<u8> {
     [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
 }
 
+/// Read the boot header and leave a buffered stream of its events.
+pub fn open(path: &Path) -> Result<(Header, impl io::BufRead), Box<dyn Error>> {
+    let mut events = History::open(path, 0, u64::MAX)?;
+    let header = read_header(&mut events)?;
+    Ok((header, events))
+}
+
 /// The journal at `path` whole, as one file holding it all would: a
 /// branch's is its parent's up to its end (read so in turn), then the
 /// responses in its file.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    Ok(read_from(path, 0, None)?.bytes)
+    let mut bytes = Vec::new();
+    History::open(path, 0, u64::MAX)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -98,104 +107,100 @@ pub(crate) fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) struct Recording {
-    pub bytes: Vec<u8>,
+/// A backwards walk collects the file ranges to read forwards. Keep only
+/// the current file open even for a long chain of branches.
+pub(crate) struct History {
+    file: fs::File,
+    later: Vec<(PathBuf, u64, u64)>,
+    position: u64,
+    end: u64,
     pub is_branch: bool,
 }
 
-/// Walk back only as far as the requested logical offset. A branch's
-/// events start at its parent's cut, past the branch header on disk.
-pub(crate) fn read_from(
-    path: &Path,
-    start: u64,
-    mut events: Option<std::ops::Range<u64>>,
-) -> Result<Recording, Box<dyn Error>> {
-    let mut path = path.to_owned();
-    let mut bytes = Vec::new();
-    let mut end = None;
-    let mut is_branch = false;
-    loop {
-        let mut file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let meta = file.metadata()?;
-        if !meta.is_file() && start == 0 && end.is_none() {
-            // A journal streamed to stdin has a boot header and no parents.
-            file.read_to_end(&mut bytes)?;
-            break;
-        }
-        let header = read_field(&mut file)?;
-        let parent = parent(&header)?;
-        let (base, index, offset) = match &parent {
-            None => (0, 0, 0),
-            Some(p) => (p.journal.end, p.index, 4 + header.len() as u64),
-        };
-        let available = base + (meta.len() - offset);
-        let until = end.unwrap_or(available);
-        if until > available || start > until {
-            return Err(format!("{}: cut short", path.display()).into());
-        }
-        if end.is_none() {
-            is_branch = parent.is_some();
-        }
-        let from = base.max(start);
-        // Skip generations newer than the target. Only the last contributing
-        // file needs a frame scan. All earlier cuts give exact byte ranges.
-        if from < until && events.as_ref().is_none_or(|r| r.end >= index) {
-            file.seek(SeekFrom::Start(offset + (from - base)))?;
-            let lo = (from - start) as usize;
-            let hi = (until - start) as usize;
-            if let Some(range) = events.take() {
-                let count = range.end - range.start.max(index);
-                let frames = count.saturating_add(u64::from(from == 0));
-                bytes.resize(lo, 0);
-                append_frames(file, &mut bytes, hi, frames)?;
-            } else {
-                if bytes.is_empty() {
-                    bytes.resize(hi, 0);
-                }
-                file.read_exact(&mut bytes[lo..hi])?;
-            }
-        }
-        if start >= base {
-            break;
-        }
-        end = Some(until.min(base));
-        path.set_file_name(parent.unwrap().journal.name);
-    }
-    Ok(Recording { bytes, is_branch })
+fn open_file(path: &Path) -> io::Result<fs::File> {
+    fs::File::open(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
-fn append_frames(
-    mut file: fs::File,
-    bytes: &mut Vec<u8>,
-    end: usize,
-    mut left: u64,
-) -> io::Result<()> {
-    let mut at = bytes.len();
-    while bytes.len() < end && left > 0 {
-        let start = bytes.len();
-        bytes.resize(end.min(start + (64 << 10)), 0);
-        file.read_exact(&mut bytes[start..])?;
-        let mut rest = &bytes[at..];
-        while field(&mut rest).is_ok() {
-            left -= 1;
-            if left == 0 {
-                bytes.truncate(bytes.len() - rest.len());
-                return Ok(());
+impl History {
+    /// Start at a checkpoint's logical byte offset, or zero for the boot
+    /// header. Ignore generations that begin beyond the requested event.
+    pub fn open(path: &Path, start: u64, target: u64) -> Result<BufReader<Self>, Box<dyn Error>> {
+        let mut path = path.to_owned();
+        let mut later = Vec::new();
+        let mut end = None;
+        let mut is_branch = false;
+        loop {
+            let mut file = open_file(&path)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() && start == 0 && end.is_none() {
+                // A journal streamed to stdin has no parents or known end.
+                return Ok(BufReader::new(Self {
+                    file,
+                    later,
+                    position: 0,
+                    end: u64::MAX,
+                    is_branch,
+                }));
             }
+            let header = read_field(&mut file)?;
+            let parent = parent(&header)?;
+            if end.is_none() {
+                is_branch = parent.is_some();
+            }
+            let (base, index, offset) = match &parent {
+                None => (0, 0, 0),
+                Some(p) => (p.journal.end, p.index, 4 + header.len() as u64),
+            };
+            let available = base + (meta.len() - offset);
+            let until = end.unwrap_or(available);
+            if until > available || start > until {
+                return Err(format!("{}: cut short", path.display()).into());
+            }
+            if start >= base {
+                file.seek(SeekFrom::Start(offset + (start - base)))?;
+                let history = Self { file, later, position: start, end: until, is_branch };
+                return Ok(BufReader::with_capacity(64 << 10, history));
+            }
+            if base < until && index < target {
+                later.push((path.clone(), offset, until));
+            }
+            end = Some(until.min(base));
+            path.set_file_name(parent.unwrap().journal.name);
         }
-        // A frame that crosses the read boundary starts here.
-        at = bytes.len() - rest.len();
     }
-    Ok(())
+
+    /// The next frame's logical byte offset, excluding any read-ahead.
+    pub fn offset(input: &BufReader<Self>) -> u64 {
+        input.get_ref().position - input.buffer().len() as u64
+    }
+}
+
+impl Read for History {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.position == self.end {
+            let Some((path, offset, end)) = self.later.pop() else { return Ok(0) };
+            self.file = open_file(&path)?;
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.end = end;
+        }
+        let n = (&self.file).take(self.end - self.position).read(buf)?;
+        if n == 0 && !buf.is_empty() && self.end != u64::MAX {
+            return Err(diverged("the journal is cut short"));
+        }
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+pub(crate) fn read_header(input: &mut impl Read) -> Result<Header, Box<dyn Error>> {
+    boot_header(&read_field(input)?).ok_or_else(|| "a branch's own file, not read whole".into())
 }
 
 /// Split a journal (as `read` gives it, starting with its chain's boot)
 /// into its header and the responses after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
     let mut responses = journal;
-    let Some(header) = boot_header(field(&mut responses)?) else {
-        return Err("a branch's own file, not read whole".into());
-    };
+    let header = read_header(&mut responses)?;
     Ok((header, responses))
 }
 
@@ -237,86 +242,81 @@ pub(crate) fn boot_header(frame: &[u8]) -> Option<Header> {
     Some(Header { image, run, publish: *publish != 0 })
 }
 
-/// An event of a journal: a response and its data, or a POLL's own
-/// timeout, its channel count (`is_timed_out`).
+/// A response with its payload (or its length before the payload is read),
+/// or a POLL timeout, which records only the number of channels.
 #[derive(Debug, PartialEq)]
-pub enum Event<'a> {
-    Response(Response, &'a [u8]),
+pub enum Event<T> {
+    Response(Response, T),
     Timeout(u32),
 }
 
-/// A journal's events (after its header), in order: the whole ones, so
-/// their count is an index (`Replay::until`), such as after the commands
-/// so far of a journal still being written.
-pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
-    std::iter::from_fn(move || event(&mut events).ok())
+/// Read just the framing so replay can receive the payload directly into
+/// the VM's call area, while inspection can borrow or skip it.
+pub(crate) fn event(input: &mut impl Read) -> io::Result<Event<usize>> {
+    let mut word = [0; 4];
+    input.read_exact(&mut word)?;
+    let len = u32::from_le_bytes(word) as usize;
+    if len == 4 {
+        input.read_exact(&mut word)?;
+        return Ok(Event::Timeout(u32::from_le_bytes(word)));
+    }
+    let len = len.checked_sub(RESPONSE_HEAD).ok_or(io::ErrorKind::InvalidData)?;
+    let mut head = [0; RESPONSE_HEAD];
+    input.read_exact(&mut head)?;
+    Ok(Event::Response(Response::read(&head), len))
 }
 
-/// The next event of `events` (a `field`), or why there is none whole.
-pub(crate) fn event<'a>(events: &mut &'a [u8]) -> io::Result<Event<'a>> {
-    let bytes = field(events)?;
-    // A POLL's own timeout is 4 bytes, shorter than any response's head.
-    Ok(match bytes.try_into() {
-        Ok(channels) => Event::Timeout(u32::from_le_bytes(channels)),
-        Err(_) => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
+/// Whole events after the boot header, up to the last complete response.
+pub fn events(mut input: &[u8]) -> impl Iterator<Item = Event<&[u8]>> {
+    std::iter::from_fn(move || {
+        Some(match event(&mut input).ok()? {
+            Event::Response(head, len) => Event::Response(head, input.split_off(..len)?),
+            Event::Timeout(channels) => Event::Timeout(channels),
+        })
     })
 }
 
-/// A journal as a person reads it (`pbox journal`), with no VM: a line
-/// per event, at its index (the events before it, as `--at` counts): the
-/// seconds since the first host time, the call, its result, its data's
-/// length and first bytes; a POLL's own timeout (its channel count,
-/// `is_timed_out`) as "timeout".
-pub fn show(journal: &[u8]) -> Result<String, Box<dyn Error>> {
-    let (_, all) = parse(journal)?;
-    let first = events(all)
-        .find_map(|event| match event {
-            Event::Response(Response { time, .. }, _) if time > 0 => Some(time),
-            _ => None,
-        })
-        .unwrap_or(0);
-    let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
-    let mut out = String::new();
-    for (at, event) in events(all).enumerate() {
-        out += &match event {
-            Event::Response(Response { op, channel, result, time }, data) => {
-                let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
+/// Print one line per whole event after the boot header, relative to
+/// the first host timestamp. A journal may still be growing.
+pub fn show(mut input: impl Read, mut out: impl io::Write) -> io::Result<()> {
+    let mut first = None;
+    let mut data = Vec::new();
+    for at in 0u64.. {
+        match event(&mut input) {
+            Ok(Event::Response(Response { op, channel, result, time }, len)) => {
+                data.clear();
+                (&mut input).take(len as u64).read_to_end(&mut data)?;
+                if data.len() < len {
+                    break;
+                }
+                let t = if time > 0 {
+                    let elapsed = time.saturating_sub(*first.get_or_insert(time));
+                    format!("{:.3}", elapsed as f64 / 1e9)
+                } else {
+                    "-".into()
+                };
                 let call = call_name(op, channel);
-                let head = data[..data.len().min(32)].escape_ascii();
-                format!("{at:>8} {t:>10} {call:<14} {result:>8} {:>6} {head}\n", data.len())
+                let head = data[..len.min(32)].escape_ascii();
+                writeln!(out, "{at:>8} {t:>10} {call:<14} {result:>8} {len:>6} {head}")?;
             }
-            Event::Timeout(channels) => {
+            Ok(Event::Timeout(channels)) => {
                 let len = channels as usize * size_of::<u32>();
-                format!("{at:>8} {:>10} {:<14} {:>8} {len:>6} \n", "-", "POLL on 0", "timeout")
+                writeln!(
+                    out,
+                    "{at:>8} {:>10} {:<14} {:>8} {len:>6} ",
+                    "-", "POLL on 0", "timeout"
+                )?;
             }
-        };
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
+        }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// A call as a person reads it: its op's name, and its channel.
 pub(crate) fn call_name(op: u32, channel: u32) -> String {
     format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
-}
-
-/// The next `n` bytes of `events`.
-fn take<'a>(events: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
-    if events.len() < n {
-        return Err(diverged("the journal is cut short"));
-    }
-    let (taken, rest) = events.split_at(n);
-    *events = rest;
-    Ok(taken)
-}
-
-/// The next field of `events`: its length, then its bytes. One cut
-/// short is left in `events`, whole, so what is left still starts at it.
-fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
-    let mut rest = *events;
-    let n = u32::from_le_bytes(take(&mut rest, 4)?.try_into().unwrap());
-    let bytes = take(&mut rest, n as usize)?;
-    *events = rest;
-    Ok(bytes)
 }
 
 pub(crate) fn diverged(what: &str) -> io::Error {
@@ -424,7 +424,7 @@ mod tests {
 
     /// One call of a replay of `events`, with a buffer of `size` for its
     /// data: the data's length, and whether it stops.
-    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, bool)> {
+    fn ask(replay: &mut Replay<Fake, &[u8]>, size: usize) -> io::Result<(usize, bool)> {
         let answer = replay.respond(STDIN_READ, &mut vec![0; size], &mut || {})?;
         Ok((answer.len, answer.stop))
     }
@@ -594,8 +594,19 @@ mod tests {
     fn own(path: &Path) -> Vec<u8> {
         let bytes = fs::read(path).unwrap();
         let mut responses = &bytes[..];
-        field(&mut responses).unwrap();
+        read_field(&mut responses).unwrap();
         responses.to_vec()
+    }
+
+    fn prefix(path: &Path, start: u64, range: std::ops::Range<u64>) -> Vec<u8> {
+        let mut input = History::open(path, start, range.end).unwrap();
+        let count = range.end - range.start + u64::from(start == 0);
+        let mut bytes = Vec::new();
+        for _ in 0..count {
+            bytes.extend(framed(&read_field(&mut input).unwrap()));
+        }
+        assert_eq!(History::offset(&input), start + bytes.len() as u64);
+        bytes
     }
 
     #[test]
@@ -610,7 +621,7 @@ mod tests {
         let end = bytes.len();
         bytes.extend(framed(b"third"));
         fs::write(&path, &bytes).unwrap();
-        assert_eq!(read_from(&path, 0, Some(0..2)).unwrap().bytes, bytes[..end]);
+        assert_eq!(prefix(&path, 0, 0..2), bytes[..end]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -661,12 +672,17 @@ mod tests {
         assert_eq!(found, header());
         assert_eq!(events(rest).count(), 3);
         let boot = header().boot_frame();
-        assert_eq!(read_from(&b, 0, Some(0..0)).unwrap().bytes, boot);
-        assert_eq!(read_from(&b, 0, Some(0..1)).unwrap().bytes, chained[..end as usize]);
+        assert_eq!(prefix(&b, 0, 0..0), boot);
+        assert_eq!(prefix(&b, 0, 0..1), chained[..end as usize]);
         let second = own(&moved.join("p.a"));
-        assert_eq!(read_from(&b, end, Some(1..2)).unwrap().bytes, second);
+        assert_eq!(prefix(&b, end, 1..2), second);
+        let suffix = |path: &Path, start| {
+            let mut bytes = Vec::new();
+            History::open(path, start, u64::MAX).unwrap().read_to_end(&mut bytes).unwrap();
+            bytes
+        };
         for start in [0, end - 1, end, end + 1, chained.len() as u64] {
-            assert_eq!(read_from(&b, start, None).unwrap().bytes, chained[start as usize..]);
+            assert_eq!(suffix(&b, start), chained[start as usize..]);
         }
         // Rewinding b into the root skips both intervening tails.
         let early = Prefix { name: name(&b), end, is_branch: true };
@@ -679,9 +695,9 @@ mod tests {
         assert!(read(&child).unwrap_err().to_string().contains("cut short"));
         fs::remove_file(&p).unwrap();
         // A checkpoint at the cut needs no earlier bytes.
-        assert_eq!(read_from(&b, end, None).unwrap().bytes, chained[end as usize..]);
+        assert_eq!(suffix(&b, end), chained[end as usize..]);
         File::options().append(true).open(&b).unwrap().write_all(&framed(b"later")).unwrap();
-        assert_eq!(read_from(&b, end, Some(1..3)).unwrap().bytes, chained[end as usize..]);
+        assert_eq!(prefix(&b, end, 1..3), chained[end as usize..]);
         let err = read(&b).unwrap_err().to_string();
         assert!(err.starts_with(p.to_str().unwrap()), "{err}");
         assert_eq!(read(&flat).unwrap(), chained);
@@ -700,6 +716,7 @@ mod tests {
         let err = replay.respond(wait, &mut [0; 64], &mut || {}).unwrap_err();
         let want = "event 1: the run asked POLL on 0, the recording's response was RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
+        assert_eq!(events(replay.rest()).count(), 1);
     }
 
     /// A corrupted journal whose accept took another channel than the
@@ -724,6 +741,12 @@ mod tests {
         assert!(err.to_string().contains("event 1: a response to Accept"), "{err}");
     }
 
+    fn display(journal: &[u8]) -> String {
+        let mut bytes = Vec::new();
+        show(parse(journal).unwrap().1, &mut bytes).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
     /// What `pbox journal` shows of a journal: each response, a line each
     /// (a POLL's own timeout's: `timeouts_record_as_their_channel_count`).
     #[test]
@@ -737,7 +760,7 @@ mod tests {
         .concat();
         let shown = "       0      0.000 RECV on 0             3      3 ls\\n
        1      1.000 POLL on 0             0      4 \\x01\\x00\\x00\\x00\n";
-        assert_eq!(show(&journal).unwrap(), shown);
+        assert_eq!(display(&journal), shown);
     }
 
     /// A journal's events, each a response with its data or a POLL's own
@@ -749,7 +772,8 @@ mod tests {
             [response(RECV, 4, 5, 7, b"hello"), timeout, response(DIAL, 5, 0, 0, b"")].concat();
         let hello = Response { op: RECV, channel: 4, result: 5, time: 7 };
         let dial = Response { op: DIAL, channel: 5, result: 0, time: 0 };
-        let all = [Event::Response(hello, b"hello"), Event::Timeout(2), Event::Response(dial, b"")];
+        let all: [Event<&[u8]>; 3] =
+            [Event::Response(hello, b"hello"), Event::Timeout(2), Event::Response(dial, b"")];
         assert_eq!(events(&responses).collect::<Vec<_>>(), all);
         let cut = &responses[..responses.len() - 1];
         assert_eq!(events(cut).collect::<Vec<_>>(), all[..2]);
@@ -787,7 +811,7 @@ mod tests {
         assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
         let events = parse(&journal).unwrap().1;
         assert_eq!(events[..24], [4, 0, 0, 0, 1, 0, 0, 0].repeat(3));
-        let shown = show(&journal).unwrap();
+        let shown = display(&journal);
         let line = "       0          - POLL on 0       timeout      4 \n";
         assert!(shown.starts_with(line), "{shown}");
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();

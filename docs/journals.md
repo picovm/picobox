@@ -116,12 +116,15 @@ Only the branch's own events follow. Because journals are append-only, the
 parent can keep growing without affecting any branch's prefix. A checkpoint
 starts with this same record, followed by the boot header and VM state.
 
-After any checkpoint search, the reader walks the chain backwards once
-to assemble the requested bytes. At each fork the event index tells
-`--at` whether to skip the newer file. Only the file containing the target
-needs a forward frame scan, in 64 KiB chunks. Earlier files fill in their
-parts at known byte offsets. With a checkpoint, the walk stops at its
-offset and skips earlier events and ancestors.
+After any checkpoint search, the reader walks backwards to the checkpoint
+offset or the boot header. It records the byte ranges to read, skipping
+generations that start at or after the requested event. Replay reads those
+ranges in order with one 64 KiB buffer, opening each file as needed. The
+position consumed at the last event gives the next branch its byte offset.
+
+`pbox journal` also streams the history, printing complete events as it
+reads them. Callers that need a flat copy can use `journal::read`.
+
 A missing file in the requested range fails with its path.
 A parent shorter than the required prefix fails as truncated.
 
@@ -180,7 +183,7 @@ and removes the new branch journal.
 
 ## Reading a journal
 
-`pbox journal FILE` (`journal::show` over `journal::read`) inspects a journal
+`pbox journal FILE` (`journal::show` over `journal::open`) inspects a journal
 without booting a VM, one line per event, starting with its index (passing that
 index to `pbox load FILE --at` stops right before that event):
 

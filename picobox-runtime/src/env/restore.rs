@@ -3,7 +3,7 @@
 use super::absolute;
 use super::branch::BranchState;
 use crate::checkpoint::Checkpoint;
-use crate::journal::{self, Header, Prefix};
+use crate::journal::{self, Header, History, Prefix};
 use crate::live::HostIo;
 use crate::replay::Replay;
 use crate::store;
@@ -54,25 +54,22 @@ impl Saved<'_> {
         };
         let (header, loaded, end, is_branch) = match checkpoint {
             None => {
-                let recorded = journal::read_from(file.as_ref(), 0, Some(0..n))?;
-                let (header, events) = journal::parse(&recorded.bytes)?;
+                let mut events = History::open(file.as_ref(), 0, n)?;
+                let header = journal::read_header(&mut events)?;
                 let image = live_image(&header)?;
                 let vm = crate::boot(data, &image, &header.run, false)?;
-                let end = recorded.bytes.len() as u64;
-                let loaded = replay_to(vm, Replay::from_events(Quiet, events, 0), n)?;
-                (header, loaded, end, recorded.is_branch)
+                let loaded = replay_to(vm, Replay::from_events(Quiet, &mut events, 0), n)?;
+                (header, loaded, History::offset(&events), events.get_ref().is_branch)
             }
             Some(mut checkpoint) => {
                 let image = live_image(&checkpoint.header)?;
                 let state = checkpoint.read(data, &image)?;
                 let (loaded, end) = if checkpoint.index < n {
                     let start = checkpoint.journal.end;
-                    let range = checkpoint.index..n;
-                    let suffix = journal::read_from(file.as_ref(), start, Some(range))?;
-                    let end = start + suffix.bytes.len() as u64;
-                    let replay =
-                        Replay::from_events(Quiet, &suffix.bytes, checkpoint.index as usize);
-                    (replay_to(state.resume()?, replay, n)?, end)
+                    let mut events = History::open(file.as_ref(), start, n)?;
+                    let replay = Replay::from_events(Quiet, &mut events, checkpoint.index as usize);
+                    let loaded = replay_to(state.resume()?, replay, n)?;
+                    (loaded, History::offset(&events))
                 } else {
                     (Loaded::Frozen(state), checkpoint.journal.end)
                 };
@@ -142,7 +139,11 @@ fn nearest_checkpoint(file: &str, mut cut: u64) -> Result<Option<Checkpoint>, Bo
 }
 
 /// Stop at event count `n`.
-fn replay_to(mut vm: Vm, replay: Replay<'_, Quiet>, n: u64) -> Result<Loaded, Box<dyn Error>> {
+fn replay_to(
+    mut vm: Vm,
+    replay: Replay<Quiet, impl io::BufRead>,
+    n: u64,
+) -> Result<Loaded, Box<dyn Error>> {
     let mut replay = replay.until(n as usize);
     if n != 0 {
         match crate::run(&mut vm, &mut replay) {

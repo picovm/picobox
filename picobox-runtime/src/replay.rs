@@ -8,27 +8,33 @@ use crate::live::HostIo;
 use picobox_abi::*;
 use picobox_vmm::{Answer, Responder};
 use std::error::Error;
-use std::io;
+use std::io::{self, BufRead};
 
 /// Replays a journal's events: input comes from them; output goes to
 /// `host` (a `HostIo` whose stdin is never read), unchecked.
-pub struct Replay<'a, H> {
+pub struct Replay<H, R> {
     pub(crate) host: H,
-    events: &'a [u8],
+    events: R,
     /// The responses given so far: the index.
     at: usize,
     /// The index the VM stops at (`until`).
     until: Option<usize>,
 }
 
-impl<'a, H: HostIo> Replay<'a, H> {
+impl<'a, H: HostIo> Replay<H, &'a [u8]> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
         let (_, events) = parse(journal)?;
         Ok(Self::from_events(host, events, 0))
     }
 
+    pub fn rest(&self) -> &'a [u8] {
+        self.events
+    }
+}
+
+impl<H: HostIo, R: BufRead> Replay<H, R> {
     /// Responses starting at event `at`.
-    pub(crate) fn from_events(host: H, events: &'a [u8], at: usize) -> Self {
+    pub(crate) fn from_events(host: H, events: R, at: usize) -> Self {
         Replay { host, events, at, until: None }
     }
 
@@ -39,21 +45,17 @@ impl<'a, H: HostIo> Replay<'a, H> {
         Replay { until: Some(index), ..self }
     }
 
-    pub fn rest(&self) -> &'a [u8] {
-        self.events
-    }
-
     /// The run exited, which it must only once every response is taken;
     /// returns the host.
-    pub fn finish(self) -> io::Result<H> {
-        if !self.events.is_empty() {
+    pub fn finish(mut self) -> io::Result<H> {
+        if !self.events.fill_buf()?.is_empty() {
             return Err(diverged("the program exited early"));
         }
         Ok(self.host)
     }
 }
 
-impl<H: HostIo> Responder for Replay<'_, H> {
+impl<H: HostIo, R: BufRead> Responder for Replay<H, R> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }
@@ -69,17 +71,23 @@ impl<H: HostIo> Responder for Replay<'_, H> {
         data: &mut [u8],
         _: &mut dyn FnMut(),
     ) -> io::Result<Answer> {
-        if self.events.is_empty() {
+        if self.events.fill_buf()?.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
-        let nothing_ready;
-        let (got, recorded) = match event(&mut self.events)? {
-            Event::Response(got, recorded) => (got, recorded),
+        let frame = event(&mut self.events).map_err(truncated)?;
+        let (got, len) = match frame {
+            Event::Response(head, len) => (head, len),
             Event::Timeout(channels) => {
-                nothing_ready = vec![0; channels as usize * size_of::<u32>()];
-                (Response { op: POLL, channel: 0, result: 0, time: 0 }, &nothing_ready[..])
+                let len = channels as usize * size_of::<u32>();
+                (Response { op: POLL, channel: 0, result: 0, time: 0 }, len)
             }
         };
+        let to = data.get_mut(..len).ok_or_else(|| diverged("a smaller buffer"))?;
+        if matches!(frame, Event::Timeout(_)) {
+            to.fill(0);
+        } else {
+            self.events.read_exact(to).map_err(truncated)?;
+        }
         let at = self.at;
         let asked = Response::to(&call, 0, 0);
         if (asked.op, asked.channel) != (got.op, got.channel) {
@@ -89,15 +97,20 @@ impl<H: HostIo> Responder for Replay<'_, H> {
                 "event {at}: the run asked {asked}, the recording's response was {got}"
             )));
         }
-        if !fits(&call, &got, recorded.len()) {
+        if !fits(&call, &got, len) {
             let why =
                 format!("event {at}: a response to {call:?} the guest can't be handed: {got:?}");
             return Err(diverged(&why));
         }
         self.at += 1;
-        let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
-        to.copy_from_slice(recorded);
-        Ok(Answer { response: got, len: recorded.len(), stop: self.until == Some(self.at) })
+        Ok(Answer { response: got, len, stop: self.until == Some(self.at) })
+    }
+}
+
+fn truncated(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof => diverged("the journal is cut short"),
+        _ => error,
     }
 }
 
