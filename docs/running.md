@@ -145,7 +145,7 @@ or branches, use `with picobox.create(image) as env:` and call `env.exec`.
 
 ### Timeouts and errors
 
-- `picobox.Error` (subclass of `RuntimeError`): raised when `run` cannot collect an exit status because Python ignores `SIGCHLD`, for failed environment starts, a checkpoint name already taken, a stop the server didn't take, and file transfer errors without an errno (a FIFO not uploaded, a path naming no file).
+- `picobox.Error` (subclass of `RuntimeError`): raised when `run` cannot collect an exit status because Python ignores `SIGCHLD`, for failed environment starts, a checkpoint name already taken, a stop the server didn't take, and file transfer errors without an errno (a FIFO not uploaded, a file upload to a path ending in `/`).
 - `picobox.Ended` (subclass of `picobox.Error`): the environment or snapshot is not there (`"no such environment"`: stopped, past a timeout, ended on its own, or never started) or ended mid-command (`"the command ended unfinished"`). A lost connection during another operation can also raise `Ended`. Catch `picobox.Error` to include server-reported failures.
 - `picobox.Timeout` (subclass of `picobox.Error`): raised when `run`, startup or `exec` exceeds `timeout` seconds. An `exec` timeout stops the whole environment, not just the command: a command spinning without syscalls never returns to the guest kernel, so only stopping the VM ends it. For a command that may hang, snapshot or branch first and run it in the branch (`with env.branch() as b: b.exec(argv, timeout=60)`), so a timeout loses only the branch. Environment timeouts include thread diagnostics (state, kernel wait channel, and CPU ticks from `/proc`) for the serving `pbox` process when started by this Python process.
 - `OSError`: raised when Python cannot spawn `pbox` for `run`, or with the errno for the file calls' errors in the guest (`env.read` of a missing file raises `FileNotFoundError`, an upload into a path under a file `NotADirectoryError`), a host file `upload` can't read, and other socket errors; `download`'s host-side errors are `picobox.Error`.
@@ -196,7 +196,7 @@ Transfers use the `exec` protocol. They wait for the current command to finish a
 
 Python `read` fills the result bytes directly up to 64 MiB. Larger reads collect the actual contents before allocating the Python object, since even a nearly empty sparse file can declare a huge size. Use `download` to stream large files to disk.
 
-Devices, FIFOs, and sockets are skipped (uploads report an error naming any skipped special file after copying the rest; guest sockets are omitted from dumps). Init tool errors exit with code `1` (`/pbox-init: <path>: errno <e>` on stderr).
+Devices, FIFOs, and sockets are skipped (uploads report an error naming any skipped special file after copying the rest; guest sockets are omitted from dumps). A guest file error carries its errno and path. Python exposes these as `OSError.errno` and `OSError.filename`. Reading a directory raises `IsADirectoryError`.
 
 ## Building an image (`pbox build`)
 

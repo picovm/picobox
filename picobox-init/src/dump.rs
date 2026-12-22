@@ -8,8 +8,8 @@
 //! /sys are skipped, and sockets left out. A GET with no path writes what
 //! the run changed instead, from the kernel's /proc/diff, as a layer: a
 //! name gone a whiteout (`.wh.<name>`), names from the root (docs/images.md,
-//! "Building layers"). An error ends the tool, its path and errno on
-//! stderr, exit code 1.
+//! "Building layers"). An error ends the tool, its errno and path on
+//! the private diagnostic stream, exit code 1.
 
 use crate::sys::*;
 use crate::tar::{self, *};
@@ -82,8 +82,7 @@ pub fn get(source: Option<(&[u8], Format)>) -> ! {
         let kind = x.stx_mode as u32 & S_IFMT;
         if format == Format::Content {
             if kind != S_IFREG {
-                report(&[path, b": not a file\n"]);
-                exit(1)
+                fail(path, if kind == S_IFDIR { EISDIR } else { EINVAL })
             }
             dump.out.put(&x.stx_size.to_le_bytes());
         } else {
@@ -469,17 +468,11 @@ impl Out {
     }
 }
 
-fn report(parts: &[&[u8]]) {
-    let mut err = Out::new(STDERR);
-    for part in parts {
-        err.put(part);
-    }
-    err.flush();
-}
-
 pub fn fail(path: &[u8], e: u32) -> ! {
-    let mut digits = [0; 20];
-    report(&[b"/pbox-init: ", path, b": errno ", decimal(e as u64, &mut digits), b"\n"]);
+    let mut err = Out::new(STDERR);
+    err.put(&e.to_le_bytes());
+    err.put(path);
+    err.flush();
     exit(1)
 }
 

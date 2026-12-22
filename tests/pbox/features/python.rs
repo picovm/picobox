@@ -809,7 +809,7 @@ with picobox.create(image) as env:
         env.upload(one, "/up/a/x")
         raise AssertionError("a file in a file")
     except NotADirectoryError as e:
-        assert "/pbox-init: /up/a: errno 20" in str(e), e
+        assert e.filename == "/up/a" and e.errno == 20, e
     data = bytes(range(256)) * 3
     try:
         env.write("/w/bytes", data)
@@ -838,8 +838,8 @@ with picobox.create(image) as env:
     env.write("/w/big", big)
     assert env.read("/w/big") == big
     errors = [
-        ("/up", picobox.Error, "not a file"),
-        ("/nosuch", FileNotFoundError, "errno 2"),
+        ("/up", IsADirectoryError, None),
+        ("/no: errno 2\nsuch", FileNotFoundError, None),
         ("/proc/meminfo", picobox.Error, "the kernel's"),
     ]
     for path, kind, why in errors:
@@ -847,7 +847,10 @@ with picobox.create(image) as env:
             env.read(path)
             raise AssertionError(f"read {path}")
         except kind as e:
-            assert why in str(e), e
+            if why is None:
+                assert e.filename == path, e
+            else:
+                assert why in str(e), e
     try:
         env.upload(os.path.join(dir, "nosuch"), "/x")
         raise AssertionError("uploaded a host file not there")

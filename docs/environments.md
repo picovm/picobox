@@ -236,7 +236,9 @@ Init forks a child for each file request. It duplicates CONTROL onto fd 2
 before replacing fd 0 with a pipe for PUT. It never executes a guest
 program. It writes each output or diagnostic frame to CONTROL in a single
 write. The server forwards these as `o` and `r` replies and ignores ordinary
-stdout and stderr during either transfer. The child can be killed and
+stdout and stderr during either transfer. A file error on `r` carries the
+errno (little-endian `u32`) followed by the failing path. The client
+formats the diagnostic. The child can be killed and
 reaped like other commands. Replay repeats the request without printing
 its private response to the terminal.
 

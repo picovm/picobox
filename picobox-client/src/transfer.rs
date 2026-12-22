@@ -146,7 +146,7 @@ impl Env {
         })?;
         match ran {
             Exited { code: 0, index, .. } => Ok(index),
-            Exited { code, .. } => Err(failed("put", code, &err).into()),
+            Exited { code, .. } => Err(failed("put", code, &err)),
         }
     }
 
@@ -167,7 +167,7 @@ impl Env {
         if let Some(Exited { code, .. }) = input.replies.exit
             && code != 0
         {
-            return Err(failed("get", code, &input.err).into());
+            return Err(failed("get", code, &input.err));
         }
         result
     }
@@ -196,29 +196,29 @@ impl Read for Input {
     }
 }
 
-/// A tool of init's that failed: its name, exit code and what it said,
-/// and the guest's errno it ended on, if it said one (`<path>: errno
-/// <e>`, its last words), which the binding raises as Python's OSError.
+/// A guest filesystem error and the path that failed.
 #[derive(Debug)]
 pub struct Failed {
-    pub why: String,
-    pub errno: Option<i32>,
+    tool: &'static str,
+    pub errno: i32,
+    pub path: PathBuf,
 }
 
 impl std::fmt::Display for Failed {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.why)
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed: {}: errno {}", self.tool, self.path.display(), self.errno)
     }
 }
 
 impl Error for Failed {}
 
-/// A tool's failure: its exit code and what it said.
-fn failed(tool: &str, code: i32, stderr: &[u8]) -> Failed {
-    let said = String::from_utf8_lossy(stderr);
-    let said = said.trim_end();
-    let errno = said.rsplit_once(": errno ").and_then(|(_, errno)| errno.parse().ok());
-    Failed { why: format!("{tool} failed ({code}): {said}"), errno }
+fn failed(tool: &'static str, code: i32, stderr: &[u8]) -> Box<dyn Error> {
+    // A killed child can exit without reporting a filesystem error.
+    let Some((errno, path)) = stderr.split_first_chunk() else {
+        return format!("{tool} failed ({code})").into();
+    };
+    let path = PathBuf::from(OsStr::from_bytes(path));
+    Failed { tool, errno: i32::from_le_bytes(*errno), path }.into()
 }
 
 fn file_dest(path: &str) -> Result<(), Box<dyn Error>> {

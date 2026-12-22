@@ -48,9 +48,12 @@ fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
         Ok(e) => return client_error(*e),
         Err(e) => e,
     };
-    match e.downcast_ref::<Failed>() {
-        Some(Failed { why, errno: Some(errno) }) => PyOSError::new_err((*errno, why.clone())),
-        _ => Error::new_err(e.to_string()),
+    match e.downcast::<Failed>() {
+        Ok(e) => {
+            let why = io::Error::from_raw_os_error(e.errno).to_string();
+            PyOSError::new_err((e.errno, why, e.path.into_os_string()))
+        }
+        Err(e) => Error::new_err(e.to_string()),
     }
 }
 

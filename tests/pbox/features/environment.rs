@@ -1113,7 +1113,7 @@ fn a_tree_goes_in_and_out_the_same() {
     let (out, errors, code) = transfer(&served, GET, "/up", &[]);
     assert!(out.is_empty());
     assert_eq!(code, 1);
-    assert_eq!(errors, b"/up: not a file\n");
+    assert_eq!(errors, diagnostic(libc::EISDIR, b"/up"));
     // A layer export would return the first changed file instead.
     env.write("/!first", b"other").unwrap();
     env.write("--changed", b"literal").unwrap();
@@ -1195,7 +1195,7 @@ fn background_logs_stay_out_of_put_and_layer_export() {
     let (out, err, code) = transfer(&served, PUT, "/artifact", &input);
     assert_eq!(code, 1);
     assert!(out.is_empty());
-    assert_eq!(err, b"/pbox-init: stdin: errno 5\n");
+    assert_eq!(err, diagnostic(libc::EIO, b"stdin"));
     let layer = served.dir.join("layer");
     env.changed(&mut File::create(&layer).unwrap()).unwrap();
     let tar = fs::read(layer).unwrap();
@@ -1212,16 +1212,13 @@ fn put_fails_a_stream_cut_short() {
     // Reopening the private reply channel would send unframed bytes to init's host.
     assert!(served.env.write("/proc/self/fd/2", b"").is_err());
     let put = PUT | Format::Copy as u8;
-    let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
-    let (out, err, code) = transfer(&served, PUT, "/file", &1u64.to_le_bytes());
-    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), cut);
-    let (out, err, code) = transfer(&served, put, "/up", &[b'f'; 10]);
-    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), cut);
+    let cut = (Vec::new(), diagnostic(libc::EIO, b"stdin"), 1);
+    assert_eq!(transfer(&served, PUT, "/file", &1u64.to_le_bytes()), cut);
+    assert_eq!(transfer(&served, put, "/up", &[b'f'; 10]), cut);
     let file = FileHeader { mode: libc::S_IFREG, size: 2, ..FileHeader::default() };
     let mut input = file.encode().to_vec();
     input.push(b'x');
-    let (out, err, code) = transfer(&served, put, "/up", &input);
-    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), cut);
+    assert_eq!(transfer(&served, put, "/up", &input), cut);
     let mut long = tar::Header::new_gnu();
     long.set_entry_type(tar::EntryType::GNULongName);
     long.set_size(4097);
@@ -1231,9 +1228,8 @@ fn put_fails_a_stream_cut_short() {
     input.extend(long.as_bytes());
     input.extend([b'n'; 4097]);
     input.resize(input.len().next_multiple_of(512), 0);
-    let too_long = (String::new(), "/pbox-init: stdin: errno 36\n".to_string(), 1);
-    let (out, err, code) = transfer(&served, put, "/tree", &input);
-    assert_eq!((String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code), too_long);
+    let too_long = (Vec::new(), diagnostic(libc::ENAMETOOLONG, b"stdin"), 1);
+    assert_eq!(transfer(&served, put, "/tree", &input), too_long);
     served.stop();
 }
 
@@ -1319,6 +1315,10 @@ fn changes_writes_the_layer() {
     assert_eq!(distinct.len(), bin.len(), "{bin:?}");
     assert!(bin.iter().all(|e| e.starts_with("h bin/") && e.ends_with(" -> aa/h")), "{bin:?}");
     assert!(bin.contains(&"h bin/sh -> aa/h".to_string()), "{bin:?}");
+}
+
+fn diagnostic(errno: i32, path: &[u8]) -> Vec<u8> {
+    [&errno.to_le_bytes()[..], path].concat()
 }
 
 /// Exercise the wire stream directly, including deliberately short PUTs.
