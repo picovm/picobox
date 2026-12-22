@@ -92,3 +92,42 @@ impl<'a> Command<'a> {
 /// entrypoint's variables set one, Docker's.
 pub const DEFAULT_PATH: &core::ffi::CStr =
     c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Init's load and dump stream. A regular file carries an optional
+/// basename then exactly `size` bytes. An empty basename requires an
+/// exact destination. A directory carries a tar of its contents.
+#[derive(Default)]
+pub struct FileHeader {
+    pub size: u64,
+    pub mtime: u64,
+    pub mode: u32,
+    pub name_len: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl FileHeader {
+    pub const LEN: usize = 32;
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..8].copy_from_slice(&self.size.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.mtime.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.mode.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.name_len.to_le_bytes());
+        bytes[24..28].copy_from_slice(&self.uid.to_le_bytes());
+        bytes[28..].copy_from_slice(&self.gid.to_le_bytes());
+        bytes
+    }
+
+    pub fn decode(bytes: [u8; Self::LEN]) -> Self {
+        Self {
+            size: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+            mtime: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+            mode: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
+            name_len: u32::from_le_bytes(bytes[20..24].try_into().unwrap()),
+            uid: u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            gid: u32::from_le_bytes(bytes[28..].try_into().unwrap()),
+        }
+    }
+}

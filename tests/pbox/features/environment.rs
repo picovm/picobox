@@ -3,7 +3,7 @@
 //! (`FORKING`): a branch forks the process.
 
 use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
-use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
+use picobox_abi::control::{EXEC, FLAGS, FileHeader, HEAD, STDIN, head, payload_len};
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Endpoint;
 use picobox_runtime::journal::{self, Header};
@@ -1012,7 +1012,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (Vec<u8>, Strin
     let command = Exec { cwd: cwd.into(), ..exec(argv) };
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let stdin = Some(Stdin::Bytes(stdin));
+    let stdin = Some(Stdin::Slices(&[stdin]));
     let options = ExecOptions { stdin, ..ExecOptions::default() };
     let ran = env.exec(&command, options, &mut out, &mut err).unwrap();
     (out, String::from_utf8(err).unwrap(), ran.code)
@@ -1052,7 +1052,7 @@ fn dump_writes_a_tar() {
     // An entry a line: its kind, mode, owner, size and name, and a link's
     // target; a file's data and mtime kept apart.
     let (mut lines, mut data, mut mtimes) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
-    for (name, header, link, bytes) in entries(&tar) {
+    for (name, header, link, bytes) in entries(&tar[FileHeader::LEN..]) {
         let (mode, size) = (header.mode().unwrap(), header.size().unwrap());
         let (uid, gid) = (header.uid().unwrap(), header.gid().unwrap());
         let mut line = format!("{} {mode:o} {uid}/{gid} {size} {name}", kind(&header));
@@ -1126,9 +1126,8 @@ fn a_tree_goes_in_and_out_the_same() {
     served.stop();
 }
 
-/// An upload past what a pipe holds, its tar made as it is sent, arrives
-/// whole and with its times. One whose `load` fails says why, not that its tar
-/// was cut short, and the environment takes the next.
+/// A large upload preserves metadata and the destination's errors.
+/// The environment can accept a second upload after a failure.
 #[test]
 fn a_large_upload() {
     let served = Served::start("large-up");
@@ -1146,11 +1145,13 @@ fn a_large_upload() {
     let back = served.dir.join("back");
     env.download("/large", &back).unwrap();
     assert_eq!(fs::metadata(&back).unwrap().modified().unwrap(), mtime);
-    // A name the tar crate can't write (cut to its valid UTF-8, none here)
-    // fails the upload.
+    // A raw upload can carry a long non-UTF-8 basename.
     let unnamed = served.dir.join(OsStr::from_bytes(&[0xff; 120]));
     fs::write(&unnamed, "x").unwrap();
-    env.upload(Packed::of(&unnamed).unwrap(), "/unnamed").unwrap_err();
+    env.upload(Packed::of(&unnamed).unwrap(), "/unnamed/").unwrap();
+    let (names, _, code) = streams(env, "", &["ls", "-1", "/unnamed"], b"");
+    assert_eq!(code, 0);
+    assert_eq!(names.strip_suffix(b"\n").unwrap(), unnamed.file_name().unwrap().as_bytes());
     served.stop();
 }
 
@@ -1190,11 +1191,19 @@ fn load_fails_a_stream_cut_short() {
     let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
     let (out, err, code) = streams(&served.env, "", &load, &[b'f'; 10]);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
+    let file = FileHeader { mode: libc::S_IFREG, size: 2, ..FileHeader::default() };
+    let mut input = file.encode().to_vec();
+    input.push(b'x');
+    let (out, err, code) = streams(&served.env, "", &load, &input);
+    assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
+    let load = ["/pbox-init", "load", "/tree"];
     let mut long = tar::Header::new_gnu();
     long.set_entry_type(tar::EntryType::GNULongName);
     long.set_size(4097);
     long.set_cksum();
-    let mut input = long.as_bytes().to_vec();
+    let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
+    let mut input = tree.encode().to_vec();
+    input.extend(long.as_bytes());
     input.extend([b'n'; 4097]);
     input.resize(input.len().next_multiple_of(512), 0);
     let too_long = (String::new(), "/pbox-init: stdin: errno 36\n".to_string(), 1);
@@ -1231,8 +1240,9 @@ fn changes_writes_the_layer() {
     // /dev is the kernel's, left out of the changes, but `dump <path>`
     // still writes a file there, by its own name.
     let (shm, _, _) = dumped(env, &["dump", "/dev/shm/x"]);
-    let shm: Vec<String> = entries(&shm).into_iter().map(|(name, ..)| name).collect();
-    assert_eq!(shm, ["x"]);
+    let head = FileHeader::decode(shm[..FileHeader::LEN].try_into().unwrap());
+    assert_eq!(head.name_len, 1);
+    assert_eq!(shm[FileHeader::LEN], b'x');
     served.stop();
 
     // An entry its kind and path (`D` a whiteout's), and a link's first

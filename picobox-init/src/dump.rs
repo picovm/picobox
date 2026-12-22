@@ -1,6 +1,6 @@
-//! `/pbox-init dump <path>` writes what is under the path to stdout as a
-//! tar (tar.rs); `load` (load.rs) reads one. `read` writes only a regular
-//! file's bytes. The path itself, if a
+//! `/pbox-init dump <path>` sends a FileHeader and either raw file
+//! bytes or a directory tar. `load` consumes the same stream. `read`
+//! returns only a regular file's bytes. The path itself, if a
 //! symlink, is what it leads to (a COPY --from's source, a download's);
 //! symlinks under it stay symlinks. A directory is named `.`, what is in
 //! it by its names under it, and its entry comes again after them, for
@@ -93,12 +93,25 @@ pub fn tool(args: &[*const u8]) -> ! {
                 say(&[path, b": not a file\n"]);
                 exit(1)
             }
+        } else {
+            let name =
+                if kind == S_IFREG { path.rsplit(|&c| c == b'/').next().unwrap() } else { &[] };
+            let file = picobox_abi::control::FileHeader {
+                size: x.stx_size,
+                mode: x.stx_mode.into(),
+                uid: x.stx_uid,
+                gid: x.stx_gid,
+                mtime: x.stx_mtime.tv_sec.max(0) as u64,
+                name_len: name.len() as u32,
+            };
+            dump.out.put(&file.encode());
+            dump.out.put(name);
+        }
+        if kind == S_IFREG {
             dump.copy(end, x.stx_size);
             dump.out.flush();
             exit(0)
         }
-        // A directory's names start after its own `/`; a file's, after
-        // its directory's.
         dump.start = if kind != S_IFDIR {
             path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1)
         } else if path.ends_with(b"/") {

@@ -1,24 +1,17 @@
-//! What init's tool modes give the host (picobox-init/src/dump.rs and
-//! load.rs). `read` takes a single file as raw bytes.
-//! Trees use tar: `dump <path>` writes the path's files, for copies
-//! out (`Env::download`), and `changes` what the run
-//! changed as a layer, for a RUN's (`Env::changed`); `load <path>` reads
-//! one on stdin, for copies in (`Env::upload`, `Env::write`), and
-//! `Env::copy_to` is one into the other. A tar of a directory names it
-//! `.`, what is in it by its names under it, and its entry again after
-//! them; one of a file names it by its own name. Each is init's own
-//! binary, so an image without a shell or tar takes them; what goes in is
-//! a command's stdin, so the journal keeps it.
+//! Init's load and dump share one stream (FileHeader, then a file or
+//! a directory tar). copy_to pipes them together. The guest needs no
+//! image tools. All input travels through exec so replay sees it too.
+//! read omits metadata and changes always emits an OCI layer tar.
 
 use super::{Env, ExecOptions, Exited, Stdin};
 use crate::Exec;
-use picobox_abi::control::MOST_STDIN;
+use picobox_abi::control::{FileHeader, MOST_STDIN};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use tar::{Archive, Builder, EntryType, Header};
@@ -41,17 +34,48 @@ impl Env {
     /// is in. The journal's index after it.
     pub fn upload(&self, packed: Packed, path: &str) -> Result<u64, Box<dyn Error>> {
         let Packed { entries, skipped } = packed;
-        let (tar, out) = io::pipe()?;
+        if entries.is_empty() {
+            none_skipped(&skipped)?;
+        }
+        if let [Entry { name, mode, mtime, content }] = entries.as_slice() {
+            let name = name.as_os_str().as_bytes();
+            let head = |size| file_header(*mode, *mtime, size, name);
+            // Even an empty directory has two entries.
+            let source = match content {
+                Content::Bytes(bytes) => {
+                    let header = head(bytes.len() as u64);
+                    return self.load(path, Stdin::Slices(&[&header, name, bytes]));
+                }
+                Content::File(source) => source,
+                _ => return Err("source changed during upload".into()),
+            };
+            let (mut file, size) = open_source(source)?;
+            let header = head(size);
+            if size <= (MOST_STDIN - header.len() - name.len()) as u64 {
+                let mut data = vec![0; size as usize];
+                file.read_exact(&mut data)?;
+                return self.load(path, Stdin::Slices(&[&header, name, &data]));
+            }
+            let prefix = [&header[..], name].concat();
+            let stream = io::Cursor::new(prefix).chain(file.take(size));
+            return self.load(path, Stdin::Stream(Box::new(stream)));
+        }
+        let (tar, mut out) = io::pipe()?;
         // Made as it is sent, so no second copy of the files is held. A
         // `load` that fails stops reading, which ends this thread.
-        let made = std::thread::Builder::new().spawn(move || write_tar(&entries, true, out))?;
-        let at = self.load(path, Stdin::Stream(Box::new(tar)))?;
+        let made = std::thread::Builder::new().spawn(move || {
+            let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
+            out.write_all(&tree.encode())?;
+            write_tar(&entries, true, out)
+        })?;
+        let at = self.load(path, Stdin::Stream(Box::new(tar)));
         // `load` may exit before it has read the tar's last block. Any
         // other error left the tar short, though the crate still ends it.
         match made.join().unwrap() {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
             _ => {}
         }
+        let at = at?;
         none_skipped(&skipped)?;
         Ok(at)
     }
@@ -62,36 +86,25 @@ impl Env {
     /// out (init's `dump` here into its `load` there). `other`'s journal
     /// index after it.
     pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
-        self.dumped(path, |tar| other.load(dest, Stdin::Stream(Box::new(tar))))
+        self.dumped(path, |input| other.load(dest, Stdin::Stream(Box::new(input))))
     }
 
     /// The environment's `path` copied out to the host's `local` (`dump
-    /// <path>`, then `unpack`): a file as the file `local`, a directory's
+    /// <path>`, then `receive`): a file as the file `local`, a directory's
     /// contents into the directory `local`, made if missing.
     pub fn download(&self, path: &str, local: &Path) -> Result<(), Box<dyn Error>> {
-        self.dumped(path, |tar| unpack(tar, local))
+        self.dumped(path, |input| receive(input, local))
     }
 
-    /// `data` as the file `path` in the environment, replacing what is
-    /// there (written through a symlink, as `upload`), root's, 0644, its
-    /// mtime now: `upload` of bytes, no host file. The journal's index
-    /// after it.
+    /// Replace exactly `path`, following symlinks. Root-owned, mode
+    /// 0644 and the current host mtime. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
-        let name = path.rsplit('/').next().unwrap();
-        if name.is_empty() {
+        if path.is_empty() || path.ends_with('/') {
             return Err(format!("{path}: names no file").into());
         }
         let mtime = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
-        let head = header(EntryType::Regular, 0o644, mtime);
-        let mut tar = Builder::new(Vec::new());
-        append(&mut tar, head, name.as_bytes(), data)?;
-        let bytes = tar.into_inner()?;
-        let input = if bytes.len() <= MOST_STDIN {
-            Stdin::Bytes(&bytes)
-        } else {
-            Stdin::Stream(Box::new(io::Cursor::new(bytes)))
-        };
-        self.load(path, input)
+        let head = file_header(0o644, mtime, data.len() as u64, &[]);
+        self.load(path, Stdin::Slices(&[&head, data]))
     }
 
     /// Read a regular file by its reported size, following symlinks.
@@ -105,30 +118,24 @@ impl Env {
         Ok(out)
     }
 
-    /// Init's `load` of the tar `input` at `path`: a directory's entries
-    /// into the directory `path`, a file's one entry as `path` or, for a
-    /// `path` that is a directory or ends in `/`, inside it. As root (as
-    /// docker cp's), by its uid: an image may have no /etc/passwd. The
-    /// journal's index after it.
+    /// Use the numeric uid even in images without /etc/passwd.
     fn load(&self, path: &str, input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
         self.tool("0", &["load", path], Some(input), &mut io::sink())
     }
 
-    /// `dump <path>`, its tar read by `read` as it comes.
+    /// Read init's output as it arrives.
     fn dumped<T: Send>(
         &self,
         path: &str,
         read: impl FnOnce(io::PipeReader) -> Result<T, Box<dyn Error>> + Send,
     ) -> Result<T, Box<dyn Error>> {
-        let (tar, mut out) = io::pipe()?;
+        let (input, mut out) = io::pipe()?;
         std::thread::scope(|s| {
-            let reading = s.spawn(|| read(tar).map_err(|e| e.to_string()));
+            let reading = s.spawn(|| read(input).map_err(|e| e.to_string()));
             let ran = self.tool("0", &["dump", path], None, &mut out);
-            drop(out); // the tar's end
+            drop(out);
             match (ran, reading.join().unwrap()) {
-                // A reader that failed stopped reading the tar, so the
-                // dump's output found no reader; a dump that failed cut
-                // it short.
+                // A failure on either end can interrupt the other.
                 (Err(e), Err(why)) if !e.is::<Failed>() => Err(why.into()),
                 (ran, read) => {
                     ran?;
@@ -185,101 +192,136 @@ fn failed(tool: &str, code: i32, stderr: &[u8]) -> Failed {
     Failed { why: format!("{tool} failed ({code}): {said}"), errno }
 }
 
+fn file_header(mode: u32, mtime: u64, size: u64, name: &[u8]) -> [u8; FileHeader::LEN] {
+    let mode = mode | libc::S_IFREG;
+    let name_len = name.len() as u32;
+    FileHeader { mode, mtime, size, name_len, ..FileHeader::default() }.encode()
+}
+
 /// A header of `kind`, `mode` and `mtime`, owned by root.
-fn header(kind: EntryType, mode: u32, mtime: u64) -> Header {
+fn header(kind: EntryType, mode: u32, mtime: u64, size: u64) -> Header {
     let mut header = Header::new_gnu();
     header.set_entry_type(kind);
+    header.set_size(size);
     header.set_mode(mode);
     header.set_mtime(mtime);
     header
 }
 
-/// An entry to `tar`: `header`, named `name`, and `data`, a symlink's or
-/// hard link's target as its link.
-fn append(
-    tar: &mut Builder<impl Write>,
-    mut header: Header,
-    name: &[u8],
-    data: &[u8],
-) -> io::Result<()> {
-    let name = OsStr::from_bytes(name);
-    if matches!(header.entry_type(), EntryType::Symlink | EntryType::Link) {
-        tar.append_link(&mut header, name, OsStr::from_bytes(data))
-    } else {
-        header.set_size(data.len() as u64);
-        tar.append_data(&mut header, name, data)
-    }
+struct Entry {
+    name: PathBuf,
+    mode: u32,
+    mtime: u64,
+    content: Content,
 }
 
-/// A tar's entry: its header, name, and data (a symlink's target).
-type Entry = (Header, Vec<u8>, Vec<u8>);
+enum Content {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+    Symlink(PathBuf),
+    Directory,
+}
 
-/// The tar of `entries` to `out`, each mtime 0 but `with_mtimes`.
+// The file can change between listing the tree and sending it. Don't
+// follow a replacement symlink or wait for a writer on a new FIFO.
+fn open_source(path: &Path) -> io::Result<(File, u64)> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = File::options().read(true).custom_flags(flags).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other(format!("{}: no longer a file", path.display())));
+    }
+    Ok((file, meta.len()))
+}
+
 fn write_tar(entries: &[Entry], with_mtimes: bool, out: impl Write) -> io::Result<()> {
     let mut tar = Builder::new(BufWriter::with_capacity(MOST_STDIN, out));
-    for (header, name, data) in entries {
-        let mut header = header.clone();
-        if !with_mtimes {
-            header.set_mtime(0);
+    for Entry { name, mode, mtime, content } in entries {
+        let head = |kind, size| header(kind, *mode, if with_mtimes { *mtime } else { 0 }, size);
+        match content {
+            Content::Directory => {
+                tar.append_data(&mut head(EntryType::Directory, 0), name, io::empty())?;
+            }
+            Content::Symlink(target) => {
+                tar.append_link(&mut head(EntryType::Symlink, 0), name, target)?;
+            }
+            Content::Bytes(bytes) => {
+                let mut file = head(EntryType::Regular, bytes.len() as u64);
+                tar.append_data(&mut file, name, &bytes[..])?;
+            }
+            Content::File(path) => {
+                let (file, len) = open_source(path)?;
+                // Never let a growing file run into the next header.
+                let mut data = file.take(len);
+                tar.append_data(&mut head(EntryType::Regular, len), name, &mut data)?;
+                if data.limit() != 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            }
         }
-        append(&mut tar, header, name, data)?;
     }
     tar.into_inner()?.flush()
 }
 
-/// A host's file or directory, read whole before any of it is sent, so one
-/// that can't be read leaves nothing half copied.
+/// An upload's names and metadata. Files are opened one at a time as the
+/// guest receives them. A read error can leave a partial upload.
 pub struct Packed {
     entries: Vec<Entry>,
-    /// What `pack` left out.
     skipped: Vec<String>,
 }
 
 impl Packed {
-    /// `local` (followed, if a symlink): a directory as `.` and its entries
-    /// by their names under it, a file by `local`'s own name.
+    /// Follow the top symlink, preserving the caller's basename for a file.
     pub fn of(local: &Path) -> io::Result<Packed> {
-        let own = local.file_name().unwrap_or_default().as_bytes().to_vec();
+        let own = local.file_name().unwrap_or_default();
         let local = fs::canonicalize(local)?;
-        let name = if local.is_dir() { b".".to_vec() } else { own };
+        let name = if local.is_dir() { PathBuf::from(".") } else { PathBuf::from(own) };
         let mut packed = Packed { entries: Vec::new(), skipped: Vec::new() };
         packed.pack(&local, name)?;
         Ok(packed)
     }
 
-    /// Its tar to `out`, each mtime 0: the same for the same files however
-    /// checked out (a COPY's cache key); an error if it skipped any.
-    pub fn key(&self, out: impl Write) -> Result<(), Box<dyn Error>> {
-        none_skipped(&self.skipped)?;
-        Ok(write_tar(&self.entries, false, out)?)
+    /// COPY must upload exactly what it hashed, even if the checkout
+    /// changes while the build looks up its cache key. Key mtimes are zero.
+    pub fn for_build(local: &Path, key: impl Write) -> Result<Packed, Box<dyn Error>> {
+        let mut packed = Self::of(local)?;
+        none_skipped(&packed.skipped)?;
+        for entry in &mut packed.entries {
+            if let Content::File(path) = &entry.content {
+                let (mut file, _) = open_source(path)?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                entry.content = Content::Bytes(bytes);
+            }
+        }
+        write_tar(&packed.entries, false, key)?;
+        Ok(packed)
     }
 
-    /// The host's `local` as `name`: a directory as each of its entries
-    /// by name, between two entries of its own (the last for its mtime,
-    /// which what goes in changes); a symlink as a link; a hard link as a
-    /// copy; a device, fifo or socket left out, its path in `skipped`.
-    fn pack(&mut self, local: &Path, name: Vec<u8>) -> io::Result<()> {
+    fn pack(&mut self, local: &Path, name: PathBuf) -> io::Result<()> {
         let meta = fs::symlink_metadata(local)?;
-        let (mode, mtime) = (meta.mode() & 0o7777, meta.mtime().max(0) as u64);
-        let head = |kind| header(kind, mode, mtime);
+        let mode = meta.mode() & 0o7777;
+        let mtime = meta.mtime().max(0) as u64;
         let kind = meta.file_type();
-        if kind.is_dir() {
-            self.entries.push((head(EntryType::Directory), name.clone(), Vec::new()));
+        let entry = |name, content| Entry { name, mode, mtime, content };
+        let content = if kind.is_dir() {
+            self.entries.push(entry(name.clone(), Content::Directory));
             let mut children = fs::read_dir(local)?.collect::<io::Result<Vec<_>>>()?;
             children.sort_by_key(|child| child.file_name());
             for child in children {
-                let child_name = [&name[..], b"/", child.file_name().as_bytes()].concat();
-                self.pack(&child.path(), child_name)?;
+                self.pack(&child.path(), name.join(child.file_name()))?;
             }
-            self.entries.push((head(EntryType::Directory), name, Vec::new()));
+            // Restore the directory mtime after creating its children.
+            Content::Directory
         } else if kind.is_symlink() {
-            let target = fs::read_link(local)?.into_os_string().into_vec();
-            self.entries.push((head(EntryType::Symlink), name, target));
+            Content::Symlink(fs::read_link(local)?)
         } else if kind.is_file() {
-            self.entries.push((head(EntryType::Regular), name, fs::read(local)?));
+            Content::File(local.to_owned())
         } else {
             self.skipped.push(local.display().to_string());
-        }
+            return Ok(());
+        };
+        self.entries.push(entry(name, content));
         Ok(())
     }
 }
@@ -292,8 +334,43 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
     Err(format!("skipped, not a file, directory or symlink: {}", skipped.join(", ")).into())
 }
 
-/// Unpack `tar`, what `dump <path>` writes, as `dest`: a file as the file
-/// `dest`, a directory's contents into the directory `dest` (made if
+/// The host chooses the destination, ignoring the guest basename.
+fn receive(mut input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
+    let mut bytes = [0; FileHeader::LEN];
+    input.read_exact(&mut bytes)?;
+    let head = FileHeader::decode(bytes);
+    if head.mode & libc::S_IFMT != libc::S_IFREG {
+        return unpack(input, dest);
+    }
+    let mut name = [0; libc::PATH_MAX as usize];
+    let name = name.get_mut(..head.name_len as usize).ok_or("file name too long")?;
+    input.read_exact(name)?;
+    let target = place(dest, Path::new(""))?;
+    save(&target, input, head.mode, head.mtime, head.size)
+}
+
+fn save(
+    target: &Path,
+    mut data: impl Read,
+    mode: u32,
+    mtime: u64,
+    size: u64,
+) -> Result<(), Box<dyn Error>> {
+    let mut file = File::create(target)?;
+    if io::copy(&mut data, &mut file)? != size {
+        return Err("download size mismatch".into());
+    }
+    restore_metadata(file, mode, mtime)
+}
+
+fn restore_metadata(file: File, mode: u32, mtime: u64) -> Result<(), Box<dyn Error>> {
+    let mtime =
+        UNIX_EPOCH.checked_add(Duration::from_secs(mtime)).ok_or("an mtime out of range")?;
+    file.set_modified(mtime)?;
+    Ok(file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?)
+}
+
+/// Unpack a directory's contents into the directory `dest` (made if
 /// missing), each entry of its mode and mtime, owned by this process's
 /// user. A directory's mode is set once all in it is written, so one
 /// without write permission is filled first. A device or fifo is skipped,
@@ -302,20 +379,17 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
 fn unpack(tar: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
     let mut tar = Archive::new(BufReader::new(tar));
     let (mut dirs, mut skipped) = (Vec::new(), Vec::new());
-    // Whether it is a directory's tar, from its first entry.
-    let mut dir_tar = None;
     for entry in tar.entries()? {
-        let mut entry = entry?;
-        let (header, name) = (entry.header(), entry.path_bytes().into_owned());
+        let entry = entry?;
+        let header = entry.header();
+        let name = entry.path_bytes();
         let kind = header.entry_type();
         let path = Path::new(OsStr::from_bytes(&name));
-        let mode = fs::Permissions::from_mode(header.mode()? & 0o7777);
-        let mtime = UNIX_EPOCH.checked_add(Duration::from_secs(header.mtime()?));
-        let mtime = mtime.ok_or("an mtime out of range")?;
-        let is_dir_tar = *dir_tar.get_or_insert(kind.is_dir() && name == b".");
-        // In a file's tar, each entry is `dest`.
-        let target = place(dest, if is_dir_tar { path } else { Path::new("") })?;
-        let link = entry.link_name_bytes().unwrap_or_default().into_owned();
+        let target = place(dest, path)?;
+        let mode = header.mode()?;
+        let mtime = header.mtime()?;
+        let size = entry.size();
+        let link = entry.link_name_bytes().unwrap_or_default();
         let link = Path::new(OsStr::from_bytes(&link));
         match kind {
             EntryType::Directory => {
@@ -327,20 +401,14 @@ fn unpack(tar: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
                 }
                 dirs.push((target, mode, mtime));
             }
-            EntryType::Regular => {
-                let mut file = File::create(&target)?;
-                io::copy(&mut entry, &mut file)?;
-                file.set_permissions(mode)?;
-                file.set_modified(mtime)?;
-            }
+            EntryType::Regular => save(&target, entry, mode, mtime, size)?,
             EntryType::Symlink => std::os::unix::fs::symlink(link, &target)?,
             EntryType::Link => fs::hard_link(place(dest, link)?, &target)?,
             _ => skipped.push(path.display().to_string()),
         }
     }
     for (dir, mode, mtime) in dirs.into_iter().rev() {
-        File::open(&dir)?.set_modified(mtime)?;
-        fs::set_permissions(dir, mode)?;
+        restore_metadata(File::open(dir)?, mode, mtime)?;
     }
     none_skipped(&skipped)
 }
@@ -385,12 +453,11 @@ mod tests {
         let mut tar = Builder::new(Vec::new());
         for &(name, kind, data) in entries {
             let mode = if kind == Directory { 0o555 } else { 0o644 };
-            let mut header = header(kind, mode, 1000);
             let is_link = matches!(kind, Symlink | Link);
             let (link, data) = if is_link { (data, "") } else { ("", data) };
+            let mut header = header(kind, mode, 1000, data.len() as u64);
             header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
             header.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
-            header.set_size(data.len() as u64);
             header.set_cksum();
             tar.append(&header, data.as_bytes()).unwrap();
         }
@@ -416,20 +483,56 @@ mod tests {
         fs::read_to_string(path).unwrap()
     }
 
+    #[test]
+    fn only_a_build_freezes_the_uploaded_bytes() {
+        let dir = scratch("freeze");
+        let path = dir.join("file");
+        fs::write(&path, b"before").unwrap();
+        let upload = Packed::of(&path).unwrap();
+        let build = Packed::for_build(&path, io::sink()).unwrap();
+        fs::write(&path, b"after").unwrap();
+        for (packed, expected) in [(upload, "after"), (build, "before")] {
+            let mut bytes = Vec::new();
+            write_tar(&packed.entries, true, &mut bytes).unwrap();
+            let mut tar = Archive::new(&bytes[..]);
+            let mut data = String::new();
+            let mut entries = tar.entries().unwrap();
+            let mut entry = entries.next().unwrap().unwrap();
+            entry.read_to_string(&mut data).unwrap();
+            assert_eq!(data, expected);
+        }
+        let changed = Packed::of(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("other", &path).unwrap();
+        fs::write(dir.join("other"), "outside").unwrap();
+        assert!(write_tar(&changed.entries, true, io::sink()).is_err());
+        remove(&dir);
+    }
+
     /// One file goes to a file: a new one, or one there, replaced; of its
     /// entry's mode and mtime.
     #[test]
     fn a_file_as_a_file() {
         let dir = scratch("file");
-        let hosts = tar(&[("hosts", Regular, "127.0.0.1\n")]);
-        unpack(&hosts[..], &dir.join("copy")).unwrap();
+        let data = b"127.0.0.1\n";
+        let head = FileHeader {
+            mode: libc::S_IFREG | 0o644,
+            mtime: 1000,
+            size: data.len() as u64,
+            ..FileHeader::default()
+        };
+        let hosts = [&head.encode()[..], data].concat();
+        receive(&hosts[..], &dir.join("copy")).unwrap();
         fs::write(dir.join("there"), "longer than the file").unwrap();
-        unpack(&hosts[..], &dir.join("there")).unwrap();
+        receive(&hosts[..], &dir.join("there")).unwrap();
         for name in ["copy", "there"] {
             assert_eq!(read(dir.join(name)), "127.0.0.1\n");
             let meta = fs::metadata(dir.join(name)).unwrap();
             assert_eq!((meta.mode() & 0o7777, meta.mtime()), (0o644, 1000));
         }
+        std::os::unix::fs::symlink("there", dir.join("link")).unwrap();
+        assert!(receive(&hosts[..], &dir.join("link")).is_err());
+        assert!(receive(&hosts[..hosts.len() - 1], &dir.join("short")).is_err());
         remove(&dir);
     }
 

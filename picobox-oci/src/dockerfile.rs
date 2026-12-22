@@ -528,8 +528,7 @@ impl Building<'_> {
             if !real.starts_with(&self.context) {
                 return Err(format!("{src}: outside the context").into());
             }
-            let packed = Packed::of(&path).map_err(|e| format!("{src}: {e}"))?;
-            packed.key(&mut key).map_err(|e| format!("{src}: {e}"))?;
+            let packed = Packed::for_build(&path, &mut key).map_err(|e| format!("{src}: {e}"))?;
             packs.push(packed);
         }
         let key = hex(key.hash.finish());

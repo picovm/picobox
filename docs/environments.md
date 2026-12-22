@@ -111,8 +111,10 @@ wrappers around these requests (`branch`, `save`, and `stop` accept
 either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
 An `exec` request sends the command and reads output while feeding stdin.
-The client sends `Stdin::Bytes` up to one frame (64 KiB) with the request.
-Only a partial write, larger input or `Stdin::Stream` needs a sender thread.
+The client sends `Stdin::Slices` up to one frame (64 KiB total) with the
+request. A partial write or larger input uses a scoped sender that borrows
+the slices until the command returns. Only a `Stdin::Stream` reader can
+outlive the call because its source may block independently of the VM.
 The server reuses one buffer for EXEC, stdin and signals. It reads the
 header first, then just that message. While init feeds stdin into a pipe,
 a following signal can still pass through. Another stdin payload waits for

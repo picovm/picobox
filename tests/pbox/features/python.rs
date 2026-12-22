@@ -795,6 +795,12 @@ with picobox.create(image) as env:
     env.upload(one, "/up/one")
     env.upload(one, "/up/one")  # a file there replaced
     try:
+        env.upload(os.path.join(src, "fifo"), "/skipped")
+        raise AssertionError("uploaded a fifo")
+    except picobox.Error as e:
+        assert "fifo" in str(e), e
+    assert env.exec(["test", "!", "-e", "/skipped"]).exit_code == 0
+    try:
         env.upload(one, "/up/a/x")
         raise AssertionError("a file in a file")
     except NotADirectoryError as e:
@@ -802,6 +808,11 @@ with picobox.create(image) as env:
     data = bytes(range(256)) * 3
     env.write("/w/bytes", b"longer than what replaces it")
     env.write("/w/bytes", data)  # in a directory made, a file there replaced
+    try:
+        env.write("/w", b"wrong")
+        raise AssertionError("wrote inside a directory")
+    except IsADirectoryError:
+        pass
     assert env.read("/w/bytes") == data
     assert env.read("/up/deep") == b"x"  # a symlink followed
     big = os.urandom(200 << 10)  # past init's 64 KiB a write
