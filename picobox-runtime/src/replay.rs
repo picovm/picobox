@@ -8,7 +8,7 @@ use crate::live::HostIo;
 use picobox_abi::*;
 use picobox_vmm::{Answer, Responder};
 use std::error::Error;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
 
 /// Replays a journal's events: input comes from them; output goes to
 /// `host` (a `HostIo` whose stdin is never read), unchecked.
@@ -82,7 +82,13 @@ impl<H: HostIo, R: BufRead> Responder for Replay<H, R> {
                 (Response { op: POLL, channel: 0, result: 0, time: 0 }, len)
             }
         };
-        let to = data.get_mut(..len).ok_or_else(|| diverged("a smaller buffer"))?;
+        let Some(to) = data.get_mut(..len) else {
+            // Keep rest() at a frame boundary even when the call diverges.
+            if matches!(frame, Event::Response(..)) {
+                io::copy(&mut self.events.by_ref().take(len as u64), &mut io::sink())?;
+            }
+            return Err(diverged("a smaller buffer"));
+        };
         if matches!(frame, Event::Timeout(_)) {
             to.fill(0);
         } else {

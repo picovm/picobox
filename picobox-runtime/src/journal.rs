@@ -520,6 +520,7 @@ mod tests {
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, 1).unwrap_err();
         assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
+        assert_eq!(events(replay.rest()).count(), 2);
     }
 
     /// A recorded read that brought more than the run's asks for is a
