@@ -121,8 +121,9 @@ fn stat_form(flag: &str) -> Option<counts::Form> {
     }
 }
 
-/// A failed write drops the copy while the client still owns it.
+/// The CLI owns only this copy. On error return and drop it. On success
+/// exit with the copy still running for the caller that received its name.
 fn announce(copy: impl Source) -> Result<(), Box<dyn Error>> {
     writeln!(io::stdout(), "{}", copy.name())?;
-    Ok(copy.keep()?)
+    process::exit(0)
 }

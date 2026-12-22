@@ -25,8 +25,6 @@ fn rust_client() {
     let dir = picobox::data_dir();
     let direct = EnvConfig { image: reference("busybox"), ..EnvConfig::default() }.start().unwrap();
     let pid = direct.status().unwrap().pid;
-    assert!(direct.keep().is_err());
-    assert_eq!(direct.status().unwrap().pid, pid);
     drop(direct);
     assert!(tests_common::stat_fields(pid).is_none(), "direct child not reaped");
     let journal = dir.join("sdk").to_str().unwrap().to_owned();
@@ -56,8 +54,7 @@ fn rust_client() {
     }
 }
 
-/// A copy a Rust client made stops as its handle drops, one it kept or
-/// found by name does not.
+/// A dropped handle stops a copy it made and leaves a borrowed server running.
 #[test]
 fn a_dropped_rust_handle_stops_what_it_made() {
     use picobox::{Env, Source};
@@ -68,18 +65,10 @@ fn a_dropped_rust_handle_stops_what_it_made() {
     });
     let name = vm.name();
     let found = Env::open(data(), name).unwrap();
-    assert!(found.keep().is_err());
     let dropped = found.branch().unwrap().name().to_owned();
     let snapshot = found.snapshot().unwrap().name().to_owned();
-    let copy = found.branch().unwrap();
-    copy.keep().unwrap();
-    let kept = copy.name().to_owned();
-    drop(copy);
     drop(found);
     assert!(Env::open(data(), &dropped).is_err(), "a dropped copy runs");
     assert!(Env::open(data(), &snapshot).is_err(), "a dropped snapshot is held");
-    for name in [name, &kept] {
-        let running = Env::open(data(), name).unwrap_or_else(|e| panic!("stopped: {e}"));
-        running.stop().unwrap();
-    }
+    Env::open(data(), name).unwrap().stop().unwrap();
 }

@@ -74,13 +74,11 @@ from the maker borrows the handle, as does a caller of `Env::open`.
 Dropping a borrowed handle or calling Python's `stop()` on it leaves the
 server running. Rust's explicit `Source::stop` also stops borrowed servers.
 
-`Source::keep` lets an owned in-memory branch or snapshot run after the
-handle drops. For live copies, `pbox branch` and `pbox snapshot` call it
-only after printing the name succeeds. If the output pipe is closed,
-dropping the handle stops the unannounced copy. For other sources
-it returns an error and leaves the handle unchanged. Keep the handle itself
-for a direct child (including a server started from a file) so the client
-can reap it.
+For live copies, `pbox branch` and `pbox snapshot` hold the handle until
+they print its name. A failed write returns an error and drops the handle,
+stopping the copy. On success the CLI exits without dropping the handle.
+The copy continues watching its original owner, if any. SDK callers keep
+their handles for as long as they need the servers.
 
 The calling thread spawns the server directly and can return or exit
 while the environment runs. The client kills and reaps the child on

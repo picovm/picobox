@@ -18,8 +18,7 @@ use std::time::Duration;
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
 /// socket, `<name>.sock`. One this process made (`EnvConfig::start`, a branch)
-/// stops when its last clone is dropped. A branch can be kept
-/// (`Source::keep`). One found by name (`Env::open`) runs on.
+/// stops when its last clone is dropped. One found by name (`Env::open`) runs on.
 #[derive(Clone)]
 pub struct Env {
     socket: Arc<Socket>,
@@ -47,7 +46,7 @@ pub struct Socket {
 
 /// Who stops and reaps the server when the last handle goes away.
 enum Ownership {
-    /// Another's: found by name, or kept running.
+    /// Another's: found by name.
     Borrowed,
     /// A copy forked by a live environment or a snapshot.
     Copy,
@@ -268,20 +267,6 @@ pub trait Source: From<Socket> {
     #[doc(hidden)]
     fn stop_if_owned(&self) -> io::Result<()> {
         self.socket().stop_if_owned().unwrap_or(Ok(()))
-    }
-
-    /// Leave an in-memory branch or snapshot running when dropped.
-    /// A kept copy still watches its original owner. On error the handle
-    /// retains its original ownership.
-    fn keep(&self) -> io::Result<()> {
-        if let Some(mut owner) = self.socket().owned()
-            && matches!(*owner, Ownership::Copy)
-        {
-            *owner = Ownership::Borrowed;
-        } else {
-            return Err(io::Error::other("only an owned in-memory branch or snapshot can be kept"));
-        }
-        Ok(())
     }
 
     /// Whether this process made it, so stops it.
