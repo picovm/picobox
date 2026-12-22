@@ -55,9 +55,12 @@ It creates no server or control socket. For persistent environments,
 `picobox.create` uses the Rust client through PyO3.
 
 The Rust SDK (`picobox`) and Python extension (`picobox-py`) share
-`picobox-client`. It owns socket handles, framing, command I/O, file
-transfers and the registry of local servers. The guest, KVM and image
-tools live in separate processes. Rust callers can use `picobox-client`
+`picobox-client`. The runtime uses two modules in that crate. `protocol`
+defines the launch request, commands, counts and socket messages.
+`registry` locates the data directory and manages server records and
+socket names. The client handles child processes, handle cleanup,
+command I/O and file transfers. The guest, KVM and image tools live in
+separate processes. Rust callers can use `picobox-client`
 directly or depend on `picobox` with `default-features = false` to skip
 building those tools. The default features build both binaries.
 

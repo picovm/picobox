@@ -57,7 +57,7 @@ use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-pub use picobox_client::{data_dir, registry::if_there};
+pub use picobox_client::registry::{data_dir, if_there};
 
 /// How long `gc` leaves a file no name reaches after it was last written:
 /// a build, pull or load stores blobs before naming them (images.md).
@@ -217,7 +217,7 @@ mod tests {
         let hex = sha256(&bytes);
         fs::write(blob(&data, &hex), &bytes).unwrap();
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
-        let mut run = picobox_client::EnvConfig {
+        let mut run = picobox_client::protocol::EnvConfig {
             image: "localhost/half".into(),
             workdir: Some("/tmp".into()),
             ..Default::default()

@@ -1,48 +1,12 @@
-//! Command encoding and execution on an environment's socket.
+//! Command execution on an environment's socket.
 
 use crate::protocol::{self, Exited, read_message, reply};
-use crate::{Check, Env, Source, Waiting};
-use picobox_abi::control::{self, HEAD, MOST_STDIN, STDIN, TERMINAL, head};
+use crate::{Check, Env, Exec, Source, Waiting};
+use picobox_abi::control::{HEAD, MOST_STDIN, STDIN, TERMINAL, head};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
-
-/// A command as our init's EXEC carries it (picobox-abi's `control`), an
-/// image's or one in an environment (`Env::exec`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Exec {
-    /// Its directory (empty: the environment's).
-    pub cwd: String,
-    /// Who it runs as, as docker's `--user` names one (empty: an image's
-    /// root, an environment's entrypoint's user).
-    pub user: String,
-    pub argv: Vec<String>,
-    /// Its variables, `K=V`s (in an environment, added to the environment's).
-    pub env: Vec<String>,
-}
-
-impl Exec {
-    // An embedded NUL would shift every following field in init's EXEC.
-    pub fn validate(&self) -> io::Result<()> {
-        let Exec { cwd, user, argv, env } = self;
-        let mut strings = [cwd, user].into_iter().chain(argv).chain(env);
-        if strings.any(|s| s.contains('\0')) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(())
-    }
-
-    /// Its EXEC: `flags` (idle init's `BACKGROUND`, a command's
-    /// `TERMINAL` and `COUNTED`, or 0), then the command. A client's ask
-    /// on the API socket too, which the server puts through to init,
-    /// `COUNTED` taken off, as it does the STDIN messages after it (at most
-    /// `MOST_STDIN` bytes each, an empty one last).
-    pub fn message(&self, flags: u8) -> Vec<u8> {
-        let Exec { cwd, user, argv, env } = self;
-        control::Command::message(flags, cwd, user, argv, env)
-    }
-}
 
 /// Input already in memory can travel with the command. A reader may block.
 pub enum Stdin<'a> {

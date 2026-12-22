@@ -1,10 +1,72 @@
-//! The VM API's wire format, the API socket's: messages as our init's
-//! are (picobox-abi's `control`: a type byte, a u32 length, then the payload,
-//! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
+//! Host interfaces shared by the client, launcher and runtime. The launcher
+//! reads one JSON request. Live servers use the same message framing as
+//! init (picobox-abi's `control`), with a type byte and a u32 payload length.
 
-use picobox_abi::control::{HEAD, head, payload_len};
+use picobox_abi::control::{self, HEAD, head, payload_len};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
+
+/// Settings for an environment. Only init runs until the first exec.
+#[derive(Default, Deserialize, Serialize)]
+pub struct EnvConfig {
+    pub image: String,
+    /// Guest RAM in bytes, rounded up to whole huge pages at boot.
+    pub memory: Option<u64>,
+    /// Keep guest servers off the host network.
+    pub no_publish: bool,
+    pub journal: Option<String>,
+    /// None: a random one.
+    pub name: Option<String>,
+    pub workdir: Option<String>,
+    /// The kernel's console, in `run/<name>.console` (a foreground run's:
+    /// on stderr).
+    pub console: bool,
+}
+
+/// Internal startup request for a child server. Live servers use the socket API.
+#[doc(hidden)]
+#[derive(Deserialize, Serialize)]
+pub enum Request {
+    Create(EnvConfig),
+    Branch { path: String, at: Option<usize> },
+    Snapshot { path: String, at: Option<usize> },
+}
+
+/// A command as our init's EXEC carries it (picobox-abi's `control`), an
+/// image's or one in an environment (`Env::exec`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Exec {
+    /// Its directory (empty: the environment's).
+    pub cwd: String,
+    /// Who it runs as, as docker's `--user` names one (empty: an image's
+    /// root, an environment's entrypoint's user).
+    pub user: String,
+    pub argv: Vec<String>,
+    /// Its variables, `K=V`s (in an environment, added to the environment's).
+    pub env: Vec<String>,
+}
+
+impl Exec {
+    // An embedded NUL would shift every following field in init's EXEC.
+    pub fn validate(&self) -> io::Result<()> {
+        let Exec { cwd, user, argv, env } = self;
+        let mut strings = [cwd, user].into_iter().chain(argv).chain(env);
+        if strings.any(|s| s.contains('\0')) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
+    /// Its EXEC: `flags` (idle init's `BACKGROUND`, a command's
+    /// `TERMINAL` and `COUNTED`, or 0), then the command. A client's ask
+    /// on the API socket too, which the server puts through to init,
+    /// `COUNTED` taken off, as it does the STDIN messages after it (at most
+    /// `MOST_STDIN` bytes each, an empty one last).
+    pub fn message(&self, flags: u8) -> Vec<u8> {
+        let Exec { cwd, user, argv, env } = self;
+        control::Command::message(flags, cwd, user, argv, env)
+    }
+}
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
 /// command's guest instructions and branches, counted until it exits,
@@ -77,6 +139,14 @@ pub fn read_exited(payload: &[u8]) -> Option<Exited> {
     Some(Exited { code, index, counts })
 }
 
+/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
+/// as it takes; false if a signal cut the wait short).
+pub fn is_readable(fd: i32, ms: i32) -> bool {
+    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, `ready`.
+    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
+}
+
 /// A message of `kind` and `payload`.
 pub fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
     [&head(kind, payload.len())[..], payload].concat()
@@ -135,7 +205,6 @@ pub mod reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Exec;
 
     /// An `EXITED` reads back as written, each count or none; one cut
     /// short, or with bytes after its counts, is none.

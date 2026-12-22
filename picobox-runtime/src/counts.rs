@@ -9,7 +9,7 @@
 
 use crate::trace::{PERF_COUNT_HW_BRANCH_INSTRUCTIONS, PERF_COUNT_HW_INSTRUCTIONS, open};
 use picobox_abi::*;
-pub use picobox_client::{Count, Counts};
+pub use picobox_client::protocol::{Count, Counts};
 use picobox_vmm::{Answer, Responder};
 use serde::Serialize;
 use std::fs::File;

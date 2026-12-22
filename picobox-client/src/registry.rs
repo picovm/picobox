@@ -12,6 +12,16 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Where images live: one place whatever directory `pbox` runs in, as docker's;
+/// `$XDG_DATA_HOME/picobox`, else `~/.local/share/picobox`.
+pub fn data_dir() -> PathBuf {
+    let share = match std::env::var_os("XDG_DATA_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share"),
+    };
+    share.join("picobox")
+}
+
 /// The name of the environment or snapshot whose API socket is `socket`.
 pub fn name_of(socket: &Path) -> &str {
     socket.file_stem().unwrap().to_str().unwrap()

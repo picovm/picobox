@@ -13,35 +13,16 @@ mod start;
 mod transfer;
 
 pub use env::{Env, Snapshot, Source};
-pub use exec::{Exec, ExecOptions, Stdin};
-pub use protocol::{Count, Counts, Exited};
-pub use registry::{Listing, list};
+pub use exec::{ExecOptions, Stdin};
 #[doc(hidden)]
-pub use start::Request;
-pub use start::{EnvConfig, branch, memory_size, snapshot};
+pub use protocol::Request;
+use protocol::is_readable;
+pub use protocol::{Count, Counts, EnvConfig, Exec, Exited};
+pub use registry::{Listing, data_dir, list};
+pub use start::{branch, memory_size, snapshot};
 use std::io;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 pub use transfer::{Failed, Packed};
-
-/// Where images live: one place whatever directory `pbox` runs in, as docker's;
-/// `$XDG_DATA_HOME/picobox`, else `~/.local/share/picobox`.
-pub fn data_dir() -> PathBuf {
-    let share = match std::env::var_os("XDG_DATA_HOME") {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share"),
-    };
-    share.join("picobox")
-}
-
-#[doc(hidden)]
-/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
-/// as it takes; false if a signal cut the wait short).
-pub fn is_readable(fd: i32, ms: i32) -> bool {
-    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one pollfd, `ready`.
-    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
-}
 
 /// How often a `check` runs while a command runs, or a start is waited for.
 const CHECK_EVERY: Duration = Duration::from_millis(100);

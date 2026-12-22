@@ -13,7 +13,7 @@
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-pub use picobox_client::Exec;
+pub use picobox_client::protocol::Exec;
 pub use store::mapped::{Image, ImageFile};
 pub mod checkpoint;
 pub mod counts;

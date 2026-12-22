@@ -14,7 +14,7 @@ use crate::journal::Header;
 use crate::live::Live;
 use crate::record::Recorder;
 use picobox_abi::HUGE_PAGE_SIZE;
-use picobox_client::EnvConfig;
+use picobox_client::protocol::EnvConfig;
 use picobox_vmm::Vm;
 use std::error::Error;
 use std::fs::{self, File};

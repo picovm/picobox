@@ -2,8 +2,7 @@
 //! which watches this process through a pidfd.
 
 use crate::env::Socket;
-use crate::{Check, Env, Snapshot, Source, Waiting};
-use serde::{Deserialize, Serialize};
+use crate::{Check, Env, EnvConfig, Request, Snapshot, Source, Waiting};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -24,32 +23,6 @@ pub fn memory_size(size: &str) -> Result<u64, String> {
     };
     let n: u64 = size[..digits].parse().map_err(|_| format!("{size}: not a size"))?;
     n.checked_mul(unit).ok_or_else(|| format!("{size}: too large"))
-}
-
-/// Settings for an environment. Only init runs until the first exec.
-#[derive(Default, Deserialize, Serialize)]
-pub struct EnvConfig {
-    pub image: String,
-    /// Guest RAM in bytes, rounded up to whole huge pages at boot.
-    pub memory: Option<u64>,
-    /// Keep guest servers off the host network.
-    pub no_publish: bool,
-    pub journal: Option<String>,
-    /// None: a random one.
-    pub name: Option<String>,
-    pub workdir: Option<String>,
-    /// The kernel's console, in `run/<name>.console` (a foreground run's:
-    /// on stderr).
-    pub console: bool,
-}
-
-/// Internal startup request for a child server. Live servers use the socket API.
-#[doc(hidden)]
-#[derive(Deserialize, Serialize)]
-pub enum Request {
-    Create(EnvConfig),
-    Branch { path: String, at: Option<usize> },
-    Snapshot { path: String, at: Option<usize> },
 }
 
 // A pull can print progress and then stall. Keep the deadline and signal

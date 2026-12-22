@@ -9,7 +9,7 @@ use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::{Image, boot, run_with, store};
 use picobox_abi::Channel;
-use picobox_client::{EnvConfig, is_readable};
+use picobox_client::protocol::{EnvConfig, is_readable};
 use picobox_vmm::{Exit, Ran, Vm};
 use std::error::Error;
 use std::io::{self, Read, Write};

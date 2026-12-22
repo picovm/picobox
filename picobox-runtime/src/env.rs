@@ -22,7 +22,7 @@ mod restore;
 mod serve;
 mod start;
 pub use foreground::Foreground;
-use picobox_client::is_readable;
+use picobox_client::protocol::is_readable;
 use picobox_client::registry::{self, name_of};
 pub use restore::Saved;
 pub use serve::{Server, serve};
