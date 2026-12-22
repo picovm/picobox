@@ -3,8 +3,8 @@
 //!
 //! First a header framed by its length (u32): a
 //! run from boot's `BOOT`, a publish byte, the image's name, NUL-ended, and the boot block
-//! the guest is handed first. A branch has its parent's kind, end (a
-//! u64) and filename. Then the events, each a response from outside
+//! the guest is handed first. A branch has its parent's kind, byte offset and event
+//! index (both u64), then its filename. Then the events, each a response from outside
 //! (`Responder::respond`'s: stdin, the network, and the host's time where
 //! something came, `time.md`) as written into the call area, a length
 //! (u32) and those bytes; but a POLL's own timeout, which brings nothing,
@@ -43,6 +43,12 @@ pub struct Prefix {
     pub(crate) is_branch: bool,
 }
 
+/// A fixed position recorded by both a branch and a checkpoint.
+pub(crate) struct Cut {
+    pub journal: Prefix,
+    pub index: u64,
+}
+
 /// A header frame's first byte.
 const BOOT: u8 = 0;
 const BRANCH: u8 = 1;
@@ -59,11 +65,11 @@ impl Header {
 impl Prefix {
     /// A branch or checkpoint names its parent by filename so the
     /// directory can move as a whole.
-    pub(crate) fn branch_frame(&self) -> Vec<u8> {
+    pub(crate) fn branch_frame(&self, index: u64) -> Vec<u8> {
         let tag = if self.is_branch { NESTED } else { BRANCH };
         let name = Path::new(&self.name).file_name().unwrap();
         let end = self.end.to_le_bytes();
-        framed(&[&[tag], &end[..], name.as_encoded_bytes()].concat())
+        framed(&[&[tag], &end[..], &index.to_le_bytes(), name.as_encoded_bytes()].concat())
     }
 }
 
@@ -102,11 +108,8 @@ pub(crate) struct Recording {
 pub(crate) fn read_from(
     path: &Path,
     start: u64,
-    events: Option<u64>,
+    mut events: Option<std::ops::Range<u64>>,
 ) -> Result<Recording, Box<dyn Error>> {
-    // An indexed read from boot includes the boot frame before event zero.
-    let mut frames = events.map(|n| n.saturating_add(u64::from(start == 0)));
-    let mut tails = Vec::new();
     let mut path = path.to_owned();
     let mut bytes = Vec::new();
     let mut end = None;
@@ -120,9 +123,10 @@ pub(crate) fn read_from(
             break;
         }
         let header = read_field(&mut file)?;
-        let (parent, base, offset) = match parent(&header)? {
-            None => (None, 0, 0),
-            Some(p) => (Some(p.name), p.end, 4 + header.len() as u64),
+        let parent = parent(&header)?;
+        let (base, index, offset) = match &parent {
+            None => (0, 0, 0),
+            Some(p) => (p.journal.end, p.index, 4 + header.len() as u64),
         };
         let available = base + (meta.len() - offset);
         let until = end.unwrap_or(available);
@@ -131,63 +135,50 @@ pub(crate) fn read_from(
         }
         if end.is_none() {
             is_branch = parent.is_some();
-            if frames.is_none() {
-                bytes.resize((until - start) as usize, 0);
-            }
         }
         let from = base.max(start);
-        if from < until {
-            let pos = offset + (from - base);
-            if let Some(left) = &mut frames {
-                // Cuts give byte offsets, not event counts. Read oldest first.
-                if start >= base {
-                    append_frames(file, pos, until - from, &mut bytes, left)?;
-                } else {
-                    tails.push((path.clone(), pos, until - from));
-                }
+        // Skip generations newer than the target. Only the last contributing
+        // file needs a frame scan. All earlier cuts give exact byte ranges.
+        if from < until && events.as_ref().is_none_or(|r| r.end >= index) {
+            file.seek(SeekFrom::Start(offset + (from - base)))?;
+            let lo = (from - start) as usize;
+            let hi = (until - start) as usize;
+            if let Some(range) = events.take() {
+                let count = range.end - range.start.max(index);
+                let frames = count.saturating_add(u64::from(from == 0));
+                bytes.resize(lo, 0);
+                append_frames(file, &mut bytes, hi, frames)?;
             } else {
-                // Full replay can fill backwards in one pass.
-                file.seek(SeekFrom::Start(pos))?;
-                let range = (from - start) as usize..(until - start) as usize;
-                file.read_exact(&mut bytes[range])?;
+                if bytes.is_empty() {
+                    bytes.resize(hi, 0);
+                }
+                file.read_exact(&mut bytes[lo..hi])?;
             }
         }
         if start >= base {
             break;
         }
         end = Some(until.min(base));
-        path.set_file_name(parent.unwrap());
-    }
-    if let Some(mut left) = frames {
-        for (path, pos, len) in tails.into_iter().rev() {
-            if left == 0 {
-                break;
-            }
-            let file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            append_frames(file, pos, len, &mut bytes, &mut left)?;
-        }
+        path.set_file_name(parent.unwrap().journal.name);
     }
     Ok(Recording { bytes, is_branch })
 }
 
 fn append_frames(
     mut file: fs::File,
-    pos: u64,
-    len: u64,
     bytes: &mut Vec<u8>,
-    left: &mut u64,
+    end: usize,
+    mut left: u64,
 ) -> io::Result<()> {
-    file.seek(SeekFrom::Start(pos))?;
     let mut at = bytes.len();
-    let end = at + len as usize;
-    while bytes.len() < end && *left > 0 {
+    while bytes.len() < end && left > 0 {
         let start = bytes.len();
         bytes.resize(end.min(start + (64 << 10)), 0);
         file.read_exact(&mut bytes[start..])?;
         let mut rest = &bytes[at..];
         while field(&mut rest).is_ok() {
-            *left -= 1;
-            if *left == 0 {
+            left -= 1;
+            if left == 0 {
                 bytes.truncate(bytes.len() - rest.len());
                 return Ok(());
             }
@@ -209,13 +200,15 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 }
 
 /// Follow the parent without decoding a root's command and environment.
-pub(crate) fn parent(bytes: &[u8]) -> Result<Option<Prefix>, Box<dyn Error>> {
+pub(crate) fn parent(bytes: &[u8]) -> Result<Option<Cut>, Box<dyn Error>> {
     match bytes.split_first() {
         Some((&BOOT, _)) => Ok(None),
         Some((&tag @ (BRANCH | NESTED), branch)) => {
-            let (end, name) = branch.split_first_chunk::<8>().unwrap();
+            let (end, rest) = branch.split_first_chunk::<8>().unwrap();
+            let (index, name) = rest.split_first_chunk::<8>().unwrap();
             let name = String::from_utf8(name.to_vec()).unwrap();
-            Ok(Some(Prefix { name, end: u64::from_le_bytes(*end), is_branch: tag == NESTED }))
+            let journal = Prefix { name, end: u64::from_le_bytes(*end), is_branch: tag == NESTED };
+            Ok(Some(Cut { journal, index: u64::from_le_bytes(*index) }))
         }
         _ => Err("not a journal".into()),
     }
@@ -566,7 +559,7 @@ mod tests {
         dir
     }
 
-    /// A recording from a replay's index (a checkpoint's, `Replay::end`)
+    /// A recording from a replay's index
     /// goes on as a branch of the journal replayed, its file holding none
     /// of it: read, the journal's first bytes up to there, its header and
     /// that many responses.
@@ -581,14 +574,14 @@ mod tests {
             for _ in 0..at {
                 take_input(&mut replay);
             }
-            let end = replay.end();
+            let end = (journal.len() - replay.rest().len()) as u64;
             let name = parent.to_str().unwrap().to_owned();
             let host = Live::new(Fake::default());
             let there = Some(Prefix { name, end, is_branch: false });
             let mut rec = Recorder { host, out: None, header: header(), journal: there };
             let branch = dir.join(format!("p.{at}"));
             let name = branch.to_str().unwrap().to_owned();
-            rec.branch(File::create(&branch).unwrap(), name).unwrap();
+            rec.branch(File::create(&branch).unwrap(), name, at as u64).unwrap();
             assert_eq!(events(&own(&branch)).count(), 0);
             let read = read(&branch).unwrap();
             assert!(journal.starts_with(&read));
@@ -617,7 +610,7 @@ mod tests {
         let end = bytes.len();
         bytes.extend(framed(b"third"));
         fs::write(&path, &bytes).unwrap();
-        assert_eq!(read_from(&path, 0, Some(2)).unwrap().bytes, bytes[..end]);
+        assert_eq!(read_from(&path, 0, Some(0..2)).unwrap().bytes, bytes[..end]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -642,15 +635,15 @@ mod tests {
         take_input(&mut rec);
         let mut copy = fs::read(&p).unwrap();
         let end = rec.journal.as_ref().unwrap().end;
-        rec.branch(File::create(&a).unwrap(), name(&a)).unwrap();
+        rec.branch(File::create(&a).unwrap(), name(&a), 1).unwrap();
         take_input(&mut rec);
         let file = fs::read(&a).unwrap();
         let parent = Prefix { name: "p".into(), end, is_branch: false };
-        assert!(file.starts_with(&parent.branch_frame()));
+        assert!(file.starts_with(&parent.branch_frame(1)));
         let boot = header().run.boot_block(false);
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
         copy.extend(own(&a));
-        rec.branch(File::create(&b).unwrap(), name(&b)).unwrap();
+        rec.branch(File::create(&b).unwrap(), name(&b), 2).unwrap();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         copy.extend(own(&b));
@@ -668,17 +661,17 @@ mod tests {
         assert_eq!(found, header());
         assert_eq!(events(rest).count(), 3);
         let boot = header().boot_frame();
-        assert_eq!(read_from(&b, 0, Some(0)).unwrap().bytes, boot);
-        assert_eq!(read_from(&b, 0, Some(1)).unwrap().bytes, chained[..end as usize]);
+        assert_eq!(read_from(&b, 0, Some(0..0)).unwrap().bytes, boot);
+        assert_eq!(read_from(&b, 0, Some(0..1)).unwrap().bytes, chained[..end as usize]);
         let second = own(&moved.join("p.a"));
-        assert_eq!(read_from(&b, end, Some(1)).unwrap().bytes, second);
+        assert_eq!(read_from(&b, end, Some(1..2)).unwrap().bytes, second);
         for start in [0, end - 1, end, end + 1, chained.len() as u64] {
             assert_eq!(read_from(&b, start, None).unwrap().bytes, chained[start as usize..]);
         }
         // Rewinding b into the root skips both intervening tails.
         let early = Prefix { name: name(&b), end, is_branch: true };
         let child = moved.join("p.c");
-        fs::write(&child, early.branch_frame()).unwrap();
+        fs::write(&child, early.branch_frame(1)).unwrap();
         assert_eq!(read(&child).unwrap(), chained[..end as usize]);
         let flat = moved.join("flat");
         fs::write(&flat, &chained).unwrap();
@@ -687,6 +680,8 @@ mod tests {
         fs::remove_file(&p).unwrap();
         // A checkpoint at the cut needs no earlier bytes.
         assert_eq!(read_from(&b, end, None).unwrap().bytes, chained[end as usize..]);
+        File::options().append(true).open(&b).unwrap().write_all(&framed(b"later")).unwrap();
+        assert_eq!(read_from(&b, end, Some(1..3)).unwrap().bytes, chained[end as usize..]);
         let err = read(&b).unwrap_err().to_string();
         assert!(err.starts_with(p.to_str().unwrap()), "{err}");
         assert_eq!(read(&flat).unwrap(), chained);

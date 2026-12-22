@@ -370,3 +370,10 @@ fn stdin_is_read_only() {
     assert!(stdout.contains("Bad file descriptor"), "{stdout}");
     assert!(stdout.ends_with("rc 1\ngiven\n"), "{stdout}");
 }
+
+#[test]
+fn an_indexed_load_needs_a_reopenable_parent() {
+    let out = pbox_command().args(["load", "/dev/null", "--at", "0"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("regular file"));
+}

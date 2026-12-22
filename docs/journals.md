@@ -24,7 +24,7 @@ of events:
      flag is zeroed so replay can choose its own console. Checkpoints store
      this same record after a branch header
      pointing at their journal.
-   - **Branch header:** Names the parent journal, its kind and byte offset (see
+   - **Branch header:** Names the parent journal, its kind, byte offset and event index (see
      [Branch journals](#branch-journals)). The image and boot parameters come
      from the root journal of the chain.
 2. **Events:** Each host response written into the hypercall buffer
@@ -110,19 +110,18 @@ The branch file starts with a header containing:
   part of the filename without opening the journal.
 - The parent's filename (relative, so moving a directory as a whole keeps the
   chain readable).
-- The parent's `end` byte offset where the branch diverged.
+- The logical byte offset and event index where the branch diverged (two u64s).
 
 Only the branch's own events follow. Because journals are append-only, the
-parent can keep growing without affecting any branch's prefix. Branch journals
-do not store an event count (it is computed when reading); checkpoints store
-both the parent header and the exact event index.
+parent can keep growing without affecting any branch's prefix. A checkpoint
+starts with this same record, followed by the boot header and VM state.
 
-Full replay and `pbox journal` follow the chain back to the boot header.
-Each file supplies only its part of the requested history. With a checkpoint,
-`--at` starts at its logical byte offset, skipping earlier events and ancestors
-it does not need. For an indexed load, the reader follows parent links
-back to the start of replay, then counts frames forward in 64 KiB chunks.
-It stops at the requested event, even if the recording continued after it.
+After any checkpoint search, the reader walks the chain backwards once
+to assemble the requested bytes. At each fork the event index tells
+`--at` whether to skip the newer file. Only the file containing the target
+needs a forward frame scan, in 64 KiB chunks. Earlier files fill in their
+parts at known byte offsets. With a checkpoint, the walk stops at its
+offset and skips earlier events and ancestors.
 A missing file in the requested range fails with its path.
 A parent shorter than the required prefix fails as truncated.
 
@@ -131,7 +130,7 @@ A parent shorter than the required prefix fails as truncated.
 Journals are never overwritten: `pbox run --journal FILE` refuses an existing
 file, creating the journal only if it is new, so two starts naming one file
 cannot both write it (streaming to an existing FIFO is allowed, though a FIFO
-recording cannot be branched), and every branch uses a new filename.
+recording cannot be branched or loaded with `--at`), and every branch uses a new filename.
 
 Keep the whole recording together. Removing an intermediate journal can
 break replay of its descendants. To remove a recording, remove the root
@@ -152,15 +151,14 @@ the environment itself has stopped, and prints the snapshot's name:
 1. It scans for `<journal>.<name>.checkpoint` files beside the journal
    and picks the latest checkpoint at or before
    `<index>` on this history. A branch can reuse a checkpoint of any
-   ancestor up to the earliest byte offset where the intervening branches
+   ancestor up to the earliest event index where the intervening branches
    forked. This matters when a branch rewinds before its parent's fork.
    The journal named inside each checkpoint identifies its owner. If no
    checkpoint qualifies, replay starts at boot.
 2. It replays events up to `<index>` (`Replay::from_events`, `Replay::until`)
    and stops as a snapshot. Index `0` boots and replays nothing.
 3. Branches created from the snapshot journal to `<root>.<name>`, branching
-   at the exact byte offset the VM reached (`Replay::end` or the checkpoint's
-   offset), so they can be replayed and re-indexed in turn.
+   at the exact position the VM reached, so they can be replayed and re-indexed in turn.
 
 Harnesses obtain the index after a command using `pbox exec --index <file>`,
 which records the event count when init sends the command's exit code on

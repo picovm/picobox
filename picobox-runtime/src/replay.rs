@@ -14,8 +14,6 @@ use std::io;
 /// `host` (a `HostIo` whose stdin is never read), unchecked.
 pub struct Replay<'a, H> {
     pub(crate) host: H,
-    /// Logical byte offset just past the last response in the slice.
-    end: u64,
     events: &'a [u8],
     /// The responses given so far: the index.
     at: usize,
@@ -26,19 +24,12 @@ pub struct Replay<'a, H> {
 impl<'a, H: HostIo> Replay<'a, H> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
         let (_, events) = parse(journal)?;
-        Ok(Self::from_events(host, events, 0, journal.len() as u64))
+        Ok(Self::from_events(host, events, 0))
     }
 
-    /// Responses starting at event `at`, ending at logical byte `end`.
-    pub(crate) fn from_events(host: H, events: &'a [u8], at: usize, end: u64) -> Self {
-        Replay { host, events, end, at, until: None }
-    }
-
-    /// The journal's length as far as the VM was given it, as `read`
-    /// gives it: a recording going on from here is a branch of the
-    /// journal there, so it can't go on from responses its VM wasn't given.
-    pub(crate) fn end(&self) -> u64 {
-        self.end - self.events.len() as u64
+    /// Responses starting at event `at`.
+    pub(crate) fn from_events(host: H, events: &'a [u8], at: usize) -> Self {
+        Replay { host, events, at, until: None }
     }
 
     /// Stop the run after its `index`-th response (`Ran::Stopped`), at

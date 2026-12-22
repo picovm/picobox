@@ -43,7 +43,9 @@ impl Saved<'_> {
             (absolute(&journal)?, Some(checkpoint), index)
         };
         // There, read or not: its branches' journals point at it.
-        fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?;
+        if !fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?.is_file() {
+            return Err(format!("{file}: branching requires a regular file").into());
+        }
         let live_image = |header: &Header| {
             if !header.run.exec.argv.is_empty() {
                 return Err("not a live environment's journal".into());
@@ -52,12 +54,12 @@ impl Saved<'_> {
         };
         let (header, loaded, end, is_branch) = match checkpoint {
             None => {
-                let recorded = journal::read_from(file.as_ref(), 0, Some(n))?;
+                let recorded = journal::read_from(file.as_ref(), 0, Some(0..n))?;
                 let (header, events) = journal::parse(&recorded.bytes)?;
                 let image = live_image(&header)?;
                 let vm = crate::boot(data, &image, &header.run, false)?;
-                let replay = Replay::from_events(Quiet, events, 0, recorded.bytes.len() as u64);
-                let (loaded, end) = replay_to(vm, replay, n)?;
+                let end = recorded.bytes.len() as u64;
+                let loaded = replay_to(vm, Replay::from_events(Quiet, events, 0), n)?;
                 (header, loaded, end, recorded.is_branch)
             }
             Some(mut checkpoint) => {
@@ -65,12 +67,12 @@ impl Saved<'_> {
                 let state = checkpoint.read(data, &image)?;
                 let (loaded, end) = if checkpoint.index < n {
                     let start = checkpoint.journal.end;
-                    let count = n - checkpoint.index;
-                    let suffix = journal::read_from(file.as_ref(), start, Some(count))?;
+                    let range = checkpoint.index..n;
+                    let suffix = journal::read_from(file.as_ref(), start, Some(range))?;
                     let end = start + suffix.bytes.len() as u64;
                     let replay =
-                        Replay::from_events(Quiet, &suffix.bytes, checkpoint.index as usize, end);
-                    replay_to(state.resume()?, replay, n)?
+                        Replay::from_events(Quiet, &suffix.bytes, checkpoint.index as usize);
+                    (replay_to(state.resume()?, replay, n)?, end)
                 } else {
                     (Loaded::Frozen(state), checkpoint.journal.end)
                 };
@@ -88,7 +90,7 @@ impl Saved<'_> {
 
 /// The latest checkpoint on this history. A parent can keep recording
 /// after a fork, so its index alone cannot tell whether we share it.
-fn nearest_checkpoint(file: &str, n: u64) -> Result<Option<Checkpoint>, Box<dyn Error>> {
+fn nearest_checkpoint(file: &str, mut cut: u64) -> Result<Option<Checkpoint>, Box<dyn Error>> {
     let path = Path::new(file);
     let journal = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let dir = path.parent().unwrap();
@@ -102,7 +104,6 @@ fn nearest_checkpoint(file: &str, n: u64) -> Result<Option<Checkpoint>, Box<dyn 
     }
     let mut nearest: Option<Checkpoint> = None;
     let mut name = journal.to_string_lossy().into_owned();
-    let mut cut = u64::MAX;
     let mut may_branch = true;
     loop {
         let prefix = format!("{name}.");
@@ -113,10 +114,10 @@ fn nearest_checkpoint(file: &str, n: u64) -> Result<Option<Checkpoint>, Box<dyn 
             // A root's prefix also matches unrelated branches.
             let Ok(file) = File::open(dir.join(found)) else { continue };
             let Ok(cp) = Checkpoint::open(file) else { continue };
-            if cp.journal.name != name || cp.journal.end > cut || cp.index > n {
+            if cp.journal.name != name || cp.index > cut {
                 continue;
             }
-            if cp.index == n {
+            if cp.index == cut {
                 return Ok(Some(cp));
             }
             if nearest.as_ref().is_none_or(|best| cp.index > best.index) {
@@ -130,22 +131,18 @@ fn nearest_checkpoint(file: &str, n: u64) -> Result<Option<Checkpoint>, Box<dyn 
         let header = journal::read_field(&mut File::open(path)?)?;
         let Some(parent) = journal::parent(&header)? else { break };
         // A branch can rewind before its own parent's fork.
-        cut = cut.min(parent.end);
-        if nearest.as_ref().is_some_and(|cp| cp.journal.end >= cut) {
+        cut = cut.min(parent.index);
+        if nearest.as_ref().is_some_and(|cp| cp.index >= cut) {
             break;
         }
-        name = parent.name;
-        may_branch = parent.is_branch;
+        name = parent.journal.name;
+        may_branch = parent.journal.is_branch;
     }
     Ok(nearest)
 }
 
-/// Stop at event count `n`, keeping the VM and its logical journal position.
-fn replay_to(
-    mut vm: Vm,
-    replay: Replay<'_, Quiet>,
-    n: u64,
-) -> Result<(Loaded, u64), Box<dyn Error>> {
+/// Stop at event count `n`.
+fn replay_to(mut vm: Vm, replay: Replay<'_, Quiet>, n: u64) -> Result<Loaded, Box<dyn Error>> {
     let mut replay = replay.until(n as usize);
     if n != 0 {
         match crate::run(&mut vm, &mut replay) {
@@ -154,7 +151,7 @@ fn replay_to(
             Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
         }
     }
-    Ok((Loaded::Running(vm), replay.end()))
+    Ok(Loaded::Running(vm))
 }
 
 /// A replay's host to its point (`replay`): output dropped, no stdin.

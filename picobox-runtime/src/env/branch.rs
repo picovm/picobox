@@ -207,7 +207,7 @@ impl Launch {
                 path.add_extension(name);
             }
             let journal = path.into_os_string().into_string().unwrap();
-            outside.branch(private_file(&journal)?, journal)?;
+            outside.branch(private_file(&journal)?, journal, index)?;
         }
         Ok((vm, outside))
     }

@@ -1,11 +1,11 @@
 //! Checkpoints: a recorded environment's snapshot (`picobox_vmm::VmState`)
 //! as a file, written in one pass, to take a VM to another machine. In
 //! order:
-//! - the journal prefix at this point (`Prefix::branch_frame`) and its
+//! - the journal prefix and event index (`Prefix::branch_frame`) and its
 //!   boot header (`Header::boot_frame`). Even a branch includes the image
 //!   digest and boot block so restore needs no journal reads.
-//! - the index (a u64: the events the VM had been given), the vCPU's state
-//!   (`Cpu`'s bytes), and the count of extents of guest memory (a u64),
+//! - the vCPU's state (`Cpu`'s bytes) and the count of extents of guest
+//!   memory (a u64),
 //!   each its guest physical address and page count (u64s);
 //! - zeros to the next 4 KiB, then the extents' pages, page-aligned so a
 //!   restore maps them (`Checkpoint::read`).
@@ -44,9 +44,8 @@ pub(crate) fn write(
     let memory = snapshot.memory.guest_bytes();
     let extents = extents(&snapshot.memory)?;
     let mut out = io::BufWriter::new(out);
-    out.write_all(&journal.branch_frame())?;
+    out.write_all(&journal.branch_frame(at))?;
     out.write_all(&header.boot_frame())?;
-    out.write_all(&at.to_le_bytes())?;
     out.write_all(snapshot.cpu.as_bytes())?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;
     for extent in &extents {
@@ -77,11 +76,10 @@ impl Checkpoint {
         let mut input = BufReader::new(file);
         // A checkpoint starts with both frames, a journal with one: one from
         // boot is refused here, a branch's at its first event.
-        let journal =
+        let journal::Cut { journal, index } =
             journal::parent(&journal::read_field(&mut input)?)?.ok_or("not a checkpoint")?;
         let header =
             journal::boot_header(&journal::read_field(&mut input)?).ok_or("not a checkpoint")?;
-        let index = u64_of(&mut input)?;
         Ok(Checkpoint { input, header, journal, index })
     }
 

@@ -54,7 +54,7 @@ impl Foreground {
         let image = store::local_image(data, &header.image)?;
         let vm = boot(data, &image, &header.run, console)?;
         let terminal = Terminal { console, stdin: false };
-        let host = Replay::from_events(terminal, events, 0, journal.len() as u64);
+        let host = Replay::from_events(terminal, events, 0);
         self.run_to_exit(vm, host, started, Replay::finish)
     }
 
