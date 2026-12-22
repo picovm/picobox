@@ -103,7 +103,14 @@ impl Fork {
                 let made = launch()
                     .map_err(Into::into)
                     .and_then(|dest| dest.branch(snapshot.state.resume()?, snapshot.source));
-                tell(client, made.as_ref().map(|(_, outside)| outside.host.source.endpoint.name()));
+                let name = made.as_ref().map(|(_, outside)| outside.host.source.endpoint.name());
+                tell(client, name).inspect_err(|_| {
+                    if let Ok((_, outside)) = &made
+                        && let Some(prefix) = &outside.journal
+                    {
+                        let _ = std::fs::remove_file(&prefix.name);
+                    }
+                })?;
                 drop(named);
                 let (vm, outside) = made?;
                 serve(vm, outside).map(exit_before_teardown)
@@ -111,14 +118,14 @@ impl Fork {
             Self::Snapshot => {
                 let made =
                     launch().and_then(|dest| dest.bind(&snapshot.source.header.image, None, &[]));
-                tell(client, made.as_ref().map(Endpoint::name));
+                tell(client, made.as_ref().map(Endpoint::name))?;
                 drop(named);
                 serve_snapshot(snapshot, made?)
             }
             Self::Checkpoint(name) => {
                 drop(named);
                 let written = write_checkpoint(&snapshot, &name);
-                tell(client, written.as_deref());
+                tell(client, written.as_deref())?;
                 written.map(drop)
             }
         }
@@ -242,12 +249,12 @@ fn listen_again(
 /// A forked child's answer to `client`: what it `made`, by name, or why it
 /// failed. In one write, as a batch's children answer on one connection,
 /// which ends once each has let go of it.
-fn tell(mut client: UnixStream, made: Result<&str, &impl Display>) {
+fn tell(mut client: UnixStream, made: Result<&str, &impl Display>) -> io::Result<()> {
     let answer = match made {
         Ok(name) => message(reply::MADE, name.as_bytes()),
         Err(e) => message(reply::STDERR, e.to_string().as_bytes()),
     };
-    let _ = client.write_all(&answer);
+    client.write_all(&answer)
 }
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,

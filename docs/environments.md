@@ -80,7 +80,8 @@ from the maker borrows the handle, as does a caller of `Env::open`.
 Dropping a borrowed handle or calling Python's `stop()` on it leaves the
 server running. Rust's explicit `Source::stop` also stops borrowed servers.
 
-For live copies, `pbox branch` and `pbox snapshot` hold the handle until
+A new branch or snapshot exits if it cannot send its name to the client.
+Once the client receives it, `pbox branch` and `pbox snapshot` hold the handle until
 they print its name. A failed write returns an error and drops the handle,
 stopping the copy. On success the CLI exits without dropping the handle.
 The copy continues watching its original owner, if any. SDK callers keep

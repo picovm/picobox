@@ -295,8 +295,20 @@ fn a_lost_name_does_not_leave_a_server() {
     assert!(String::from_utf8_lossy(&run.stderr).contains("Broken pipe"));
     assert!(!pbox_command().args(["stop", &name]).output().unwrap().status.success());
 
-    let source = Stopping::run(&[&reference("busybox")]);
-    for action in ["branch", "snapshot"] {
+    let (source, journal) = recorded("lost-reply");
+    let socket = tests_common::data().join(format!("run/{}.sock", source.0));
+    for (action, request) in
+        [("branch", &b"b\x04\0\0\0\x01\0\0\0"[..]), ("snapshot", &b"n\0\0\0\0"[..])]
+    {
+        // The next exec waits for the failed socket handoff. Losing CLI
+        // stdout happens later, once the CLI already owns the copy.
+        let before = branches_of(&journal);
+        let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        client.shutdown(std::net::Shutdown::Read).unwrap();
+        client.write_all(request).unwrap();
+        drop(client);
+        pbox(&["exec", &source, "true"]);
+        assert_eq!(branches_of(&journal), before);
         let result = lost(&[action, &source]);
         let _alone = sweeps_alone();
         let servers = picobox::list(tests_common::data()).unwrap();
@@ -309,4 +321,9 @@ fn a_lost_name_does_not_leave_a_server() {
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("Broken pipe"));
     }
+    drop(source);
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
+    }
+    std::fs::remove_file(journal).unwrap();
 }
