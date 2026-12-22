@@ -1,6 +1,5 @@
-//! `/pbox-init load <dest>` receives one file or a directory tar on stdin.
-//! A named file can go inside an existing directory. An unnamed file
-//! replaces exactly the destination. Both follow a destination symlink.
+//! `/pbox-init put <dest>` receives one file or directory tar on stdin.
+//! Only Dockerfile COPY supplies a basename for a directory destination.
 //! Directory copies merge contents and keep the destination's metadata.
 //! File ownership, mode and mtime apply equally to raw and tar entries.
 
@@ -12,7 +11,7 @@ use linux_raw_sys::general::*;
 use picobox_abi::control::FileHeader;
 
 #[optimize(size)]
-pub fn load(dest: &[u8]) -> ! {
+pub fn put(dest: &[u8], basename: Option<&[u8]>) -> ! {
     let mut bytes = [0; FileHeader::LEN];
     read_exact(&mut bytes);
     let file = FileHeader::decode(bytes);
@@ -20,17 +19,12 @@ pub fn load(dest: &[u8]) -> ! {
     if !single && file.mode & S_IFMT != S_IFDIR {
         exit(0)
     }
-    let (at, file_as) = open_dest(dest, &file);
+    let (at, file_as) = open_dest(dest, single, basename);
     let mut name = [0u8; PATH_MAX + 1];
     let mut link = [0u8; PATH_MAX + 1];
     let mut data = [0u8; 1 << 16];
     loop {
         let head = if single {
-            let n = file.name_len as usize;
-            if n > PATH_MAX {
-                fail(dest, ENAMETOOLONG);
-            }
-            read_exact(&mut name[..n]);
             Head {
                 kind: FILE,
                 mode: file.mode,
@@ -152,14 +146,16 @@ fn next_entry(name: &mut [u8], link: &mut [u8], data: &mut [u8]) -> Head {
 
 /// A directory to write into and an optional replacement basename.
 /// Resolve it once before reading the contents.
-fn open_dest<'a>(dest: &'a [u8], file: &FileHeader) -> (usize, Option<&'a [u8]>) {
-    let is_dir = file.mode & S_IFMT == S_IFDIR;
-    let (dir, file_as) = match (is_dir, dest.iter().rposition(|&c| c == b'/')) {
-        (true, _) => (dest, None),
-        (false, Some(cut)) => (&dest[..cut.max(1)], Some(&dest[cut + 1..])), // the root's `/`
-        (false, None) => (&b"/"[..], Some(dest)),
+fn open_dest<'a>(
+    dest: &'a [u8],
+    single: bool,
+    basename: Option<&'a [u8]>,
+) -> (usize, Option<&'a [u8]>) {
+    let (dir, file_as) = match (single, dest.iter().rposition(|&c| c == b'/')) {
+        (false, _) => (dest, None),
+        (true, Some(cut)) => (&dest[..cut.max(1)], Some(&dest[cut + 1..])),
+        (true, None) => (&b"/"[..], Some(dest)),
     };
-    let file_as = file_as.filter(|name| !name.is_empty());
     if dir.len() > PATH_MAX {
         fail(dir, ENAMETOOLONG)
     }
@@ -169,13 +165,13 @@ fn open_dest<'a>(dest: &'a [u8], file: &FileHeader) -> (usize, Option<&'a [u8]>)
     make_dirs(dir);
     let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
     let fd = check(dir, syscall!(__NR_open, dir.as_ptr(), flags)) as usize;
-    if let Some(name) = file_as {
+    if let (Some(name), Some(base)) = (file_as, basename) {
+        if name.is_empty() {
+            return (fd, Some(base));
+        }
         let into = syscall!(__NR_openat, fd, name.as_ptr(), flags);
         if into >= 0 {
-            if file.name_len == 0 {
-                fail(dest, EISDIR);
-            }
-            return (into as usize, None);
+            return (into as usize, Some(base));
         }
     }
     (fd, file_as)

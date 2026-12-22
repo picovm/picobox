@@ -1,10 +1,10 @@
-//! `/pbox-init dump <path>` sends a FileHeader and either raw file
-//! bytes or a directory tar. `load` consumes the same stream. `read`
-//! returns only a regular file's bytes. The path itself, if a
+//! `/pbox-init get <path>` sends a FileHeader and raw file bytes or a
+//! directory tar. `put` consumes the same stream. A file-only request
+//! rejects directories before walking them. The path itself, if a
 //! symlink, is what it leads to (a COPY --from's source, a download's);
 //! symlinks under it stay symlinks. A directory is named `.`, what is in
 //! it by its names under it, and its entry comes again after them, for
-//! the times what went in changed; a file is named by its own name. /proc, /dev and
+//! the times what went in changed. /proc, /dev and
 //! /sys are skipped, and sockets left out. `changes` writes what
 //! the run changed instead, from the kernel's /proc/diff, as a layer: a
 //! name gone a whiteout (`.wh.<name>`), names from the root (docs/images.md,
@@ -33,7 +33,7 @@ const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 const D_TYPE: usize = offset_of!(linux_dirent64, d_type);
 
 struct Dump {
-    /// The end of `dump <path>`'s path in `path`, whose statx follows a
+    /// The end of `get <path>`'s path in `path`, whose statx follows a
     /// symlink; 0 for `changes`.
     top: usize,
     /// Where an entry's name starts in `path`.
@@ -63,16 +63,16 @@ struct Link {
 /// `args`: init's after its name.
 pub fn tool(args: &[*const u8]) -> ! {
     let mut args = args.iter().map(|&arg| cstr(arg));
-    let command = args.next();
-    let path = match (command, args.next(), args.next()) {
-        (Some(b"load"), Some(dest), None) => crate::load::load(dest),
-        (Some(b"dump" | b"read"), Some(path), None) => Some(path),
-        (Some(b"changes"), None, None) => None,
+    let (command, path, option) = (args.next(), args.next(), args.next());
+    match (command, path, option, args.next()) {
+        (Some(b"put"), Some(dest), name, None) => crate::put::put(dest, name),
+        (Some(b"get"), Some(_), None | Some(b"file"), None)
+        | (Some(b"changes"), None, None, None) => {}
         _ => {
-            say(&[b"usage: /pbox-init dump <path> | changes | load <dest> | read <path>\n"]);
+            say(&[b"usage: /pbox-init get <path> [file] | put <dest> [basename] | changes\n"]);
             exit(2)
         }
-    };
+    }
     let mut dump = Dump {
         top: 0,
         start: 1,
@@ -88,25 +88,18 @@ pub fn tool(args: &[*const u8]) -> ! {
         dump.top = end;
         let x = dump.statx(end);
         let kind = x.stx_mode as u32 & S_IFMT;
-        if command == Some(b"read") {
-            if kind != S_IFREG {
-                say(&[path, b": not a file\n"]);
-                exit(1)
-            }
-        } else {
-            let name =
-                if kind == S_IFREG { path.rsplit(|&c| c == b'/').next().unwrap() } else { &[] };
-            let file = picobox_abi::control::FileHeader {
-                size: x.stx_size,
-                mode: x.stx_mode.into(),
-                uid: x.stx_uid,
-                gid: x.stx_gid,
-                mtime: x.stx_mtime.tv_sec.max(0) as u64,
-                name_len: name.len() as u32,
-            };
-            dump.out.put(&file.encode());
-            dump.out.put(name);
+        if option.is_some() && kind != S_IFREG {
+            say(&[path, b": not a file\n"]);
+            exit(1)
         }
+        let file = picobox_abi::control::FileHeader {
+            size: x.stx_size,
+            mode: x.stx_mode.into(),
+            uid: x.stx_uid,
+            gid: x.stx_gid,
+            mtime: x.stx_mtime.tv_sec.max(0) as u64,
+        };
+        dump.out.put(&file.encode());
         if kind == S_IFREG {
             dump.copy(end, x.stx_size);
             dump.out.flush();
@@ -200,7 +193,7 @@ impl Dump {
     }
 
     /// The entry at `path[..end]`, and what is under it, then the entry
-    /// again for a directory (`load` sets its times after what is in it).
+    /// again for a directory (`put` sets its times after what is in it).
     fn entry(&mut self, end: usize) {
         // The kernel's own.
         if matches!(&self.path[..end], b"/proc" | b"/dev" | b"/sys") {

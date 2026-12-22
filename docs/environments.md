@@ -115,6 +115,9 @@ The client sends `Stdin::Slices` up to one frame (64 KiB total) with the
 request. A partial write or larger input uses a scoped sender that borrows
 the slices until the command returns. Only a `Stdin::Stream` reader can
 outlive the call because its source may block independently of the VM.
+Each get or put uses one exec request. A get consumes stdout chunks as
+a reader, checking the exit status even when a tar ends early. A build
+copy between VMs feeds that reader to the destination's scoped sender.
 The server reuses one buffer for EXEC, stdin and signals. It reads the
 header first, then just that message. While init feeds stdin into a pipe,
 a following signal can still pass through. Another stdin payload waits for

@@ -1,4 +1,4 @@
-//! The tar `dump` writes and `load` reads: GNU's, the format of a pulled
+//! The tar `get` writes and `put` reads: GNU's, the format of a pulled
 //! image's layers, so the host reads a build step's layer as it reads a
 //! pulled one (picobox-oci's import.rs), and its copies with the same
 //! crate. An entry is a 512-byte header,
@@ -6,7 +6,7 @@
 //! bytes comes first as an entry of its own (`LONG_NAME`, `LONG_LINK`),
 //! and a number past its field in base 256. Only what a copy or a layer
 //! needs: no owner names, no device numbers. Its functions, and init's
-//! `Dump::write` and `load`, are optimized for size: at opt-level 3, their
+//! `Dump::write` and `put`, are optimized for size: at opt-level 3, their
 //! inlined copies took init past its room (picobox-oci's `INIT_ROOM`).
 
 use core::ops::Range;

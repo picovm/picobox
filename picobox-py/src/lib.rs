@@ -26,6 +26,23 @@ fn client_error(e: io::Error) -> PyErr {
     }
 }
 
+fn read_bytes(size: usize, reader: &mut (dyn io::Read + Send)) -> PyResult<Py<PyBytes>> {
+    // A guest can forge stdout. Bound the memory zeroed on its word alone.
+    const MAX_PREALLOC: usize = 64 << 20;
+    if size > MAX_PREALLOC {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        return Python::attach(|py| Ok(PyBytes::new(py, &bytes).unbind()));
+    }
+    Python::attach(|py| {
+        PyBytes::new_with(py, size, |data| {
+            py.detach(|| reader.read_exact(data))?;
+            Ok(())
+        })
+        .map(Bound::unbind)
+    })
+}
+
 fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
     let e = match e.downcast::<io::Error>() {
         Ok(e) => return client_error(*e),
@@ -179,9 +196,8 @@ source!(
     fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<u64> {
         py.detach(|| self.0.write(path, data).map_err(transferred))
     },
-    fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
-        let bytes = py.detach(|| self.0.read(path).map_err(transferred))?;
-        Ok(PyBytes::new(py, &bytes))
+    fn read(&self, py: Python<'_>, path: &str) -> PyResult<Py<PyBytes>> {
+        py.detach(|| self.0.read_with(path, read_bytes).map_err(transferred))?
     },
     #[pyo3(signature = (argv, *, cwd=None, env=None, stdin=None, timeout=None, user=None, stat=false))]
     #[expect(clippy::too_many_arguments, reason = "Python keyword arguments")]

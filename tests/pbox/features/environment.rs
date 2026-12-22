@@ -1028,14 +1028,14 @@ fn out(s: &str, code: i32) -> (String, i32) {
     (s.to_string(), code)
 }
 
-/// `/pbox-init dump <path>`, run as a command, writes the tree whole as
+/// `/pbox-init get <path>`, run as a command, writes the tree whole as
 /// a tar (picobox-init's tar.rs), the directory `.` and what is in it by
 /// its names under it, each directory again after what is in it: modes, owners,
 /// times, hard links, symlinks, a fifo, an empty directory, a file past
 /// the dump's buffer, and a name, link and uid past what a tar header's
 /// fields hold.
 #[test]
-fn dump_writes_a_tar() {
+fn get_writes_a_directory_tar() {
     let served = Served::start("dump");
     let env = &served.env;
     let long = format!("d/sub/{}", "n".repeat(120));
@@ -1045,7 +1045,7 @@ fn dump_writes_a_tar() {
          && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
     );
     assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
-    let (tar, errors, code) = dumped(env, &["dump", "/d"]);
+    let (tar, errors, code) = dumped(env, &["get", "/d"]);
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
@@ -1108,7 +1108,7 @@ fn a_tree_goes_in_and_out_the_same() {
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
     // Reject the directory before sending any of its contents.
-    let (out, errors, code) = dumped(env, &["read", "/up"]);
+    let (out, errors, code) = dumped(env, &["get", "/up", "file"]);
     assert!(out.is_empty());
     assert_eq!(code, 1);
     assert_eq!(errors, b"/up: not a file\n");
@@ -1145,13 +1145,11 @@ fn a_large_upload() {
     let back = served.dir.join("back");
     env.download("/large", &back).unwrap();
     assert_eq!(fs::metadata(&back).unwrap().modified().unwrap(), mtime);
-    // A raw upload can carry a long non-UTF-8 basename.
+    // The host basename never needs to be a guest path.
     let unnamed = served.dir.join(OsStr::from_bytes(&[0xff; 120]));
     fs::write(&unnamed, "x").unwrap();
-    env.upload(Packed::of(&unnamed).unwrap(), "/unnamed/").unwrap();
-    let (names, _, code) = streams(env, "", &["ls", "-1", "/unnamed"], b"");
-    assert_eq!(code, 0);
-    assert_eq!(names.strip_suffix(b"\n").unwrap(), unnamed.file_name().unwrap().as_bytes());
+    env.upload(Packed::of(&unnamed).unwrap(), "/nested/file").unwrap();
+    assert_eq!(env.read("/nested/file").unwrap(), b"x");
     served.stop();
 }
 
@@ -1181,22 +1179,22 @@ fn kind(header: &tar::Header) -> char {
     }
 }
 
-/// `/pbox-init load` fails a tar cut short (EIO) rather than ending as if
+/// `/pbox-init put` fails a tar cut short (EIO) rather than ending as if
 /// it were whole, and a name past a path's 4,096 bytes, its NUL too
 /// (ENAMETOOLONG).
 #[test]
-fn load_fails_a_stream_cut_short() {
-    let served = Served::start("load-cut");
-    let load = ["/pbox-init", "load", "/up"];
+fn put_fails_a_stream_cut_short() {
+    let served = Served::start("put-cut");
+    let put = ["/pbox-init", "put", "/up"];
     let cut = (String::new(), "/pbox-init: stdin: errno 5\n".to_string(), 1);
-    let (out, err, code) = streams(&served.env, "", &load, &[b'f'; 10]);
+    let (out, err, code) = streams(&served.env, "", &put, &[b'f'; 10]);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
     let file = FileHeader { mode: libc::S_IFREG, size: 2, ..FileHeader::default() };
     let mut input = file.encode().to_vec();
     input.push(b'x');
-    let (out, err, code) = streams(&served.env, "", &load, &input);
+    let (out, err, code) = streams(&served.env, "", &put, &input);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), cut);
-    let load = ["/pbox-init", "load", "/tree"];
+    let put = ["/pbox-init", "put", "/tree"];
     let mut long = tar::Header::new_gnu();
     long.set_entry_type(tar::EntryType::GNULongName);
     long.set_size(4097);
@@ -1207,7 +1205,7 @@ fn load_fails_a_stream_cut_short() {
     input.extend([b'n'; 4097]);
     input.resize(input.len().next_multiple_of(512), 0);
     let too_long = (String::new(), "/pbox-init: stdin: errno 36\n".to_string(), 1);
-    let (out, err, code) = streams(&served.env, "", &load, &input);
+    let (out, err, code) = streams(&served.env, "", &put, &input);
     assert_eq!((String::from_utf8(out).unwrap(), err, code), too_long);
     served.stop();
 }
@@ -1237,12 +1235,12 @@ fn changes_writes_the_layer() {
     let nlink: usize = nlink.trim().parse().unwrap();
     let (tar, errors, code) = dumped(env, &["changes"]);
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&errors));
-    // /dev is the kernel's, left out of the changes, but `dump <path>`
-    // still writes a file there, by its own name.
-    let (shm, _, _) = dumped(env, &["dump", "/dev/shm/x"]);
+    // /dev is the kernel's, left out of the changes, but `get <path>`
+    // still writes a regular file there without tar framing.
+    let (shm, _, _) = dumped(env, &["get", "/dev/shm/x"]);
     let head = FileHeader::decode(shm[..FileHeader::LEN].try_into().unwrap());
-    assert_eq!(head.name_len, 1);
-    assert_eq!(shm[FileHeader::LEN], b'x');
+    assert_eq!(head.size, 2);
+    assert_eq!(&shm[FileHeader::LEN..], b"s\n");
     served.stop();
 
     // An entry its kind and path (`D` a whiteout's), and a link's first

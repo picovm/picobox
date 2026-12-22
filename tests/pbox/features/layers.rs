@@ -513,13 +513,17 @@ fn a_run_layer_matches_the_environment() {
         a.iter().filter(|line| !b.contains(line)).cloned().collect()
     };
     assert_eq!((only(&env, &new), only(&new, &env)), (vec![], vec![]));
-    // A file into a directory there, under its own name, as docker cp.
-    pbox(&["cp", &format!("{id}:/new/file"), dir.to_str().unwrap()]);
-    assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "made\n");
-    // And in: a host file into a directory there, under its own name.
-    fs::write(dir.join("back"), "in\n").unwrap();
-    pbox(&["cp", dir.join("back").to_str().unwrap(), &format!("{id}:/new")]);
-    assert_eq!(pbox(&["exec", id, "cat", "/new/back"]), "in\n");
+    // Only directory copies merge, even if a file's basename is available.
+    let local = dir.join("nested/copy");
+    let file = local.to_str().unwrap();
+    let remote = format!("{id}:/new/file");
+    assert_ne!(run(&["cp", &remote, dir.to_str().unwrap()]).0, 0);
+    assert!(!dir.join("file").exists());
+    pbox(&["cp", &remote, file]);
+    assert_eq!(fs::read_to_string(&local).unwrap(), "made\n");
+    assert_ne!(run(&["cp", file, &format!("{id}:/new")]).0, 0);
+    pbox(&["cp", file, &format!("{id}:/new/back")]);
+    assert_eq!(pbox(&["exec", id, "cat", "/new/back"]), "made\n");
     drop((copy, live, owned));
     let data = tests_common::data();
     assert_eq!(
@@ -933,13 +937,13 @@ fn a_copy_s_names_are_checked() {
     fs::write(dir.join("odd").join(std::ffi::OsStr::from_bytes(b"\xff")), b"").unwrap();
     let busybox = reference("busybox");
     let long = "n".repeat(256);
-    // And a COPY --from whose dump fails, and one whose load fails while
-    // the dump still writes: each fails the build, none hangs.
+    // And a COPY --from whose get fails, and one whose put fails while
+    // get still writes: each fails the build, none hangs.
     let cases = [
         (format!("COPY odd /{long}"), "a name past 255 bytes"),
         ("COPY odd /d/".into(), "not UTF-8"),
-        ("COPY --from=0 /nosuch /x/".into(), "dump failed"),
-        ("COPY --from=0 /bin /etc/passwd/x".into(), "load failed"),
+        ("COPY --from=0 /nosuch /x/".into(), "get failed"),
+        ("COPY --from=0 /bin /etc/passwd/x".into(), "put failed"),
     ];
     for (copy, why) in cases {
         fs::write(dir.join("Dockerfile"), format!("FROM {busybox}\nFROM {busybox}\n{copy}\n"))

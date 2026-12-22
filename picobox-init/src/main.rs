@@ -11,7 +11,7 @@
 #![no_main]
 
 mod dump;
-mod load;
+mod put;
 mod serve;
 mod spawn;
 mod sys;

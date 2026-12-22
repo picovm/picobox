@@ -792,6 +792,11 @@ with picobox.create(image) as env:
             raise AssertionError("a fifo uploaded")
         except picobox.Error as e:
             assert "fifo" in str(e), e
+    try:
+        env.upload(one, "/up")
+        raise AssertionError("uploaded into a directory")
+    except IsADirectoryError:
+        pass
     env.upload(one, "/up/one")
     env.upload(one, "/up/one")  # a file there replaced
     try:
@@ -812,6 +817,13 @@ with picobox.create(image) as env:
         env.write("/w", b"wrong")
         raise AssertionError("wrote inside a directory")
     except IsADirectoryError:
+        pass
+    env.write("/w/empty", b"")
+    assert env.read("/w/empty") == b""
+    try:
+        env.upload(os.path.join(src, "sub"), "/w/bytes")
+        raise AssertionError("directory replaced a file")
+    except NotADirectoryError:
         pass
     assert env.read("/w/bytes") == data
     assert env.read("/up/deep") == b"x"  # a symlink followed
@@ -848,20 +860,21 @@ with picobox.create(image) as env:
         raise AssertionError("downloaded a missing file")
     except FileNotFoundError:
         pass
-    env.download("/up", os.path.join(dir, "down"))
-    env.download("/up/one", os.path.join(dir, "copy"))
+    down = os.path.join(dir, "down")
+    copy = os.path.join(down, "nested", "copy")
+    env.download("/up/one", copy)
+    env.download("/up", down)
 want = "/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n/w/bytes 644 0 0\n"
 assert stat == want, stat
 assert times == [b"1000000000", b"1100000000"], times
 assert link == b"a\n", link
-down = os.path.join(dir, "down")
-assert sorted(os.listdir(down)) == ["a", "deep", "link", "one", "sub"], os.listdir(down)
+assert sorted(os.listdir(down)) == ["a", "deep", "link", "nested", "one", "sub"], os.listdir(down)
 assert open(os.path.join(down, "sub", "x")).read() == "x"
 assert os.readlink(os.path.join(down, "link")) == "a"
 assert os.stat(os.path.join(down, "sub", "x")).st_mode & 0o7777 == 0o755
 assert os.stat(os.path.join(down, "sub", "x")).st_mtime == 1000000000
 assert os.stat(os.path.join(down, "sub")).st_mode & 0o7777 == 0o750
-assert open(os.path.join(dir, "copy")).read() == "one"
+assert open(copy).read() == "one"
 print("ok")
 "#;
     let dir = scratch("files");

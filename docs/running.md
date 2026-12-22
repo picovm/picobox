@@ -179,18 +179,22 @@ builds the Python package and its extension using maturin. Put the matching
 
 ## Files in and out (`pbox cp` and transfer APIs)
 
-The client invokes `/pbox-init` directly, so transfers work without host mounts or an image's `sh`, `cat` or `tar`. The `read` command sends a regular file's bytes directly and rejects directories before walking them. The `dump` and `load` commands exchange a 32-byte metadata header followed by a regular file's optional basename and bytes, or by a GNU tar archive for a directory. A VM-to-VM copy pipes one into the other. The client sends up to 64 KiB of in-memory input with the request.
+The client invokes `/pbox-init` directly, so transfers work without host mounts or an image's `sh`, `cat` or `tar`. Both `get` and `put` use a 28-byte header with size, mtime, mode, uid and gid. A regular file carries raw bytes, a directory a GNU tar archive. The declared size lets the receiver detect truncated files. A file-only `get` rejects directories before walking them. Dockerfile `COPY` alone can pass a source basename to `put` for use inside a directory.
+
+**Name the final path in both directions.** Copying a file to a directory or a directory to a file fails. A directory merges into the destination, keeping unrelated entries. Missing parent directories are created. For example, `env.upload("main.py", "/work/main.py")` writes that file even if `/work` is new.
 
 For ordinary uploads, the client lists the source tree and streams the contents one file at a time. Keep the source stable until the transfer finishes. A read error can leave a partial copy. Build `COPY` retains the bytes it hashes so a change during cache lookup cannot alter the uploaded contents.
 
 Transfers run as ordinary `exec` requests. They wait for the current command to finish and leave the VM running. Uploads travel over stdin and enter the journal. Downloads travel over stdout and their contents stay out of the journal. An interrupted download can leave a partial local file. Transfers run as root (UID 0), so images without `/etc/passwd` are supported.
 
-- **`Env::upload(local, path)`**: copies a host file to `path` (inside it, by its own name, if `path` ends in `/` or is a directory), or a host directory's contents into `path` (creating missing parent directories). The guest's kernel resolves `path`, following its symlinks on the way. Preserves modes and mtimes; symlinks inside a directory are copied as links; host hard links are uploaded as copies; an existing file at the target is replaced, a symlink there is written through (its target made if missing, as Docker's `COPY` does), and existing directories retain their other contents.
+- **`Env::upload(local, path)`**: copies a host file to `path`, or a host directory's contents into `path` (creating missing parent directories). The guest's kernel resolves `path`, following its symlinks on the way. Preserves modes and mtimes; symlinks inside a directory are copied as links; host hard links are uploaded as copies; an existing file at the target is replaced, a symlink there is written through (its target made if missing, as Docker's `COPY` does), and existing directories retain their other contents.
 - **`Env::download(path, local)`**: copies a guest file to `local`, or a guest directory's contents into `local` (creating `local` if missing). A symlink at `path` itself is followed (`docker cp` copies the link unless given `-L`); those under it stay links. Preserves modes, mtimes, symlinks, and hard links, and rejects path traversal (`..` or writes through symlinks the tar made) outside `local`.
 - **`Env::write(path, data)`**: writes in-memory bytes to exactly `path` (root-owned, mode `0644`, host current mtime), creating missing parents and following symlinks. Empty paths and paths ending in `/` are rejected before lookup. If the path resolves to a directory, the write fails with `EISDIR`.
 - **`Env::read(path)`**: `download` into memory: a guest file's bytes, a symlink followed, as many as its size says (a `/proc` or `/sys` path is refused, as their files report size `0`: read one with the image's `cat`); a directory fails.
-- **`pbox cp <name>:<path> <dest>`**: CLI wrapper around `download`. Copies into `<dest>` under the source basename if `<dest>` is an existing directory, or copies directory contents directly when `<path>` ends in `/.` (matching `docker cp`).
-- **`pbox cp <src> <name>:<path>`**: CLI wrapper around `upload`: a file to `<path>`, or into it under its own name if a directory is there (as `docker cp`); a directory's contents into `<path>` (as `docker cp <src>/.`, where `docker cp <src>` would copy the directory itself into an existing `<path>`).
+- **`pbox cp <name>:<path> <dest>`** copies to exactly `<dest>` using `download`.
+- **`pbox cp <src> <name>:<path>`** copies to exactly `<path>` using `upload`.
+
+Python `read` fills the result bytes directly up to 64 MiB. Larger reads collect the actual contents before allocating the Python object, since a guest can forge the size on stdout. Use `download` to stream large files to disk.
 
 Devices, FIFOs, and sockets are skipped (uploads report an error naming any skipped special file after copying the rest; guest sockets are omitted from dumps). Init tool errors exit with code `1` (`/pbox-init: <path>: errno <e>` on stderr); invalid usage exits with code `2`.
 

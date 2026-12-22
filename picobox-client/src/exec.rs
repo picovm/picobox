@@ -12,6 +12,9 @@ use std::time::Instant;
 pub enum Stdin<'a> {
     Slices(&'a [&'a [u8]]),
     Stream(Box<dyn Read + Send>),
+    /// A GET feeding a PUT in another environment.
+    #[doc(hidden)]
+    Transfer(&'a mut crate::transfer::Input),
 }
 
 /// How `Env::exec` runs a command.
@@ -39,6 +42,21 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<Exited> {
+        self.run(command, options, |mut replies| {
+            while let Some(bytes) = replies.stdout(err)? {
+                out.write_all(&bytes)?;
+                out.flush()?;
+            }
+            Ok(replies.exit.take().unwrap())
+        })
+    }
+
+    pub(crate) fn run<'a, T>(
+        &self,
+        command: &Exec,
+        options: ExecOptions<'a>,
+        receive: impl FnOnce(Replies<'a>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let ExecOptions { terminal, stat, stdin: mut input, deadline, check } = options;
         if deadline.is_some_and(|at| at <= Instant::now()) {
             return Err(io::ErrorKind::TimedOut.into());
@@ -70,7 +88,8 @@ impl Env {
             wrote => wrote?,
         };
         s.set_nonblocking(false)?;
-        let receive = |s| replies(s, out, err, Waiting::new(deadline, check));
+        let receive =
+            |s| receive(Replies { s, waiting: Waiting::new(deadline, check), exit: None });
         if sent == request.len() && input.is_none() {
             return receive(s);
         }
@@ -92,6 +111,7 @@ impl Env {
                 }
             };
             match input {
+                Stdin::Transfer(reader) => forward(reader)?,
                 Stdin::Stream(mut reader) => forward(&mut reader)?,
                 Stdin::Slices(parts) => {
                     for mut part in parts.iter().copied() {
@@ -116,39 +136,40 @@ impl Env {
     }
 }
 
-/// A command's replies on `s`, its output to `out` and its errors to `err`
-/// as they come, until its exit code, journal index, and count, if any;
-/// an error if `waiting` ends first.
-fn replies(
+pub(crate) struct Replies<'a> {
     s: UnixStream,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    mut waiting: Waiting,
-) -> io::Result<Exited> {
-    // Unblock a scoped sender before joining it, even if an output writer panics.
-    struct Connection(UnixStream);
-    impl Drop for Connection {
-        fn drop(&mut self) {
-            let _ = self.0.shutdown(std::net::Shutdown::Both);
-        }
+    waiting: Waiting<'a>,
+    pub exit: Option<Exited>,
+}
+
+// Unblock a scoped sender before joining it, even if an output writer panics.
+impl Drop for Replies<'_> {
+    fn drop(&mut self) {
+        let _ = self.s.shutdown(std::net::Shutdown::Both);
     }
-    let s = &mut Connection(s).0;
-    loop {
-        waiting.readable(s.as_raw_fd())?;
-        // Of kind UnexpectedEof, as the environment's end is.
-        let ended = || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
-        let (kind, payload) = read_message(s).map_err(|_| ended())?;
-        let to: &mut dyn Write = match kind {
-            reply::EXITED => {
-                return protocol::read_exited(&payload).ok_or_else(ended);
+}
+
+impl Replies<'_> {
+    pub fn stdout(&mut self, err: &mut dyn Write) -> io::Result<Option<Vec<u8>>> {
+        while self.exit.is_none() {
+            self.waiting.readable(self.s.as_raw_fd())?;
+            let ended =
+                || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
+            let (kind, payload) = read_message(&mut self.s).map_err(|_| ended())?;
+            match kind {
+                reply::EXITED => {
+                    self.exit = Some(protocol::read_exited(&payload).ok_or_else(ended)?);
+                }
+                reply::FROZEN => {
+                    return Err(io::Error::other(String::from_utf8_lossy(&payload).into_owned()));
+                }
+                reply::STDERR => {
+                    err.write_all(&payload)?;
+                    err.flush()?;
+                }
+                _ => return Ok(Some(payload)),
             }
-            reply::FROZEN => {
-                return Err(io::Error::other(String::from_utf8_lossy(&payload).into_owned()));
-            }
-            reply::STDERR => err,
-            _ => out,
-        };
-        to.write_all(&payload)?;
-        to.flush()?;
+        }
+        Ok(None)
     }
 }

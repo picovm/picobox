@@ -35,7 +35,7 @@ struct Waiting<'a> {
 }
 
 /// Run while waiting (for a Python signal, say); its error ends the wait.
-pub type Check<'a> = &'a mut dyn FnMut() -> io::Result<()>;
+pub type Check<'a> = &'a mut (dyn FnMut() -> io::Result<()> + Send);
 
 impl<'a> Waiting<'a> {
     fn new(deadline: Option<Instant>, check: Option<Check<'a>>) -> Waiting<'a> {

@@ -1,7 +1,7 @@
-//! Init's load and dump share one stream (FileHeader, then a file or
+//! Init's put and get share one stream (FileHeader, then a file or
 //! a directory tar). copy_to pipes them together. The guest needs no
 //! image tools. All input travels through exec so replay sees it too.
-//! read omits metadata and changes always emits an OCI layer tar.
+//! The changes tool always emits an OCI layer tar.
 
 use super::{Env, ExecOptions, Exited, Stdin};
 use crate::Exec;
@@ -9,7 +9,7 @@ use picobox_abi::control::{FileHeader, MOST_STDIN};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -21,14 +21,11 @@ impl Env {
     /// layer's tar of each entry it changed and a whiteout for each name
     /// gone, to `out`.
     pub fn changed(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
-        self.tool("", &["changes"], None, out).map(drop)
+        self.tool(command("", "changes", &[]), None, out).map(drop)
     }
 
-    /// The host's `local` into the environment at `path`, owned by root
-    /// (`pack`, then `load`: the kernel resolves `path`, through the
-    /// environment's symlinks): a directory's contents into the directory
-    /// `path`, made if missing; a file as the file `path`, or inside it by
-    /// `local`'s own name if `path` is a directory or ends in `/`.
+    /// Copy to exactly `path`, following guest symlinks and merging
+    /// directories. Only Dockerfile COPY can supply a fallback basename.
     /// Modes and mtimes are the host's; a hard link arrives as a copy; a
     /// device, fifo or socket is skipped, an error naming it once the rest
     /// is in. The journal's index after it.
@@ -38,38 +35,38 @@ impl Env {
             none_skipped(&skipped)?;
         }
         if let [Entry { name, mode, mtime, content }] = entries.as_slice() {
-            let name = name.as_os_str().as_bytes();
-            let head = |size| file_header(*mode, *mtime, size, name);
+            let head = |size| file_header(*mode, *mtime, size);
             // Even an empty directory has two entries.
             let source = match content {
-                Content::Bytes(bytes) => {
+                Content::BuildFile(bytes) => {
                     let header = head(bytes.len() as u64);
-                    return self.load(path, Stdin::Slices(&[&header, name, bytes]));
+                    let name = name.to_str().ok_or("invalid COPY basename")?;
+                    return self.put(&[path, name], Stdin::Slices(&[&header, bytes]));
                 }
                 Content::File(source) => source,
                 _ => return Err("source changed during upload".into()),
             };
+            file_dest(path)?;
             let (mut file, size) = open_source(source)?;
             let header = head(size);
-            if size <= (MOST_STDIN - header.len() - name.len()) as u64 {
+            if size <= (MOST_STDIN - header.len()) as u64 {
                 let mut data = vec![0; size as usize];
                 file.read_exact(&mut data)?;
-                return self.load(path, Stdin::Slices(&[&header, name, &data]));
+                return self.put(&[path], Stdin::Slices(&[&header, &data]));
             }
-            let prefix = [&header[..], name].concat();
-            let stream = io::Cursor::new(prefix).chain(file.take(size));
-            return self.load(path, Stdin::Stream(Box::new(stream)));
+            let stream = io::Cursor::new(header).chain(file.take(size));
+            return self.put(&[path], Stdin::Stream(Box::new(stream)));
         }
         let (tar, mut out) = io::pipe()?;
         // Made as it is sent, so no second copy of the files is held. A
-        // `load` that fails stops reading, which ends this thread.
+        // `put` that fails stops reading, which ends this thread.
         let made = std::thread::Builder::new().spawn(move || {
             let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
             out.write_all(&tree.encode())?;
             write_tar(&entries, true, out)
         })?;
-        let at = self.load(path, Stdin::Stream(Box::new(tar)));
-        // `load` may exit before it has read the tar's last block. Any
+        let at = self.put(&[path], Stdin::Stream(Box::new(tar)));
+        // `put` may exit before it has read the tar's last block. Any
         // other error left the tar short, though the crate still ends it.
         match made.join().unwrap() {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
@@ -80,90 +77,122 @@ impl Env {
         Ok(at)
     }
 
-    /// `path` here (followed, if a symlink) into `other` at `dest`, as
-    /// `upload` puts a host's there, a file by `path`'s last name; owners,
-    /// modes, times and hard links as they are here, devices and fifos left
-    /// out (init's `dump` here into its `load` there). `other`'s journal
-    /// index after it.
+    /// Dockerfile COPY --from preserves owners, modes, times and hard
+    /// links, using the source basename if the target is a directory.
     pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
-        self.dumped(path, |input| other.load(dest, Stdin::Stream(Box::new(input))))
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap();
+        self.get(&[path], |input| other.put(&[dest, name], Stdin::Transfer(input)))
     }
 
-    /// The environment's `path` copied out to the host's `local` (`dump
+    /// The environment's `path` copied out to the host's `local` (`get
     /// <path>`, then `receive`): a file as the file `local`, a directory's
     /// contents into the directory `local`, made if missing.
     pub fn download(&self, path: &str, local: &Path) -> Result<(), Box<dyn Error>> {
-        self.dumped(path, |input| receive(input, local))
+        self.get(&[path], |input| receive(input, local))
     }
 
     /// Replace exactly `path`, following symlinks. Root-owned, mode
     /// 0644 and the current host mtime. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
-        if path.is_empty() || path.ends_with('/') {
-            return Err(format!("{path}: names no file").into());
-        }
+        file_dest(path)?;
         let mtime = UNIX_EPOCH.elapsed().map_or(0, |since| since.as_secs());
-        let head = file_header(0o644, mtime, data.len() as u64, &[]);
-        self.load(path, Stdin::Slices(&[&head, data]))
+        let head = file_header(0o644, mtime, data.len() as u64);
+        self.put(&[path], Stdin::Slices(&[&head, data]))
     }
 
     /// Read a regular file by its reported size, following symlinks.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+        self.read_with(path, |_, reader| {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })?
+    }
+
+    /// Let a binding fill its own output buffer. The size is reported by
+    /// the guest, so avoid unbounded allocation before receiving the bytes.
+    pub fn read_with<T>(
+        &self,
+        path: &str,
+        read: impl FnOnce(usize, &mut (dyn Read + Send)) -> T,
+    ) -> Result<T, Box<dyn Error>> {
         // The kernel's files say no size: refused, not read as empty.
         if ["/proc/", "/sys/"].iter().any(|kernel| path.starts_with(kernel)) {
             return Err(format!("{path}: the kernel's, read it with the image's cat").into());
         }
-        let mut out = Vec::new();
-        self.tool("0", &["read", path], None, &mut out)?;
-        Ok(out)
-    }
-
-    /// Use the numeric uid even in images without /etc/passwd.
-    fn load(&self, path: &str, input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
-        self.tool("0", &["load", path], Some(input), &mut io::sink())
-    }
-
-    /// Read init's output as it arrives.
-    fn dumped<T: Send>(
-        &self,
-        path: &str,
-        read: impl FnOnce(io::PipeReader) -> Result<T, Box<dyn Error>> + Send,
-    ) -> Result<T, Box<dyn Error>> {
-        let (input, mut out) = io::pipe()?;
-        std::thread::scope(|s| {
-            let reading = s.spawn(|| read(input).map_err(|e| e.to_string()));
-            let ran = self.tool("0", &["dump", path], None, &mut out);
-            drop(out);
-            match (ran, reading.join().unwrap()) {
-                // A failure on either end can interrupt the other.
-                (Err(e), Err(why)) if !e.is::<Failed>() => Err(why.into()),
-                (ran, read) => {
-                    ran?;
-                    Ok(read?)
-                }
+        self.get(&[path, "file"], |input| {
+            let head = read_header(input)?;
+            let mut file = input.take(head.size);
+            let result = read(head.size as usize, &mut file);
+            if file.limit() != 0 || input.read(&mut [0])? != 0 {
+                return Err("read size mismatch".into());
             }
+            Ok(result)
         })
     }
 
-    /// Init's tool `args` as `user`, `stdin` its input,
+    /// Use the numeric uid even in images without /etc/passwd.
+    fn put(&self, args: &[&str], input: Stdin<'_>) -> Result<u64, Box<dyn Error>> {
+        self.tool(command("0", "put", args), Some(input), &mut io::sink())
+    }
+
+    fn get<T>(
+        &self,
+        args: &[&str],
+        read: impl FnOnce(&mut Input) -> Result<T, Box<dyn Error>>,
+    ) -> Result<T, Box<dyn Error>> {
+        let replies = self.run(&command("0", "get", args), ExecOptions::default(), Ok)?;
+        let mut input = Input { replies, chunk: io::Cursor::default(), err: Vec::new() };
+        let result = read(&mut input);
+        // A tar reader can stop before the last padding. Still wait for exit.
+        if result.is_ok() {
+            while input.replies.stdout(&mut input.err)?.is_some() {}
+        }
+        if let Some(Exited { code, .. }) = input.replies.exit
+            && code != 0
+        {
+            return Err(failed("get", code, &input.err).into());
+        }
+        result
+    }
+
+    /// Init's tool with `stdin` as input,
     /// to `out`: the journal's index after it.
     fn tool(
         &self,
-        user: &str,
-        args: &[&str],
+        command: Exec,
         stdin: Option<Stdin<'_>>,
         out: &mut dyn Write,
     ) -> Result<u64, Box<dyn Error>> {
-        let init = format!("/{}", picobox_abi::INIT_NAME);
-        let argv: Vec<String> =
-            [init].into_iter().chain(args.iter().map(|s| s.to_string())).collect();
-        let command = Exec { cwd: "/".into(), user: user.into(), argv, env: Vec::new() };
         let mut err = Vec::new();
         let options = ExecOptions { stdin, ..ExecOptions::default() };
         match self.exec(&command, options, out, &mut err)? {
             Exited { code: 0, index, .. } => Ok(index),
-            Exited { code, .. } => Err(failed(args[0], code, &err).into()),
+            Exited { code, .. } => Err(failed(&command.argv[1], code, &err).into()),
         }
+    }
+}
+
+fn command(user: &str, tool: &str, args: &[&str]) -> Exec {
+    let init = format!("/{}", picobox_abi::INIT_NAME);
+    let argv = [init, tool.into()].into_iter().chain(args.iter().map(|s| s.to_string())).collect();
+    Exec { cwd: "/".into(), user: user.into(), argv, env: Vec::new() }
+}
+
+/// The stdout of a running GET, consumed one exec message at a time.
+pub struct Input {
+    replies: crate::exec::Replies<'static>,
+    chunk: io::Cursor<Vec<u8>>,
+    err: Vec<u8>,
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.chunk.fill_buf()?.is_empty() {
+            let Some(bytes) = self.replies.stdout(&mut self.err)? else { return Ok(0) };
+            self.chunk = io::Cursor::new(bytes);
+        }
+        self.chunk.read(buf)
     }
 }
 
@@ -192,10 +221,16 @@ fn failed(tool: &str, code: i32, stderr: &[u8]) -> Failed {
     Failed { why: format!("{tool} failed ({code}): {said}"), errno }
 }
 
-fn file_header(mode: u32, mtime: u64, size: u64, name: &[u8]) -> [u8; FileHeader::LEN] {
+fn file_dest(path: &str) -> Result<(), Box<dyn Error>> {
+    if path.is_empty() || path.ends_with('/') {
+        return Err(format!("{path}: names no file").into());
+    }
+    Ok(())
+}
+
+fn file_header(mode: u32, mtime: u64, size: u64) -> [u8; FileHeader::LEN] {
     let mode = mode | libc::S_IFREG;
-    let name_len = name.len() as u32;
-    FileHeader { mode, mtime, size, name_len, ..FileHeader::default() }.encode()
+    FileHeader { mode, mtime, size, ..FileHeader::default() }.encode()
 }
 
 /// A header of `kind`, `mode` and `mtime`, owned by root.
@@ -217,7 +252,7 @@ struct Entry {
 
 enum Content {
     File(PathBuf),
-    Bytes(Vec<u8>),
+    BuildFile(Vec<u8>),
     Symlink(PathBuf),
     Directory,
 }
@@ -245,7 +280,7 @@ fn write_tar(entries: &[Entry], with_mtimes: bool, out: impl Write) -> io::Resul
             Content::Symlink(target) => {
                 tar.append_link(&mut head(EntryType::Symlink, 0), name, target)?;
             }
-            Content::Bytes(bytes) => {
+            Content::BuildFile(bytes) => {
                 let mut file = head(EntryType::Regular, bytes.len() as u64);
                 tar.append_data(&mut file, name, &bytes[..])?;
             }
@@ -291,7 +326,7 @@ impl Packed {
                 let (mut file, _) = open_source(path)?;
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)?;
-                entry.content = Content::Bytes(bytes);
+                entry.content = Content::BuildFile(bytes);
             }
         }
         write_tar(&packed.entries, false, key)?;
@@ -334,17 +369,20 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
     Err(format!("skipped, not a file, directory or symlink: {}", skipped.join(", ")).into())
 }
 
-/// The host chooses the destination, ignoring the guest basename.
-fn receive(mut input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
+fn read_header(input: &mut impl Read) -> io::Result<FileHeader> {
     let mut bytes = [0; FileHeader::LEN];
     input.read_exact(&mut bytes)?;
-    let head = FileHeader::decode(bytes);
+    Ok(FileHeader::decode(bytes))
+}
+
+fn receive(mut input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
+    let head = read_header(&mut input)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
     if head.mode & libc::S_IFMT != libc::S_IFREG {
         return unpack(input, dest);
     }
-    let mut name = [0; libc::PATH_MAX as usize];
-    let name = name.get_mut(..head.name_len as usize).ok_or("file name too long")?;
-    input.read_exact(name)?;
     let target = place(dest, Path::new(""))?;
     save(&target, input, head.mode, head.mtime, head.size)
 }
@@ -440,7 +478,7 @@ fn place(base: &Path, name: &Path) -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
-/// `unpack` of fixtures, tars as `dump <path>` writes them.
+/// `unpack` of fixtures, tars as `get <path>` writes them.
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,22 +5,14 @@ use picobox::{Env, Packed};
 use std::error::Error;
 use std::path::Path;
 
-/// `pbox cp <name>:<path> <dest>`: the environment's `path` copied out
-/// (`Env::download`). As docker cp: into a directory there under the
-/// path's name, but a `dir/.`'s contents into it. `pbox cp <src>
-/// <name>:<path>`: the host's `src` copied in (`Env::upload`): a file to
-/// `path`, or into it if a directory there; a directory's contents into
-/// `path`, as docker cp's `dir/.`.
+/// Both directions use the final destination path.
 pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Error>> {
-    let Some((env, path)) = from.split_once(':') else {
-        let Some((env, path)) = dest.split_once(':') else { usage() };
-        return Env::open(data, env)?.upload(Packed::of(Path::new(from))?, path).map(drop);
-    };
-    let file_name = Path::new(path).file_name().unwrap_or_default();
-    let dest = Path::new(dest);
-    let into = dest.is_dir() && !path.ends_with("/.");
-    let dest = if into { dest.join(file_name) } else { dest.to_owned() };
-    Env::open(data, env)?.download(path, &dest)
+    if let Some((env, path)) = from.split_once(':') {
+        return Env::open(data, env)?.download(path, Path::new(dest));
+    }
+    let Some((env, path)) = dest.split_once(':') else { usage() };
+    Env::open(data, env)?.upload(Packed::of(Path::new(from))?, path)?;
+    Ok(())
 }
 
 /// `pbox ps`: the environments and snapshots there are
