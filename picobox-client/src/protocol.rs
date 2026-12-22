@@ -58,11 +58,10 @@ impl Exec {
         Ok(())
     }
 
-    /// Its EXEC: `flags` (idle init's `BACKGROUND`, a command's
-    /// `TERMINAL` and `COUNTED`, or 0), then the command. A client's ask
-    /// on the API socket too, which the server puts through to init,
-    /// `COUNTED` taken off, as it does the STDIN messages after it (at most
-    /// `MOST_STDIN` bytes each, an empty one last).
+    /// Its EXEC: flags (`TERMINAL`, `COUNTED`, both or neither), then the
+    /// command. The server forwards this request from the API socket to
+    /// init with `COUNTED` removed, followed by the STDIN messages (at
+    /// most `MOST_STDIN` bytes each, an empty one last).
     pub fn message(&self, flags: u8) -> Vec<u8> {
         let Exec { cwd, user, argv, env } = self;
         control::Command::message(flags, cwd, user, argv, env)

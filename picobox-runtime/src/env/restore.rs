@@ -45,7 +45,7 @@ impl Saved<'_> {
         // There, read or not: its branches' journals point at it.
         fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?;
         let live_image = |header: &Header| {
-            if !header.run.serve {
+            if !header.run.exec.argv.is_empty() {
                 return Err("not a live environment's journal".into());
             }
             store::local_image(data, &header.image)

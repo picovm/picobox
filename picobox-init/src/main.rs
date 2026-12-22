@@ -77,7 +77,7 @@ extern "C" fn main(sp: *const usize) -> ! {
     let len = payload_len(&head);
     read_exact(&mut memory.entry[..len]);
     let entry = Command::read(&memory.entry[..len]).unwrap();
-    let background = entry.flags & BACKGROUND != 0;
+    let background = entry.argc == 0;
     // A foreground entrypoint's variables after its arguments, in `argv`.
     let (argv, envp) = if background {
         (&mut memory.argv[..], &mut memory.base_env[..])

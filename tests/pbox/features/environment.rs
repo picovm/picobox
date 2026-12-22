@@ -4,7 +4,6 @@
 
 use picobox::{Env, Exec, ExecOptions, Exited, Packed, Source, Stdin};
 use picobox_abi::control::{EXEC, FLAGS, HEAD, STDIN, head, payload_len};
-use picobox_runtime::BootConfig;
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Endpoint;
 use picobox_runtime::journal::{self, Header};
@@ -915,10 +914,7 @@ impl Served {
         let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("run")).unwrap();
-        let header = Header {
-            image: reference(image),
-            run: BootConfig { serve: true, ..test_run(&[], &[&PATH], "/") },
-        };
+        let header = Header { image: reference(image), run: test_run(&[], &[&PATH], "/") };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
 

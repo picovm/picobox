@@ -183,10 +183,11 @@ module, which init and the host both use).
 
 ### Startup
 
-The host's first message on `CONTROL` is the entrypoint `EXEC`, carrying flags
-(`BACKGROUND` for `pbox create`), command, resolved environment variables,
-working directory, and user (`USER` or `--user`; empty means root). The
-host writes it with `control::Command::message`. Both init and the journal
+The first message on `CONTROL` is an `EXEC` with flags set to zero, the
+command, resolved environment variables, working directory and user (`USER`
+or `--user`, empty for root). An empty argument list starts init as a command
+server (`pbox create`). The host writes the message with
+`control::Command::message`. Both init and the journal
 reader use `control::Command::read` to read the flags, argument and environment
 counts, and the remaining bytes as a borrowed slice.
 

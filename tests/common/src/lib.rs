@@ -268,7 +268,6 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> BootConfig {
         exec: Exec { cwd: cwd.into(), user: String::new(), argv: strings(cmd), env: strings(env) },
         boot_time_ns: EARLIEST,
         ram: picobox_runtime::RAM_SIZE,
-        serve: false,
     }
 }
 

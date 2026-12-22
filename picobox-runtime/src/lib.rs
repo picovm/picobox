@@ -64,7 +64,7 @@ pub const RAM_SIZE: u64 = 2 << 30;
 // RAM is whole 2 MiB pages, the host's unit of it (`-m` is rounded up to one too).
 const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
 
-/// What a VM runs: a command, as `docker run` gives it.
+/// An empty argument list starts init as a command server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BootConfig {
     /// The command; its directory is made if missing, and its user is
@@ -74,17 +74,13 @@ pub struct BootConfig {
     pub boot_time_ns: u64,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
-    /// Serve commands on CONTROL using the initial EXEC's defaults.
-    /// Otherwise init becomes the supplied program.
-    pub serve: bool,
 }
 
 impl BootConfig {
     /// The boot block that starts this run, the kernel logging as `console`
     /// says.
     pub fn boot_block(&self, console: bool) -> Vec<u8> {
-        let flags = if self.serve { control::BACKGROUND } else { 0 };
-        let entry = self.exec.message(flags);
+        let entry = self.exec.message(0);
         let head = Boot { boot_time_ns: self.boot_time_ns, console, ram: self.ram };
         boot_block(head, &entry)
     }

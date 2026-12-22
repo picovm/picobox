@@ -12,10 +12,9 @@ pub const HEAD: usize = 5;
 
 /// A command (`Command`). The first
 /// is the entrypoint, whose variables and user every later command's
-/// default to; a later one's stdin comes in STDIN.
+/// default to. With no arguments, the first starts a command server.
+/// A later command receives stdin in STDIN.
 pub const EXEC: u8 = b'x';
-/// Start init as a command server. The first EXEC supplies only defaults.
-pub const BACKGROUND: u8 = 1;
 /// A later command's flag: on a pseudo-terminal, its stdio and controlling
 /// terminal. The top bit is taken too, by the API socket's EXECs
 /// (picobox-client's `COUNTED`), and never reaches init.

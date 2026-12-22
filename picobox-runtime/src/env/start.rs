@@ -67,11 +67,10 @@ pub type Started<F> = Result<(PathBuf, F), Box<dyn Error>>;
 pub fn run(
     data: &Path,
     image: Image,
-    mut header: Header,
+    header: Header,
     opts: EnvConfig,
     owner: Option<OwnedFd>,
 ) -> Started<impl FnOnce()> {
-    header.run.serve = true;
     let name = opts.name.map_or_else(random_name, Ok)?;
     // `pbox create` prints the name as a line, read back trimmed (`$(...)`)
     // and empty for a failed start.

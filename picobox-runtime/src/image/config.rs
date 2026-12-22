@@ -42,7 +42,7 @@ impl Config {
     pub fn exec(self, argv: Vec<String>) -> BootConfig {
         let Config { env, cwd, user, created, .. } = self;
         let exec = Exec { cwd, user, argv, env };
-        BootConfig { exec, boot_time_ns: created, ram: RAM_SIZE, serve: false }
+        BootConfig { exec, boot_time_ns: created, ram: RAM_SIZE }
     }
 }
 

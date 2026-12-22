@@ -181,13 +181,8 @@ pub(crate) fn boot_header(frame: &[u8]) -> Option<Header> {
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let (boot, control) = read_boot(&bytes[nul + 1..]);
     let entry = control::Command::read(&control[control::HEAD..]).unwrap();
-    let serve = entry.flags & control::BACKGROUND != 0;
-    let run = BootConfig {
-        exec: entrypoint(entry),
-        boot_time_ns: boot.boot_time_ns,
-        ram: boot.ram,
-        serve,
-    };
+    let run =
+        BootConfig { exec: entrypoint(entry), boot_time_ns: boot.boot_time_ns, ram: boot.ram };
     Some(Header { image: String::from_utf8(bytes[..nul].to_vec()).unwrap(), run })
 }
 
@@ -346,7 +341,7 @@ mod tests {
             argv: vec!["sh".into()],
             env: vec!["A=b".into()],
         };
-        let run = BootConfig { exec, boot_time_ns: 7, ram: 1 << 30, serve: true };
+        let run = BootConfig { exec, boot_time_ns: 7, ram: 1 << 30 };
         Header { image: "ab".into(), run }
     }
 
