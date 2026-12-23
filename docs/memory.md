@@ -38,7 +38,7 @@ Every RAM frame is in one of three states: **untouched** (between the two ends i
 
 Reference counts are 32-bit (storing `holders - 1`, so a fresh zeroed slot means 1 holder), avoiding 16-bit wraparound when a page is mapped more than 65,536 times.
 
-**Allocation-free hot paths**: Frequent syscalls (file/pipe/`/dev/null` I/O, `stat`/`statx` on live vnodes, futex waits, `select`, host socket `poll`, `mprotect`) and normal page faults avoid heap allocation by using pre-sized tables, stack buffers, or in-place user memory borrows.
+**Allocation-free hot paths**: Frequent syscalls (file/pipe/`/dev/null` I/O, `stat`/`statx` on live vnodes, futex waits within existing vector capacity, `select`, host socket `poll`, `mprotect`) and normal page faults avoid heap allocation by using pre-sized tables, stack buffers, or in-place user memory borrows.
 
 ### Out-of-memory behavior
 
@@ -129,7 +129,7 @@ Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall'
 
 - **`fork`**: walks the parent's page tables once, copying a leaf table at a time, marking private writable pages read-only in both processes (shared mappings remain writable) with a single TLB flush. Write faults copy shared pages or upgrade sole-owner pages in place.
 - **`mmap` and VMA merging**: places unfixed mappings top-down below the 8 MiB stack (ending at `0x7fff_ffff_f000`). Supports `MAP_FIXED` and `MAP_FIXED_NOREPLACE` (`EEXIST` on overlap); hints without either are ignored, and `MAP_32BIT` is logged and ignored. Adjacent compatible private anonymous VMAs (excluding the stack) are merged on `mmap` and `mprotect` (`mm::can_join`). `PROT_NONE` retains the frame in a non-present PTE so both user and kernel accesses fault.
-- **`mremap`**: supports `MREMAP_MAYMOVE` (other flags return `EINVAL`, logged), shrinking, growing in place, or moving PTEs leaf-table-by-leaf-table to a new range.
+- **`mremap`**: supports `MREMAP_MAYMOVE` (other flags return `EINVAL`, logged), shrinking, growing in place, or moving PTEs leaf-table-by-leaf-table to a new range. Growth preserves the file offset limit checked by `mmap`.
 - **Fast page-table walks**: `fork`, `munmap`, `mprotect`, `mremap`, and address-space teardown skip absent upper tables and scan leaf tables in 8-entry (cache-line) chunks via bitwise OR. TLB entries are invalidated only when present; ranges over 32 pages (`FLUSH_ALL_PAST`) flush the whole TLB once (kernel entries are global and unaffected). PTEs are created with Accessed and Dirty bits pre-set to avoid hardware page-walk updates.
 - **`madvise` and `mincore`**: `madvise(MADV_DONTNEED)` and `MADV_FREE` drop private mapping pages so they re-fault as zero or file data. `mincore` checks residency per VMA (returning `ENOMEM` across unmapped gaps and validating the output vector up front for `EFAULT`).
 

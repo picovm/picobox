@@ -582,6 +582,10 @@ pub fn run() -> u64 {
         p as *mut u8
     };
     let (rw, ro) = (PROT_READ | PROT_WRITE, PROT_READ);
+    // Growth must keep file offsets in the same range as mmap.
+    let last = page(MAP_SHARED, ro, (1 << 51) - 2);
+    let end = guest::syscall6(__NR_mremap, last as u64, 4096, 8192, may, 0, 0);
+    guest::println!("grow past maximum file offset: {}", end as i64);
     let ends = |p: *mut u8| unsafe { (p.read(), p.add(4095).read()) };
     let mut seen = [(0, 0); 4];
     // read and pread into private and shared mappings, of a page they

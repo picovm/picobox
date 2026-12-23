@@ -243,9 +243,6 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     }
     let anonymous = flags & MAP_ANONYMOUS != 0;
     let shared = flags & MAP_SHARED != 0;
-    // A file's mapping must end by the largest file's end (Linux's
-    // MAX_LFS_FILESIZE).
-    let past_files = off.checked_add(len).is_none_or(|end| end > i64::MAX as u64);
     // Anonymous memory's offset is ignored, as on Linux.
     let map = match (anonymous, shared) {
         (true, false) => Map::Anon,
@@ -258,7 +255,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
             vnode.borrow_mut().stat.size = TASK_SIZE_MAX;
             Map::Shared { vnode, offset: 0, may_write: true }
         }
-        (false, _) if past_files => return Err(EOVERFLOW),
+        (false, _) if !file_range_fits(off, len) => return Err(EOVERFLOW),
         (false, false) => {
             let (vnode, _) = crate::file::mappable(fd)?;
             Map::private(vnode, off)
@@ -311,6 +308,11 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     if new_len <= old_len {
         mm.unmap(old + new_len, old_end);
         return Ok(old);
+    }
+    if let Map::Shared { offset, .. } | Map::Private { offset, .. } = &vma.map
+        && !file_range_fits(*offset + (old - vma.start), new_len)
+    {
+        return Err(EOVERFLOW);
     }
     if vma.end == old_end && mm.is_free(old_end, old + new_len) {
         mm.vmas[at].end = old + new_len;
@@ -393,6 +395,10 @@ pub fn set_brk(end: u64) {
     let mm = process().mm();
     mm.start_brk = end.next_multiple_of(PAGE_SIZE);
     mm.brk = mm.start_brk;
+}
+
+fn file_range_fits(offset: u64, len: u64) -> bool {
+    offset.checked_add(len).is_some_and(|end| end <= i64::MAX as u64)
 }
 
 /// The end of [addr, addr + len) in whole pages; `addr` must start one,

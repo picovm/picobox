@@ -50,6 +50,7 @@ a file mapping across page tables: [10, 11, 1, 18], every page as written: true
 image file, shared: Ok("Jello")
 cut and grown, mapped: 0
 unlinked, written, unmapped
+grow past maximum file offset: -75
 read into a mapping of the file: 4096 4096 4096 4096, the pages [(2, 2), (3, 3), (3, 3), (1, 1)]
 write from a mapping of the file: 4096 4096 4096 4096, the file [0, 3, 3, 0, 0]
 splice with its offset in a mapping of the file: 8 [0, 0, 0, 0, 0, 0, 0, 0], at 8
