@@ -1188,7 +1188,7 @@ fn kind(header: &tar::Header) -> char {
     }
 }
 
-/// The writer yields while init feeds its pipe. A job logging in those
+/// The uploader yields between chunks. A job logging in those
 /// gaps must not contribute to the PUT diagnostic or to the layer tar.
 #[test]
 fn background_logs_stay_out_of_put_and_layer_export() {
@@ -1217,6 +1217,7 @@ fn background_logs_stay_out_of_put_and_layer_export() {
 fn put_fails_a_stream_cut_short() {
     let served = Served::start("put-cut");
     // Reopening the private reply channel would send unframed bytes to init's host.
+    assert!(served.env.write("/proc/self/fd/0", b"lost").is_err());
     assert!(served.env.write("/proc/self/fd/2", b"").is_err());
     assert!(served.env.write("/dev/stdout", b"lost").is_err());
     let put = PUT | Format::Copy as u8;
@@ -1238,6 +1239,9 @@ fn put_fails_a_stream_cut_short() {
     input.resize(input.len().next_multiple_of(512), 0);
     let too_long = (Vec::new(), diagnostic(libc::ENAMETOOLONG, b"stdin"), 1);
     assert_eq!(transfer(&served, put, "/tree", &input), too_long);
+    // The rejected entry's bytes must not become the next command.
+    served.env.write("/next", b"ok").unwrap();
+    assert_eq!(served.env.read("/next").unwrap(), b"ok");
     served.stop();
 }
 

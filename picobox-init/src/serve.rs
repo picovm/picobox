@@ -61,12 +61,15 @@ fn reap(running: &mut Option<Child>) {
             // sent first.
             end_input(&mut command);
             end_terminal(&mut command);
-            let code = match status & 0x7f {
-                0 => (status >> 8) & 0xff,
-                sig => 128 + sig,
-            };
-            exited(code);
+            exited(exit_code(status));
         }
+    }
+}
+
+fn exit_code(status: u32) -> u32 {
+    match status & 0x7f {
+        0 => (status >> 8) & 0xff,
+        sig => 128 + sig,
     }
 }
 
@@ -152,7 +155,10 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
         return exited(126);
     };
     if flags & (GET | PUT) != 0 {
-        return transfer(flags, &memory.argv[..argc], &memory.entry_user);
+        if flags & PUT != 0 && (argc == 0 || flags & EMPTY_STDIN != 0) {
+            return exited(126);
+        }
+        return transfer(memory, flags, argc);
     }
     // Its user, if it names one, else the entrypoint's.
     let user = if user.is_empty() {
@@ -187,40 +193,23 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     if let Some(fd) = theirs {
         close(fd);
     }
-    Child::new(pid, stdin, master, flags)
-}
-
-impl Child {
-    fn new(pid: isize, stdin: Option<usize>, master: Option<usize>, flags: u8) -> Option<Self> {
-        let mut command = Child { pid, stdin, feeding: 0..0, master };
-        if command.pid < 0 || flags & EMPTY_STDIN != 0 {
-            end_input(&mut command);
-        }
-        if command.pid < 0 {
-            end_terminal(&mut command);
-            return exited(126);
-        }
-        Some(command)
+    let mut command = Child { pid, stdin, feeding: 0..0, master };
+    if pid < 0 || flags & EMPTY_STDIN != 0 {
+        end_input(&mut command);
     }
+    if pid < 0 {
+        end_terminal(&mut command);
+        return exited(126);
+    }
+    Some(command)
 }
 
-/// File children never exec. Both reply on a dup of CONTROL.
-/// PUT takes its stdin pipe in place of fd 0 and closes the writer
-/// so it sees EOF on a short transfer.
-fn transfer(flags: u8, args: &[usize], user: &crate::user::User) -> Option<Child> {
-    let pipe = if flags & GET == 0 {
-        if args.is_empty() {
-            return exited(126);
-        }
-        let Some(ends) = stdin_pipe() else { return exited(126) };
-        Some(ends)
-    } else {
-        None
-    };
+/// The file child has CONTROL to itself until it exits, even on a fault.
+fn transfer(memory: &mut Memory, flags: u8, argc: usize) -> Option<Child> {
     let pid = syscall!(__NR_fork);
     if pid == 0 {
-        syscall!(__NR_setsid);
-        syscall!(__NR_dup2, CONTROL, crate::dump::REPLY);
+        let args = &memory.argv[..argc];
+        let user = &memory.entry_user;
         crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
         let Some(&path) = args.first() else {
             user.take();
@@ -228,28 +217,29 @@ fn transfer(flags: u8, args: &[usize], user: &crate::user::User) -> Option<Child
         };
         let path = cstr(path as *const u8);
         let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
-        let Some([read, write]) = pipe else { crate::dump::get(Some((path, format))) };
-        // PUT has no stdout consumer. A write to /dev/stdout must fail.
+        if flags & GET != 0 {
+            crate::dump::get(Some((path, format)))
+        }
+        // PUT has no stdout or stderr consumer.
         close(1);
-        close(write);
-        syscall!(__NR_dup2, read, CONTROL);
-        close(read);
+        close(2);
+        let mut input = crate::put::Input::new(&mut memory.chunk);
         match format {
             Format::Content => {
                 user.take();
-                crate::put::write(path)
+                input.write(path)
             }
             Format::Copy => {
                 let name = args.get(1).map(|&p| cstr(p as *const u8));
-                crate::put::put(path, name)
+                input.put(path, name)
             }
         }
     }
-    let stdin = pipe.map(|[read, write]| {
-        close(read);
-        write
-    });
-    Child::new(pid, stdin, None, flags)
+    let mut status = 0u32;
+    if pid < 0 || syscall!(__NR_wait4, pid, &raw mut status, 0) != pid {
+        return exited(126);
+    }
+    exited(exit_code(status))
 }
 
 /// A pipe for a command's stdin, its ends: the read end blocking, as a

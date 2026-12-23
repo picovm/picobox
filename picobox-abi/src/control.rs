@@ -1,5 +1,6 @@
 //! CONTROL (channel 0, init's fd 0). The host sends EXEC, STDIN and
 //! CANCEL as a type byte, a little-endian u32 length and a payload.
+//! After a PUT request, CONTROL carries raw input until EXITED.
 //! Each reply (STDIN, STDOUT, STDERR or EXITED) fits one SEND, so
 //! init writes only its type byte and payload.
 
@@ -13,7 +14,7 @@ pub const HEAD: usize = 5;
 /// default to. With no arguments, the first starts a command server.
 /// A later command receives stdin in STDIN.
 pub const EXEC: u8 = b'x';
-/// File requests share EXEC's envelope, stdin and cancellation.
+/// File requests share EXEC's envelope. GET accepts CANCEL, PUT reads raw bytes.
 pub const GET: u8 = 1;
 pub const PUT: u8 = 4;
 /// In copy format, a FileHeader precedes the bytes or directory tar.
@@ -35,7 +36,7 @@ pub const EMPTY_STDIN: u8 = 16;
 /// Init's, always empty: the last nonempty STDIN taken (written whole to the
 /// pipe, or dropped), so its next may come.
 pub const STDIN: u8 = b'i';
-/// Init reads one chunk whole before feeding the command's pipe.
+/// One STDIN payload or one raw PUT read.
 pub const MOST_STDIN: usize = 64 << 10;
 /// Client disconnected. Kill the running command and its process group.
 pub const CANCEL: u8 = b'k';

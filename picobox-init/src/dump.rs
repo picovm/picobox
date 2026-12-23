@@ -19,7 +19,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{Format, STDERR, STDOUT};
+use picobox_abi::control::{Format, HEAD, STDERR, STDOUT};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -60,9 +60,6 @@ struct Link {
     at: u32,
     len: u32,
 }
-
-/// A file child keeps CONTROL here, even while reading a PUT on fd 0.
-pub const REPLY: usize = 2;
 
 pub fn get(source: Option<(&[u8], Format)>) -> ! {
     let mut dump = Dump {
@@ -442,13 +439,14 @@ const _: () = assert!(REPLY_SIZE <= picobox_abi::MAX_SEND);
 struct Out {
     bytes: [u8; REPLY_SIZE],
     used: usize,
+    chunks: u8,
 }
 
 impl Out {
     fn new(kind: u8) -> Self {
         let mut bytes = [0; REPLY_SIZE];
         bytes[0] = kind;
-        Self { bytes, used: 1 }
+        Self { bytes, used: 1, chunks: 0 }
     }
 
     fn put(&mut self, mut bytes: &[u8]) {
@@ -464,10 +462,23 @@ impl Out {
     }
 
     fn flush(&mut self) {
-        if write_all(REPLY, &self.bytes[..self.used]).is_err() {
+        if write_all(CONTROL, &self.bytes[..self.used]).is_err() {
             exit(1)
         }
         self.used = 1;
+        // A PUT diagnostic can span many replies. Reading CONTROL there
+        // would consume its input or mistake its EOF for cancellation.
+        if self.bytes[0] != STDOUT {
+            return;
+        }
+        self.chunks += 1;
+        if self.chunks == 8 {
+            self.chunks = 0;
+            let mut cancel = [0u8; HEAD];
+            if syscall!(__NR_read, CONTROL, cancel.as_mut_ptr(), HEAD) >= 0 {
+                exit(137)
+            }
+        }
     }
 }
 

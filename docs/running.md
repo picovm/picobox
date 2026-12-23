@@ -187,9 +187,14 @@ For ordinary uploads, the client lists the source tree and streams the contents 
 
 Transfers use the `exec` protocol. They wait for the current command to finish and leave the VM running. Uploads and writes travel over stdin and enter the journal. All file data sent by init and all transfer diagnostics return over CONTROL, so background logs cannot mix with them. The journal records the GET request and omits the file contents and diagnostics. An interrupted download can leave a partial local file. Reads, downloads and uploads run as root. Writes use the environment's default guest user.
 
+An interrupted write can leave a partial file. Writes and uploads open
+destinations in nonblocking mode so a full named pipe cannot stall the
+environment. A write to a slow pipe can fail with `EAGAIN` after some
+bytes have been written.
+
 - **`Env::upload(local, path)`**: copies a host file to `path`, or a host directory's contents into `path` (creating missing parent directories). The guest's kernel resolves `path`, following its symlinks on the way. Preserves modes and mtimes; symlinks inside a directory are copied as links; host hard links are uploaded as copies; an existing file at the target is replaced, a symlink there is written through (its target made if missing, as Docker's `COPY` does), and existing directories retain their other contents.
 - **`Env::download(path, local)`**: copies a guest file to `local`, or a guest directory's contents into `local` (creating `local` if missing). A symlink at `path` itself is followed (`docker cp` copies the link unless given `-L`); those under it stay links. Preserves modes, mtimes, symlinks, and hard links, and rejects path traversal (`..` or writes through symlinks the tar made) outside `local`.
-- **`Env::write(path, data)`**: streams raw bytes to exactly `path` like shell redirection (`O_WRONLY | O_CREAT | O_TRUNC`). The guest follows symlinks, updates the modification time on its clock and keeps the existing inode, hard links, owner and permissions. New files use mode `0666` subject to the guest umask. Missing parents give `ENOENT`. If the path resolves to a directory, the write fails with `EISDIR`. A guest socket reopened through `/proc/self/fd` fails with `ENXIO`.
+- **`Env::write(path, data)`**: streams raw bytes to exactly `path` like shell redirection (`O_WRONLY | O_NONBLOCK | O_CREAT | O_TRUNC`). The guest follows symlinks, updates the modification time on its clock and keeps the existing inode, hard links, owner and permissions. New files use mode `0666` subject to the guest umask. Missing parents give `ENOENT`. If the path resolves to a directory, the write fails with `EISDIR`. A guest socket reopened through `/proc/self/fd` fails with `ENXIO`.
 - **`Env::read(path)`**: `download` into memory: a guest file's bytes, a symlink followed, as many as its size says (a `/proc` or `/sys` path is refused, as their files report size `0`: read one with the image's `cat`); a directory fails.
 - **`pbox cp <name>:<path> <dest>`** copies to exactly `<dest>` using `download`.
 - **`pbox cp <src> <name>:<path>`** copies to exactly `<path>` using `upload`.

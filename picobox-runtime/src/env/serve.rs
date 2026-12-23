@@ -189,7 +189,7 @@ impl Server {
                     let counter = counted.then(open);
                     let flags = payload.first().copied().unwrap_or_default();
                     let transfer = flags & (GET | PUT) != 0;
-                    let reading = flags & EMPTY_STDIN == 0;
+                    let reading = flags & (GET | EMPTY_STDIN) == 0;
                     self.state = ServerState::Running { client, transfer, reading, counter };
                     // Its watch failed (no memory for it): the client let
                     // go, as one cut short, and the guest runs on.
@@ -207,10 +207,13 @@ impl Server {
         }
     }
 
-    /// Frame the raw stream for init. While the pipe is full, and after
+    /// Frame command stdin or pass PUT bytes straight through.
+    /// While the pipe is full, and after
     /// EOF, only a disconnected client or a dead owner wakes CONTROL.
     fn take_from_client(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        let ServerState::Running { client, reading, .. } = &mut self.state else { unreachable!() };
+        let ServerState::Running { client, reading, transfer, .. } = &mut self.state else {
+            unreachable!()
+        };
         if !*reading {
             if !is_readable(self.command_wait.as_raw_fd(), 0) {
                 return Ok(Input::NoneYet);
@@ -219,6 +222,11 @@ impl Server {
         }
         if !is_readable(client.as_raw_fd(), 0) {
             return Ok(Input::NoneYet);
+        }
+        if *transfer {
+            // PUT consumes a whole reply per read, even for an eight-byte header.
+            let most = buf.len().min(MOST_STDIN);
+            return Ok(Input::Read(client.read(&mut buf[..most]).unwrap_or(0)));
         }
         // The kernel requests MAX_RECV. A shorter buffer must still fit
         // a header and at least one byte to distinguish a read from EOF.
@@ -315,7 +323,7 @@ enum ServerState {
     Pausing(StateOp, UnixStream),
     /// The owner exited, or a stop client is waiting for STOPPED.
     Stopping(Option<UnixStream>),
-    /// Read stdin until EOF, pausing until init acknowledges each chunk.
+    /// Read stdin until EOF. Only ordinary commands acknowledge chunks.
     /// `counter`: with `pbox exec --stat`, the guest's counters, if this
     /// host has them, read at its end.
     Running {

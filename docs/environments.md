@@ -128,13 +128,14 @@ exit status even when a tar ends early. PUT sends its buffered input on the call
 so a build copy can stream directly from GET to PUT. On failure the server
 shuts down its read side before sending diagnostics to unblock the writer.
 The server forwards the complete EXEC frame to init after clearing the
-host-only counting flag. For `EMPTY_STDIN`, init closes the input writer
-at launch. Otherwise the server reads raw bytes directly into the guest
-response buffer after the `STDIN` header. A socket write half-close ends
+host-only counting flag. For ordinary commands, init closes the input writer
+at launch with `EMPTY_STDIN`. For other command stdin the server reads
+raw bytes directly into the guest response buffer after the `STDIN` header.
+A socket write half-close ends
 the input stream. The server can still send output and the exit status.
 For output it writes the client header and guest bytes together without
 copying the payload. The header length comes from the actual byte count.
-After each nonempty chunk the server waits for init's acknowledgement
+For command stdin the server waits for init's acknowledgement after each nonempty chunk
 before reading again. It watches for disconnects throughout.
 The reply carries stdout and stderr chunks in deterministic write order,
 followed by the exit code and the post-command journal index. Because commands arrive over
@@ -198,6 +199,7 @@ Init starts with three open [channel descriptors](files.md).
 `CONTROL` carries **the exec protocol** (the third of
 [design.md](design.md)'s three interfaces). Requests to init are a byte
 stream framed with a type byte and a little-endian `u32` payload length.
+A PUT request switches to raw input until the child exits.
 Init replies with a type byte and payload in one write. Each reply fits
 one `SEND` hypercall (at most 64 KiB against a 256 KiB limit), so the
 hypercall supplies the length.
@@ -246,14 +248,16 @@ content as that user or unpacks a copy as root.
 For directory uploads and Dockerfile COPY, the client sorts each directory's
 entry names and closes it before descending into its children.
 
-Init forks a child for each file request. It duplicates CONTROL onto fd 2
-before replacing fd 0 with a pipe for PUT. It never executes a guest
-program. It writes each output or diagnostic frame to CONTROL in a single
-write. The server forwards these as `o` and `r` replies and ignores ordinary
+Init forks a child for each file request and waits for it to exit. The
+child has CONTROL to itself. It reads PUT bytes on demand without a pipe
+or acknowledgements. Each read takes a whole server reply (up to 64 KiB)
+so an early exit leaves no prefetched bytes for init. Premature EOF
+fails the transfer. GET checks for cancellation every eight data frames
+(about 512 KiB). The child writes each data or diagnostic frame to
+CONTROL in one write. The server forwards these as `o` and `r` replies and ignores ordinary
 stdout and stderr during either transfer. A file error on `r` carries the
 errno (little-endian `u32`) followed by the failing path. The client
-formats the diagnostic. The child can be killed and
-reaped like other commands. Replay repeats the request without printing
+formats the diagnostic. Replay repeats the request without printing
 its private response to the terminal.
 The client reads file data from the socket into the caller’s buffer.
 It tracks the bytes left in the current frame and drains any final tar
@@ -281,8 +285,8 @@ that cannot be executed (including `E2BIG`).
 
 When a command finishes (exit code `128 + signal` if killed by a signal), init
 sends an out-of-band `EXITED` message on `CONTROL`, preventing command output
-from spoofing exit markers. When a client disconnects, the server
-sends `CANCEL` to init. Init sends `SIGKILL` to the command's process group
+from spoofing exit markers. When an ordinary command’s client disconnects,
+the server sends `CANCEL` to init. Init sends `SIGKILL` to the command's process group
 and to the command itself if it left the group. The environment continues.
 When `CONTROL` closes on stop, init exits
 immediately, terminating the VM like `docker kill`.

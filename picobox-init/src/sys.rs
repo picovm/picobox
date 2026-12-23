@@ -17,31 +17,26 @@ pub fn cstr<'a>(s: *const u8) -> &'a [u8] {
 /// Fill `buf` from CONTROL; its end ends init, between messages only (the
 /// host sends them whole). Nothing else fails a read of it: no handler
 /// runs outside ppoll.
-pub fn read_exact(buf: &mut [u8]) {
-    if read_stdin(buf).is_err() {
-        exit(0)
+pub fn read_exact(mut buf: &mut [u8]) {
+    while !buf.is_empty() {
+        let Ok(n) = read_control(buf) else { exit(0) };
+        buf = &mut buf[n..];
     }
 }
 
-/// Fill `buf` from stdin (CONTROL, in serve), waiting out a non-blocking
-/// one's EAGAIN: the errno of a read that failed, EIO if the stream ends
-/// before `buf` is full.
-pub fn read_stdin(buf: &mut [u8]) -> Result<(), u32> {
-    let mut got = 0;
-    while got < buf.len() {
-        let rest = &mut buf[got..];
-        let n = syscall!(__NR_read, 0, rest.as_mut_ptr(), rest.len());
+pub fn read_control(buf: &mut [u8]) -> Result<usize, u32> {
+    loop {
+        let n = syscall!(__NR_read, CONTROL, buf.as_mut_ptr(), buf.len());
         match n {
             0 => return Err(EIO),
             n if n == -(EAGAIN as isize) => {
-                let mut fds = [pollfd(0, POLLIN)];
+                let mut fds = [pollfd(CONTROL as i32, POLLIN)];
                 syscall!(__NR_ppoll, fds.as_mut_ptr(), 1);
             }
             ..0 => return Err(-n as u32),
-            _ => got += n as usize,
+            _ => return Ok(n as usize),
         }
     }
-    Ok(())
 }
 
 /// `parts` on stderr, one after another.
