@@ -427,14 +427,20 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     } else {
         None
     };
-    // RAM can't hold the page. In a syscall, which can't be abandoned half
-    // done, the run ends; otherwise the process is killed below (and pid
-    // 1's end is the run's end), with the log saying why.
+    // RAM can't hold the page. A syscall can't be abandoned half done: a
+    // probe of the program's memory fails as below, and SIGKILL ends the
+    // process once the syscall returns. Any other kernel fault ends the
+    // run, as does pid 1's (SIGKILL spares it; its end would end the run).
+    // In the program, the process is killed below, with the log saying why.
     if fault == Some(Fault::OutOfMemory) {
+        let pid = task::process().pid;
         if !regs.is_in_user_mode() {
-            frame::out_of_memory();
+            if uaccess::fixup(regs.rip).is_none() || pid == 1 {
+                frame::out_of_memory();
+            }
+            signal::send(pid, SIGKILL, None);
         }
-        log!("out of memory: pid {} killed", task::process().pid);
+        log!("out of memory: pid {pid} killed");
     }
     // A probe of the program's memory that faults where no mapping allows
     // returns failure (`uaccess::fixup`).

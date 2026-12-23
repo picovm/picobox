@@ -547,6 +547,16 @@ fn out_of_memory_kills_the_faulter() {
     assert_eq!(in_128_mib(script), Outcome { output: "137\n42\n".into(), exit: Exit::Code(0) });
 }
 
+/// RAM used up while the kernel copies into a program's memory (a read
+/// into a fresh buffer, as Python's f.read() makes) ends that process too,
+/// not the run: the read fails, and the process dies on its way back.
+#[test]
+fn out_of_memory_in_a_kernel_copy_kills_the_reader() {
+    let read = "python3 -c \"open('/dev/zero', 'rb').read(1 << 30)\"";
+    let script = format!("{read}; echo $?; python3 -c 'print(6 * 7)'");
+    assert_eq!(in_128_mib(&script), Outcome { output: "137\n42\n".into(), exit: Exit::Code(0) });
+}
+
 /// The one that dies is the one that faulted, not the largest, as Linux's
 /// OOM killer would pick: a hog fills memory to 16 MiB free and sleeps,
 /// and a second shell that then grows a string to 32 MiB is killed; the

@@ -43,7 +43,7 @@ Reference counts are 32-bit (storing `holders - 1`, so a fresh zeroed slot means
 ### Out-of-memory behavior
 
 - **User-mode page fault**: if RAM is exhausted during a user fault (anonymous page, COW copy, private file copy, or page table), the faulting process is killed with `SIGKILL` (status `9`, shell exit `137`; `mm::page_frame`), logged on `--console` as `out of memory: pid N killed`, and the VM continues. Unlike Linux's OOM killer, no process scoring is performed—the faulting process dies.
-- **Kernel-mode exhaustion**: if a kernel-mode fault (e.g., a syscall's probe of fresh memory, a signal frame), kernel heap exhaustion, or non-fault page-table allocation (`fork`, `exec`, `mremap`) runs out of memory, the VM exits cleanly with status `137` (`frame::out_of_memory`), not a panic.
+- **Kernel-mode exhaustion**: a syscall's probe of the program's fresh memory (a read into a new buffer, a signal frame) that runs out fails as an unmapped address does, and the process is killed as the syscall returns (`sched::after_syscall`), like a user fault. If another kernel-mode fault, kernel heap exhaustion, or non-fault page-table allocation (`fork`, `exec`, `mremap`) runs out of memory, the VM exits cleanly with status `137` (`frame::out_of_memory`), not a panic.
 - **Shared mapping failure**: if a shared mapping cannot allocate or extend a file page (RAM full or past file-map limits), the process receives `SIGBUS`.
 
 ### Guest capacity and host limits
