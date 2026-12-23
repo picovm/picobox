@@ -173,6 +173,7 @@ pub fn run() -> u64 {
     let status = guest::wait(pid);
     println!("a shared futex woke the other process: status {status:#x}");
     rusage();
+    refused_waitids();
     0
 }
 
@@ -196,6 +197,23 @@ fn rusage() {
         }
         println!("syscall {call}'s rusage written: {}", !usage.contains(&u64::MAX));
     }
+}
+
+/// waitid without WEXITED, or for pid 0 or a negative one, is EINVAL and
+/// leaves the child's exit to be waited for.
+fn refused_waitids() {
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::exit(9);
+    }
+    let mut info = [0u64; 16]; // siginfo_t
+    let info = info.as_mut_ptr() as u64;
+    let exited = (WEXITED | WNOHANG) as u64;
+    syscall3(__NR_sched_yield, 0, 0, 0);
+    let calls = [(pid as u64, WNOHANG as u64), (0, exited), (1 << 31, exited)]
+        .map(|(id, options)| guest::syscall6(__NR_waitid, P_PID as u64, id, info, options, 0, 0));
+    println!("waitid without WEXITED, of pid 0, of 2^31: {calls:?}");
+    println!("the child's exit then: {:#x}", guest::wait(pid));
 }
 
 static mut STACKS: [guest::Stack; 2] = [[0; 2048]; 2];

@@ -18,3 +18,5 @@ a vfork thread's maker went on after it ran: true
 a shared futex woke the other process: status 0x0
 syscall 61's rusage written: true
 syscall 247's rusage written: true
+waitid without WEXITED, of pid 0, of 2^31: [-22, -22, -22]
+the child's exit then: 0x900

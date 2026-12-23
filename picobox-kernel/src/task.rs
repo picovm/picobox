@@ -371,11 +371,16 @@ pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
 
 /// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED), as
 /// asyncio's child watcher waits. As Linux, only the fields up to
-/// si_status are written, all zeros when WNOHANG finds none.
+/// si_status are written, all zeros when WNOHANG finds none. Checked
+/// before a child is reaped, so a refused call leaves its exit.
 pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Result<u64> {
+    if options as u32 & WEXITED == 0 {
+        return Err(missing!(EINVAL, "waitid without WEXITED ({options:#x})"));
+    }
     let pid = match idtype as u32 {
         P_ALL => -1,
-        P_PID => id as i32,
+        P_PID if id as i32 > 0 => id as i32,
+        P_PID => return Err(EINVAL),
         _ => return Err(missing!(EINVAL, "waitid's idtype {idtype}")),
     };
     let mut siginfo = [0u64; 4];
