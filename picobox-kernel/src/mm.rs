@@ -7,6 +7,7 @@
 //! through uaccess.rs.
 
 use crate::frame;
+use crate::frame::Init;
 use crate::fs::{Body, ImageExtent, VnodeRef, new_owned, new_vnode};
 use crate::task::process;
 use crate::{Result, Unchecked, paging, uaccess};
@@ -585,8 +586,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         if let Map::Shared { vnode, .. } = &vma.map {
             vnode.borrow_mut().mark_modified();
         } else if frame::has_other_holders(frame) {
-            let copy = page_frame(false)?;
-            frame::bytes_mut(copy).copy_from_slice(frame::bytes(frame));
+            let copy = page_frame(Init::CopyFrom(frame))?;
             paging::set_entry(e, page, copy, vma.prot);
             frame::release(frame);
             return Ok(());
@@ -596,7 +596,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     }
     let (vnode, offset, image) = match &vma.map {
         Map::Anon => {
-            paging::set_entry(e, page, page_frame(true)?, vma.prot);
+            paging::set_entry(e, page, page_frame(Init::Zero)?, vma.prot);
             return Ok(());
         }
         Map::Private { vnode, offset, extent } => (vnode, *offset, *extent),
@@ -614,10 +614,8 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     }
     if !shared && (write || index >= end) {
         let src = image.and_then(|image| image.frame(index));
-        let frame = page_frame(src.is_none())?;
-        if let Some(src) = src {
-            frame::bytes_mut(frame).copy_from_slice(frame::bytes(src));
-        } else if index < end {
+        let frame = page_frame(src.map_or(Init::Zero, Init::CopyFrom))?;
+        if src.is_none() && index < end {
             vnode.borrow().read(at, frame::bytes_mut(frame));
         }
         paging::set_entry(e, page, frame, vma.prot);
@@ -643,11 +641,11 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     Ok(())
 }
 
-/// A frame for a program's page, zeroed if `zero`. With RAM all used, the
+/// A frame for a program's page, initialized as requested. With RAM all used, the
 /// process that faulted ends, as SIGKILL ends it. No victim is looked for,
 /// so a hog that is asleep lives on and a newcomer touching a page dies.
-fn page_frame(zero: bool) -> core::result::Result<u64, Fault> {
-    frame::try_alloc(frame::Lifetime::Program, zero).ok_or(Fault::OutOfMemory)
+fn page_frame(init: Init) -> core::result::Result<u64, Fault> {
+    frame::try_alloc(frame::Lifetime::Program, init).ok_or(Fault::OutOfMemory)
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned

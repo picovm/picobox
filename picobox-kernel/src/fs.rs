@@ -6,6 +6,7 @@
 //! removes the name, so the guest writes no whiteouts.
 use crate::file::as_vnode;
 use crate::frame;
+use crate::frame::Init;
 use crate::pseudo::{self, ProcNode};
 use crate::task::process;
 use crate::time::SEC;
@@ -588,12 +589,12 @@ impl Vnode {
             return None;
         }
         // ENOSPC must leave even the first write out of /proc/diff.
-        let src = pages.image.frame(index);
-        let preserve = overwritten_bytes < PAGE_SIZE as usize;
-        let frame = frame::try_alloc(frame::Lifetime::Lasting, preserve && src.is_none())?;
-        if preserve && let Some(src) = src {
-            frame::bytes_mut(frame).copy_from_slice(frame::bytes(src));
-        }
+        let init = if overwritten_bytes == PAGE_SIZE as usize {
+            Init::Overwrite
+        } else {
+            pages.image.frame(index).map_or(Init::Zero, Init::CopyFrom)
+        };
+        let frame = frame::try_alloc(frame::Lifetime::Lasting, init)?;
         let frames = &mut self.file_mut().frames;
         if i >= frames.len() {
             frames.resize(i + 1, None);

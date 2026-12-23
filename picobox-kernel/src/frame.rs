@@ -206,8 +206,8 @@ pub fn bytes(frame: u64) -> &'static [u8] {
 }
 
 pub fn bytes_mut(frame: u64) -> &'static mut [u8] {
-    // SAFETY: a frame is a page of RAM in the direct map; its owner
-    // doesn't keep two of these at once.
+    // SAFETY: a page of RAM in the direct map. The caller must exclude
+    // overlapping references until this borrow ends.
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE_SIZE as usize) }
 }
 
@@ -219,13 +219,24 @@ pub fn free_bytes() -> u64 {
     (frames.len() - allocated) as u64 * PAGE_SIZE
 }
 
-/// A frame from `lifetime`'s end, zeroed if `zero`: one freed there, else an
+pub enum Init {
+    Zero,
+    CopyFrom(u64),
+    /// The caller must fill the entire frame before exposing it.
+    Overwrite,
+}
+
+/// A frame from `lifetime`'s end: one freed there, else an
 /// untouched one, else (the ends met) one freed at the other end; none
 /// once RAM is all used.
-pub fn try_alloc(lifetime: Lifetime, zero: bool) -> Option<u64> {
+pub fn try_alloc(lifetime: Lifetime, init: Init) -> Option<u64> {
     // Its ref count is 0 (one holder) either way: an untouched frame's was
     // never written, and a freed frame's link is reset as it is allocated.
+    let zero = matches!(init, Init::Zero);
     let frame = RAM.get().pop(lifetime, zero).or_else(|| fresh(lifetime, zero))?;
+    if let Init::CopyFrom(src) = init {
+        bytes_mut(frame).copy_from_slice(bytes(src));
+    }
     RAM.get().huge_pages[ref_index(frame) / HUGE_PAGE_FRAMES].allocated += 1;
     Some(frame)
 }
