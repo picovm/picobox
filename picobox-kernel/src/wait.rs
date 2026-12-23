@@ -118,7 +118,7 @@ pub(crate) struct Waits {
 struct Waiter {
     slot: usize,
     wait_id: u32,
-    on: Key,
+    index: usize,
 }
 
 /// In a shared mapping, the word keeps its identity when an image page
@@ -130,10 +130,14 @@ pub(crate) enum FutexKey {
 }
 
 impl Thread {
-    /// Whether its wait looks at `key`, by its keys or its host channels.
-    fn is_waiting_on(&self, key: Key) -> bool {
-        let channel = |a: &inet::Await| Key::Channel(a.channel.number()) == key;
-        self.waits.keys.contains(&key) || self.waits.channels.iter().any(channel)
+    /// Enlistment order. A stale index can outlive its registration if wait_id wraps.
+    fn wait_key(&self, index: usize) -> Option<Key> {
+        let keys = &self.waits.keys;
+        if index < keys.len() {
+            return Some(keys[index]);
+        }
+        let channel = self.waits.channels.get(index - keys.len())?;
+        Some(Key::Channel(channel.channel.number()))
     }
 
     /// Whether it can run.
@@ -248,18 +252,15 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
     let mut count = 0;
     WAIT.get().buckets[bucket(key)].retain(|w| {
         let tasks = TASKS.get();
-        let live = is_live(&tasks.threads, w);
-        if !live || w.on != key || count == n {
-            return live;
+        if !is_live(&tasks.threads, w) {
+            return false;
         }
-        // After `wait_id` (32 bits) wraps, an older entry may look live, so
-        // only a thread waiting on `key` now counts as its waiter (otherwise
-        // a futex's wake would be lost on another thread, or a vfork parent
-        // made to clone again).
         let t = &mut tasks.threads[w.slot];
-        if t.is_waiting_on(key)
-            && let Run::Waiting { woke: woke @ Woke::No, .. } = &mut t.run
-        {
+        let Some(on) = t.wait_key(w.index) else { return false };
+        if on != key || count == n {
+            return true;
+        }
+        if let Run::Waiting { woke: woke @ Woke::No, .. } = &mut t.run {
             *woke = Woke::Woken;
             count += 1;
             tasks.enqueue(w.slot);
@@ -362,12 +363,12 @@ fn enlist(threads: &mut [Thread], slot: usize) {
     threads[slot].wait_id = wait_id;
     let t = &threads[slot];
     let channels = t.waits.channels.iter().map(|a| Key::Channel(a.channel.number()));
-    for on in t.waits.keys.iter().copied().chain(channels) {
+    for (index, on) in t.waits.keys.iter().copied().chain(channels).enumerate() {
         let list = &mut wait.buckets[bucket(on)];
         if list.len() == list.capacity() {
             list.retain(|w| is_live(threads, w));
         }
-        list.push(Waiter { slot, wait_id, on });
+        list.push(Waiter { slot, wait_id, index });
     }
 }
 

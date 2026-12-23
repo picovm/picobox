@@ -195,7 +195,7 @@ fn a_poll_to_read_asks_the_host_only_to_read() {
     let host = host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let script = format!(
-        "import select, socket
+        "import os, select, socket
 s = socket.create_connection(('{host}', {}))
 print(any(select.select([s], [], [], 0)[0] for _ in range(1000)))
 ep = select.epoll(); ep.register(s, select.EPOLLIN)
@@ -204,7 +204,9 @@ s.send(b'x')
 p = select.poll(); p.register(ep.fileno(), select.POLLIN); p.register(s, select.POLLOUT)
 print(p.poll(0) == [(s.fileno(), select.POLLOUT)])
 s.send(b'y')
-print(select.select([s], [], [], 10)[0] == [s], s.recv(1))",
+# The host channel follows an ordinary wait key in the same registration.
+r, w = os.pipe()
+print(select.select([r, s], [], [], 10)[0] == [s], s.recv(1))",
         server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || {

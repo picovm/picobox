@@ -28,6 +28,7 @@ sockets awaiting their first send, file record locks (`F_SETLKW`), futexes, and
 `vfork` children (`Key::Vfork`).
 
 If the syscall blocks, the thread is attached to each recorded key's wait list.
+Each list entry indexes the thread's own registration, with host channels following the ordinary keys.
 A state change wakes only its own key (`wait::wake`). When a syscall returns to
 userspace without blocking, its recorded keys are discarded, so non-blocking
 calls pay no list overhead. Anonymous files key on their inode number
