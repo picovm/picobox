@@ -15,11 +15,10 @@ host socket in the runtime, letting the host's TCP/IP stack handle the protocols
 
 ## Internet sockets (`socket.rs`, `inet.rs`, `picobox-runtime/src/live.rs`)
 
-A socket's `State` (`socket.rs`) is one of three kinds:
+A socket's `State` (`socket.rs`) is one of two kinds:
 1. **In-guest**: unconnected, listening, loopback TCP, Unix stream/seqpacket/datagram,
    socketpair, or route netlink.
-2. **Fixed VMM channel**: `CONTROL`, `STDOUT`, or `STDERR`.
-3. **`Host`** (`inet.rs`'s `Inet`): an internet socket backed by a VMM channel.
+2. **`Host`** (`inet.rs`'s `Inet`): an internet socket backed by a VMM channel.
 
 Socket addresses are read once at `bind`/`connect` and returned verbatim.
 Addresses longer than `sockaddr_storage` (128 bytes) return `EINVAL` at `bind`,

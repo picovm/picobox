@@ -68,10 +68,6 @@ enum State {
     /// address given (`unix_datagram`), or at the `peer` it connected to.
     /// Its write half only says whether it may send.
     Datagram { ends: PipeEnds, peer: Option<Addr> },
-    /// A fixed VMM channel (`boot_channel`), written as output is, with all
-    /// bytes taken: CONTROL, our init's fd 0, read as a host socket is
-    /// (`inet::read_control`); or STDOUT or STDERR.
-    Fixed(Channel),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -100,7 +96,6 @@ impl Socket {
         match &self.state {
             State::Connected { peer, .. } => Some(peer.clone()),
             State::Datagram { peer, .. } => peer.clone(),
-            State::Fixed(_) => Some(Addr::Unnamed),
             State::Host(Inet::Connecting(_, peer) | Inet::Connected(_, peer)) => {
                 Some(Addr::Ip(*peer))
             }
@@ -300,7 +295,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     match &s.state {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
-        State::Connected { .. } | State::Fixed(_) | State::Host(Inet::Connected(..)) => {
+        State::Connected { .. } | State::Host(Inet::Connected(..)) => {
             return Err(EISCONN);
         }
         State::Listening { .. } => return Err(EINVAL),
@@ -451,21 +446,6 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     uaccess::write_with_len(&value, val, len).map(|_| 0)
 }
 
-/// An open file of the VMM's `channel` from boot, a Unix stream socket's
-/// (CONTROL, STDOUT, or STDERR: pid 1's, `fd::init`).
-pub fn boot_channel(channel: Channel) -> OpenFileRef {
-    let state = State::Fixed(channel);
-    let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::fs::new_ino());
-    crate::file::open_file(Backing::Socket(Rc::new(RefCell::new(socket))), O_RDWR)
-}
-
-/// Whether /proc/self/fd/N of `socket` opens it again: a VMM channel's
-/// (`/dev/stdin`, `/dev/stdout`, which scripts use); no other socket, as
-/// Linux's.
-pub fn is_reopenable(socket: &SocketRef) -> bool {
-    matches!(socket.borrow().state, State::Fixed(_))
-}
-
 /// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
 fn install(socket: SocketRef, flags: u32) -> Result<u64> {
     fd::install_backing(Backing::Socket(socket), O_RDWR, flags)
@@ -523,10 +503,6 @@ pub fn send(
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(s.family, bytes, to, nonblock, s.ino),
-        State::Fixed(channel) => {
-            crate::hypercall::send_all(*channel, bytes);
-            Ok(bytes.len() as u64)
-        }
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
@@ -550,10 +526,6 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
         State::Host(host) => return host.recv(out, nonblock, flags, 0, s.ino),
-        State::Fixed(Channel::CONTROL) => {
-            let len = inet::read_control(out, nonblock)? as u64;
-            return Ok(Received { len, ..Default::default() });
-        }
         _ => return Err(ENOTCONN),
     };
     Ok(Received { from, ..ends.recv(out, nonblock, flags, passcred)? })
@@ -609,8 +581,6 @@ pub fn ready(socket: &SocketRef) -> u32 {
         }
         State::Unconnected | State::Host(Inet::Unconnected) => POLLOUT | POLLHUP,
         State::Host(host) => host.ready(s.ino),
-        State::Fixed(Channel::CONTROL) if inet::is_control_ready() => POLLIN | POLLOUT,
-        State::Fixed(_) => POLLOUT,
     }
 }
 

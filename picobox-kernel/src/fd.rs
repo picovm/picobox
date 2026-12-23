@@ -76,15 +76,20 @@ impl Files {
     }
 }
 
-/// The files of pid 1, our init: the VMM's channels as sockets
-/// (`socket::boot_channel`), with fd 0 CONTROL (close-on-exec), and fds 1
-/// and 2 stdout and stderr.
+/// Init's channels: CONTROL (close-on-exec), stdout and stderr.
 pub fn init() -> Files {
-    let fd = |channel, cloexec| Some(Fd { file: crate::socket::boot_channel(channel), cloexec });
+    let fd = |id, flags, cloexec| {
+        let file = open_file(Backing::Channel { id, ino: fs::new_ino() }, flags);
+        Some(Fd { file, cloexec })
+    };
     let (control, stdout, stderr) = (Channel::CONTROL, Channel::STDOUT, Channel::STDERR);
     let root = fs::tree_root();
     Files {
-        fds: vec![fd(control, true), fd(stdout, false), fd(stderr, false)],
+        fds: vec![
+            fd(control, O_RDWR, true),
+            fd(stdout, O_WRONLY, false),
+            fd(stderr, O_WRONLY, false),
+        ],
         cwd: root.clone(),
         root,
         umask: 0o022,

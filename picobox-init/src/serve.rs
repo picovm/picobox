@@ -229,6 +229,8 @@ fn transfer(flags: u8, args: &[usize], user: &crate::user::User) -> Option<Child
         let path = cstr(path as *const u8);
         let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
         let Some([read, write]) = pipe else { crate::dump::get(Some((path, format))) };
+        // PUT has no stdout consumer. A write to /dev/stdout must fail.
+        close(1);
         close(write);
         syscall!(__NR_dup2, read, CONTROL);
         close(read);

@@ -1218,6 +1218,7 @@ fn put_fails_a_stream_cut_short() {
     let served = Served::start("put-cut");
     // Reopening the private reply channel would send unframed bytes to init's host.
     assert!(served.env.write("/proc/self/fd/2", b"").is_err());
+    assert!(served.env.write("/dev/stdout", b"lost").is_err());
     let put = PUT | Format::Copy as u8;
     let cut = (Vec::new(), diagnostic(libc::EIO, b"stdin"), 1);
     assert_eq!(transfer(&served, PUT, "/file", &1u64.to_le_bytes()), cut);

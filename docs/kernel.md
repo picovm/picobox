@@ -14,7 +14,7 @@ All kernel source files live in `picobox-kernel/src`, organized into five layers
 | `paging.rs` | Page tables. | [memory.md](memory.md) |
 | `frame.rs` | Physical frame allocation and reference counts. | [memory.md](memory.md) |
 | `heap.rs` | Kernel heap in the kernel's first GiB. | [memory.md](memory.md) |
-| `hypercall.rs` | VMM interface: hypercalls, output, exit, and logging (`log!`, `missing!`). Boot channels are exposed as sockets (`socket::boot_channel`, `inet::read_control`). | here, [vmm.md](vmm.md) |
+| `hypercall.rs` | VMM interface: hypercalls, output, exit, and logging (`log!`, `missing!`). Boot channels are exposed as pipes (`fd::init`, `inet::read_control`). | here, [vmm.md](vmm.md) |
 | **Memory** | *Depends on the machine and image files (`fs.rs`); queries `file::mappable` and `task::process`.* | |
 | `mm.rs` | Process address spaces: VMAs, `mmap`, page faults, `brk`, and System V shared memory. | [memory.md](memory.md) |
 | `uaccess.rs` | In-place access to user memory, probed first: a bad address is `EFAULT` before the syscall acts. | here |

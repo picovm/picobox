@@ -358,7 +358,7 @@ fn fd_link(file: &OpenFileRef, root: &VnodeRef) -> VnodeRef {
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
         Backing::Pty(end) if let Some(path) = end.path() => path,
-        Backing::Pipe(_) => nameless("pipe"),
+        Backing::Pipe(_) | Backing::Channel { .. } => nameless("pipe"),
         Backing::Socket(_) => nameless("socket"),
         _ => nameless("anon_inode"),
     };

@@ -561,12 +561,9 @@ pub fn run() -> u64 {
     // stdout is a pipe (natively the test's own), its link pipe:[N].
     let mut st: stat = unsafe { core::mem::zeroed() };
     guest::syscall3(__NR_fstat, 1, &raw mut st as u64, 0);
-    // In the VM a socket, the VMM's channel (a pipe under Docker).
     let mut link = [0u8; 64];
-    let link = fd_link(1, &mut link);
-    let link = link.starts_with(b"pipe:[") || link.starts_with(b"socket:[");
-    let mode = st.st_mode & S_IFMT;
-    let fifo = mode == S_IFIFO || mode == S_IFSOCK;
+    let link = fd_link(1, &mut link).starts_with(b"pipe:[");
+    let fifo = st.st_mode & S_IFMT == S_IFIFO;
     println!("stdout a FIFO {fifo}, its link a pipe's {link}");
     // Closed, for the listing below to fit its buffer.
     guest::close(stdin as u64);

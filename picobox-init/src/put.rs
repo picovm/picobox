@@ -21,14 +21,6 @@ pub fn write(path: &[u8]) -> ! {
 }
 
 fn copy(fd: usize, name: &[u8], len: u64, data: &mut [u8]) {
-    // A path may reopen a boot socket through /proc/self/fd, including
-    // the reply channel. Never send unframed bytes there.
-    // SAFETY: stat contains only integers.
-    let mut st: stat = unsafe { core::mem::zeroed() };
-    check(name, syscall!(__NR_fstat, fd, &raw mut st));
-    if st.st_mode & S_IFMT == S_IFSOCK {
-        fail(name, ENXIO)
-    }
     let mut left = len;
     while left > 0 {
         let n = left.min(data.len() as u64) as usize;

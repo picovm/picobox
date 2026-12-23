@@ -25,8 +25,8 @@ use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::MSG_PEEK;
-use picobox_abi::PAGE_SIZE;
 use picobox_abi::image::{DEV_PTMX, DEV_TTY, MINOR_BITS, Perm, Stat};
+use picobox_abi::{Channel, PAGE_SIZE};
 
 // ## Open files: `OpenFile`, its `Backing`, and what each kind does
 
@@ -63,6 +63,11 @@ pub enum Backing {
     Pipe(PipeEnds),
     /// An internet socket, or a Unix one (a socketpair's end too).
     Socket(socket::SocketRef),
+    /// A VMM channel from boot, with a pipe's stat and /proc name.
+    Channel {
+        id: Channel,
+        ino: u64,
+    },
     /// A pseudo-terminal's end: its master, or its terminal.
     Pty(PtyEnd),
     EventFd(EventFd),
@@ -104,7 +109,7 @@ impl OpenFile {
         let (ino, mode, rdev) = match &self.backing {
             // Its pipe's, which both its ends have, as Linux's.
             Backing::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
-            // Its own, as Linux's sockfs gives each socket an inode.
+            Backing::Channel { ino, .. } => (*ino, S_IFIFO | 0o600, 0),
             Backing::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
             // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
             Backing::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
@@ -143,6 +148,9 @@ impl OpenFile {
             // for input.
             Backing::Pipe(_) if out.is_empty() => return Ok(0),
             Backing::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.len),
+            Backing::Channel { .. } => {
+                return Ok(crate::inet::read_control(out, nonblock)? as u64);
+            }
             Backing::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
             Backing::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
             Backing::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
@@ -193,6 +201,10 @@ impl OpenFile {
                 let sent = ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64);
                 return Ok((crate::signal::sigpipe(sent)?, 0));
             }
+            Backing::Channel { id, .. } => {
+                crate::hypercall::send_all(*id, bytes);
+                return Ok((bytes.len() as u64, 0));
+            }
             Backing::Socket(socket) => {
                 return Ok((socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?, 0));
             }
@@ -224,6 +236,10 @@ impl OpenFile {
     pub fn ready(&self) -> u32 {
         let ready = match &self.backing {
             Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
+            Backing::Channel { id: Channel::CONTROL, .. } if crate::inet::is_control_ready() => {
+                POLLIN | POLLOUT
+            }
+            Backing::Channel { .. } => POLLOUT,
             Backing::Socket(socket) => socket::ready(socket),
             Backing::EventFd(eventfd) => eventfd.ready(),
             Backing::Epoll(epoll) => epoll.ready(0),
@@ -293,7 +309,10 @@ impl OpenFile {
     /// Whether the file is a stream, which splice's offsets can't name: a
     /// pipe, a socket, or a terminal.
     fn is_stream(&self) -> bool {
-        matches!(self.backing, Backing::Pipe(_) | Backing::Socket(_) | Backing::Pty(_))
+        matches!(
+            self.backing,
+            Backing::Pipe(_) | Backing::Socket(_) | Backing::Channel { .. } | Backing::Pty(_)
+        )
     }
 }
 
@@ -373,17 +392,17 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
         Body::Fifo(pipe) => Backing::Pipe(crate::pipe::open_fifo(pipe, flags)),
         Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
         Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
-        // /proc/self/fd/N of an anon file: stdout's socket (/dev/stdout) opens
-        // it again (`socket::is_reopenable`); a pipe's end opens a new end of
-        // its pipe as the open asks (a write end's to read too, as on Linux);
-        // a terminal's end opens its terminal. Another socket's, an
-        // eventfd's, an epoll's, or an inotify fd's doesn't open: ENXIO, a
-        // socket's on Linux (the rest EACCES there).
+        // Reopening a channel keeps its direction. Only init's original
+        // CONTROL can send replies. Foreground stdin reopens it read-only.
         Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Backing::Pty(end) => Backing::Pty(end.reopen()?),
-            Backing::Socket(socket) if socket::is_reopenable(socket) => {
-                Backing::Socket(socket.clone())
+            Backing::Channel { id, ino } => {
+                let access = if *id == Channel::CONTROL { O_RDONLY } else { O_WRONLY };
+                if flags & O_ACCMODE != access {
+                    return Err(ENXIO);
+                }
+                Backing::Channel { id: *id, ino: *ino }
             }
             _ => return Err(ENXIO),
         },
