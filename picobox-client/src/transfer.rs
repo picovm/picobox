@@ -98,8 +98,9 @@ impl Env {
 
     /// Read a regular file by its reported size, following symlinks.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        self.read_with(path, |_, reader| {
+        self.read_with(path, |size, reader| {
             let mut bytes = Vec::new();
+            let _ = bytes.try_reserve_exact(size.min(crate::MAX_PREALLOC));
             reader.read_to_end(&mut bytes)?;
             Ok(bytes)
         })?

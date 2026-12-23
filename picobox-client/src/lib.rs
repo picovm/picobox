@@ -23,6 +23,10 @@ use std::io;
 use std::time::{Duration, Instant};
 pub use transfer::{TransferError, Upload};
 
+/// A sparse file can report a huge size before sending any data.
+#[doc(hidden)]
+pub const MAX_PREALLOC: usize = 64 << 20;
+
 /// How often a `check` runs while a command runs, or a start is waited for.
 const CHECK_EVERY: Duration = Duration::from_millis(100);
 

@@ -256,6 +256,8 @@ The client reads file data from the socket into the caller’s buffer.
 It tracks the bytes left in the current frame and drains any final tar
 padding before checking the exit status. Commands reuse one buffer for
 stdout and stderr and poll between frames.
+Rust `read` reserves up to 64 MiB from the reported size and grows as data arrives.
+Python fills its final bytes directly up to the same limit.
 
 Each ordinary command runs as a `vfork`'d child in its own session and process group:
 
