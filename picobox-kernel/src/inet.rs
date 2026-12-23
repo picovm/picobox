@@ -99,7 +99,11 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
             wait::await_channel(Channel::CONTROL, POLLIN);
             return Err(would_block(nonblock));
         }
-        ahead.extend(&data[..n?]);
+        let n = n?;
+        let take = out.len().min(n);
+        out[..take].copy_from_slice(&data[..take]);
+        ahead.extend(&data[take..n]);
+        return Ok(take);
     }
     let n = out.len().min(ahead.len());
     copy_front(ahead, &mut out[..n]);

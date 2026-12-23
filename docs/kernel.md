@@ -146,6 +146,11 @@ The same probes serve accesses outside a syscall's own buffers:
 
 The kernel talks to the VMM through `hypercall.rs`: `hypercall::call` encodes and issues one of the seven hypercalls per VM exit, `hypercall::poll` waits on channels and timers, and `hypercall::exit` executes `hlt`. Stdin read-ahead (`inet::read_control`) and external sockets live in `inet.rs` ([network.md](network.md)).
 
+CONTROL copies each host response directly into the reader’s buffer and
+queues only the surplus in `AHEAD`. A shell reading one byte at a time
+shares a host read across calls. A PUT that takes the whole response
+leaves no file data in the queue.
+
 ## Programs (`exec.rs`)
 
 `exec` loads and runs the executable at a given path (at boot, `/pbox-init`):
