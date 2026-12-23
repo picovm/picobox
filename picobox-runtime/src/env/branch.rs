@@ -10,7 +10,7 @@ use super::{name_of, private_file, random_name};
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
 use crate::live::{Live, Net};
-use crate::record::Recorder;
+use crate::record::{Recorder, Recording};
 use picobox_client::protocol::{message, reply};
 use picobox_vmm::{Vm, VmState};
 use std::error::Error;
@@ -47,7 +47,8 @@ impl Outside {
     /// Only the API endpoint survives to hand off the parent identity.
     /// Drop all live I/O, including the address reservation and open connections.
     pub(super) fn freeze(self, state: VmState) -> (Snapshot, Endpoint) {
-        let Recorder { host: live, header, journal, .. } = self;
+        let Recorder { host: live, header, recording } = self;
+        let journal = recording.and_then(|r| r.prefix);
         let Live { source: server, net } = live;
         let listeners = net.listeners();
         let console = server.console.is_some();
@@ -105,7 +106,7 @@ impl StateOp {
                 let name = made.as_ref().map(|(_, outside)| outside.host.source.endpoint.name());
                 tell(client, name).inspect_err(|_| {
                     if let Ok((_, outside)) = &made
-                        && let Some(prefix) = &outside.journal
+                        && let Some(Recording { prefix: Some(prefix), .. }) = &outside.recording
                     {
                         let _ = std::fs::remove_file(&prefix.name);
                     }
@@ -201,13 +202,15 @@ impl Launch {
         server.held = held;
         server.index = index;
         let live = Live { source: server, net };
-        let mut outside: Outside = Recorder { host: live, out: None, header, journal };
-        if let Some(original) = &outside.journal {
-            let name = outside.host.source.endpoint.name();
-            let path = journal::branch_path(original.name.as_ref(), name);
-            let journal = path.into_os_string().into_string().unwrap();
-            outside.branch(private_file(&journal)?, journal, index)?;
-        }
+        let recording = if let Some(parent) = journal {
+            let name = live.source.endpoint.name();
+            let path = journal::branch_path(parent.name.as_ref(), name);
+            let name = path.into_os_string().into_string().unwrap();
+            Some(Recording::branch(private_file(&name)?, name, parent, index)?)
+        } else {
+            None
+        };
+        let outside = Recorder { host: live, header, recording };
         Ok((vm, outside))
     }
 }

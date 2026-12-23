@@ -289,7 +289,8 @@ fn signals_traced() {
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
-            Recorder::new(Live::new(Captured::default()), &mut journal, &header, None).unwrap();
+            Recorder::new(Live::new(Captured::default()), &mut journal, header.clone(), None)
+                .unwrap();
         let mut vm = picobox_runtime::boot(data(), image, &header.boot, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {

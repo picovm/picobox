@@ -7,44 +7,43 @@ use picobox_abi::*;
 use picobox_vmm::{Answer, Responder};
 use std::io::{self, Write};
 
-/// Records a run to `out` while `host` serves it, an event per write, so
+/// Optionally record the responses from `host`, one event per write, so
 /// a journal is whole up to the last event even if the run dies.
 pub struct Recorder<H, W: Write> {
     pub(crate) host: H,
-    pub(crate) out: Option<W>,
+    pub(crate) recording: Option<Recording<W>>,
     /// The run, from boot (a branch's too: its chain's), which a
     /// checkpoint keeps.
     pub(crate) header: Header,
-    /// The journal recorded, by name, and its length so far, as `read`
-    /// gives it: a branch of it starts there. None for a run recorded to
-    /// no file.
-    pub(crate) journal: Option<Prefix>,
+}
+
+/// A sink and its logical end. Only a named journal can have descendants.
+pub(crate) struct Recording<W> {
+    out: W,
+    pub(crate) prefix: Option<Prefix>,
+}
+
+impl<W: Write> Recording<W> {
+    pub(crate) fn branch(mut out: W, name: String, parent: Prefix, index: u64) -> io::Result<Self> {
+        out.write_all(&parent.branch_frame(index))?;
+        let prefix = Prefix { name, end: parent.end };
+        Ok(Self { out, prefix: Some(prefix) })
+    }
 }
 
 impl<H: Responder, W: Write> Recorder<H, W> {
-    /// A recording to `out`, the file `journal` names, if any.
-    pub fn new(host: H, mut out: W, header: &Header, journal: Option<String>) -> io::Result<Self> {
+    /// Record to a writer, optionally naming its journal for future branches.
+    pub fn new(host: H, mut out: W, header: Header, name: Option<String>) -> io::Result<Self> {
         let boot = header.boot_frame();
         out.write_all(&boot)?;
-        let journal = journal.map(|name| Prefix { name, end: boot.len() as u64 });
-        Ok(Recorder { host, out: Some(out), header: header.clone(), journal })
-    }
-
-    /// Record to `out` from now on, a forked copy's own journal, `name`,
-    /// a file beside this one's: a header pointing at this one as far as
-    /// it is now, then the responses from here. Only a recorded run's.
-    pub(crate) fn branch(&mut self, mut out: W, name: String, index: u64) -> io::Result<()> {
-        let journal = self.journal.as_mut().expect("a recorded run");
-        out.write_all(&journal.branch_frame(index))?;
-        self.out = Some(out);
-        journal.name = name;
-        Ok(())
+        let prefix = name.map(|name| Prefix { name, end: boot.len() as u64 });
+        Ok(Self { host, header, recording: Some(Recording { out, prefix }) })
     }
 
     /// The run ended; returns the responder it wrapped.
     pub fn finish(mut self) -> io::Result<H> {
-        if let Some(out) = self.out.as_mut() {
-            out.flush()?;
+        if let Some(rec) = &mut self.recording {
+            rec.out.flush()?;
         }
         Ok(self.host)
     }
@@ -65,7 +64,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         give_back: &mut dyn FnMut(),
     ) -> io::Result<Answer> {
         let answer = self.host.respond(call, data, give_back)?;
-        let Some(out) = &mut self.out else { return Ok(answer) };
+        let Some(Recording { out, prefix }) = &mut self.recording else { return Ok(answer) };
         let data = &data[..answer.len];
         let mut head = [0; RESPONSE_HEAD];
         answer.response.write(&mut head);
@@ -79,7 +78,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         let event_len = written_head.len() + written_data.len();
         let len = (event_len as u32).to_le_bytes();
         crate::write_parts(out, [&len, written_head, written_data])?;
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = prefix {
             journal.end += (len.len() + event_len) as u64;
         }
         Ok(answer)

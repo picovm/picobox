@@ -404,7 +404,7 @@ pub fn record<H: HostIo + Into<Captured>>(
     let mut journal = Vec::new();
     let mut live = Live::new(host);
     live.net.listen_at = Some(LISTEN_AT);
-    let record = Recorder::new(live, &mut journal, header, None).unwrap();
+    let record = Recorder::new(live, &mut journal, header.clone(), None).unwrap();
     let finish = |record: Recorder<Live<H>, _>, _: &Exit| record.finish().map(|l| l.source.into());
     (run_on(image, &header.boot, console, record, finish), journal)
 }
