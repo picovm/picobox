@@ -17,7 +17,9 @@ use linux_raw_sys::general::*;
 // `fixup`), which returns u64::MAX. A page a probe reached stays mapped for
 // the rest of the syscall: no syscall that takes a buffer or a path unmaps
 // memory while it holds them (execve copies what it keeps before the space
-// goes), and a page dropped since (a file's clean page) faults back in.
+// goes), and a page dropped since (a file's clean page, or a borrowed
+// image or zero frame whose backing changed: `mm::synchronize`) faults
+// back in.
 
 core::arch::global_asm!(
     ".globl probe_read, probe_read_load, probe_write, probe_write_store, probe_fault",

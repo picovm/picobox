@@ -66,7 +66,9 @@ pub const FRAMES: (u64, u64) = table(HUGE_PAGES.1, RAM_MAX / PAGE_SIZE, FRAME_BY
 /// `fs::Fs.image_vnodes`), not the vnodes themselves, which are on the
 /// heap.
 pub const IMAGE_VNODES: (u64, u64) = table(FRAMES.1, INODES_MAX, IMAGE_VNODES_BYTES);
-/// A permanent read-only mapping for untouched pages.
+/// A page of zeros that untouched anonymous pages and file holes map
+/// read-only. It is kernel memory the kernel never writes: a write would
+/// change every such page at once.
 pub const ZERO_FRAME: u64 = IMAGE_VNODES.1.next_multiple_of(PAGE_SIZE);
 /// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
 /// part, outside RAM, so `-m` doesn't bound it.

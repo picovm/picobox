@@ -950,7 +950,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     let mut rest = &buf[..];
     for v in bufs {
         let part = rest.len().min(v.iov_len as usize);
-        uaccess::write_struct(v.iov_base as u64, &rest[..part])?;
+        uaccess::bytes_mut(v.iov_base as u64, part)?.copy_from_slice(&rest[..part]);
         rest = &rest[part..];
     }
     if !m.msg_name.is_null() {
