@@ -576,6 +576,24 @@ echo hog $?";
     assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
 }
 
+/// An exec whose new stack finds RAM all used ends the run cleanly (137),
+/// never a kernel panic: half done, it has no program to return an error
+/// to. The shell's child shares its pages with the shell, so dropping
+/// them frees nothing, and its 1.5 MiB of arguments can't fit.
+#[test]
+fn an_exec_out_of_memory_ends_the_run() {
+    let script = "s=x; for i in $(seq 16); do s=$s$s; done
+python3 -c \"import os, time
+b = b'x' * (os.sysconf('SC_AVPHYS_PAGES') * 4096 - (256 << 10))
+print('full', flush=True)
+time.sleep(10)\" &
+sleep 1
+/bin/true $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s $s
+echo exec $?";
+    let got = in_128_mib(script);
+    assert_eq!(got.exit, Exit::Code(137), "{}", got.output);
+}
+
 /// Once the two ends meet, a program takes the frames files freed at the
 /// other end: in 128 MiB, a 48 MiB file written and removed, then a
 /// program allocating more than is untouched gets those frames, reads back

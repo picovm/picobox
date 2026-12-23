@@ -271,6 +271,13 @@ fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64
     (end <= mm::MMAP_TOP).then_some((base, end))
 }
 
+/// A write to memory the exec just mapped (.bss, the stack), which fails
+/// only when RAM runs out. Half done, with the old program gone, the exec
+/// can't return an error, so the run ends.
+fn fresh<T>(written: Result<T>) -> T {
+    written.unwrap_or_else(|_| frame::out_of_memory())
+}
+
 /// Map each PT_LOAD segment from the file at its address plus `base`
 /// (`load_range` checked them), with zeros for .bss. Returns its entry
 /// point and where its program headers are.
@@ -299,7 +306,7 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
         // on Linux (whose zeroing faults there, and the fault is ignored).
         if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 && prot & PROT_WRITE != 0 {
             let tail = addr + ph.p_filesz;
-            uaccess::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
+            fresh(uaccess::bytes_mut(tail, (file_end - tail) as usize)).fill(0);
         }
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
@@ -326,9 +333,9 @@ fn build_stack(
     interp_base: u64,
 ) -> u64 {
     let random = mm::STACK_TOP - 16;
-    crate::pseudo::random(uaccess::bytes_mut(random, 16).unwrap());
+    crate::pseudo::random(fresh(uaccess::bytes_mut(random, 16)));
     let execfn_at = random - execfn.len() as u64;
-    uaccess::write_struct(execfn_at, execfn).unwrap();
+    fresh(uaccess::write_struct(execfn_at, execfn));
     let mut str_at = execfn_at - (argv.len() + envp.len()) as u64;
     // The ids as exec's set-user-ID step left them.
     let cred = task::process().cred;
@@ -358,7 +365,7 @@ fn build_stack(
     let slots = 1 + (argc + 1) + (envc + 1) + 2 * auxv.len();
     let sp = (str_at - slots as u64 * 8) & !15; // 16-byte aligned, as the ABI starts a program
     // The stack just mapped: writable.
-    let words = uaccess::bytes_mut(sp, slots * 8).unwrap();
+    let words = fresh(uaccess::bytes_mut(sp, slots * 8));
     let mut slot = 0;
     let mut push = |v: u64| {
         words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());
@@ -366,7 +373,7 @@ fn build_stack(
     };
     push(argc as u64);
     for mut bytes in [argv, envp] {
-        uaccess::write_struct(str_at, bytes).unwrap();
+        fresh(uaccess::write_struct(str_at, bytes));
         while !bytes.is_empty() {
             push(str_at);
             let string = core::ffi::CStr::from_bytes_until_nul(bytes).unwrap();

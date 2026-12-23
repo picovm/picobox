@@ -219,7 +219,7 @@ Programs requiring any of the following are intentionally unsupported:
 
 Normally, a fault ends only the offending process. Two conditions end the entire VM:
 
-1. **Kernel out-of-memory** (page-table allocation outside a user fault, or exhausting the fixed kernel heap). Note that `-m` increases guest RAM for programs and files, not the fixed kernel heap. By contrast, a user page fault that hits the RAM limit kills only that process (like `SIGKILL`, logging the reason)—though if that process is PID 1, the run ends. So does a syscall's copy into the program's memory (a read into a fresh buffer): the copy fails, the syscall returns, and then the process is killed. A shared-mapping fault that cannot allocate a page delivers `SIGBUS`.
+1. **Kernel out-of-memory** (page-table allocation outside a user fault, exec's writes to the stack it just mapped, or exhausting the fixed kernel heap). Note that `-m` increases guest RAM for programs and files, not the fixed kernel heap. By contrast, a user page fault that hits the RAM limit kills only that process (like `SIGKILL`, logging the reason)—though if that process is PID 1, the run ends. A syscall's copy into the program's memory (a read into a fresh buffer) that hits the limit also kills only that process: the copy fails, the syscall returns, and then the process is killed. A shared-mapping fault that cannot allocate a page delivers `SIGBUS`.
 2. **Global deadlock**, where every thread is blocked indefinitely with no pending external wakeups.
 
 ### Linux compatibility
