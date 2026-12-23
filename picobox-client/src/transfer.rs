@@ -347,10 +347,11 @@ impl Packed {
         let entry = |name, content| Entry { name, mode, mtime, content };
         let content = if kind.is_dir() {
             self.entries.push(entry(name.clone(), Content::Directory));
-            let mut children = fs::read_dir(local)?.collect::<io::Result<Vec<_>>>()?;
-            children.sort_by_key(|child| child.file_name());
+            let names = fs::read_dir(local)?.map(|entry| entry.map(|e| e.file_name()));
+            let mut children = names.collect::<io::Result<Vec<_>>>()?;
+            children.sort_unstable();
             for child in children {
-                self.pack(&child.path(), name.join(child.file_name()))?;
+                self.pack(&local.join(&child), name.join(child))?;
             }
             // Restore the directory mtime after creating its children.
             Content::Directory

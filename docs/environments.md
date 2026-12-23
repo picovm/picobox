@@ -236,6 +236,9 @@ directory, a basename. A `GET` reads that path as root. A `GET` without a
 path exports the layer tar as the environment's user. A `PUT` writes
 content as that user or unpacks a copy as root.
 
+For directory uploads and Dockerfile COPY, the client sorts each directory's
+entry names and closes it before descending into its children.
+
 Init forks a child for each file request. It duplicates CONTROL onto fd 2
 before replacing fd 0 with a pipe for PUT. It never executes a guest
 program. It writes each output or diagnostic frame to CONTROL in a single
