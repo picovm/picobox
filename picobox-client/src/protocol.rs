@@ -61,7 +61,7 @@ impl Exec {
     /// `EMPTY_STDIN` is set. A write half-close ends the stream.
     pub fn message(&self, flags: u8) -> io::Result<Vec<u8>> {
         let Exec { cwd, user, argv, env } = self;
-        control::Command::message(flags, cwd, user, argv, env)
+        control::Command::message(&[], flags, cwd, user, argv, env)
             .ok_or(io::ErrorKind::InvalidInput.into())
     }
 }

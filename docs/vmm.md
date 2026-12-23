@@ -25,7 +25,7 @@ The host and its journals are trusted. The VMM validates response shapes only en
 Before starting the guest, the host provides `Vm::new` with:
 
 - **The kernel binary** (`ImageFiles::kernel`): embedded in `pbox` (`picobox_runtime::KERNEL`), written once into the data directory (`picobox-runtime/src/store/mapped.rs`), and mapped copy-on-write at the start of `KERNEL_SLOT` (`Memory::new`). Starting a VM copies no pages; guest writes to `.data` and `.bss` copy on demand, while code pages remain shared.
-- **The boot block**: encoded by `picobox-abi` (`BootConfig::boot_block` / `boot_block`) containing the `Boot` header and `CONTROL`'s initial `EXEC` message (command, environment, working directory, boot wall clock, RAM size, and console flag). The VMM copies it to the start of `HYPERCALL_AREA`. The runtime sets the requested console flag in that copy. The kernel reads it via `read_boot` before its first hypercall overwrites the area.
+- **The boot block**: `BootConfig::boot_block` writes the machine header (boot wall clock, console flag and RAM size) and one complete `EXEC` frame (command, environment, working directory and user) into a single buffer. The frame’s own length delimits it in the call area. The VMM copies it to the start of `HYPERCALL_AREA`. The runtime sets the requested console flag in that copy. The kernel reads it via `read_boot` before its first hypercall overwrites the area.
 - **The image** (`ImageFiles`): file descriptors and lengths for the image's metadata and layers, mapped read-only without reading their contents.
 
 The host validates all limits up front (`picobox_runtime::within_limits` and `picobox_runtime::boot`):

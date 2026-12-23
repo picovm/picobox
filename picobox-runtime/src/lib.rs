@@ -96,9 +96,10 @@ pub struct BootConfig {
 impl BootConfig {
     /// Encode once for the VM and its recording.
     pub fn boot_block(&self) -> io::Result<Vec<u8>> {
-        let entry = self.exec.message(0)?;
+        let Exec { cwd, user, argv, env } = &self.exec;
         let head = Boot { boot_time_ns: self.boot_time_ns, console: false, ram: self.ram };
-        Ok(boot_block(head, &entry))
+        control::Command::message(&head.header(), 0, cwd, user, argv, env)
+            .ok_or(io::ErrorKind::InvalidInput.into())
     }
 }
 

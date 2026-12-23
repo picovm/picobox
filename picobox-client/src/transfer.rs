@@ -179,7 +179,7 @@ impl Env {
 
     fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(FileReply, Vec<u8>)> {
         let request =
-            Command::message(flags, "", "", args, &[]).ok_or(io::ErrorKind::InvalidInput)?;
+            Command::message(&[], flags, "", "", args, &[]).ok_or(io::ErrorKind::InvalidInput)?;
         let replies = Replies::new(self.socket().connect()?);
         Ok((FileReply { replies, remaining: 0, err: Vec::new() }, request))
     }

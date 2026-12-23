@@ -1,22 +1,15 @@
 //! The boot block, and the state the kernel starts in.
 //!
-//! Boot information: a `Boot`, then CONTROL's first message (its length
-//! in the block), our init's first EXEC (`/pbox-init`, a file of our
-//! layer, which the kernel boots): what to run, its environment, its
-//! directory; `boot_block` writes it, `read_boot` reads it, at
-//! HYPERCALL_AREA's start, which the kernel reads before its first call.
-//!
-//! Last, the CPU state both sides set up: the kernel's segment selectors,
-//! rflags' bits, the extended state (XCR0), and the MSRs the guest may
-//! touch.
+//! At HYPERCALL_AREA's start the kernel reads a machine header and
+//! one complete CONTROL frame for init before the first hypercall
+//! overwrites them. Only the frame carries a length.
 
-use alloc::vec::Vec;
+use crate::control;
 
 /// The boot information's fixed part, at HYPERCALL_AREA's start: below
 /// 2 MiB with the kernel, so that a run touches few of the host's 2 MiB
 /// pages, each of which the host zeroes on first touch. In the block, its
-/// fields in order, little-endian, a bool a byte, with the length of
-/// CONTROL's first message, which follows, after `boot_time_ns`.
+/// fields in order, little-endian, a bool a byte.
 pub struct Boot {
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
@@ -27,23 +20,28 @@ pub struct Boot {
     pub ram: u64,
 }
 
-/// Override the console flag after the clock and CONTROL length.
-pub fn set_console(boot: &mut [u8], console: bool) {
-    boot[size_of::<u64>() + size_of::<u32>()] = console as u8;
+const CONSOLE_OFFSET: usize = size_of::<u64>();
+const HEADER_LEN: usize = CONSOLE_OFFSET + 1 + size_of::<u64>();
+
+impl Boot {
+    /// The machine header immediately preceding the first EXEC.
+    pub fn header(&self) -> [u8; HEADER_LEN] {
+        let mut bytes = [0; HEADER_LEN];
+        bytes[..CONSOLE_OFFSET].copy_from_slice(&self.boot_time_ns.to_le_bytes());
+        set_console(&mut bytes, self.console);
+        bytes[CONSOLE_OFFSET + 1..].copy_from_slice(&self.ram.to_le_bytes());
+        bytes
+    }
 }
 
-/// The boot block: `head`, then `control`.
-pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
-    let Boot { boot_time_ns, console, ram } = head;
-    let len = control.len() as u32;
-    let time = boot_time_ns.to_le_bytes();
-    [&time[..], &len.to_le_bytes(), &[console as u8], &ram.to_le_bytes(), control].concat()
+/// Override the console flag after the clock.
+pub fn set_console(boot: &mut [u8], console: bool) {
+    boot[CONSOLE_OFFSET] = console as u8;
 }
 
 /// A boot block's head and CONTROL's first message.
 pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
     let (boot_time_ns, rest) = block.split_first_chunk().unwrap();
-    let (len, rest) = rest.split_first_chunk().unwrap();
     let (console, rest) = rest.split_first().unwrap();
     let (ram, rest) = rest.split_first_chunk().unwrap();
     let head = Boot {
@@ -51,7 +49,8 @@ pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
         console: *console != 0,
         ram: u64::from_le_bytes(*ram),
     };
-    let len = u32::from_le_bytes(*len) as usize;
+    let frame = rest.first_chunk().unwrap();
+    let len = control::HEAD + control::payload_len(frame);
     (head, &rest[..len])
 }
 
@@ -100,18 +99,19 @@ mod tests {
     fn boot_block_round_trips() {
         let head =
             Boot { boot_time_ns: 0x0102_0304_0506_0708, console: true, ram: 0x1112_1314_1516_1718 };
-        let block = boot_block(head, b"rx");
+        let mut block = control::Command::message(&head.header(), 0, "", "", &["sh"], &[]).unwrap();
+        let exec = control::Command::message(&[], 0, "", "", &["sh"], &[]).unwrap();
         let fields = [
             &0x0102_0304_0506_0708_u64.to_le_bytes()[..],
-            &2_u32.to_le_bytes(),
             &[1],
             &0x1112_1314_1516_1718_u64.to_le_bytes(),
-            b"rx",
+            &exec,
         ];
         assert_eq!(block, fields.concat());
+        block.extend_from_slice(b"unused call area");
         let (boot, control) = read_boot(&block);
         let (time, console, ram) = (boot.boot_time_ns, boot.console, boot.ram);
         assert_eq!((time, console, ram), (0x0102_0304_0506_0708, true, 0x1112_1314_1516_1718));
-        assert_eq!(control, b"rx");
+        assert_eq!(control, exec);
     }
 }

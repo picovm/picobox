@@ -80,9 +80,10 @@ impl<'a> Command<'a> {
         Some(Self { flags, argc, envc, strings })
     }
 
-    /// An EXEC whole, its head too, whose payload `read` reads.
+    /// A complete EXEC, optionally preceded by the machine header.
     /// Reject embedded NULs before they can shift the following fields.
     pub fn message<S: AsRef<str>>(
+        prefix: &[u8],
         flags: u8,
         cwd: &str,
         user: &str,
@@ -99,7 +100,8 @@ impl<'a> Command<'a> {
             bytes += s.len() + 1;
         }
         let len = EXEC_PREFIX + bytes;
-        let mut message = Vec::with_capacity(HEAD + len);
+        let mut message = Vec::with_capacity(prefix.len() + HEAD + len);
+        message.extend_from_slice(prefix);
         message.extend(head(EXEC, len));
         message.push(flags);
         message.extend((argv.len() as u32).to_le_bytes());

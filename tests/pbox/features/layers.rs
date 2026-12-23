@@ -600,12 +600,10 @@ fn journals_with(
     let var = format!("MARK={mark}");
     let mut headers = Vec::new();
     for file in journals {
-        // A record or cache entry another build is writing at once may be cut short.
-        let Ok(bytes) = picobox_runtime::journal::read(&file) else { continue };
-        let Ok((header, _)) = picobox_runtime::journal::parse(&bytes) else { continue };
-        let cmd = header.command();
-        let mut env = cmd.strings.split(|b| *b == 0).skip(2 + cmd.argc);
-        if env.any(|s| s == var.as_bytes()) {
+        // The shared store can contain other builds' boot layouts. Only
+        // our Dockerfile includes this random, NUL-delimited assignment.
+        let Ok((header, _)) = picobox_runtime::journal::open(&file) else { continue };
+        if header.boot.split(|b| *b == 0).any(|s| s == var.as_bytes()) {
             headers.push(header);
         }
     }

@@ -427,7 +427,7 @@ mod tests {
         let frame = header().boot_frame();
         let boot = frame.len() - header().boot.len();
         let mut console = frame.clone();
-        let console_at = size_of::<u64>() + size_of::<u32>(); // after the clock and the length
+        let console_at = size_of::<u64>(); // after the clock
         console[boot + console_at] = 2;
         assert_eq!(parse(&console).unwrap().0, header());
     }
