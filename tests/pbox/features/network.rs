@@ -259,7 +259,7 @@ fn a_connect_whose_channel_is_gone_fails() {
         ) -> std::io::Result<Answer> {
             match call {
                 Hypercall::Dial { .. } => {
-                    Ok(Answer { response: Response::to(&call, 0, 0), len: 0, stop: false })
+                    Ok(Answer { response: Response::to(&call, 0, 0), len: 0, pause: false })
                 }
                 _ => self.0.respond(call, data, give_back),
             }

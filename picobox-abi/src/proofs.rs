@@ -124,7 +124,12 @@ fn hypercalls_round_trip() {
         }
         8 => Send { channel: any_channel(), to: None, bytes },
         9 => {
-            let how = [How::Read, How::Write, How::Both, How::All];
+            let how = [
+                HangupMode::ShutdownRead,
+                HangupMode::ShutdownWrite,
+                HangupMode::ShutdownBoth,
+                HangupMode::Close,
+            ];
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
         }
         _ => Poll { channels, timeout: kani::any() },

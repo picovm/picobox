@@ -2,7 +2,7 @@
 //! make one, served in-process. Its own binary, its tests one at a time
 //! (`FORKING`): a branch forks the process.
 
-use picobox::{Env, Exec, ExecOptions, Packed, Source, Stdin};
+use picobox::{Env, Exec, ExecOptions, Source, Stdin, Upload};
 use picobox_abi::control::{
     self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, head, payload_len,
 };
@@ -1111,7 +1111,7 @@ fn a_tree_goes_in_and_out_the_same() {
     fs::write(from.join("sub").join(&long), "long\n").unwrap();
     fs::set_permissions(from.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(format!("sub/{long}"), from.join("to-long")).unwrap();
-    env.upload(Packed::of(&from).unwrap(), "/up").unwrap();
+    env.upload(Upload::from_path(&from).unwrap(), "/up").unwrap();
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
     // Reject the directory before sending any of its contents.
@@ -1145,9 +1145,9 @@ fn a_large_upload() {
     let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     fs::File::options().write(true).open(&from).unwrap().set_modified(mtime).unwrap();
     env.write("/a", b"a file").unwrap();
-    let why = env.upload(Packed::of(&from).unwrap(), "/a/x").unwrap_err().to_string();
+    let why = env.upload(Upload::from_path(&from).unwrap(), "/a/x").unwrap_err().to_string();
     assert!(why.contains("/a: errno 20"), "{why}");
-    env.upload(Packed::of(&from).unwrap(), "/large").unwrap();
+    env.upload(Upload::from_path(&from).unwrap(), "/large").unwrap();
     assert!(env.read("/large").unwrap() == data);
     let back = served.dir.join("back");
     env.download("/large", &back).unwrap();
@@ -1155,7 +1155,7 @@ fn a_large_upload() {
     // The host basename never needs to be a guest path.
     let unnamed = served.dir.join(OsStr::from_bytes(&[0xff; 120]));
     fs::write(&unnamed, "x").unwrap();
-    env.upload(Packed::of(&unnamed).unwrap(), "/nested/file").unwrap();
+    env.upload(Upload::from_path(&unnamed).unwrap(), "/nested/file").unwrap();
     assert_eq!(env.read("/nested/file").unwrap(), b"x");
     served.stop();
 }
@@ -1202,7 +1202,7 @@ fn background_logs_stay_out_of_put_and_layer_export() {
     assert!(out.is_empty());
     assert_eq!(err, diagnostic(libc::EIO, b"stdin"));
     let layer = served.dir.join("layer");
-    env.changed(&mut File::create(&layer).unwrap()).unwrap();
+    env.export_layer(&mut File::create(&layer).unwrap()).unwrap();
     let tar = fs::read(layer).unwrap();
     assert_eq!(entries(&tar)[0].3, input[8..]);
     served.stop();
@@ -1238,7 +1238,7 @@ fn put_fails_a_stream_cut_short() {
     served.stop();
 }
 
-/// `changes` writes what the run changed (the kernel's
+/// `export_layer` writes what the run changed (the kernel's
 /// /proc/diff), as a layer's tar: a file written, chmodded, made or
 /// renamed, a whiteout (`.wh.<name>`) for a name gone, a new directory
 /// with what is in it (and again after it), and every
@@ -1262,7 +1262,7 @@ fn changes_writes_the_layer() {
     assert_eq!(code, 0, "{nlink}");
     let nlink: usize = nlink.trim().parse().unwrap();
     let layer = served.dir.join("layer");
-    env.changed(&mut File::create(&layer).unwrap()).unwrap();
+    env.export_layer(&mut File::create(&layer).unwrap()).unwrap();
     let tar = fs::read(layer).unwrap();
     // /dev is the kernel's, left out of the changes, but `get <path>`
     // still writes a regular file there without tar framing.

@@ -2,7 +2,9 @@
 //! those this process made, and speaks their protocol.
 
 use picobox_client as client;
-use picobox_client::{Check, EnvConfig, Exec, ExecOptions, Failed, Packed, Request, Source, Stdin};
+use picobox_client::{
+    Check, EnvConfig, Exec, ExecOptions, LaunchRequest, Source, Stdin, TransferError, Upload,
+};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -48,7 +50,7 @@ fn transferred(e: Box<dyn std::error::Error>) -> PyErr {
         Ok(e) => return client_error(*e),
         Err(e) => e,
     };
-    match e.downcast::<Failed>() {
+    match e.downcast::<TransferError>() {
         Ok(e) => {
             let why = io::Error::from_raw_os_error(e.errno).to_string();
             PyOSError::new_err((e.errno, why, e.path.into_os_string()))
@@ -191,7 +193,7 @@ source!(
         Ok(Snapshot(snapshot))
     },
     fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<u64> {
-        py.detach(|| self.0.upload(Packed::of(&local)?, path).map_err(transferred))
+        py.detach(|| self.0.upload(Upload::from_path(&local)?, path).map_err(transferred))
     },
     fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<()> {
         py.detach(|| self.0.download(path, &local).map_err(transferred))
@@ -225,7 +227,7 @@ source!(
             env: variables,
         };
         let env = &self.0;
-        if timeout.is_some() && !env.is_ours() {
+        if timeout.is_some() && !env.is_owned() {
             return Err(PyValueError::new_err(
                 "timeout requires an environment owned by this process",
             ));
@@ -268,7 +270,7 @@ source!(
 fn start<S: Source + Send>(
     py: Python<'_>,
     pbox: PathBuf,
-    request: Request,
+    request: LaunchRequest,
     timeout: Option<f64>,
 ) -> PyResult<S> {
     let limit = limit(timeout)?;
@@ -301,17 +303,17 @@ fn create(
         console,
         workdir: None,
     };
-    start(py, pbox, Request::Create(config), timeout).map(Env)
+    start(py, pbox, LaunchRequest::Create(config), timeout).map(Env)
 }
 
 #[pyfunction]
 fn branch(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<usize>) -> PyResult<Env> {
-    start(py, pbox, Request::Branch { path, at }, None).map(Env)
+    start(py, pbox, LaunchRequest::Branch { path, at }, None).map(Env)
 }
 
 #[pyfunction]
 fn load(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<usize>) -> PyResult<Snapshot> {
-    start(py, pbox, Request::Load { path, at }, None).map(Snapshot)
+    start(py, pbox, LaunchRequest::Load { path, at }, None).map(Snapshot)
 }
 
 #[pymodule]

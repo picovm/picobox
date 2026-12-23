@@ -5,7 +5,7 @@
 
 use picobox_abi::*;
 use picobox_runtime::live::{self, HostIo, Live};
-use picobox_vmm::{Answer, Exit, Memory, Ran, Responder, hypercall};
+use picobox_vmm::{Answer, Exit, Memory, Responder, RunOutcome, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -39,8 +39,8 @@ type Responded = (i64, u64, Vec<u8>);
 /// `call`, as `host` responds to it: its response's result, time, and data.
 fn call<S: HostIo>(host: &mut Live<S>, call: Hypercall) -> Responded {
     let mut data = vec![0u8; MAX_RECV + SOCKADDR_IN6_SIZE];
-    let Answer { response, len, stop } = host.respond(call, &mut data, &mut || {}).unwrap();
-    assert!(!stop);
+    let Answer { response, len, pause } = host.respond(call, &mut data, &mut || {}).unwrap();
+    assert!(!pause);
     (response.result, response.time, data[..len].to_vec())
 }
 
@@ -209,7 +209,9 @@ fn the_largest_poll() {
     let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
     for n in [MAX_CHANNELS + 1, most] {
         let (ran, _) = poll_under(n, 1024);
-        let Ok(Some(Ran::Exited(Exit::Violation(why)))) = ran else { panic!("{n} pairs answered") };
+        let Ok(Some(RunOutcome::Exited(Exit::Violation(why)))) = ran else {
+            panic!("{n} pairs answered")
+        };
         assert!(why.contains("never makes"), "{n} pairs: {why:.100}");
     }
 }
@@ -236,7 +238,7 @@ fn a_channel_unknown_is_reset() {
     assert_eq!(call(&mut host, recv).0, -libc::ECONNRESET as i64);
     let (_, _, events) = call(&mut host, wait(5, libc::POLLIN));
     assert_eq!(events, ((libc::POLLIN | libc::POLLNVAL) as u32).to_le_bytes());
-    let all = Hypercall::Hangup { channel: ch(5), how: How::All };
+    let all = Hypercall::Hangup { channel: ch(5), how: HangupMode::Close };
     assert_eq!(call(&mut host, all).0, 0);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let to = listener.local_addr().unwrap();
@@ -268,7 +270,7 @@ fn a_stream() {
     assert_eq!(call(status(5)).0, -libc::EISCONN as i64);
     assert_eq!(call(recv(false)), (-libc::EAGAIN as i64, 0, vec![]));
     assert_eq!(call(Hypercall::Send { channel: ch(5), to: None, bytes: b"hi" }), (2, 0, vec![]));
-    let shut = Hypercall::Hangup { channel: ch(5), how: How::Write };
+    let shut = Hypercall::Hangup { channel: ch(5), how: HangupMode::ShutdownWrite };
     assert_eq!(call(shut), (0, 0, vec![]));
     let mut hi = Vec::new();
     peer.read_to_end(&mut hi).unwrap(); // or the close would reset it
@@ -285,7 +287,7 @@ fn a_stream() {
     let (end, time, _) = call(recv(false));
     assert_eq!(end, 0);
     assert_ne!(time, 0);
-    assert_eq!(call(Hypercall::Hangup { channel: ch(5), how: How::All }), (0, 0, vec![]));
+    assert_eq!(call(Hypercall::Hangup { channel: ch(5), how: HangupMode::Close }), (0, 0, vec![]));
     assert_eq!(call(recv(false)).0, -libc::ECONNRESET as i64);
     drop(listener);
     assert_eq!(call(Hypercall::Dial { channel: ch(6), kind: DialKind::Tcp { to } }).0, 0);
@@ -408,7 +410,7 @@ fn a_listener_accepts_onto_a_new_channel() {
     let mut hi = [0; 2];
     client.read_exact(&mut hi).unwrap();
     assert_eq!(&hi, b"hi");
-    assert_eq!(call(&mut host, Hypercall::Hangup { channel: ch(5), how: How::All }).0, 0);
+    assert_eq!(call(&mut host, Hypercall::Hangup { channel: ch(5), how: HangupMode::Close }).0, 0);
     TcpListener::bind((address, port)).expect("the port freed");
 }
 
@@ -462,7 +464,7 @@ fn at_most_64_listeners() {
     assert!((FIRST_DIALED..past).all(|channel| listen(channel) == 0));
     assert_eq!(listen(past), -libc::EMFILE as i64);
     assert_eq!(
-        call(&mut host, Hypercall::Hangup { channel: ch(FIRST_DIALED), how: How::All }).0,
+        call(&mut host, Hypercall::Hangup { channel: ch(FIRST_DIALED), how: HangupMode::Close }).0,
         0
     );
     assert_eq!(call(&mut host, Hypercall::Listen { channel: ch(past), port: 0 }).0, 0);

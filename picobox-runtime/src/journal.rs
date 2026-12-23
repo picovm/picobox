@@ -318,7 +318,7 @@ mod tests {
     use crate::live::{HostIo, Input, Live};
     use crate::record::Recorder;
     use crate::replay::Replay;
-    use picobox_vmm::{Answer, Exit, Ran, Responder};
+    use picobox_vmm::{Answer, Exit, Responder, RunOutcome};
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::{AsRawFd, RawFd};
@@ -359,15 +359,15 @@ mod tests {
 
     /// A guest that echoes, prefixed, each response it gets (a read of
     /// stdin's), until an empty one, or a pause.
-    fn guest(host: &mut dyn Responder) -> io::Result<Ran> {
+    fn guest(host: &mut dyn Responder) -> io::Result<RunOutcome> {
         let mut buf = [0u8; 64];
         loop {
-            let Answer { len, stop, .. } = host.respond(STDIN_READ, &mut buf, &mut || {})?;
-            if stop {
-                return Ok(Ran::Stopped);
+            let Answer { len, pause, .. } = host.respond(STDIN_READ, &mut buf, &mut || {})?;
+            if pause {
+                return Ok(RunOutcome::Paused);
             }
             if len == 0 {
-                return Ok(Ran::Exited(Exit::Code(3)));
+                return Ok(RunOutcome::Exited(Exit::Code(3)));
             }
             host.output(Channel::STDOUT, b"> ")?;
             host.output(Channel::STDOUT, &buf[..len])?;
@@ -390,7 +390,7 @@ mod tests {
         let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
         let mut journal = Vec::new();
         let mut rec = Recorder::new(host, &mut journal, &header(), None).unwrap();
-        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
+        let RunOutcome::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         journal
     }
@@ -398,7 +398,7 @@ mod tests {
     fn replay(journal: &[u8]) -> io::Result<Vec<u8>> {
         assert_eq!(parse(journal).unwrap().0, header());
         let mut replay = Replay::new(Fake::default(), journal).unwrap();
-        let Ran::Exited(_) = guest(&mut replay)? else { panic!("paused") };
+        let RunOutcome::Exited(_) = guest(&mut replay)? else { panic!("paused") };
         Ok(replay.finish()?.output)
     }
 
@@ -415,7 +415,7 @@ mod tests {
     /// data: the data's length, and whether it stops.
     fn ask(replay: &mut Replay<Fake, &[u8]>, size: usize) -> io::Result<(usize, bool)> {
         let answer = replay.respond(STDIN_READ, &mut vec![0; size], &mut || {})?;
-        Ok((answer.len, answer.stop))
+        Ok((answer.len, answer.pause))
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -471,7 +471,7 @@ mod tests {
         let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
         let mut choppy = Choppy::default();
         let mut rec = Recorder::new(host, &mut choppy, &header(), None).unwrap();
-        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
+        let RunOutcome::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         assert_eq!(replay(&choppy.bytes).unwrap(), b"> x\n> yz\n");
     }
@@ -533,7 +533,7 @@ mod tests {
         let journal = record();
         let all = parse(&journal).unwrap().1;
         let mut stopped = Replay::new(Fake::default(), &journal).unwrap().until(2);
-        assert_eq!(guest(&mut stopped).unwrap(), Ran::Stopped);
+        assert_eq!(guest(&mut stopped).unwrap(), RunOutcome::Paused);
         assert_eq!(stopped.host.output, b"> x\n");
         assert_eq!(events(stopped.rest()).count(), 1);
         assert_eq!(events(all).count(), 3);
@@ -645,7 +645,7 @@ mod tests {
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
         copy.extend(own(&a));
         rec.branch(File::create(&b).unwrap(), name(&b), 2).unwrap();
-        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
+        let RunOutcome::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         copy.extend(own(&b));
         File::options().append(true).open(&p).unwrap().write_all(&[1; 9]).unwrap();
@@ -795,7 +795,7 @@ mod tests {
         let mut journal = Vec::new();
         let mut rec = Recorder::new(Live::new(fake), &mut journal, &header(), None).unwrap();
         let ran: Vec<_> = (0..3).map(|_| poll_once(&mut rec)).collect();
-        let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
+        let RunOutcome::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         let timed_out = Response { op: POLL, channel: 0, result: 0, time: 0 };
         assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
@@ -807,7 +807,7 @@ mod tests {
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let replayed: Vec<_> = (0..3).map(|_| poll_once(&mut replay)).collect();
         assert_eq!(replayed, ran);
-        let Ran::Exited(_) = guest(&mut replay).unwrap() else { panic!("paused") };
+        let RunOutcome::Exited(_) = guest(&mut replay).unwrap() else { panic!("paused") };
         assert_eq!(replay.finish().unwrap().output, b"> x\n");
     }
 

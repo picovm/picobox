@@ -8,7 +8,7 @@ use crate::live::HostIo;
 use crate::replay::Replay;
 use crate::store;
 use picobox_abi::Channel;
-use picobox_vmm::{Ran, Vm, VmState};
+use picobox_vmm::{RunOutcome, Vm, VmState};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io;
@@ -135,7 +135,7 @@ fn replay_to(
     let mut replay = replay.until(n as usize);
     if n != 0 {
         match crate::run(&mut vm, &mut replay) {
-            Ok(Ran::Stopped) => {}
+            Ok(RunOutcome::Paused) => {}
             Ok(_) => return Err(format!("the journal has no event {n}").into()),
             Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
         }

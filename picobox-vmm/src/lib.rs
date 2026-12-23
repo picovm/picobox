@@ -99,17 +99,17 @@ pub struct Answer {
     pub response: Response,
     /// The response's data's length.
     pub len: usize,
-    /// Whether the VM stops after the response (for a branch or a
-    /// snapshot): only there, so none stops with a call in flight.
-    pub stop: bool,
+    /// Whether the VM pauses after the response (for a branch or a
+    /// snapshot): only there, so none pauses with a call in flight.
+    pub pause: bool,
 }
 
-/// How a run stopped: the guest ended, or the host stopped it after a
-/// response (`run` goes on from there).
+/// Why control returned to the host. An exited guest cannot resume.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Ran {
+pub enum RunOutcome {
     Exited(Exit),
-    Stopped,
+    /// The host paused the VM just after a hypercall response.
+    Paused,
     /// A debug exception once the host armed a probe: a breakpoint at `pc`
     /// (its bit in `dr6`) or the program's own trap flag. `run` goes on
     /// from there, past a breakpoint only once the host set RF.
@@ -119,7 +119,7 @@ pub enum Ran {
     },
     /// A signal interrupted the guest (a terminal's Ctrl-Z and `fg`, SIGSTOP
     /// and SIGCONT); `run` goes on from there.
-    Signal,
+    Interrupted,
 }
 
 /// How the guest ended.
@@ -165,17 +165,17 @@ impl Vm {
         image.ptr.cast_const()..image.ptr.wrapping_add(image.len).cast_const()
     }
 
-    /// Run until the guest ends, `responder` stops the VM, a probe is hit,
+    /// Run until the guest ends, `responder` pauses the VM, a probe is hit,
     /// or a signal comes.
-    pub fn run(&mut self, responder: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
+    pub fn run(&mut self, responder: &mut dyn Responder) -> Result<RunOutcome, Box<dyn Error>> {
         loop {
             let exit = match self.vcpu.run() {
-                Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
+                Err(e) if e.errno() == libc::EINTR => return Ok(RunOutcome::Interrupted),
                 // The guest touched the image's unmapped room (`map_image`),
                 // or the host can't back guest memory: either ends the VM.
                 Err(e) if e.errno() == libc::EFAULT => {
                     let why = "KVM_RUN's EFAULT: a guest access to the image's unmapped room, or the host unable to back guest memory";
-                    return Ok(Ran::Exited(Exit::Violation(why.into())));
+                    return Ok(RunOutcome::Exited(Exit::Violation(why.into())));
                 }
                 exit => exit?,
             };
@@ -185,11 +185,13 @@ impl Vm {
                         return Ok(exit);
                     }
                 }
-                VcpuExit::Hlt => return Ok(Ran::Exited(end(self.vcpu.get_regs()?.rax))),
-                VcpuExit::Debug(debug) => return Ok(Ran::Debug { pc: debug.pc, dr6: debug.dr6 }),
+                VcpuExit::Hlt => return Ok(RunOutcome::Exited(end(self.vcpu.get_regs()?.rax))),
+                VcpuExit::Debug(debug) => {
+                    return Ok(RunOutcome::Debug { pc: debug.pc, dr6: debug.dr6 });
+                }
                 exit => {
                     let why = format!("an exit no guest of ours makes: {exit:?}");
-                    return Ok(Ran::Exited(Exit::Violation(why)));
+                    return Ok(RunOutcome::Exited(Exit::Violation(why)));
                 }
             }
         }
@@ -203,7 +205,7 @@ pub fn hypercall(
     memory: &mut Memory,
     responder: &mut dyn Responder,
     port: &[u8],
-) -> Result<Option<Ran>, Box<dyn Error>> {
+) -> Result<Option<RunOutcome>, Box<dyn Error>> {
     // SAFETY: the call area is within `memory`'s kernel part (`Memory::from_map`),
     // mapped read-write, and CallArea is bytes alone; the guest is stopped,
     // and no reference of ours to RAM lives across this call.
@@ -211,13 +213,13 @@ pub fn hypercall(
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
         Ok(call) => call,
-        Err(why) => return Ok(Some(Ran::Exited(Exit::Violation(why)))),
+        Err(why) => return Ok(Some(RunOutcome::Exited(Exit::Violation(why)))),
     };
     // Output on a channel from boot: all taken, nothing from outside.
     let answer = match call {
         Hypercall::Send { channel, bytes, .. } if !channel.is_dialed() => {
             responder.output(channel, bytes)?;
-            Answer { response: Response::to(&call, bytes.len() as i64, 0), len: 0, stop: false }
+            Answer { response: Response::to(&call, bytes.len() as i64, 0), len: 0, pause: false }
         }
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
@@ -226,7 +228,7 @@ pub fn hypercall(
         }
     };
     answer.response.write(&mut shared.response);
-    Ok(answer.stop.then_some(Ran::Stopped))
+    Ok(answer.pause.then_some(RunOutcome::Paused))
 }
 #[cfg(test)]
 mod tests {

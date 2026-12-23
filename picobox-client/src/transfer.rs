@@ -21,7 +21,7 @@ impl Env {
     /// What this environment's run changed: a
     /// layer's tar of each entry it changed and a whiteout for each name
     /// gone, to `out`.
-    pub fn changed(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
+    pub fn export_layer(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
         self.get(&[], Format::Copy, |input| {
             io::copy(input, out)?;
             Ok(())
@@ -33,8 +33,8 @@ impl Env {
     /// Modes and mtimes are the host's; a hard link arrives as a copy; a
     /// device, fifo or socket is skipped, an error naming it once the rest
     /// is in. The journal's index after it.
-    pub fn upload(&self, packed: Packed, path: &str) -> Result<u64, Box<dyn Error>> {
-        let Packed { entries, skipped } = packed;
+    pub fn upload(&self, upload: Upload, path: &str) -> Result<u64, Box<dyn Error>> {
+        let Upload { entries, skipped } = upload;
         if entries.is_empty() {
             none_skipped(&skipped)?;
         }
@@ -208,19 +208,19 @@ impl Read for FileReply {
 
 /// A guest filesystem error and the path that failed.
 #[derive(Debug)]
-pub struct Failed {
+pub struct TransferError {
     tool: &'static str,
     pub errno: i32,
     pub path: PathBuf,
 }
 
-impl std::fmt::Display for Failed {
+impl std::fmt::Display for TransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} failed: {}: errno {}", self.tool, self.path.display(), self.errno)
     }
 }
 
-impl Error for Failed {}
+impl Error for TransferError {}
 
 fn failed(tool: &'static str, code: i32, stderr: &[u8]) -> Box<dyn Error> {
     // A killed child can exit without reporting a filesystem error.
@@ -228,7 +228,7 @@ fn failed(tool: &'static str, code: i32, stderr: &[u8]) -> Box<dyn Error> {
         return format!("{tool} failed ({code})").into();
     };
     let path = PathBuf::from(OsStr::from_bytes(path));
-    Failed { tool, errno: i32::from_le_bytes(*errno), path }.into()
+    TransferError { tool, errno: i32::from_le_bytes(*errno), path }.into()
 }
 
 fn file_dest(path: &str) -> Result<(), Box<dyn Error>> {
@@ -310,28 +310,28 @@ fn write_tar(entries: &[Entry], with_mtimes: bool, out: impl Write) -> io::Resul
 
 /// An upload's names and metadata. Files are opened one at a time as the
 /// guest receives them. A read error can leave a partial upload.
-pub struct Packed {
+pub struct Upload {
     entries: Vec<Entry>,
     skipped: Vec<String>,
 }
 
-impl Packed {
+impl Upload {
     /// Follow the top symlink, preserving the caller's basename for a file.
-    pub fn of(local: &Path) -> io::Result<Packed> {
+    pub fn from_path(local: &Path) -> io::Result<Upload> {
         let own = local.file_name().unwrap_or_default();
         let local = fs::canonicalize(local)?;
         let name = if local.is_dir() { PathBuf::from(".") } else { PathBuf::from(own) };
-        let mut packed = Packed { entries: Vec::new(), skipped: Vec::new() };
-        packed.pack(&local, name)?;
-        Ok(packed)
+        let mut upload = Upload { entries: Vec::new(), skipped: Vec::new() };
+        upload.pack(&local, name)?;
+        Ok(upload)
     }
 
     /// COPY must upload exactly what it hashed, even if the checkout
     /// changes while the build looks up its cache key. Key mtimes are zero.
-    pub fn for_build(local: &Path, key: impl Write) -> Result<Packed, Box<dyn Error>> {
-        let mut packed = Self::of(local)?;
-        none_skipped(&packed.skipped)?;
-        for entry in &mut packed.entries {
+    pub fn for_build(local: &Path, key: impl Write) -> Result<Upload, Box<dyn Error>> {
+        let mut upload = Self::from_path(local)?;
+        none_skipped(&upload.skipped)?;
+        for entry in &mut upload.entries {
             if let Content::File(path) = &entry.content {
                 let (mut file, _) = open_source(path)?;
                 let mut bytes = Vec::new();
@@ -339,8 +339,8 @@ impl Packed {
                 entry.content = Content::BuildFile(bytes);
             }
         }
-        write_tar(&packed.entries, false, key)?;
-        Ok(packed)
+        write_tar(&upload.entries, false, key)?;
+        Ok(upload)
     }
 
     fn pack(&mut self, local: &Path, name: PathBuf) -> io::Result<()> {
@@ -555,12 +555,12 @@ mod tests {
         let dir = scratch("freeze");
         let path = dir.join("file");
         fs::write(&path, b"before").unwrap();
-        let upload = Packed::of(&path).unwrap();
-        let build = Packed::for_build(&path, io::sink()).unwrap();
+        let upload = Upload::from_path(&path).unwrap();
+        let build = Upload::for_build(&path, io::sink()).unwrap();
         fs::write(&path, b"after").unwrap();
-        for (packed, expected) in [(upload, "after"), (build, "before")] {
+        for (upload, expected) in [(upload, "after"), (build, "before")] {
             let mut bytes = Vec::new();
-            write_tar(&packed.entries, true, &mut bytes).unwrap();
+            write_tar(&upload.entries, true, &mut bytes).unwrap();
             let mut tar = Archive::new(&bytes[..]);
             let mut data = String::new();
             let mut entries = tar.entries().unwrap();
@@ -568,7 +568,7 @@ mod tests {
             entry.read_to_string(&mut data).unwrap();
             assert_eq!(data, expected);
         }
-        let changed = Packed::of(&path).unwrap();
+        let changed = Upload::from_path(&path).unwrap();
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("other", &path).unwrap();
         fs::write(dir.join("other"), "outside").unwrap();

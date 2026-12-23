@@ -14,7 +14,7 @@ mod live;
 use live::{HostIo, Input, Live};
 #[cfg(test)]
 use picobox_runtime::live;
-use picobox_vmm::{Memory, Mmap, Ran, hypercall};
+use picobox_vmm::{Memory, Mmap, RunOutcome, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
@@ -116,8 +116,11 @@ pub fn steps(mut bytes: &[u8]) {
         }
         // A stop comes after a response: the VM goes on as from any.
         match hypercall(&mut memory, &mut host, &port) {
-            Ok(None | Some(Ran::Stopped | Ran::Debug { .. } | Ran::Signal)) => {}
-            Ok(Some(Ran::Exited(_))) => return,
+            Ok(
+                None
+                | Some(RunOutcome::Paused | RunOutcome::Debug { .. } | RunOutcome::Interrupted),
+            ) => {}
+            Ok(Some(RunOutcome::Exited(_))) => return,
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
         let response = area + offset_of!(CallArea, response);

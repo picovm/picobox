@@ -2,7 +2,7 @@
 //! docker. Each instruction makes the next layer or changes the config:
 //! FROM's image from the store (pulled if missing); a RUN in a new
 //! environment of the image so far, its changes then a layer
-//! (`Env::changed`), cached as docker's are, with its journal to make the
+//! (`Env::export_layer`), cached as docker's are, with its journal to make the
 //! layer again if the store lost it; a COPY the same, its sources put in
 //! that environment from the context, or with `--from` from an
 //! environment of an earlier stage or another image.
@@ -14,7 +14,7 @@ mod parse;
 use crate::layer::{Manifest, changes_then_stop, name_stored};
 use crate::{Hashed, hex, sha256};
 use parse::{Instruction, command, instructions, words};
-use picobox_client::{Env, EnvConfig, Exec, ExecOptions, Exited, Packed, Request, Source};
+use picobox_client::{Env, EnvConfig, Exec, ExecOptions, Exited, LaunchRequest, Source, Upload};
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
 use picobox_runtime::store::{aside, step_cache};
@@ -30,7 +30,7 @@ use std::process::Command;
 /// What `pbox build` is asked: the Dockerfile, the context its COPYs read,
 /// the ARGs its `--build-arg`s give (`K=V`), the name `-t` gives it, and
 /// whether `--no-cache` runs every RUN.
-pub struct Ask<'a> {
+pub struct BuildOptions<'a> {
     pub dockerfile: &'a Path,
     pub context: &'a Path,
     pub build_args: &'a [&'a str],
@@ -40,22 +40,22 @@ pub struct Ask<'a> {
     pub memory: Option<u64>,
 }
 
-/// Build the image `ask` describes: its manifest digest (hex). Each RUN's
+/// Build the image described by `options`: its manifest digest (hex). Each RUN's
 /// journal, `<line>.journal`, goes in a directory of its own under
 /// `builds/` until the build ends; a build that fails keeps it as
 /// `builds/failed/<build>/`, a failed RUN's journal among it. Its RUNs
 /// are the `pbox` beside this binary's, which keeps its environments in
 /// `store::data_dir()`: `data` is that.
-pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
-    let tag = ask.tag.map(qualified).transpose()?;
-    let text = fs::read_to_string(ask.dockerfile)
-        .map_err(|e| format!("{}: {e}", ask.dockerfile.display()))?;
+pub fn build(data: &Path, options: &BuildOptions) -> Result<String, Box<dyn Error>> {
+    let tag = options.tag.map(qualified).transpose()?;
+    let text = fs::read_to_string(options.dockerfile)
+        .map_err(|e| format!("{}: {e}", options.dockerfile.display()))?;
     let all = instructions(&text)?;
-    if ask.context.join(".dockerignore").exists() {
+    if options.context.join(".dockerignore").exists() {
         return Err(".dockerignore is not supported".into());
     }
     let mut given = HashMap::new();
-    for arg in ask.build_args {
+    for arg in options.build_args {
         let (k, v) = arg.split_once('=').ok_or(format!("--build-arg {arg}: not K=V"))?;
         given.insert(k.to_owned(), v.to_owned());
     }
@@ -89,7 +89,7 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
                 _ => return Err(at(i, "before FROM".into()).into()),
             }
         };
-        let context = fs::canonicalize(ask.context)?;
+        let context = fs::canonicalize(options.context)?;
         let mut b = Building {
             data,
             context,
@@ -101,8 +101,8 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
             args: HashMap::new(),
             workdirs: Vec::new(),
             record: &record,
-            no_cache: ask.no_cache,
-            memory: ask.memory,
+            no_cache: options.no_cache,
+            memory: options.memory,
             name: name.clone(),
         };
         b.from(&first.args).map_err(|e| at(first, e))?;
@@ -455,7 +455,7 @@ impl Building<'_> {
             memory: self.memory,
             ..EnvConfig::default()
         };
-        pbox(Request::Create(config))
+        pbox(LaunchRequest::Create(config))
     }
 
     /// COPY `[--from=<source>] <src>... <dest>`, put in an environment of
@@ -521,21 +521,21 @@ impl Building<'_> {
         // the same files is a hit, and where they go.
         let mut key = Hashed { inner: io::sink(), hash: Context::new(&SHA256) };
         write!(key, "{}\n{target}\n", self.image.hex()?)?;
-        let mut packs = Vec::new();
+        let mut uploads = Vec::new();
         for src in sources {
             let path = self.context.join(src.trim_start_matches('/'));
             let real = fs::canonicalize(&path).map_err(|e| format!("{src}: {e}"))?;
             if !real.starts_with(&self.context) {
                 return Err(format!("{src}: outside the context").into());
             }
-            let packed = Packed::for_build(&path, &mut key).map_err(|e| format!("{src}: {e}"))?;
-            packs.push(packed);
+            let upload = Upload::for_build(&path, &mut key).map_err(|e| format!("{src}: {e}"))?;
+            uploads.push(upload);
         }
         let key = hex(key.hash.finish());
         self.in_vm(line, &key, |_, env| {
             let mut at = 0;
-            for packed in packs {
-                at = env.upload(packed, &target)?;
+            for upload in uploads {
+                at = env.upload(upload, &target)?;
             }
             Ok(at)
         })
@@ -599,7 +599,7 @@ fn replay_step(
     // The image it ran on with our files of it, which `pbox` writes none of.
     crate::layers(data, &header.image)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-    let branch = Request::Branch { path: journal.into(), at: Some(at) };
+    let branch = LaunchRequest::Branch { path: journal.into(), at: Some(at) };
     let env = pbox(branch)?;
     // The branch's own journal, a branch of the build's.
     let branched = journal::branch_path(journal.as_ref(), env.name());
@@ -616,7 +616,7 @@ fn replay_step(
 
 /// The environment `request` asks of the `pbox` beside this binary. A build
 /// killed mid-step takes it with it.
-fn pbox(request: Request) -> Result<Env, Box<dyn Error>> {
+fn pbox(request: LaunchRequest) -> Result<Env, Box<dyn Error>> {
     let pbox = std::env::current_exe()?.with_file_name("pbox");
     Ok(request.start(Command::new(pbox), None, None)?)
 }
@@ -819,7 +819,7 @@ mod tests {
         // Refused before FROM, which would pull: each before any store is made.
         let dockerfile = context.join("Dockerfile");
         let refusal = || {
-            let ask = Ask {
+            let options = BuildOptions {
                 dockerfile: &dockerfile,
                 context: &context,
                 build_args: &[],
@@ -827,7 +827,7 @@ mod tests {
                 no_cache: false,
                 memory: None,
             };
-            build(&base, &ask).unwrap_err().to_string()
+            build(&base, &options).unwrap_err().to_string()
         };
         let before = [
             ("FROM --platform=linux/amd64 busybox\n", "FROM's flags are not supported"),

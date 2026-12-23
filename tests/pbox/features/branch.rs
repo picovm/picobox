@@ -2,7 +2,7 @@
 //! child): a copy in a new process, its guest memory copy-on-write. Its
 //! own binary, its tests one at a time (`FORKING`), as the process forks.
 
-use picobox_vmm::{Exit, Ran, Vm};
+use picobox_vmm::{Exit, RunOutcome, Vm};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
@@ -38,7 +38,7 @@ fn branch(
         host.net = picobox_runtime::live::Net::default(); // the original's sockets are not the copy's
         host.source.input.push_back(Some(input.as_bytes().to_vec()));
         let code = match picobox_runtime::run(&mut vm, host) {
-            Ok(Ran::Exited(Exit::Code(code))) => code.into(),
+            Ok(RunOutcome::Exited(Exit::Code(code))) => code.into(),
             _ => 255,
         };
         let _ = to_original.write_all(&host.source.output);
@@ -62,7 +62,7 @@ fn branches_are_apart() {
     let cmd = ["sh", "-c", script];
     let mut vm = boot(busybox, &test_run(&cmd, &["PATH=/bin"], "/"));
     let mut host = Captured::lines(&["before\n"]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
 
     host.source.output.clear();
     let start = Instant::now();
@@ -73,7 +73,7 @@ fn branches_are_apart() {
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
     println!("branch: {branched:?}");
-    assert_eq!(exit, Ran::Exited(Exit::Code(0)));
+    assert_eq!(exit, RunOutcome::Exited(Exit::Code(0)));
     let out = |b: &str| format!("before\n{b}\n{b}\n209715200\n");
     assert_eq!(String::from_utf8_lossy(&host.source.output), out("parent"));
     assert_eq!(String::from_utf8_lossy(&theirs), out("child"));
@@ -139,7 +139,7 @@ for _ in range(3):
     let run = config(data(), &python).exec(cmd);
     let mut vm = boot(image(&python), &run);
     let mut host = Captured::lines(&[]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     let (mut conn, _) = echo.accept().unwrap();
 
     let (mut vm, pid, mut from_copy) = branch(vm, &mut host, "go\n");
@@ -160,7 +160,10 @@ for _ in range(3):
         conn.read_exact(&mut buf).unwrap();
         conn.write_all(&buf).unwrap();
     });
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(
+        picobox_runtime::run(&mut vm, &mut host).unwrap(),
+        RunOutcome::Exited(Exit::Code(0))
+    );
     echoing.join().unwrap();
     drop(talking.join().unwrap());
     assert_eq!(String::from_utf8_lossy(&host.source.output), "False []\nFalse 0\nb'x'\nb'b'\n");
@@ -175,7 +178,7 @@ fn branch_keeps_the_pinned_cpuid() {
     let image = image_of("cpuid-branch", &[("cpuid", Content::File(&program, 0o755))]);
     let mut vm = boot(&image, &test_run(&["/cpuid"], &[], "/"));
     let mut host = Captured::lines(&[]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
 
     let (_, _, mut from_copy) = branch(vm, &mut host, "");
     let mut theirs = Vec::new();

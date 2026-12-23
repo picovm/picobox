@@ -132,7 +132,7 @@ pub fn reschedule(regs: &mut Regs) {
     // looked at, whichever threads made the slice's syscalls (a pipeline's
     // ends hand the CPU to each other), and the next thread runs.
     if slice_up {
-        woke = matches!(poll_blocked(Some(0)), inet::Waited::Ready);
+        woke = matches!(poll_blocked(Some(0)), inet::PollOutcome::Ready);
     }
     if current().can_run() && !yielded {
         if slice_up && let Some(i) = next_runnable() {
@@ -218,16 +218,16 @@ fn idle_until_event(yielded: bool) -> bool {
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
-            inet::Waited::Ready => return false,
+            inet::PollOutcome::Ready => return false,
             // The host waited it out, or nothing is awaited, so the time
             // passes here.
-            inet::Waited::TimedOut | inet::Waited::NothingAwaited => {
+            inet::PollOutcome::TimedOut | inet::PollOutcome::NoChannels => {
                 time::jump_to(time::now() + wait);
             }
         }
         return true;
     }
-    if let inet::Waited::Ready = poll_blocked(left) {
+    if let inet::PollOutcome::Ready = poll_blocked(left) {
         return false;
     }
     let Some(when) = soonest else { hypercall::exit_killed("every thread is blocked for good") };
@@ -239,7 +239,7 @@ fn idle_until_event(yielded: bool) -> bool {
 /// Wait up to `wait` (none means no limit) for the host channels that
 /// blocked threads await, and wake the threads whose channels are ready
 /// (`inet::poll_host`).
-fn poll_blocked(wait: Option<u64>) -> inet::Waited {
+fn poll_blocked(wait: Option<u64>) -> inet::PollOutcome {
     TASKS.get().sched.slice_start = time::now();
     inet::poll_host(wait, wait::awaited())
 }

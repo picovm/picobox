@@ -129,13 +129,13 @@ const ICMP: u32 = 2;
 const IPV6: u32 = 1 << 8;
 
 /// What a HANGUP ends: a direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR
-/// (the channel stays); or `All`, the channel, as close(2).
+/// (the channel stays); or `Close`, the channel, as close(2).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum How {
-    Read,
-    Write,
-    Both,
-    All,
+pub enum HangupMode {
+    ShutdownRead,
+    ShutdownWrite,
+    ShutdownBoth,
+    Close,
 }
 
 /// A SEND's flags: TO, its data starting with where to (a sockaddr).
@@ -166,7 +166,7 @@ pub enum Hypercall<'a> {
     Accept { listener: Channel, into: Channel },
     Recv { channel: Channel, most: usize, peek: bool },
     Send { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
-    Hangup { channel: Channel, how: How },
+    Hangup { channel: Channel, how: HangupMode },
     Poll { channels: &'a [[u8; PAIR_SIZE]], timeout: u64 },
 }
 
@@ -267,7 +267,12 @@ impl Hypercall<'_> {
                     _ => return None,
                 },
                 HANGUP => {
-                    let hows = [How::Read, How::Write, How::Both, How::All];
+                    let hows = [
+                        HangupMode::ShutdownRead,
+                        HangupMode::ShutdownWrite,
+                        HangupMode::ShutdownBoth,
+                        HangupMode::Close,
+                    ];
                     Hangup { channel: dialed(number)?, how: *hows.get(flags as usize)? }
                 }
                 POLL => {
@@ -428,8 +433,8 @@ mod tests {
             Send { channel, to: Some(v6), bytes: b"datagram" },
             Send { channel, to: Some(to), bytes: b"" },
             Send { channel: Channel::CONSOLE, to: None, bytes: b"log" },
-            Hangup { channel, how: How::Write },
-            Hangup { channel: last, how: How::All },
+            Hangup { channel, how: HangupMode::ShutdownWrite },
+            Hangup { channel: last, how: HangupMode::Close },
             Poll { channels: &pairs, timeout: FOREVER },
         ];
         for call in calls {

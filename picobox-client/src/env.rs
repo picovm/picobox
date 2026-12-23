@@ -48,7 +48,7 @@ enum Ownership {
     /// Another's: found by name.
     Borrowed,
     /// A copy forked by a live environment or a snapshot.
-    Copy,
+    Forked,
     /// This process's child, to reap too.
     Child(Child),
     Stopped,
@@ -183,7 +183,7 @@ impl Env {
     pub fn snapshot(&self) -> io::Result<Snapshot> {
         let name = ask_made_one(&self.socket, request::SNAPSHOT, &[], "snapshot")?;
         let path = self.socket.path.with_file_name(format!("{name}.sock"));
-        Socket::open(path, Ownership::Copy).map(Snapshot::from)
+        Socket::open(path, Ownership::Forked).map(Snapshot::from)
     }
 }
 
@@ -234,7 +234,7 @@ pub trait Source: From<Socket> {
         let (names, why) = ask_made(self.socket(), request::BRANCH, &copies.to_le_bytes())?;
         let copy = |name: &String| {
             let path = self.socket().path.with_file_name(format!("{name}.sock"));
-            Socket::open(path, Ownership::Copy).map(Env::from)
+            Socket::open(path, Ownership::Forked).map(Env::from)
         };
         let opened: io::Result<Vec<Env>> = names.iter().map(copy).collect();
         let why = match opened {
@@ -270,7 +270,7 @@ pub trait Source: From<Socket> {
 
     /// Whether this process made it, so stops it.
     #[doc(hidden)]
-    fn is_ours(&self) -> bool {
+    fn is_owned(&self) -> bool {
         self.socket().owned().is_some()
     }
 

@@ -19,8 +19,8 @@ use core::net::SocketAddr;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
-use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
-use picobox_abi::{DialKind, FAMILY_LEN, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
+use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, Hypercall, MAX_RECV, MAX_SEND};
+use picobox_abi::{DialKind, FAMILY_LEN, HangupMode, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
 
 // ## Channels: those dialed, as the kernel knows them, and dialing one
 
@@ -140,7 +140,8 @@ impl HostChannel {
             Err(EADDRNOTAVAIL) => {
                 let past = Channel::new(PAST_DIALED).unwrap();
                 take(past)?;
-                let _ = hypercall::call(&Hypercall::Hangup { channel: past, how: How::All });
+                let _ =
+                    hypercall::call(&Hypercall::Hangup { channel: past, how: HangupMode::Close });
                 Err(ENFILE)
             }
             accepted => accepted,
@@ -162,7 +163,7 @@ impl HostChannel {
 
 impl Drop for HostChannel {
     fn drop(&mut self) {
-        let _ = hypercall::call(&Hypercall::Hangup { channel: self.id, how: How::All });
+        let _ = hypercall::call(&Hypercall::Hangup { channel: self.id, how: HangupMode::Close });
         CHANNELS.get()[self.id.number() as usize] = None;
     }
 }
@@ -473,9 +474,9 @@ impl Inet {
     pub fn shutdown(&mut self, how: u32) -> Result<()> {
         let channel = self.channel().ok_or(ENOTCONN)?.id;
         let how = match how {
-            SHUT_RD => How::Read,
-            SHUT_WR => How::Write,
-            _ => How::Both,
+            SHUT_RD => HangupMode::ShutdownRead,
+            SHUT_WR => HangupMode::ShutdownWrite,
+            _ => HangupMode::ShutdownBoth,
         };
         hypercall::call(&Hypercall::Hangup { channel, how }).0.map(drop)
     }
@@ -562,7 +563,7 @@ pub fn poll_ready(channels: impl Iterator<Item = Await> + Clone) {
         readiness(channel).asked |= wanted(events) | edge;
     }
     // None asked (a poll of files alone): none to await, nor walk again.
-    if let Waited::NothingAwaited = poll_channels(0, false) {
+    if let PollOutcome::NoChannels = poll_channels(0, false) {
         return;
     }
     // Walked again, each fd read anew, so a program changing its pollfds
@@ -577,18 +578,18 @@ pub fn poll_ready(channels: impl Iterator<Item = Await> + Clone) {
 }
 
 /// What a POLL came to (`poll_channels`).
-pub enum Waited {
+pub enum PollOutcome {
     /// A channel was ready: look again, for the time left.
     Ready,
     /// The timeout passed, nothing ready.
     TimedOut,
     /// No channel was awaited: no POLL made.
-    NothingAwaited,
+    NoChannels,
 }
 
 /// When no thread can run: wait until a channel the blocked threads await
 /// is ready, or `timeout` ns pass, waking the ready ones' waiters.
-pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
+pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> PollOutcome {
     for Await { channel: id, events } in awaited {
         // Not asked about: a channel closed since (its slot freed), or one
         // `gone`, whose reset was its last edge (an EPOLLET entry may
@@ -604,13 +605,13 @@ pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> 
 /// Make one POLL for the channels asked about, each for the events asked,
 /// and keep their responses; if `wake`, wake the ready ones' waiters (and
 /// an edge's waiters, whatever the edge is).
-fn poll_channels(timeout: u64, wake: bool) -> Waited {
+fn poll_channels(timeout: u64, wake: bool) -> PollOutcome {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);
         let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
         held.filter(|(_, c)| c.asked != 0)
     };
-    let Some(_) = asked().next() else { return Waited::NothingAwaited };
+    let Some(_) = asked().next() else { return PollOutcome::NoChannels };
     let responses = hypercall::poll(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
@@ -632,7 +633,7 @@ fn poll_channels(timeout: u64, wake: bool) -> Waited {
         }
         ready |= events != 0;
     }
-    if ready { Waited::Ready } else { Waited::TimedOut }
+    if ready { PollOutcome::Ready } else { PollOutcome::TimedOut }
 }
 
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket

@@ -109,16 +109,16 @@ impl<S: HostIo> Responder for Live<S> {
             let came = result >= 0 && !is_timed_out(&call, result, &data[..len]);
             let time = if came { host_time() } else { 0 };
             let response = Response::to(&call, result, time);
-            return Ok(Answer { response, len, stop: false });
+            return Ok(Answer { response, len, pause: false });
         };
         let none_yet = Response::to(&call, -libc::EAGAIN as i64, 0);
         let len = match self.source.stdin(&mut data[..most])? {
             Input::Read(len) => len,
-            Input::NoneYet => return Ok(Answer { response: none_yet, len: 0, stop: false }),
-            Input::Pause => return Ok(Answer { response: none_yet, len: 0, stop: true }),
+            Input::NoneYet => return Ok(Answer { response: none_yet, len: 0, pause: false }),
+            Input::Pause => return Ok(Answer { response: none_yet, len: 0, pause: true }),
         };
         let response = Response::to(&call, len as i64, self.source.now());
-        Ok(Answer { response, len, stop: false })
+        Ok(Answer { response, len, pause: false })
     }
 }
 
@@ -281,10 +281,10 @@ impl Net {
             },
             Hypercall::Hangup { channel, how } => {
                 let how = match how {
-                    How::Read => libc::SHUT_RD,
-                    How::Write => libc::SHUT_WR,
-                    How::Both => libc::SHUT_RDWR,
-                    How::All => {
+                    HangupMode::ShutdownRead => libc::SHUT_RD,
+                    HangupMode::ShutdownWrite => libc::SHUT_WR,
+                    HangupMode::ShutdownBoth => libc::SHUT_RDWR,
+                    HangupMode::Close => {
                         self.channels.remove(&channel.number());
                         return (0, 0);
                     }

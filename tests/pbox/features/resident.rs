@@ -9,7 +9,7 @@ use picobox_runtime::journal::{self, Header};
 use picobox_runtime::live::Live;
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
-use picobox_vmm::{Answer, Exit, Ran, Responder, Vm};
+use picobox_vmm::{Answer, Exit, Responder, RunOutcome, Vm};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -28,7 +28,10 @@ fn an_idle_shell_is_small() {
     let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
     let image = image_with("busybox", "many", &files);
     let mut vm = boot(&image, &test_run(&["sh"], &["PATH=/bin"], "/"));
-    assert_eq!(picobox_runtime::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
+    assert_eq!(
+        picobox_runtime::run(&mut vm, &mut Captured::lines(&[])).unwrap(),
+        RunOutcome::Paused
+    );
     let held = resident(&vm) >> 10;
     // Flaky under heavy load: when it fails, say where.
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
@@ -43,7 +46,7 @@ fn a_few_files_written_are_small() {
     let write = "for i in 1 2 3 4 5 6; do head -c 4096 /dev/urandom > /tmp/$i; done\n";
     assert_eq!(
         picobox_runtime::run(&mut vm, &mut Captured::lines(&[write])).unwrap(),
-        Ran::Stopped
+        RunOutcome::Paused
     );
     let held = resident(&vm) >> 10;
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
@@ -87,7 +90,7 @@ impl Responder for Idle {
                 let pausing = self.input().front().is_none_or(Option::is_none);
                 if pausing && !std::mem::replace(&mut self.idled, true) {
                     let response = Response::to(&call, -libc::EAGAIN as i64, 0);
-                    return Ok(Answer { response, len: 0, stop: false });
+                    return Ok(Answer { response, len: 0, pause: false });
                 }
             }
             Hypercall::Poll { timeout: picobox_abi::FOREVER, .. } => {
@@ -114,13 +117,13 @@ fn files_are_in_ram() {
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.source.input.is_empty() {
-        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
     let mut host = Idle::lines(&["rm /f\n", program]);
     while !host.input().is_empty() {
-        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     }
     assert_eq!(host.printed(), "0\n");
     let held = resident(&vm) >> 20;
@@ -185,7 +188,10 @@ fn a_give_back_is_not_in_the_journal() {
     let mut journal = Vec::new();
     let mut record = Recorder::new(live, &mut journal, &header, None).unwrap();
     let mut vm = boot(busybox, &run);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(
+        picobox_runtime::run(&mut vm, &mut record).unwrap(),
+        RunOutcome::Exited(Exit::Code(0))
+    );
     let idle = record.finish().unwrap();
     assert_eq!((idle.printed().as_str(), idle.gave_back), ("0\n", 1));
     let held = resident(&vm) >> 20;
@@ -193,7 +199,10 @@ fn a_give_back_is_not_in_the_journal() {
     let (header, _) = journal::parse(&journal).unwrap();
     let mut replay = Replay::new(Captured::default(), &journal).unwrap();
     let mut vm = boot(busybox, &header.run);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(
+        picobox_runtime::run(&mut vm, &mut replay).unwrap(),
+        RunOutcome::Exited(Exit::Code(0))
+    );
     assert_eq!(String::from_utf8_lossy(&replay.finish().unwrap().output), "0\n");
 }
 
@@ -218,7 +227,7 @@ fn run_and_idle(vm: &mut Vm, programs: &str) -> usize {
     let program = format!("{programs}; echo $?\n");
     let mut host = Idle::lines(&[&program, "echo $?\n"]);
     while !host.input().is_empty() {
-        assert_eq!(picobox_runtime::run(vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_runtime::run(vm, &mut host).unwrap(), RunOutcome::Paused);
     }
     assert_eq!(host.printed(), "0\n0\n");
     host.gave_back
@@ -234,7 +243,7 @@ fn a_page_the_top_reached_in_part_goes_back() {
     let run = BootConfig { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = boot(busybox, &run);
     let mut host = Captured::lines(&[&format!("{}; echo $?\n", dd(151))]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     // The lowest page the program's frames reached, above the bottom's
     // few (files'): 151 MiB down from RAM's top of 256.
@@ -283,7 +292,7 @@ fn held_after_waiting(ms: u64) -> usize {
     // The end comes as `commands` goes, with the thread.
     let ran = picobox_runtime::run(&mut vm, &mut host).unwrap();
     later.join().unwrap();
-    assert_eq!(ran, Ran::Exited(Exit::Code(0)));
+    assert_eq!(ran, RunOutcome::Exited(Exit::Code(0)));
     assert_eq!(String::from_utf8_lossy(&host.source.captured.output), "0\n0\n");
     resident(&vm) >> 20
 }
@@ -303,7 +312,7 @@ fn a_second_layer_is_mapped_in_2_mib_pages() {
     unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     let mut vm = boot(&image, &test_run(&["sh"], &["PATH=/bin"], "/"));
     let mut host = Captured::lines(&["cat /big >/dev/null\n"]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     let huge = kb(&smaps(&vm), "FilePmdMapped") >> 10;
     assert!(huge >= 4, "the host maps {huge} MiB of the image in 2 MiB pages");
 }
@@ -331,7 +340,7 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
         { kept[i] = sprintf(\"%4000s\", i); printf \"%4096s\", i > \"/f\" } }'; echo $?\n";
     let mut host = Idle::lines(&[program, "echo $?\n"]);
     while !host.input().is_empty() {
-        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     }
     assert_eq!(host.printed(), "0\n0\n");
     // The file's 78 MiB, and what the program and the shell left.
@@ -350,10 +359,10 @@ fn files_removed_keep_none_of_their_memory() {
     let write = "mkdir /d && awk 'BEGIN { for (i = 0; i < 20000; i++) \
         { f = \"/d/\" i; printf \"%4000s\", i > f; close(f) } }'; echo $?\n";
     let mut host = Idle::lines(&["echo $?\n", write, "rm -r /d; echo $?\n", "echo $?\n"]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     let before = resident(&vm) >> 20;
     while !host.input().is_empty() {
-        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     }
     assert_eq!(host.printed(), "0\n0\n0\n0\n");
     // The heap's peak (it keeps it: the inodes', the listing's), in the
@@ -375,7 +384,7 @@ fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Op
             Header { publish: true, image: String::new(), run: test_run(&["sh"], &[], "/") };
         let said = vm.into_state(cpu).resume().ok().and_then(|mut copy| {
             let mut host = Recorder::new(live, Vec::new(), &header, None).ok()?;
-            let stopped = picobox_runtime::run(&mut copy, &mut host).ok()? == Ran::Stopped;
+            let stopped = picobox_runtime::run(&mut copy, &mut host).ok()? == RunOutcome::Paused;
             let live = host.finish().ok()?;
             let output = String::from_utf8_lossy(&live.source.output).into_owned();
             stopped.then(|| held(&copy, &output))
@@ -402,7 +411,7 @@ fn a_branchs_copy_drops_its_free_memory() {
     let mut vm = boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"));
     let program = "dd if=/dev/zero of=/dev/null bs=24M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[program]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let before = resident(&vm) >> 20;
     let (_, held) = in_a_copy(vm, "true\n", |copy, _| resident(copy) >> 20);
@@ -424,7 +433,7 @@ fn memory_given_back_is_used_again_at_once() {
         for i in $(seq 51 100); do rm /k$i; done; cat /k* | md5sum > /sum";
     let first = format!("{files}; {}; echo $?\n", dd(150));
     let mut host = Captured::lines(&[&first]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let check = "[ \"$(cat /k* | md5sum)\" = \"$(cat /sum)\" ] && echo kept; \
         head -c 157286400 /dev/urandom | tee /big | md5sum > /wrote; \
@@ -433,7 +442,7 @@ fn memory_given_back_is_used_again_at_once() {
 
     assert_eq!(copy, Some(1), "the copy's files changed");
     let mut host = Captured::lines(&[check]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "kept\nsame\n");
 }
 
@@ -446,7 +455,7 @@ fn a_copys_first_frames_are_from_pages_it_holds() {
     let busybox = image(&reference("busybox"));
     let mut vm = boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"));
     let mut host = Captured::lines(&[&format!("{}; echo $?\n", dd(24))]);
-    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), RunOutcome::Paused);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let command = "/bin/busybox true; echo $?\n";
     let (vm, copy) = in_a_copy(vm, command, |copy, output| match output {

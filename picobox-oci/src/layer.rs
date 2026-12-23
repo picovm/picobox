@@ -27,11 +27,12 @@ fn changes(data: &Path, dump: impl Read) -> Result<(String, u64), Box<dyn Error>
     store_layer(data, |layer| crate::import::entries(io::BufReader::new(dump), layer))
 }
 
-/// What `env`'s run changed (`Env::changed`), as a layer (`changes`), then
+/// What `env`'s run changed (`Env::export_layer`), as a layer (`changes`), then
 /// the environment stopped.
 pub(crate) fn changes_then_stop(data: &Path, env: Env) -> Result<(String, u64), Box<dyn Error>> {
     let aside = store::aside(&blob(data, "dump"));
-    let dumped = File::create(&aside).map_err(Box::from).and_then(|mut out| env.changed(&mut out));
+    let dumped =
+        File::create(&aside).map_err(Box::from).and_then(|mut out| env.export_layer(&mut out));
     let made = dumped.and_then(|()| changes(data, File::open(&aside)?));
     let _ = fs::remove_file(&aside);
     let made = made?;

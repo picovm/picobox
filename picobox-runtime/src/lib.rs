@@ -28,7 +28,7 @@ pub mod trace;
 
 use counts::{Calls, Counting};
 use picobox_abi::*;
-use picobox_vmm::{Exit, Ran, Responder, Vm};
+use picobox_vmm::{Exit, Responder, RunOutcome, Vm};
 use std::error::Error;
 use std::io::{self, IoSlice, Write};
 use std::path::Path;
@@ -172,18 +172,18 @@ fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
-/// it (`Ran::Signal`: a terminal's Ctrl-Z and `fg`, say) is run on from.
+/// it (`RunOutcome::Interrupted`: a terminal's Ctrl-Z and `fg`, say) is run on from.
 /// On a kernel panic, guest violation or host error, report where the
 /// guest stopped before returning.
-pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
+pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<RunOutcome, Box<dyn Error>> {
     loop {
         let ran = vm.run(host);
         let failed =
-            matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Violation(_))));
+            matches!(ran, Err(_) | Ok(RunOutcome::Exited(Exit::KernelPanic | Exit::Violation(_))));
         if failed && let Ok(report) = trace::report(vm) {
             eprint!("pbox: where the guest was:\n{report}");
         }
-        if !matches!(ran, Ok(Ran::Signal)) {
+        if !matches!(ran, Ok(RunOutcome::Interrupted)) {
             return ran;
         }
     }
@@ -195,12 +195,12 @@ pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Responder,
     trace: Option<&mut dyn Write>,
-) -> Result<(Ran, Calls), Box<dyn Error>> {
+) -> Result<(RunOutcome, Calls), Box<dyn Error>> {
     let mut trace = trace.map(|out| Trace::start(vm, out)).transpose()?;
     let mut host = Counting { host, calls: Calls::default() };
     loop {
         match run(vm, &mut host)? {
-            Ran::Debug { pc, dr6 } if let Some(trace) = &mut trace => {
+            RunOutcome::Debug { pc, dr6 } if let Some(trace) = &mut trace => {
                 if let Some(at) = trace::debugged(vm, pc, dr6)? {
                     trace.hit(vm, at, host.calls.responses as usize)?;
                 }

@@ -27,7 +27,7 @@ pub struct EnvConfig {
 /// Internal startup request for a child server. Live servers use the socket API.
 #[doc(hidden)]
 #[derive(Deserialize, Serialize)]
-pub enum Request {
+pub enum LaunchRequest {
     Create(EnvConfig),
     Branch { path: PathBuf, at: Option<usize> },
     Load { path: PathBuf, at: Option<usize> },
@@ -75,7 +75,7 @@ pub const COUNTED: u8 = 1 << 7;
 
 /// Whether the EXEC whose payload is `payload` is counted, `COUNTED`
 /// then taken off, so a counted command's journal is an uncounted one's.
-pub fn uncounted(payload: &mut [u8]) -> bool {
+pub fn take_counted_flag(payload: &mut [u8]) -> bool {
     let Some(flags) = payload.first_mut() else { return false };
     let counted = *flags & COUNTED != 0;
     *flags &= !COUNTED;
@@ -188,7 +188,7 @@ pub fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
 }
 
 /// What a client asks of the API socket: its first message's type, its
-/// payload empty but an exec's, a branch's, and a checkpoint's (`Ask`).
+/// payload empty but an exec's, a branch's, and a checkpoint's (`ClientRequest`).
 /// A letter means one thing across the API and init's messages
 /// (picobox-abi's `control`): an exec's is init's EXEC, and no other is
 /// one of init's.
@@ -250,8 +250,8 @@ mod tests {
         let command = Exec { cwd: "/".into(), argv: vec!["true".into()], ..Exec::default() };
         let mut counted = command.message(COUNTED);
         let plain = command.message(0);
-        assert!(uncounted(&mut counted[HEAD..]));
+        assert!(take_counted_flag(&mut counted[HEAD..]));
         assert_eq!(counted, plain);
-        assert!(!uncounted(&mut counted[HEAD..]));
+        assert!(!take_counted_flag(&mut counted[HEAD..]));
     }
 }

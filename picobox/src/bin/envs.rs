@@ -1,7 +1,7 @@
 //! `pbox ps`, file transfers, and options shared by branch and load.
 
 use super::args::usage;
-use picobox::{Env, Packed};
+use picobox::{Env, Upload};
 use std::error::Error;
 use std::path::Path;
 
@@ -11,7 +11,7 @@ pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Erro
         return Env::open(data, env)?.download(path, Path::new(dest));
     }
     let Some((env, path)) = dest.split_once(':') else { usage() };
-    Env::open(data, env)?.upload(Packed::of(Path::new(from))?, path)?;
+    Env::open(data, env)?.upload(Upload::from_path(Path::new(from))?, path)?;
     Ok(())
 }
 

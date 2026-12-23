@@ -14,7 +14,7 @@ mod run;
 
 use launch::Mode;
 use picobox::{Env, Source};
-use picobox_client::Request;
+use picobox_client::LaunchRequest;
 use picobox_client::registry::if_there;
 use picobox_runtime::counts;
 use picobox_runtime::{COMMIT, store};
@@ -84,9 +84,9 @@ fn pbox() -> Result<(), Box<dyn Error>> {
             };
             let path = (*file).into();
             let request = if *action == "branch" {
-                Request::Branch { path, at }
+                LaunchRequest::Branch { path, at }
             } else {
-                Request::Load { path, at }
+                LaunchRequest::Load { path, at }
             };
             launch::serve(data, request, None)
         }

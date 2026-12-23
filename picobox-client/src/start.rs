@@ -2,7 +2,7 @@
 //! which watches this process through a pidfd.
 
 use crate::env::Socket;
-use crate::{Check, Env, EnvConfig, Request, Snapshot, Source, Waiting};
+use crate::{Check, Env, EnvConfig, LaunchRequest, Snapshot, Source, Waiting};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -42,7 +42,7 @@ fn read_pipe(mut pipe: impl Read + AsRawFd, wait: &mut Waiting<'_>) -> io::Resul
     }
 }
 
-impl Request {
+impl LaunchRequest {
     /// Read the single line written by the spawning client in `launch`.
     pub fn read_stdin() -> io::Result<Self> {
         let mut line = String::new();
@@ -116,18 +116,18 @@ impl EnvConfig {
     /// Start an environment with the `pbox` on PATH, stopped when dropped.
     /// The server watches this process at control waits.
     pub fn start(self) -> io::Result<Env> {
-        Request::Create(self).start(Command::new("pbox"), None, None)
+        LaunchRequest::Create(self).start(Command::new("pbox"), None, None)
     }
 }
 
 /// A live branch of a checkpoint, or of a journal at an index.
 pub fn branch(path: impl Into<PathBuf>, at: Option<usize>) -> io::Result<Env> {
-    Request::Branch { path: path.into(), at }.start(Command::new("pbox"), None, None)
+    LaunchRequest::Branch { path: path.into(), at }.start(Command::new("pbox"), None, None)
 }
 
 /// A retained snapshot of a checkpoint, or of a journal at an index.
 pub fn load(path: impl Into<PathBuf>, at: Option<usize>) -> io::Result<Snapshot> {
-    let request = Request::Load { path: path.into(), at };
+    let request = LaunchRequest::Load { path: path.into(), at };
     request.start(Command::new("pbox"), None, None)
 }
 

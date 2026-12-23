@@ -325,7 +325,7 @@ pub fn report(vm: &Vm) -> io::Result<String> {
 
 // ## The vCPU's probes, through the `Vm`'s `vcpu`: no guest call reaches them
 
-/// Stop `Vm::run` (`Ran::Debug`) before the guest runs any instruction at
+/// Stop `Vm::run` (`RunOutcome::Debug`) before the guest runs any instruction at
 /// `addrs` (up to four: the CPU's breakpoint registers), with no change
 /// to what the guest does: a probe's exit runs no guest instruction.
 pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
@@ -340,7 +340,7 @@ pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
     Ok(vm.vcpu.set_guest_debug(&debug)?)
 }
 
-/// A debug exit (`Ran::Debug`) at `pc`: a probe's, its address returned
+/// A debug exit (`RunOutcome::Debug`) at `pc`: a probe's, its address returned
 /// for the caller to handle (`Trace::hit`, which runs on past it); or else
 /// a program's own (its trap flag's: with probes armed KVM sends every #DB
 /// to the VMM), the guest's, so back to it, and None.

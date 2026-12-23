@@ -2,7 +2,7 @@
 //! share this path after decoding their arguments or request.
 
 use picobox::EnvConfig;
-use picobox_client::Request;
+use picobox_client::LaunchRequest;
 use picobox_client::registry::name_of;
 use picobox_runtime::env::{self, Saved, Started};
 use std::error::Error;
@@ -25,20 +25,20 @@ pub(super) fn managed(data: &Path, pid: u32) -> Result<(), Box<dyn Error>> {
     if std::os::unix::process::parent_id() != pid {
         return Err("its starter has ended".into());
     }
-    serve(data, Request::read_stdin()?, Some(owner))
+    serve(data, LaunchRequest::read_stdin()?, Some(owner))
 }
 
 pub(super) fn serve(
     data: &Path,
-    request: Request,
+    request: LaunchRequest,
     owner: Option<OwnedFd>,
 ) -> Result<(), Box<dyn Error>> {
     match request {
-        Request::Create(env) => image(data, env, &[], Mode::Serve(owner)),
-        Request::Branch { path, at } => {
+        LaunchRequest::Create(env) => image(data, env, &[], Mode::Serve(owner)),
+        LaunchRequest::Branch { path, at } => {
             start(owner, |owner| Saved { file: &path, at }.branch(data, owner))
         }
-        Request::Load { path, at } => {
+        LaunchRequest::Load { path, at } => {
             start(owner, |owner| Saved { file: &path, at }.snapshot(data, owner))
         }
     }

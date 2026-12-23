@@ -15,13 +15,13 @@ mod transfer;
 pub use env::{Env, Snapshot, Source};
 pub use exec::{ExecOptions, Stdin};
 #[doc(hidden)]
-pub use protocol::Request;
+pub use protocol::LaunchRequest;
 pub use protocol::{Count, Counts, EnvConfig, Exec, Exited};
 pub use registry::{Listing, data_dir, list};
 pub use start::{branch, load, memory_size};
 use std::io;
 use std::time::{Duration, Instant};
-pub use transfer::{Failed, Packed};
+pub use transfer::{TransferError, Upload};
 
 /// How often a `check` runs while a command runs, or a start is waited for.
 const CHECK_EVERY: Duration = Duration::from_millis(100);

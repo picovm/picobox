@@ -49,7 +49,7 @@ const LOOP: (&str, &str) =
 
 /// Stop and continue process `pid` three times, 300 ms apart (a terminal's
 /// Ctrl-Z and `fg`): each signal ends KVM_RUN, which `Vm::run` returns as
-/// `Ran::Signal`, for its caller to run on from.
+/// `RunOutcome::Interrupted`, for its caller to run on from.
 fn stop_and_go(pid: u32) {
     for _ in 0..3 {
         std::thread::sleep(std::time::Duration::from_millis(300));

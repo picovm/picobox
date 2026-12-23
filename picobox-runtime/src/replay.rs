@@ -38,7 +38,7 @@ impl<H: HostIo, R: BufRead> Replay<H, R> {
         Replay { host, events, at, until: None }
     }
 
-    /// Stop the run after its `index`-th response (`Ran::Stopped`), at
+    /// Stop the run after its `index`-th response (`RunOutcome::Paused`), at
     /// whatever call that was, the journal read up to it: then `rest` is
     /// what is left of it. An index is a count of events (`events`).
     pub fn until(self, index: usize) -> Self {
@@ -109,7 +109,7 @@ impl<H: HostIo, R: BufRead> Responder for Replay<H, R> {
             return Err(diverged(&why));
         }
         self.at += 1;
-        Ok(Answer { response: got, len, stop: self.until == Some(self.at) })
+        Ok(Answer { response: got, len, pause: self.until == Some(self.at) })
     }
 }
 

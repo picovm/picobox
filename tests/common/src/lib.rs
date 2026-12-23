@@ -11,7 +11,7 @@ use picobox_runtime::live::{HostIo, Input, Live};
 use picobox_runtime::record::Recorder;
 use picobox_runtime::replay::Replay;
 use picobox_runtime::{BootConfig, Exec, Image, ImageFile};
-use picobox_vmm::{Exit, Ran, Responder, Vm};
+use picobox_vmm::{Exit, Responder, RunOutcome, Vm};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
@@ -371,8 +371,8 @@ pub fn run_on<H: Responder>(
 }
 
 /// How a run that wasn't paused ended.
-pub fn exited(ran: Ran) -> Exit {
-    let Ran::Exited(exit) = ran else { panic!("the run paused") };
+pub fn exited(ran: RunOutcome) -> Exit {
+    let RunOutcome::Exited(exit) = ran else { panic!("the run paused") };
     exit
 }
 
@@ -725,7 +725,7 @@ pub fn pids_with(args: &[&str]) -> Vec<u32> {
 
 /// A managed environment in this test process's store.
 pub fn start(config: picobox_client::EnvConfig) -> picobox_client::Env {
-    picobox_client::Request::Create(config).start(command(pbox()), None, None).unwrap()
+    picobox_client::LaunchRequest::Create(config).start(command(pbox()), None, None).unwrap()
 }
 
 /// Whether the host has a PMU for the guest-instruction counter (perf's

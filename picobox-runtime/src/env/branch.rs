@@ -1,9 +1,11 @@
 //! A forked child uses a frozen VM to run a branch, serve a snapshot
-//! or write a checkpoint (`Fork::run`).
+//! or write a checkpoint (`StateOp::run`).
 
 use super::address::reserve_address;
 use super::registry::{Parent, listen_with_record};
-use super::serve::{Ask, Endpoint, Fork, Outside, exit, exit_before_teardown, next_ask, serve};
+use super::serve::{
+    ClientRequest, Endpoint, Outside, StateOp, accept_request, exit, exit_before_teardown, serve,
+};
 use super::{name_of, private_file, random_name};
 use crate::checkpoint;
 use crate::journal::{self, Header, Prefix};
@@ -55,7 +57,7 @@ impl Outside {
     }
 }
 
-impl Fork {
+impl StateOp {
     /// True in each child, false in the parent even on failure (the client
     /// hears fewer names than it asked for).
     pub(super) fn fork_copies(&self) -> bool {
@@ -129,7 +131,7 @@ impl Fork {
     }
 }
 
-/// A forked child's answer to a checkpoint ask: `snapshot`,
+/// A forked child's answer to a checkpoint request: `snapshot`,
 /// pointing at its journal and its index there, written to a new file
 /// beside it, `<journal>.checkpoints/<name>`, its owner's alone; its path
 /// returned once it is there. Written with no name (O_TMPFILE) and named
@@ -273,21 +275,21 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Endpoint) -> Result<(),
         if fds[1].revents != 0 {
             return Ok(()); // its socket removed with `server`, as a stop's
         }
-        let Ok(next) = next_ask(&server.listener, Vec::new()) else {
+        let Ok(next) = accept_request(&server.listener, Vec::new()) else {
             // Out of fds (EMFILE): the client waits, and the listener is
             // still readable, so a pause before the next try, not a spin.
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
         };
         // A client gone: the snapshot stays for the next.
-        let Some((mut client, ask)) = next else { continue };
-        let request = match ask {
-            Ask::Exec(_) | Ask::Fork(Fork::Snapshot) => {
+        let Some((mut client, request)) = next else { continue };
+        let op = match request {
+            ClientRequest::Exec(_) | ClientRequest::State(StateOp::Snapshot) => {
                 let _ = client.write_all(&message(reply::FROZEN, b"the source is a snapshot"));
                 continue;
             }
-            Ask::Fork(fork) => fork,
-            Ask::Stop => {
+            ClientRequest::State(op) => op,
+            ClientRequest::Stop => {
                 // Our memory freed and socket removed before `client` is
                 // told.
                 drop(snapshot);
@@ -296,8 +298,8 @@ pub(super) fn serve_snapshot(snapshot: Snapshot, server: Endpoint) -> Result<(),
                 return Ok(());
             }
         };
-        if request.fork_copies() {
-            exit(request.run(snapshot, server, client, None))
+        if op.fork_copies() {
+            exit(op.run(snapshot, server, client, None))
         }
     }
 }

@@ -213,7 +213,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     let has = |flag: u32| flags as u32 & flag != 0;
     // pid 1 has no parent to give its child, as Linux's: one with none
-    // would panic the kernel as it ends (`signal::sigchld_reaps`).
+    // would panic the kernel as it ends (`signal::notify_parent_of_exit`).
     if has(CLONE_PARENT) && process().pid == 1 {
         return Err(EINVAL);
     }
@@ -351,7 +351,7 @@ pub fn exit(code: u64) -> Result<u64> {
     // before the others) or was never its own (a CLONE_THREAD one).
     wake_some(Key::Vfork(me.tid), 1);
     if threads_of(pid).next().is_none() {
-        end_process(exited_with(code));
+        end_process(encode_exit_status(code));
     }
     Ok(0)
 }
@@ -361,7 +361,7 @@ pub fn exit(code: u64) -> Result<u64> {
 const NO_USAGE: [u8; size_of::<rusage>()] = [0; size_of::<rusage>()];
 
 pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
-    let Some(child) = reap_child(pid as i32, options as u32)? else {
+    let Some(child) = wait_for_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
     uaccess::write_unless_null(status, &child.status)?;
@@ -384,7 +384,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
         _ => return Err(missing!(EINVAL, "waitid's idtype {idtype}")),
     };
     let mut siginfo = [0u64; 4];
-    if let Some(child) = reap_child(pid, options as u32)? {
+    if let Some(child) = wait_for_child(pid, options as u32)? {
         siginfo = child_info(child);
         uaccess::write_unless_null(usage, &NO_USAGE)?;
     }
@@ -420,7 +420,7 @@ pub fn begin_new_exec() {
 }
 
 /// The wait status of a process that exited with `code`.
-pub(crate) fn exited_with(code: u64) -> u32 {
+pub(crate) fn encode_exit_status(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
 }
 
@@ -459,7 +459,7 @@ pub(crate) fn end_process(status: u32) {
         ended.extend(child_exit(c).map(|child| (1, child)));
     }
     for (parent, child) in ended.into_iter().chain([own]) {
-        if signal::sigchld_reaps(parent, child) {
+        if signal::notify_parent_of_exit(parent, child) {
             TASKS.get().processes.retain(|c| c.get().pid != child.pid);
         }
         wait::wake(Key::Process(parent));
@@ -469,7 +469,7 @@ pub(crate) fn end_process(status: u32) {
 /// A child that has ended: child `pid`, any child if -1, any in this
 /// process's group if 0, or any in group -`pid` if less. It is reaped
 /// unless WNOWAIT; None if WNOHANG finds none.
-fn reap_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
+fn wait_for_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let (me, my_group) = (process().pid, process().pgid);
     let table = &mut TASKS.get().processes;
     let wanted = |p: &Rc<Unchecked<Process>>| {

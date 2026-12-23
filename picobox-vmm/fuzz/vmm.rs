@@ -13,7 +13,7 @@ mod harness;
 
 use harness::{take, word};
 use picobox_abi::*;
-use picobox_vmm::{Answer, Exit, Memory, Ran, Responder, hypercall};
+use picobox_vmm::{Answer, Exit, Memory, RunOutcome, Responder, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -43,13 +43,13 @@ impl Responder for Fake<'_> {
         let result = i64::from_le_bytes(word(&mut self.bytes));
         let time = u64::from_le_bytes(word(&mut self.bytes));
         let len = u16::from_le_bytes(word(&mut self.bytes)) as usize % (data.len() + 1);
-        let stop = take(&mut self.bytes, 1).first().is_some_and(|b| b % 4 == 0);
+        let pause = take(&mut self.bytes, 1).first().is_some_and(|b| b % 4 == 0);
         let given = take(&mut self.bytes, len);
         data[..given.len()].copy_from_slice(given);
         data[given.len()..len].fill(0);
         let response = Response { time, ..Response::to(&call, result, 0) };
         self.given = Some((response, len));
-        Ok(Answer { response, len, stop })
+        Ok(Answer { response, len, pause })
     }
 }
 
@@ -81,7 +81,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let after = &memory.guest_bytes()[..WATCHED];
         assert!(outside(after) == outside(&before), "a write outside the response");
         let Some(Ok(call)) = call else {
-            assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Violation(_))))), "not refused");
+            assert!(matches!(ran, Ok(Some(RunOutcome::Exited(Exit::Violation(_))))), "not refused");
             return;
         };
         match (call, ran) {
@@ -89,7 +89,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             (_, ran) => {
                 let (head, _) = host.given.expect("the responder was asked");
                 let ran = ran.expect("a responder's response is written");
-                assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
+                assert!(matches!(ran, None | Some(RunOutcome::Paused)), "{ran:?}");
                 let written = Response::read(&memory.guest_bytes()[response.clone()]);
                 assert_eq!(written, head, "the response's head as the responder gave it");
             }

@@ -10,7 +10,7 @@ use crate::replay::Replay;
 use crate::{Image, boot, run_with, store};
 use picobox_abi::Channel;
 use picobox_client::protocol::{EnvConfig, is_readable};
-use picobox_vmm::{Exit, Ran, Vm};
+use picobox_vmm::{Exit, RunOutcome, Vm};
 use std::error::Error;
 use std::io::{self, Read, Write};
 use std::os::fd::RawFd;
@@ -72,7 +72,7 @@ impl Foreground {
         } else {
             (crate::run(&mut vm, &mut host)?, counts::Calls::default())
         };
-        let Ran::Exited(exit) = ran else { unreachable!("only environments pause") };
+        let RunOutcome::Exited(exit) = ran else { unreachable!("only environments pause") };
         finish(host)?;
         if let Some(stat) = stat {
             stat.print(&calls)?;

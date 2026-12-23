@@ -8,11 +8,11 @@ The VMM and the runtime's live responder form the security boundary. Whatever th
 
 | File / Crate | Responsibility |
 |---|---|
-| `picobox-vmm/src/lib.rs` | Security policy (`request_len`, `free_ranges`, `end`), `Responder`, `Vm::run`, and `hypercall`. Debug exits are returned directly as `Ran::Debug` so `picobox-runtime/src/trace.rs` can manage probes through the `Vm`'s `vcpu`. |
+| `picobox-vmm/src/lib.rs` | Security policy (`request_len`, `free_ranges`, `end`), `Responder`, `Vm::run`, and `hypercall`. Debug exits are returned directly as `RunOutcome::Debug` so `picobox-runtime/src/trace.rs` can manage probes through the `Vm`'s `vcpu`. |
 | `picobox-vmm/src/cpu.rs` | vCPU lifecycle (`prepare_fork`, `restore_cpu`, `Cpu`, `into_state`, `VmState::resume`) and x86/KVM setup: pinned CPUID (`PINNED`), 64-bit vCPU initialization (`create_vcpu`), KVM memory slots (`kvm_vm`), and the MSR filter (`msr_filter`). |
 | `picobox-vmm/src/memory.rs` | Guest memory (`Memory` over `Mmap`), image file mappings (`ImageFiles`), free 2 MiB page reclamation (`give_back`), and copy-on-write checkpoint mappings (`map_file`). |
 | `picobox-runtime/src/live.rs` | Live responder (`Live`) connecting `HostIo` (`output`, `stdin`, `stdin_fd`, `now`) and host sockets (`Net`). Translates dialed channels to host sockets, handles `POLL` (including `EDGE` and `stdin_fd`), and triggers idle memory give-back after 1 s (`GIVE_BACK_AFTER_MS`). |
-| `picobox-abi` | Shared contract re-exported at the crate root: `hypercall.rs` (port, ops, `CallArea`, `Channel`, `DialKind`, `How`, `Hypercall`, `Request`, `Response`), `address.rs` (`inet_addr`, `sockaddr`), `memory.rs` (layout constants, `HUGE_PAGES`, `HugePage`, `RAM_START`, limits), `boot.rs` (boot block, CPU startup constants, `GUEST_MSRS`, `INIT_NAME`), and `proofs.rs` (Kani proofs); beside them, not re-exported, `control.rs` (the exec protocol with our init, [environments.md](environments.md)), and `diff.rs` (`/proc/diff`'s kinds, [files.md](files.md)). |
+| `picobox-abi` | Shared contract re-exported at the crate root: `hypercall.rs` (port, ops, `CallArea`, `Channel`, `DialKind`, `HangupMode`, `Hypercall`, `Request`, `Response`), `address.rs` (`inet_addr`, `sockaddr`), `memory.rs` (layout constants, `HUGE_PAGES`, `HugePage`, `RAM_START`, limits), `boot.rs` (boot block, CPU startup constants, `GUEST_MSRS`, `INIT_NAME`), and `proofs.rs` (Kani proofs); beside them, not re-exported, `control.rs` (the exec protocol with our init, [environments.md](environments.md)), and `diff.rs` (`/proc/diff`'s kinds, [files.md](files.md)). |
 
 ## The boundary
 
@@ -84,7 +84,7 @@ Channels `0`–`3` exist from boot and are exposed in the guest as sockets:
 
 The guest allocates dialed channel numbers sequentially starting at `FIRST_DIALED` (`4`), up to 8,190 channels (`MAX_CHANNELS` = 8,191 including `CONTROL`). Because the guest chooses channel numbers deterministically, `DIAL` responses do not need to return a channel ID, and replays assign identical numbers without opening sockets.
 
-For tracing (`--trace`, [running.md](running.md)), the host can arm hardware breakpoint probes via KVM guest debugging (`picobox_runtime::trace::probe` on `Vm`'s `vcpu`). `Vm::run` returns debug exits as `Ran::Debug`; `trace::debugged` re-injects guest-owned trap exceptions and resumes past probes with `RF` set so probes add zero guest instructions.
+For tracing (`--trace`, [running.md](running.md)), the host can arm hardware breakpoint probes via KVM guest debugging (`picobox_runtime::trace::probe` on `Vm`'s `vcpu`). `Vm::run` returns debug exits as `RunOutcome::Debug`; `trace::debugged` re-injects guest-owned trap exceptions and resumes past probes with `RF` set so probes add zero guest instructions.
 
 ### Every operation
 
@@ -101,9 +101,9 @@ This table is the complete hypercall specification (`picobox-abi`). Any request 
 | `DIAL` (1) | Free dialed channel, or existing dialed channel to re-connect | `-` | `DialKind`: `0` TCP, `1` UDP, `2` ICMP; OR with `256` (`IPV6`) for IPv6 UDP/ICMP (TCP infers family from address) | TCP: peer `sockaddr`; UDP: optional peer `sockaddr`; ICMP: none | Free channel: `0` (non-blocking TCP connect started, UDP socket optionally connected, or ICMP datagram/ping socket created) or `-errno`. Existing channel: re-runs host `connect` (`-EISCONN` if no peer), returning `-EALREADY`, `0`, `-EISCONN`, or `-errno`. |
 | `LISTEN` (2) | Free dialed channel | Port (`u16`) | `-` | `-` | `0` (listening on the environment's address), `-EACCES` under `--no-publish`, `-EMFILE` past `MAX_LISTENERS` (64), or bind's `-errno` (e.g., `-EADDRINUSE`). |
 | `ACCEPT` (3) | Listening channel | Free dialed channel for new connection | `-` | `-` | New channel number, followed by peer address in `SOCKADDR_IN6_SIZE` bytes (IPv4 zero-padded for deterministic journaling); or `-errno` (`-EAGAIN` if none ready, `-EINVAL` if not a listener). |
-| `RECV` (4) | Dialed channel or `CONTROL` | Max bytes (`<= MAX_RECV`) | `1` (`MSG_PEEK`) or `0`; must be `0` on `CONTROL` | `-` | Byte count (`0` on EOF) followed by bytes (for datagrams, prefixed by sender in `SOCKADDR_IN6_SIZE` bytes), or `-errno` (`-EAGAIN` if none ready). Never blocks. On `CONTROL`, timestamps with `HostIo::now` and allows the host to stop the VM. |
+| `RECV` (4) | Dialed channel or `CONTROL` | Max bytes (`<= MAX_RECV`) | `1` (`MSG_PEEK`) or `0`; must be `0` on `CONTROL` | `-` | Byte count (`0` on EOF) followed by bytes (for datagrams, prefixed by sender in `SOCKADDR_IN6_SIZE` bytes), or `-errno` (`-EAGAIN` if none ready). Never blocks. On `CONTROL`, timestamps with `HostIo::now` and allows the host to pause the VM. |
 | `SEND` (5) | Dialed channel or boot channel (`CONTROL`, `STDOUT`, `STDERR`, `CONSOLE`) | `-` | `1` (`TO`) if destination address precedes data (dialed channels only), else `0` | Optional destination `sockaddr` (if `TO`), followed by payload bytes | Bytes accepted or `-errno` (`-EAGAIN` if full, `-EISCONN` if `TO` on stream). Boot channels accept all bytes via `Responder::output`. |
-| `HANGUP` (6) | Dialed channel | `-` | `How`: `0` `SHUT_RD`, `1` `SHUT_WR`, `2` `SHUT_RDWR` (channel stays open); `3` close and free channel | `-` | For `0`–`2`: host `shutdown` result (`0` or `-errno`, e.g., `-ENOTCONN`). For `3`: `0`. |
+| `HANGUP` (6) | Dialed channel | `-` | `HangupMode`: `0` `SHUT_RD`, `1` `SHUT_WR`, `2` `SHUT_RDWR` (channel stays open); `3` close and free channel | `-` | For `0`–`2`: host `shutdown` result (`0` or `-errno`, e.g., `-ENOTCONN`). For `3`: `0`. |
 | `POLL` (7) | `-` | `-` | `-` | Timeout (`u64` ns, `FOREVER` for infinite) followed by `1..=MAX_CHANNELS` `(channel, events)` `u32` pairs (`POLLIN`, `POLLOUT`, `EDGE`) | The nanoseconds the host waited (`0` at the timeout) followed by a `u32` event mask per pair (`0` if not ready). Errors/hangups return requested events + `POLLERR`/`POLLHUP` (plus `POLLNVAL` if unknown, and `EDGE` if requested). Host `poll` failure returns `Err`, ending the VM. |
 
 ### Exit and design rationale
@@ -150,7 +150,7 @@ Every guest-supplied number that indexes or addresses host memory is bounds-chec
 All VM state lives in `Vm` (`picobox-vmm/src/lib.rs`): the vCPU, the KVM VM handle, and `Memory`. Everything else (filesystem, processes, clocks, call area) resides in guest memory.
 
 - `Vm::run` routes output to `Responder::output` and other hypercalls to `Responder::respond`. `Live` serves stdin and host sockets, `Recorder` wraps `Live` to write a journal, and `Replay` serves recorded responses with no sockets.
-- Any `Responder` can set its `Answer`'s `stop` to pause the VM cleanly. Branching and snapshotting call `Vm::prepare_fork`, fork the host process, release the KVM VM in the child (`Vm::into_state`), and recreate it (`VmState::resume`); host sockets stay with the original ([environments.md](environments.md)).
+- Any `Responder` can set its `Answer`'s `pause` to pause the VM cleanly. Branching and snapshotting call `Vm::prepare_fork`, fork the host process, release the KVM VM in the child (`Vm::into_state`), and recreate it (`VmState::resume`); host sockets stay with the original ([environments.md](environments.md)).
 
 To keep execution deterministic across machines (glibc, OpenSSL, NumPy, and OpenBLAS select code paths by CPUID), the VMM presents a fixed CPUID table (`PINNED` in `picobox-vmm/src/cpu.rs`):
 

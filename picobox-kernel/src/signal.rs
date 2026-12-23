@@ -307,7 +307,7 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
 /// Returns whether the child is to be reaped now, as Linux does when the
 /// parent ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT, because no wait4
 /// will reap it.
-pub(crate) fn sigchld_reaps(parent: u32, child: ChildExit) -> bool {
+pub(crate) fn notify_parent_of_exit(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
     p.signals.child_exit = child;
     let action = *p.signals.action(SIGCHLD);
@@ -472,7 +472,7 @@ pub fn deliver(regs: &mut Regs) {
         }
         let sig = ready.trailing_zeros() + 1;
         let (code, from) = t.take(sig);
-        if act_on(regs, sig, code, from) == Acted::HandlerEntered {
+        if act_on(regs, sig, code, from) == SignalOutcome::HandlerEntered {
             return;
         }
     }
@@ -487,7 +487,7 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
     // This kills pid 1 too; a handler whose frame can't be written also
     // kills.
     let acted = if dies { kill_current(regs, sig) } else { act_on(regs, sig, code, addr) };
-    if acted == Acted::LookAgain {
+    if acted == SignalOutcome::Continue {
         deliver(regs); // the next thread's signal, or the same thread's next
     }
 }
@@ -496,7 +496,7 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 /// process if that is the default. `code` and `addr` are the si_code and
 /// third word of its siginfo: a fault's si_addr, or a sent signal's sender
 /// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL.
-fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
+fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> SignalOutcome {
     let p = process();
     let Action { handler, flags, restorer, mask } = *p.signals.action(sig);
     if handler == SIG_DFL && is_killed_by_default(p.pid, sig) {
@@ -511,7 +511,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
         if t.deliverable_signals() == 0 {
             restore_mask();
         }
-        return Acted::LookAgain;
+        return SignalOutcome::Continue;
     }
     // A syscall waiting to run again ends with EINTR, unless the handler
     // asks for restarts (SA_RESTART) and the syscall restarts. Because it
@@ -568,17 +568,17 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     t.context.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
-    Acted::HandlerEntered
+    SignalOutcome::HandlerEntered
 }
 
 /// What `act_on` did with a signal.
 #[derive(PartialEq)]
-enum Acted {
+enum SignalOutcome {
     /// Its handler runs next.
     HandlerEntered,
     /// The caller looks again: the thread was killed (the next one runs,
     /// and the caller delivers its signal), or the signal does nothing.
-    LookAgain,
+    Continue,
 }
 
 /// The first four words of `sig`'s siginfo, for a handler's frame and for
@@ -595,10 +595,10 @@ fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
 /// Killed by `sig`: the process ends, and the next thread runs. Its own
 /// signal, if any, is for the caller to deliver (`deliver`'s loop), which
 /// looks again.
-fn kill_current(regs: &mut Regs, sig: u32) -> Acted {
+fn kill_current(regs: &mut Regs, sig: u32) -> SignalOutcome {
     end_process(sig);
     reschedule(regs);
-    Acted::LookAgain
+    SignalOutcome::Continue
 }
 
 fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {

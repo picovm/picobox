@@ -57,7 +57,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             }
             // As docker's: a -f from here, its Dockerfile from the context.
             let dockerfile = &file.map_or_else(|| context.join("Dockerfile"), Into::into);
-            let ask = picobox_oci::dockerfile::Ask {
+            let options = picobox_oci::dockerfile::BuildOptions {
                 dockerfile,
                 context,
                 build_args: &build_args,
@@ -65,7 +65,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
                 no_cache,
                 memory,
             };
-            let hex = picobox_oci::dockerfile::build(data, &ask)?;
+            let hex = picobox_oci::dockerfile::build(data, &options)?;
             println!("sha256:{hex}");
             Ok(())
         }
