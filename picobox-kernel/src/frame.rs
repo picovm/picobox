@@ -72,7 +72,7 @@ struct Frames {
     /// freed first), and its place on its end's list of pages.
     huge_pages: &'static mut [HugePage],
     /// For each of RAM's frames, how many hold it, less one (`refs`). A
-    /// file's frame counts the file (`fs::FilePages`) and each mapping; a new
+    /// file's frame counts the file (`fs::FileData`) and each mapping; a new
     /// frame's count is zero, as the host gave it. The counts are at abi's
     /// `FRAMES`. A freed frame's count is instead its link in its page's
     /// free list (the next freed frame's place in the page, plus one), not

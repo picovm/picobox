@@ -37,11 +37,13 @@ other bytes. A full-page write skips reading the old page. Truncation caps
 the image extent and clears the tail of a retained partial page so regrowth
 cannot reveal discarded image bytes.
 
-Each regular file has `FilePages` with a retained `ImageExtent` and an
+Each regular file has `FileData` with a retained `ImageExtent` and an
 optional delta. Only an unchanged image file has no delta. A private
 mapping made then keeps its own copy of the extent, even if the file
-changes before the first fault. New files and files truncated to zero
-have an empty image extent.
+changes before the first fault. Shared mappings consult the current file
+on each fault. Both paths use the selected extent or the current file
+size to find the last page. New files and files truncated to zero have
+an empty image extent.
 
 The delta is a vector with one slot per page through the last page
 written. An empty slot costs 8 bytes. Truncation keeps the slots, drops
@@ -59,7 +61,7 @@ any underlying image bytes.
 - **Inode numbers**: Image inodes use their metadata index (root is `1`);
   newly created files allocate sequentially after that, keeping inode numbers
   small and deterministic across runs.
-- **Directory deltas**: A `fs::Dir` combines its sorted image entries with an
+- **Directory deltas**: A `fs::DirData` combines its sorted image entries with an
   in-RAM `DirDelta` (removed image names plus a map of added names). Directory
   listings iterate in deterministic name order and resume strictly after the
   last returned name, so deleting entries during iteration skips nothing.
@@ -366,10 +368,10 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | `ImageExtent` from the inode's offset and size | First write, truncate, or `MAP_SHARED` write fault (`Vnode::pages_mut`) | RAM overrides in `FilePages::delta` and retained image extent |
+| **File data** | `ImageExtent` from the inode's offset and size | First write, truncate, or `MAP_SHARED` write fault (`Vnode::file_delta`) | RAM overrides in `FileData::delta` and retained image extent |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
-| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::pages_mut`), pinning the vnode | Mutable `Vnode` stat |
+| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::file_delta`), pinning the vnode | Mutable `Vnode` stat |
 
 Three invariants govern image access, copy-up, and checkpointing:
 

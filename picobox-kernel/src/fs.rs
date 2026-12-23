@@ -1,8 +1,8 @@
 //! The file system: one in-memory tree that starts as the image (its
 //! metadata, which merges its layers, at abi's `META`) and is filled in
 //! lazily. A directory is its names in the metadata, read in place, under
-//! the program's changes to them (`Dir`). A file's data stays a layer's
-//! except for pages replaced in RAM (`FilePages`). Deleting just
+//! the program's changes to them (`DirData`). A file's data stays a layer's
+//! except for pages replaced in RAM (`FileData`). Deleting just
 //! removes the name, so the guest writes no whiteouts.
 use crate::file::as_vnode;
 use crate::frame;
@@ -25,7 +25,7 @@ use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 use picobox_abi::image::{Dirent, Inode, Meta, Perm, ROOT, Stat, key};
 use picobox_abi::{LAYERS, PAGE_SIZE};
 
-// ## The tree's types: `Vnode`, `Body`, `Dir` and its delta, `FilePages`
+// ## The tree's types: `Vnode`, `Body`, `DirData` and its delta, `FileData`
 
 pub type VnodeRef = Rc<RefCell<Vnode>>;
 
@@ -52,10 +52,10 @@ const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Vnode>>() <= 12
 
 pub enum Body {
     // The tree's own: a file, a symlink, a directory.
-    File(FilePages),
+    File(FileData),
     /// Its target: an image symlink's borrowed from the metadata, not copied.
     Symlink(Cow<'static, [u8]>),
-    Dir(Dir),
+    Dir(DirData),
     // Answered by the kernel as each is read or written.
     /// A device, by its number (`st_rdev`, `pseudo::dev_read`, `dev_write`).
     Dev(u32),
@@ -79,7 +79,7 @@ pub enum Body {
 impl Body {
     /// A regular file with no pages yet.
     pub const EMPTY_FILE: Body =
-        Body::File(FilePages { image: ImageExtent { start: 0, len: 0 }, delta: Some(Vec::new()) });
+        Body::File(FileData { image: ImageExtent { start: 0, pages: 0 }, delta: Some(Vec::new()) });
 }
 
 /// Where a vnode's name is: the root's; in a directory, by its parent
@@ -99,7 +99,7 @@ enum Name {
 /// program's changes to them (`DirDelta`), made only when first needed so
 /// that a vnode stays in a 128-byte block.
 #[derive(Default)]
-pub struct Dir {
+pub struct DirData {
     /// Its children in the metadata, read in place.
     pub(crate) image: &'static [Dirent],
     /// The image name last looked up, by position: looked up again first.
@@ -148,14 +148,17 @@ impl DirDelta {
     }
 }
 
-impl Dir {
+impl DirData {
     /// A directory whose names are `image`'s and the added `names`
     /// (/proc/self/fd's and /proc/<pid>'s as they are read; /proc's self
     /// and processes, beside its names in the metadata).
-    pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
+    pub fn of(
+        image: &'static [Dirent],
+        names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>,
+    ) -> Self {
         let mut delta = Box::<DirDelta>::default();
         names.for_each(|(name, vnode)| delta.add(name, vnode));
-        Dir { image, delta: Some(delta), ..Dir::default() }
+        Self { image, delta: Some(delta), ..Self::default() }
     }
 
     /// Mark the image name at `at` as removed, or as there again. Always
@@ -225,23 +228,28 @@ impl Dir {
 #[derive(Clone, Copy)]
 pub struct ImageExtent {
     start: u32,
-    len: u32,
+    pub pages: u32,
 }
 
 impl ImageExtent {
     pub fn page(self, index: u64) -> Option<u64> {
-        (index < self.len as u64).then(|| LAYERS + (self.start as u64 + index) * PAGE_SIZE)
+        (index < self.pages as u64).then(|| LAYERS + (self.start as u64 + index) * PAGE_SIZE)
     }
 }
 
-pub struct FilePages {
+pub struct FileData {
     image: ImageExtent,
     /// None only for unchanged image data. Even an empty delta (after
     /// truncation, for example) makes faults go through the vnode.
     delta: Option<Vec<Option<NonZeroU64>>>,
 }
 
-impl FilePages {
+impl FileData {
+    /// A private mapping can keep this extent only before the first change.
+    pub fn unchanged_extent(&self) -> Option<ImageExtent> {
+        self.delta.is_none().then_some(self.image)
+    }
+
     pub fn ram(&self, index: u64) -> Option<u64> {
         self.delta.as_ref()?.get(index as usize)?.map(NonZeroU64::get)
     }
@@ -251,7 +259,7 @@ impl FilePages {
     }
 }
 
-impl Drop for FilePages {
+impl Drop for FileData {
     fn drop(&mut self) {
         if let Some(frames) = &self.delta {
             frames.iter().flatten().for_each(|f| frame::release(f.get()));
@@ -398,6 +406,12 @@ impl Vnode {
         }
     }
 
+    fn edit_dir(&mut self) -> &mut DirData {
+        self.stat.mtime = crate::time::realtime_ns();
+        let Body::Dir(data) = &mut self.body else { unreachable!("a directory") };
+        data
+    }
+
     /// A directory with no names (rmdir's ENOTEMPTY otherwise).
     fn is_empty_dir(&self) -> bool {
         let Body::Dir(dir) = &self.body else { return false };
@@ -425,7 +439,7 @@ impl Drop for Vnode {
         // image inode while it lives (and none once its last name is gone).
         if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
-            // without pinning it (`pin_mut`, `pages_mut`) would be lost.
+            // without pinning it would be lost.
             // One whose last name is gone is never found again.
             let remade = self.stat.nlink > 0 && !self.pinned;
             let kept = self.stat == image_inode(self.ino as u32).stat && !self.has_delta();
@@ -453,13 +467,13 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     let inode = &meta.inodes[ino as usize];
     let ty = fs.perms[inode.stat.perm_index as usize].mode & S_IFMT;
     let body = match ty {
-        S_IFDIR => Body::Dir(Dir { image: meta.children(inode), ..Dir::default() }),
+        S_IFDIR => Body::Dir(DirData { image: meta.children(inode), ..DirData::default() }),
         S_IFLNK => Body::Symlink(meta.target(inode).into()),
         S_IFCHR => Body::Dev(inode.off),
         _ => {
-            let len = inode.stat.size.div_ceil(PAGE_SIZE) as u32;
-            let image = ImageExtent { start: inode.off, len };
-            Body::File(FilePages { image, delta: None })
+            let pages = inode.stat.size.div_ceil(PAGE_SIZE) as u32;
+            let image = ImageExtent { start: inode.off, pages };
+            Body::File(FileData { image, delta: None })
         }
     };
     let n = Vnode { ino: ino as u64, stat: inode.stat, name, pinned: false, body };
@@ -507,7 +521,7 @@ fn slot_vnode(p: core::ptr::NonNull<RefCell<Vnode>>) -> VnodeRef {
 
 /// A regular file's methods: each panics on any other vnode.
 impl Vnode {
-    pub fn pages(&self) -> &FilePages {
+    pub fn file(&self) -> &FileData {
         let Body::File(pages) = &self.body else { unreachable!("not a file") };
         pages
     }
@@ -516,7 +530,7 @@ impl Vnode {
     /// For both reads and writes, uaccess probes a program's buffer before
     /// the vnode is borrowed: the buffer may map this very file.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        let pages = self.pages();
+        let pages = self.file();
         let n = self.stat.size.saturating_sub(off).min(out.len() as u64) as usize;
         for (index, in_page, part) in pieces(off, n) {
             let out = &mut out[part];
@@ -548,7 +562,7 @@ impl Vnode {
         Ok(done)
     }
 
-    fn pages_mut(&mut self) -> (&mut ImageExtent, &mut Vec<Option<NonZeroU64>>) {
+    fn file_delta(&mut self) -> (&mut ImageExtent, &mut Vec<Option<NonZeroU64>>) {
         self.pin();
         let Body::File(pages) = &mut self.body else { unreachable!("not a file") };
         (&mut pages.image, pages.delta.get_or_insert_default())
@@ -559,12 +573,12 @@ impl Vnode {
         let end = len.div_ceil(PAGE_SIZE);
         let index = len / PAGE_SIZE;
         let tail = (len % PAGE_SIZE) as usize;
-        if len < self.stat.size && tail != 0 && self.pages().page(index).is_some() {
+        if len < self.stat.size && tail != 0 && self.file().page(index).is_some() {
             let frame = self.ensure_frame(index, 0).ok_or(ENOSPC)?;
             frame::bytes(frame)[tail..].fill(0);
         }
-        let (image, frames) = self.pages_mut();
-        image.len = end.min(image.len as u64) as u32;
+        let (image, frames) = self.file_delta();
+        image.pages = end.min(image.pages as u64) as u32;
         // Keep mapped frames in place so their mappings see later regrowth.
         for slot in frames.iter_mut().skip(end as usize) {
             let Some(frame) = slot.map(NonZeroU64::get) else { continue };
@@ -584,7 +598,7 @@ impl Vnode {
     /// A full-page store immediately replaces every byte, even on a reused frame.
     pub fn ensure_frame(&mut self, index: u64, replaced: usize) -> Option<u64> {
         let i = index as usize;
-        let pages = self.pages();
+        let pages = self.file();
         if let Some(frame) = pages.ram(index) {
             return Some(frame);
         }
@@ -606,18 +620,12 @@ impl Vnode {
         if preserve && let Some(src) = src {
             frame::bytes(frame).copy_from_slice(frame::bytes(src));
         }
-        let (_, frames) = self.pages_mut();
+        let (_, frames) = self.file_delta();
         if i >= frames.len() {
             frames.resize(i + 1, None);
         }
         frames[i] = NonZeroU64::new(frame);
         Some(frame)
-    }
-
-    /// A private mapping can keep this extent only before the first change.
-    pub fn unchanged_extent(&self) -> Option<ImageExtent> {
-        let pages = self.pages();
-        pages.delta.is_none().then_some(pages.image)
     }
 }
 
@@ -662,7 +670,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Lookup {
     if let Some(vnode) = added {
         return Lookup::Found { spot: None, vnode: vnode.clone() };
     }
-    let Dir { image: children, hint, delta } = d;
+    let DirData { image: children, hint, delta } = d;
     let meta = &FS.get().image;
     // The name last found, or the one after it: fts (rm -rf, find) looks
     // up a directory's names in the order it read them.
@@ -696,11 +704,10 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Lookup {
 fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
     // A change, so an image directory's kept (`pin_mut`).
     let mut n = pin_mut(dir);
-    n.stat.mtime = crate::time::realtime_ns();
     if is_dir(&vnode) {
         n.stat.nlink += 1;
     }
-    let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
+    let d = n.edit_dir();
     // Its own image name (renamed away and back) is there again; its vnode
     // is still in `Fs.image_vnodes`, because a vnode with no names left
     // isn't linked.
@@ -718,11 +725,10 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
 /// `is_dir`: its time now.
 fn unname(dir: &VnodeRef, name: &[u8], spot: Option<u32>, is_dir: bool) {
     let mut n = pin_mut(dir); // as name_it's
-    n.stat.mtime = crate::time::realtime_ns();
     if is_dir {
         n.stat.nlink -= 1;
     }
-    let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
+    let d = n.edit_dir();
     if let Some(at) = spot {
         d.set_gone(at as usize, true);
     } else {
@@ -1089,7 +1095,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = S_IFDIR | fd::umasked(mode as u32);
-    walk_arg(dirfd, uaccess::path(path)?, |w| create(w, mode, Body::Dir(Dir::default())))?;
+    walk_arg(dirfd, uaccess::path(path)?, |w| create(w, mode, Body::Dir(DirData::default())))?;
     Ok(0)
 }
 
@@ -1298,7 +1304,7 @@ pub fn diff() -> Vec<u8> {
         if n.has_delta() || but_names != as_image {
             out.extend([&[CHANGED][..], &path, &[0]].concat());
         }
-        let Body::Dir(Dir { image, delta: Some(delta), .. }) = &n.body else { continue };
+        let Body::Dir(DirData { image, delta: Some(delta), .. }) = &n.body else { continue };
         let gone = image.iter().zip(&delta.gone).filter(|&(_, &gone)| gone);
         let gone = gone.map(|(e, _)| (DELETED, FS.get().image.name(e)));
         let added = delta.added.values().flatten().map(|(name, _)| (ADDED, &name[..]));

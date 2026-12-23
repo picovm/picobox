@@ -58,7 +58,7 @@ pub enum Map {
 
 impl Map {
     pub fn private(vnode: VnodeRef, offset: u64) -> Map {
-        let extent = vnode.borrow().unchanged_extent();
+        let extent = vnode.borrow().file().unchanged_extent();
         Map::Private { vnode, offset, extent }
     }
 
@@ -589,54 +589,50 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         // page is left.
         paging::clear_entry(e, page);
     }
-    match &vma.map {
-        Map::Private { offset, extent: Some(image), .. } => {
-            match image.page((offset + page - vma.start) / PAGE_SIZE) {
-                Some(_) if !write => map_around(leaf, page, vma, *offset, |i| image.page(i)),
-                src => {
-                    let frame = page_frame(src.is_none())?;
-                    if let Some(src) = src {
-                        frame::bytes(frame).copy_from_slice(frame::bytes(src));
-                    }
-                    paging::set_entry(e, page, frame, vma.prot);
-                }
-            }
+    let (vnode, offset, image) = match &vma.map {
+        Map::Anon => {
+            paging::set_entry(e, page, page_frame(true)?, vma.prot);
+            return Ok(());
         }
-        Map::Private { vnode, offset, .. } | Map::Shared { vnode, offset, .. } => {
-            let mut vnode = vnode.borrow_mut();
-            let at = offset + page - vma.start;
-            let index = at / PAGE_SIZE;
-            let end = vnode.stat.size.div_ceil(PAGE_SIZE);
-            let shared = vma.map.is_shared();
-            if shared && index >= end {
-                return Err(Fault::Bus);
-            }
-            if !shared && (write || index >= end) {
-                let frame = page_frame(true)?;
-                vnode.read(at, frame::bytes(frame));
-                paging::set_entry(e, page, frame, vma.prot);
-            } else if !write && let Some(image) = vnode.unchanged_extent() {
-                map_around(leaf, page, vma, *offset, |i| image.page(i));
-            } else {
-                // After a change, even a private read needs a stable frame
-                // so later file writes are visible (Wine's session memory).
-                let frame = vnode.ensure_frame(index, 0).ok_or(Fault::Bus)?;
-                if shared {
-                    frame::hold(frame);
-                    paging::set_entry(e, page, frame, vma.prot);
-                }
-                if !write {
-                    let pages = vnode.pages();
-                    map_around(leaf, page, vma, *offset, |i| {
-                        if i >= end {
-                            return None;
-                        }
-                        pages.ram(i)
-                    });
-                }
-            }
+        Map::Private { vnode, offset, extent } => (vnode, *offset, *extent),
+        Map::Shared { vnode, offset, .. } => {
+            (vnode, *offset, vnode.borrow().file().unchanged_extent())
         }
-        Map::Anon => paging::set_entry(e, page, page_frame(true)?, vma.prot),
+    };
+    let shared = vma.map.is_shared();
+    let at = offset + page - vma.start;
+    let index = at / PAGE_SIZE;
+    let end = match image {
+        Some(image) => image.pages as u64,
+        None => vnode.borrow().stat.size.div_ceil(PAGE_SIZE),
+    };
+    if shared && index >= end {
+        return Err(Fault::Bus);
+    }
+    if !shared && (write || index >= end) {
+        let src = image.and_then(|image| image.page(index));
+        let frame = page_frame(src.is_none())?;
+        if let Some(src) = src {
+            frame::bytes(frame).copy_from_slice(frame::bytes(src));
+        } else if index < end {
+            vnode.borrow().read(at, frame::bytes(frame));
+        }
+        paging::set_entry(e, page, frame, vma.prot);
+    } else if !write && let Some(image) = image {
+        map_around(leaf, page, vma, offset, |i| image.page(i));
+    } else {
+        // Even a private read needs a stable frame so later file writes
+        // are visible (Wine's session memory).
+        let mut vnode = vnode.borrow_mut();
+        let frame = vnode.ensure_frame(index, 0).ok_or(Fault::Bus)?;
+        if shared {
+            frame::hold(frame);
+            paging::set_entry(e, page, frame, vma.prot);
+        }
+        if !write {
+            let pages = vnode.file();
+            map_around(leaf, page, vma, offset, |i| pages.ram(i).filter(|_| i < end));
+        }
     }
     Ok(())
 }

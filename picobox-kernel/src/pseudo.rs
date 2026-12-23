@@ -2,7 +2,7 @@
 //! and the system as `uname` and `sysinfo` give it.
 
 use crate::file::{Backing, OpenFileRef, as_vnode, is_borrowable};
-use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
+use crate::fs::{self, Body, DirData, Vnode, VnodeRef, new_vnode};
 use crate::mm::{self, Map};
 use crate::time::{GOLDEN, xorshift};
 use crate::{OneCpu, Result, fd, frame, task, time, uaccess};
@@ -100,15 +100,15 @@ const PID_NAMES: &[u8] = b"cmdline comm exe fd maps mountinfo mounts stat status
 pub static PROC_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 /// The listing of /proc: its names in the metadata (`image`), self, and
-/// each process's directory. It returns a `Dir`, not a `Result`, so
+/// each process's directory. It returns a `DirData`, not a `Result`, so
 /// getdents64 has no `?` on it for every directory.
-fn proc_entries(image: &'static [Dirent]) -> Dir {
+fn proc_entries(image: &'static [Dirent]) -> DirData {
     let pid_name = |pid| format!("{pid}").into_bytes().into();
     let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
     // Their texts made only when looked up: ps lists /proc often.
     let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
     let added = [(b"self"[..].into(), self_link()), unmade(b"meminfo"), unmade(b"uptime")];
-    Dir::of(image, pids.chain(added))
+    DirData::of(image, pids.chain(added))
 }
 
 /// /proc/self: a link to the running process's number, as Linux's.
@@ -158,7 +158,7 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
             if !task::threads_of(task::process().pid).any(|t| Some(t.tid) == tid) {
                 return Err(ENOENT);
             }
-            Ok(new_vnode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
+            Ok(new_vnode(S_IFDIR | 0o555, Body::Dir(DirData::default())))
         }
     }
 }
@@ -167,12 +167,12 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
 /// /proc/self/fd's fds; /proc/<pid>'s files, each looked up to be listed
 /// (with RAM full, one whose text can't be made isn't listed); /proc's
 /// names. None for any other vnode.
-pub fn listing(n: &Vnode) -> Option<Dir> {
+pub fn listing(n: &Vnode) -> Option<DirData> {
     match &n.body {
         Body::Proc(ProcNode::Fd) => Some(fd_entries()),
         Body::Proc(ProcNode::Pid(pid)) => {
             let file = |name: &[u8]| Some((name.into(), pid_file(*pid, name).ok()?));
-            Some(Dir::of(&[], PID_NAMES.split(|&b| b == b' ').filter_map(file)))
+            Some(DirData::of(&[], PID_NAMES.split(|&b| b == b' ').filter_map(file)))
         }
         Body::Dir(d) if n.ino == PROC_INO.get() => Some(proc_entries(d.image)),
         _ => None,
@@ -190,12 +190,12 @@ pub fn proc_stat(file: ProcNode, st: &mut stat) {
 
 /// Chromium's crash reporter lists /proc/self/fd. Only a lookup needs
 /// a link's target, which may take a walk up the directory tree.
-fn fd_entries() -> Dir {
+fn fd_entries() -> DirData {
     let links = task::process().files().open_fds().map(|(fd, _)| {
         let link = new_vnode(S_IFLNK | 0o777, Body::Symlink(Default::default()));
         (format!("{fd}").into_bytes().into(), link)
     });
-    Dir::of(&[], links)
+    DirData::of(&[], links)
 }
 
 /// Make /proc/self/maps' text at the first read of its open, turning the

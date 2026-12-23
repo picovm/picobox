@@ -115,14 +115,15 @@ Each process address space (`Mm`, shared by threads and `vfork` children via `Rc
 Pages are populated on first touch in a single page-table walk to the leaf table:
 
 - **Anonymous**: maps a zeroed RAM frame.
-- **Shared file**: maps the file's frame (allocating a zeroed frame if absent); reads of an unchanged image file map its pages read-only. A write copies the touched page. A fault beyond the last page raises `SIGBUS`.
-- **Private file (read)**: maps the file's frame read-only (allocating a zeroed frame if below EOF so later file writes become visible, matching Linux).
+- **Shared file** reads map unchanged image pages read-only. A write copies the touched page into file RAM. Faults past the last page raise `SIGBUS`.
+- **Private file** reads use the original image if the file was unchanged at mapping time. The mapping keeps that view even after writes or truncation.
+- **File RAM** backs other in-range reads. A missing frame is initialized from the retained image page or filled with zeros for a hole. Subsequent file writes are visible through that frame.
 - **Fault-around (reads)**: maps up to an aligned 32 KiB window (`FAULT_AROUND`) of present file pages read-only around the faulting page.
 - **Private file (write) or past EOF**: allocates a private copy (zeroed past EOF).
 
 Private mappings of unmodified image files record the file's image `extent` (start page and page count) directly in the VMA so faults compute the physical frame by arithmetic without touching the vnode.
 
-Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncating a file frees unmapped frames past the new end and zeroes already-mapped frames so existing mappings observe the truncation if the file grows again.
+Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncation frees unmapped file RAM frames past the new end and zeroes those still mapped. Private copies and private mappings of the original image keep their bytes.
 
 ### Fork, mmap, mremap, and page-table walks
 
