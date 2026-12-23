@@ -29,7 +29,7 @@
 //! builds/cache/<b>/<key>/  a step cached by the build <b> (`step_cache`):
 //!                          `entry`, a RUN's journal index, layer and size
 //!                          and its `journal`, or a COPY's layer and size
-//! builds/failed/<build>/   a failed build's record, its RUNs' journals
+//! builds/records/<build>/  a build’s journals, removed on success
 //!                          (`picobox_oci::dockerfile`); `gc` keeps them as they are
 //! ```
 //!
@@ -51,7 +51,7 @@ pub use mapped::{layer_files, local_image, stored_files};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,6 +62,18 @@ pub use picobox_client::registry::{data_dir, if_there};
 /// How long `gc` leaves a file no name reaches after it was last written:
 /// a build, pull or load stores blobs before naming them (images.md).
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
+
+/// Six random bytes in hex for an environment, snapshot or build name.
+pub fn random_name() -> io::Result<String> {
+    use std::fmt::Write;
+    let mut bytes = [0; 6];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut name = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    Ok(name)
+}
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
 /// `gc` leaves while it is young (`GRACE`: each write keeps it so) or

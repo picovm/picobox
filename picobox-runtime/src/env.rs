@@ -21,27 +21,16 @@ mod foreground;
 mod restore;
 mod serve;
 mod start;
+use crate::store::random_name;
 pub use foreground::Foreground;
 use picobox_client::registry::{self, name_of};
 pub use serve::{Endpoint, serve};
 pub use start::{Started, branch, plan, run, snapshot};
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
-
-/// Six random bytes in hex for an environment or snapshot name.
-fn random_name() -> io::Result<String> {
-    use std::fmt::Write;
-    let mut bytes = [0; 6];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let mut name = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        write!(name, "{byte:02x}").unwrap();
-    }
-    Ok(name)
-}
 
 /// A pidfd of process `pid`: readable once it has ended.
 pub fn pidfd(pid: u32) -> io::Result<OwnedFd> {

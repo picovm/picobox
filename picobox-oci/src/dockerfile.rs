@@ -19,7 +19,7 @@ use picobox_client::{
 };
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
-use picobox_runtime::store::{aside, step_cache};
+use picobox_runtime::store::{aside, random_name, step_cache};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -43,9 +43,8 @@ pub struct BuildOptions<'a> {
 }
 
 /// Build the image described by `options`: its manifest digest (hex). Each RUN's
-/// journal, `<line>.journal`, goes in a directory of its own under
-/// `builds/` until the build ends; a build that fails keeps it as
-/// `builds/failed/<build>/`, a failed RUN's journal among it. Its RUNs
+/// journal stays at `builds/records/<build>/<line>.journal` until the
+/// build succeeds, so a failure can report its path directly. Its RUNs
 /// are the `pbox` beside this binary's, which keeps its environments in
 /// `store::data_dir()`: `data` is that.
 pub fn build(data: &Path, options: &BuildOptions) -> Result<String, Box<dyn Error>> {
@@ -61,14 +60,16 @@ pub fn build(data: &Path, options: &BuildOptions) -> Result<String, Box<dyn Erro
         let (k, v) = arg.split_once('=').ok_or(format!("--build-arg {arg}: not K=V"))?;
         given.insert(k.to_owned(), v.to_owned());
     }
-    let record = aside(&data.join("builds/build"));
-    fs::create_dir_all(&record)?;
+    let build = random_name()?;
+    let records = data.join("builds/records");
+    fs::create_dir_all(&records)?;
+    let record = records.join(&build);
+    fs::create_dir(&record)?;
     // A build FROM scratch may be the data directory's first: no pull made it.
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     // Each stage's image so far, named as each step makes it
     // (`Building::push`), so that no `pbox gc` at once takes it; forgotten
     // as the build ends.
-    let build = record.file_name().unwrap().to_string_lossy().into_owned();
     let name = format!("localhost/pbox-build/{build}");
     let stages = all.iter().filter(|i| i.keyword == "FROM").count();
     let built = (|| -> Result<String, Box<dyn Error>> {
@@ -124,15 +125,7 @@ pub fn build(data: &Path, options: &BuildOptions) -> Result<String, Box<dyn Erro
     for n in 0..stages {
         let _ = forget(data, &format!("{name}-{n}")); // the image tagged, or not wanted
     }
-    let hex = built.inspect_err(|_| {
-        // Kept, a failed RUN's journal among it: its replay is the failure.
-        let failed = data.join("builds/failed").join(&build);
-        let kept =
-            fs::create_dir_all(failed.parent().unwrap()).and_then(|_| fs::rename(&record, failed));
-        if kept.is_err() {
-            let _ = fs::remove_dir_all(&record);
-        }
-    })?;
+    let hex = built?;
     // Each RUN's journal is the step cache's now (`remember`).
     let _ = fs::remove_dir_all(&record);
     Ok(hex)
@@ -377,24 +370,26 @@ impl Building<'_> {
         let key = sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default().to_owned();
         let command = Exec { cwd: String::new(), user, argv, env: vars };
-        // Where `build` keeps its journal if it fails, with the image it ran on.
-        let record = self.record.file_name().unwrap();
-        let kept = self.data.join("builds/failed").join(record).join(journal_name(line));
-        self.in_vm(line, &key, |_, env| {
+        self.in_vm(line, &key, |build, env| {
             let out = &mut io::stderr(); // stdout is the image's digest
             let err = &mut io::stderr();
             match env.exec(&command, ExecOptions::default(), out, err)? {
                 Exited { code: 0, index, .. } => Ok(index),
                 Exited { code, .. } => {
-                    Err(format!("exit code {code}; its journal: {}", kept.display()).into())
+                    Err(format!("exit code {code}; its journal: {}", build.journal(line).display())
+                        .into())
                 }
             }
         })
     }
 
+    fn journal(&self, line: usize) -> PathBuf {
+        self.record.join(format!("{line}.journal"))
+    }
+
     /// A step's layer, pushed: the one cached at `key` (`cached`), or else
     /// what `put` does in a new environment of the image so far, journaled
-    /// to `journal_name(line)` in the record (`put` gives the journal's index
+    /// to the step's file in the record (`put` gives the journal's index
     /// after it), its changes the layer (`changes_then_stop`), cached with
     /// the journal and that index, so a layer the store lost is replayed.
     fn in_vm(
@@ -403,7 +398,7 @@ impl Building<'_> {
         key: &str,
         put: impl FnOnce(&Self, &Env) -> Result<u64, Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
-        let journal = self.record.join(journal_name(line));
+        let journal = self.journal(line);
         let cached = step_cache(self.data).join(key);
         if let Some(layer) = self.cached(&cached, &journal)? {
             return self.push(layer);
@@ -629,11 +624,6 @@ fn layer_path(config: &Value, dest: &str) -> String {
     let workdir = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     let path: PathBuf = Path::new(workdir).join(dest).components().collect();
     path.to_string_lossy().trim_start_matches('/').to_owned()
-}
-
-/// A step's journal's name in the build's record.
-fn journal_name(line: usize) -> String {
-    format!("{line}.journal")
 }
 
 /// Keep a step in the cache at `cached`: its `entry` and its `journal`,

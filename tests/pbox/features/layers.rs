@@ -547,7 +547,7 @@ fn a_dockerfile_builds() {
     let hi = format!("hi {}", std::process::id());
     fs::write(dir.join("hello"), format!("{hi}\n")).unwrap();
     fs::write(dir.join("tree/sub/f"), "deep\n").unwrap();
-    let mark = format!("builds-{}", std::process::id());
+    let mark = picobox_runtime::store::random_name().unwrap();
     let dockerfile = format!(
         "FROM {}\nARG GREETING=hello\nENV A=1 B=\"two words\" MARK={mark}\nWORKDIR /w\nCOPY hello .\nWORKDIR /app\nCOPY hello ./\n\
         COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group\n\
@@ -585,8 +585,7 @@ fn a_dockerfile_builds() {
     assert_eq!(out, format!("hello 1 two words\n{hi}\n/app\n$HOME\ndeep\n{hi}\n{mtime}\n"));
     assert!(String::from_utf8_lossy(&ran.stderr).contains("/etc/group: No such file"));
     drop(owned);
-    let records = fs::read_dir(data.join("builds")).unwrap().map(|e| e.unwrap().path());
-    let records = records.filter(|p| p.to_str().unwrap().contains("/build."));
+    let records = fs::read_dir(data.join("builds/records")).unwrap().map(|e| e.unwrap().path());
     let files = records.flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten());
     let journals =
         files.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "journal"));
@@ -808,7 +807,7 @@ fn builds_share_their_steps() {
 fn a_cached_run_puts_back_the_image_it_ran_on() {
     let owned = Owned::scratch("build-ran-on", "");
     let dir = owned.dir.clone();
-    let mark = format!("ran-on-{}", std::process::id()); // this test's alone
+    let mark = picobox_runtime::store::random_name().unwrap();
     let dockerfile = format!("FROM {}\nENV MARK={mark}\nRUN echo hi > /f\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     let context = dir.to_str().unwrap();
@@ -1025,8 +1024,8 @@ fn a_failing_run_keeps_its_journal() {
     let journal = fs::read(kept).unwrap();
     assert!(journal.windows(step.len()).any(|w| w == step.as_bytes()), "{kept}: no {step:?}");
     pbox(&["journal", kept]);
-    let failed = tests_common::data().join("builds/failed");
-    assert!(Path::new(kept).starts_with(&failed), "kept in the failed builds' records: {kept}");
+    let records = tests_common::data().join("builds/records");
+    assert!(Path::new(kept).starts_with(&records), "kept in the build records: {kept}");
     assert!(pbox(&["replay", kept]).contains(&said), "the replay runs it again");
     drop(owned);
     fs::remove_dir_all(Path::new(kept).parent().unwrap()).unwrap(); // the build's record

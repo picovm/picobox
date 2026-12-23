@@ -230,7 +230,7 @@ Each logical line is one instruction (backslash continuations joined, comments s
 
 Every step that runs a VM (`RUN`, `COPY`, `COPY --from`) is journaled and cached alike: the entry keeps the step's journal (a `COPY`'s holds the uploaded bytes, its exec's stdin), a hit starts no VM, and a layer lost to `pbox gc` is made again by replaying the journal.
 
-While a build is in progress, each stage's intermediate image is temporarily tagged `localhost/pbox-build/<build>-<n>` to protect it from concurrent `pbox gc`, then untagged when the build ends. If a step fails, the build stops (a `RUN` with its exit code) and preserves its record under `builds/failed/<build>/` so you can debug it with `pbox replay`. `pbox gc` preserves failed build records and the current build's step cache.
+While a build is in progress, each stage's intermediate image is temporarily tagged `localhost/pbox-build/<build>-<n>` to protect it from concurrent `pbox gc`, then untagged when the build ends. If a step fails, the build stops (a `RUN` with its exit code) and preserves its record under `builds/records/<build>/` so you can debug it with `pbox replay`. `pbox gc` preserves failed build records and the current build's step cache.
 
 ### Unsupported Dockerfile features
 
