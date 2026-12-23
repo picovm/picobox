@@ -70,7 +70,7 @@ for concurrent branches to make private copies of shared pages.
 
 The image is mapped read-only at fixed physical bases (`META` and `LAYERS`; [vmm.md](vmm.md)), with each layer 2 MiB-aligned so the host can map page-cache folios in 2 MiB pages.
 
-- **Copy-on-first-write**: Reads and private mappings of unmodified image files can use image frames directly (`frame::is_in_image`). Changes allocate individual RAM frames ([files.md](files.md#copy-up-and-file-storage)). Truncating to zero copies nothing.
+- **Copy-on-first-write**: Reads and private mappings of unmodified image files can use image frames directly (`frame::is_immutable`). Changes allocate individual RAM frames ([files.md](files.md#copy-up-and-file-storage)). Truncating to zero copies nothing.
 - **No reference counts**: Image frames are never freed and carry no `FRAMES` entry (`frame::hold`/`release` ignore them; `has_other_holders` is always true).
 - **Space accounting**: File pages in RAM count against `-m` alongside program memory. When RAM is full, file writes return `ENOSPC`.
 - **Compact vnodes**: Each live image vnode (`fs::Fs.image_vnodes`) is 120 bytes (128-byte heap class), storing a 24-byte `Stat` plus its body, and is evicted once unreferenced and unmodified ([files.md](files.md)).
@@ -102,7 +102,7 @@ Pages still in use remain shared copy-on-write after `fork`; writing to a shared
 Each process address space (`Mm`, shared by threads and `vfork` children via `Rc`) pairs a page table with a sorted `Vec` of VMAs. Each VMA stores its range, protections, and a `Map` enum (anonymous, private file, or shared file—keeping flags consistent by construction, at most 56 bytes).
 
 - Lookups use binary search (`overlapping`), and unmaps drain VMAs in place.
-- **`MAP_SHARED` files** share RAM frames across processes and `fork`. Read-only fds cannot be mapped or `mprotect`ed writable (`EACCES`, checked via `may_write`).
+- **`MAP_SHARED` files** share file frames across processes and `fork`. Read-only fds cannot be mapped or `mprotect`ed writable (`EACCES`, checked via `may_write`).
 - **Shared anonymous memory** is backed by an unlinked internal file (`/dev/zero (deleted)` in `/proc/self/maps`), so it shares naturally across `fork` with its pages in RAM.
 - File offsets past `MAX_LFS_FILESIZE` fail with `EOVERFLOW`.
 
@@ -114,20 +114,21 @@ Each process address space (`Mm`, shared by threads and `vfork` children via `Rc
 
 Pages are populated on first touch in a single page-table walk to the leaf table:
 
-- **Anonymous**: maps a zeroed RAM frame.
-- **Shared file** faults use stable RAM frames even for reads. The first write traps so a read alone never marks the file as changed. Faults past the last page raise `SIGBUS`.
+- **Anonymous**: reads share a single immutable zero frame. Each written page gets its own RAM frame.
+- **Shared file** faults borrow immutable image pages or use the file’s RAM pages. A first write to an image page creates a RAM page in the file. Faults past the last page raise `SIGBUS`.
 - **Private file** reads use the original image if the file was unchanged at mapping time. The mapping keeps that view even after writes or truncation.
-- **File RAM** backs other in-range reads. A missing frame is initialized from the retained image page or filled with zeros for a hole. Subsequent file writes are visible through that frame.
-- **Fault-around (reads)**: maps up to an aligned 32 KiB window (`FAULT_AROUND`) of present file pages read-only around the faulting page.
-- **Private file (write) or past EOF**: allocates a private copy (zeroed past EOF).
+- **Live file reads** through shared mappings and private mappings created after a file change follow the current file page. Holes borrow the same zero frame as anonymous reads. A private write detaches the page from the file.
+- **Fault-around (reads)**: maps up to an aligned 32 KiB window (`FAULT_AROUND`) of present file pages around the faulting page.
+
+A live mapping can borrow an image page or the zero frame until the file replaces it. The kernel records the range of changed file offsets. After the syscall or user fault releases user buffers, it drops stale entries for immutable frames in that range. Vectored I/O saves descriptors and checks between buffers. On a switch, a space that missed changes checks all its live file mappings before use. Private RAM copies stay mapped.
 
 Private mappings of unmodified image files record the file's image `extent` (start page and page count) directly in the VMA so faults compute the physical frame by arithmetic without touching the vnode.
 
-Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncation frees unmapped file RAM frames past the new end and zeroes those still mapped. Private copies and private mappings of the original image keep their bytes.
+Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncation frees unmapped file RAM frames past the new end and zeroes those still mapped. Private copies and private mappings of the original image keep their bytes. A live private read fault past EOF borrows the zero frame and can see regrowth. If an older mapping still holds a RAM page at that offset, a fresh private fault gets a separate zeroed page so it cannot read writes through the older mapping.
 
 ### Fork, mmap, mremap, and page-table walks
 
-- **`fork`**: walks each contiguous run of private or shared mappings together, marking private writable pages read-only in both processes (shared mappings remain writable) with a single TLB flush. Write faults copy shared pages or upgrade sole-owner pages in place.
+- **`fork`**: walks each contiguous run of private or shared mappings together, marking private writable pages read-only in both processes (shared RAM pages keep their permissions) with a single TLB flush. Private write faults copy pages with other owners or upgrade sole-owner pages in place.
 - **`mmap` and VMA merging**: places unfixed mappings top-down below the 8 MiB stack (ending at `0x7fff_ffff_f000`). Supports `MAP_FIXED` and `MAP_FIXED_NOREPLACE` (`EEXIST` on overlap); hints without either are ignored, and `MAP_32BIT` is logged and ignored. Adjacent compatible private anonymous VMAs (excluding the stack) are merged on `mmap` and `mprotect` (`mm::can_join`). `PROT_NONE` retains the frame in a non-present PTE so both user and kernel accesses fault.
 - **`mremap`**: supports `MREMAP_MAYMOVE` (other flags return `EINVAL`, logged), shrinking, growing in place, or moving PTEs leaf-table-by-leaf-table to a new range. Moves transfer whole entries, preserving copy-on-write and first-write traps. The two walks share page tables through `Cell<u64>` when their paths overlap. Growth preserves the file offset limit checked by `mmap`.
 - **Fast page-table walks**: `fork`, `munmap`, `mprotect`, `mremap`, and address-space teardown skip absent upper tables and scan leaf tables in 8-entry (cache-line) chunks via bitwise OR. Range updates invalidate changed entries individually up to 32 entries (`FLUSH_ALL_PAST`), then flush the non-global TLB if more entries changed. PTEs are created with Accessed and Dirty bits pre-set to avoid hardware page-walk updates.

@@ -192,10 +192,9 @@ pub fn ram() -> u64 {
     RAM.get().frames.len() as u64 * PAGE_SIZE
 }
 
-/// Whether `frame` is the image's, which is never written (I1:
-/// `docs/files.md`).
-fn is_in_image(frame: u64) -> bool {
-    frame >= LAYERS
+/// Image frames and the zero frame are immutable and never freed.
+pub fn is_immutable(frame: u64) -> bool {
+    !(RAM_START..META).contains(&frame)
 }
 
 /// A frame's bytes, for its owner (the entry or table that holds it) to use
@@ -256,25 +255,35 @@ fn fresh(lifetime: Lifetime, zero: bool) -> Option<u64> {
     Some(RAM_START + index as u64 * PAGE_SIZE)
 }
 
-/// One more mapping of `frame`. The image's frames are never freed, so
-/// they need no count: the image holds each for good.
+/// Consume one mapping's reference to make it writable. On failure
+/// the mapping keeps its original reference.
+pub fn make_private(frame: u64) -> Option<u64> {
+    if !has_other_holders(frame) {
+        return Some(frame);
+    }
+    let copy = try_alloc(Lifetime::Program, Init::CopyFrom(frame))?;
+    release(frame);
+    Some(copy)
+}
+
+/// One more mapping of `frame`. Immutable frames live forever.
 pub fn hold(frame: u64) {
-    if !is_in_image(frame) {
+    if !is_immutable(frame) {
         *refs(frame) += 1;
     }
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's frame is
-/// never copied). An image frame always must, because the image holds it.
+/// never copied). Immutable frames always require a copy.
 pub fn has_other_holders(frame: u64) -> bool {
-    is_in_image(frame) || *refs(frame) > 0
+    is_immutable(frame) || *refs(frame) > 0
 }
 
-/// Drop one holder of `frame`; the last holder frees it (never an image
-/// frame). It is inlined where it is called, which unmaps a page at a time.
+/// Drop one holder of `frame`; the last holder frees it (except immutable
+/// frames). It is inlined where it is called, which unmaps a page at a time.
 #[inline(always)]
 pub fn release(frame: u64) {
-    if is_in_image(frame) {
+    if is_immutable(frame) {
         return;
     }
     let count = refs(frame);

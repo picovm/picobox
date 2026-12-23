@@ -38,9 +38,8 @@ the image extent and clears the tail of a retained partial page so regrowth
 cannot reveal discarded image bytes.
 
 Each regular file has `FileData` with a retained `ImageExtent` and a
-vector of RAM frames. A shared read can cache a frame while the file
-is still pristine. A private mapping made then keeps its own copy of the extent, even if the file
-changes before the first fault. Shared mappings consult the current file
+vector of RAM frames. A private mapping of an unchanged image file keeps
+its own copy of the extent, even if the file changes before the first fault. Shared mappings consult the current file
 on each fault. Both paths use the selected extent or the current file
 size to find the last page. New files and files truncated to zero have
 an empty image extent.
@@ -369,10 +368,10 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | `ImageExtent` from the inode's offset and size | Write, truncate or shared fault | RAM overrides in `FileData::frames` and retained image extent |
+| **File data** | `ImageExtent` from the inode's offset and size | Write or truncate | RAM overrides in `FileData::frames` and retained image extent |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
-| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::mark_modified`), pinning the vnode | Mutable `Vnode` stat |
+| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::modified_file`), pinning the vnode | Mutable `Vnode` stat |
 
 Three invariants govern image access, copy-up, and checkpointing:
 
@@ -383,9 +382,9 @@ Three invariants govern image access, copy-up, and checkpointing:
 - **I1. The image is never written**: The host maps the image read-only and a
   stray write terminates the VM ([vmm.md](vmm.md)). Writes target RAM frames.
   Private mappings created before the first change keep the image extent.
-  Shared mappings and file writes use the same RAM frames. A clean
-  frame is released when the last reference to its unpinned vnode goes
-  away. A write pins the vnode even if the page was already in RAM.
+  Live mappings may borrow image pages read-only. The first file change
+  pins the vnode while named. Shared writes and file writes use the same
+  RAM frame for each changed page.
 
 ### Three kinds of state
 

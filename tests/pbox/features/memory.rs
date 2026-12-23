@@ -497,6 +497,12 @@ os.ftruncate(fd, 1 << 40)
 assert is_full((1 << 40) - 1)
 os.pwrite(fd, b'z', 4096)
 assert os.pread(fd, 1, 4096) == b'z'
+with mmap.mmap(fd, 16384, flags=mmap.MAP_PRIVATE) as p:
+    os.ftruncate(fd, 4096)
+    m[8192] = 99
+    assert p[8192] == p[12288] == 0
+    os.pwrite(fd, b'z', 12288)
+    assert p[12288] == 122
 
 fd = os.open('/usr/local/lib/libpython3.15.so.1.0', os.O_RDWR)
 base = os.pread(fd, 12288, 0)
@@ -791,9 +797,19 @@ copy = open('/a2', 'rb').read(1) == b'y'
 os.remove('/a2')
 print(links, copy, mib() - before)
 open('/m', 'r+b').write(b'y')
-f = open('/m2', 'rb')
-m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
-m[:].count(b'x')
+f = open('/m2', 'r+b')
+m = mmap.mmap(f.fileno(), 0)
+before = mib()
+assert m[::4096].count(b'x') == len(m) // 4096 - 1
+with mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE) as private:
+    assert private[::4096] == m[::4096]
+    assert before - mib() <= 1
+    m[4096] = 1
+    assert private[4096] == 1
+    private[4096] = 2
+    m[4096] = 3
+    assert private[4096] == 2 and os.pread(f.fileno(), 1, 4096) == bytes([3])
+for i in range(4096, len(m), 4096): m[i] = ord('x')
 before = mib()
 os.remove('/m')
 os.remove('/m2')

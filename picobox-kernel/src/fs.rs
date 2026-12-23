@@ -244,8 +244,8 @@ impl ImageExtent {
 pub struct FileData {
     image: ImageExtent,
     frames: Vec<Option<NonZeroU64>>,
-    // Shared reads can cache a page without changing the file.
-    pub is_pristine: bool,
+    // Truncation can change a file without allocating any RAM.
+    is_pristine: bool,
 }
 
 impl FileData {
@@ -253,8 +253,12 @@ impl FileData {
         self.is_pristine.then_some(self.image)
     }
 
-    pub fn ram_frame(&self, index: u64) -> Option<u64> {
+    fn ram_frame(&self, index: u64) -> Option<u64> {
         self.frames.get(index as usize)?.map(NonZeroU64::get)
+    }
+
+    pub fn mapped_frame(&self, index: u64) -> u64 {
+        self.frame(index).unwrap_or(picobox_abi::ZERO_FRAME)
     }
 
     pub fn frame(&self, index: u64) -> Option<u64> {
@@ -558,15 +562,9 @@ impl Vnode {
         if done == 0 {
             return Err(ENOSPC);
         }
-        self.mark_modified();
         self.stat.size = self.stat.size.max(off + done as u64);
         self.stat.mtime = crate::time::realtime_ns();
         Ok(done)
-    }
-
-    fn file_mut(&mut self) -> &mut FileData {
-        let Body::File(pages) = &mut self.body else { unreachable!("not a file") };
-        pages
     }
 
     /// The stable frame for a write or shared mapping, if RAM permits.
@@ -595,17 +593,22 @@ impl Vnode {
             pages.image.frame(index).map_or(Init::Zero, Init::CopyFrom)
         };
         let frame = frame::try_alloc(frame::Lifetime::Lasting, init)?;
-        let frames = &mut self.file_mut().frames;
+        // A pristine image has no holes. Its first RAM page is always a
+        // write, whether it came from a syscall or a shared fault.
+        let frames = &mut self.modified_file().frames;
         if i >= frames.len() {
             frames.resize(i + 1, None);
         }
         frames[i] = NonZeroU64::new(frame);
+        crate::mm::backing_changed(index * PAGE_SIZE, (index + 1) * PAGE_SIZE);
         Some(frame)
     }
 
-    pub fn mark_modified(&mut self) {
+    fn modified_file(&mut self) -> &mut FileData {
         self.pin();
-        self.file_mut().is_pristine = false;
+        let Body::File(file) = &mut self.body else { unreachable!("not a file") };
+        file.is_pristine = false;
+        file
     }
 
     pub fn truncate(&mut self, len: u64) -> Result<()> {
@@ -617,9 +620,12 @@ impl Vnode {
             let frame = self.ensure_ram_frame(index, 0).ok_or(ENOSPC)?;
             frame::bytes_mut(frame)[tail..].fill(0);
         }
-        self.mark_modified();
-        let FileData { image, frames, .. } = self.file_mut();
-        image.pages = end.min(image.pages as u64) as u32;
+        let old = self.stat.size.div_ceil(PAGE_SIZE);
+        if end < old {
+            crate::mm::backing_changed(end * PAGE_SIZE, old * PAGE_SIZE);
+        }
+        let FileData { image, frames, .. } = self.modified_file();
+        image.pages = (image.pages as u64).min(end) as u32;
         // Keep mapped frames in place so their mappings see later regrowth.
         for slot in frames.iter_mut().skip(end as usize) {
             let Some(frame) = slot.map(NonZeroU64::get) else { continue };
