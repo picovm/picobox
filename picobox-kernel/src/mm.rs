@@ -586,7 +586,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             vnode.borrow_mut().mark_modified();
         } else if frame::has_other_holders(frame) {
             let copy = page_frame(false)?;
-            frame::bytes(copy).copy_from_slice(frame::bytes(frame));
+            frame::bytes_mut(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, vma.prot);
             frame::release(frame);
             return Ok(());
@@ -616,9 +616,9 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         let src = image.and_then(|image| image.frame(index));
         let frame = page_frame(src.is_none())?;
         if let Some(src) = src {
-            frame::bytes(frame).copy_from_slice(frame::bytes(src));
+            frame::bytes_mut(frame).copy_from_slice(frame::bytes(src));
         } else if index < end {
-            vnode.borrow().read(at, frame::bytes(frame));
+            vnode.borrow().read(at, frame::bytes_mut(frame));
         }
         paging::set_entry(e, page, frame, vma.prot);
     } else if !write && let Some(image) = image {

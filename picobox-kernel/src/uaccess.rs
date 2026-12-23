@@ -123,29 +123,32 @@ fn access_ok(addr: u64, len: usize) -> Result<()> {
 }
 
 /// [addr, addr + len), checked and probed (or scanned).
-fn memory(addr: u64, len: usize) -> &'static mut [u8] {
+fn memory(addr: u64, len: usize) -> &'static [u8] {
     // SAFETY: a range in the program's half, every page mapped (above).
-    if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } }
+    if len == 0 { &[] } else { unsafe { slice::from_raw_parts(addr as *const u8, len) } }
 }
 
 /// The program's memory, at an address it passed us.
 pub fn bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
-    Ok(probed(addr, len, probe_read)?)
+    probe_range(addr, len, probe_read)?;
+    Ok(memory(addr, len))
 }
 
-/// The program's memory to write, every page its own (copied on write).
+/// The program's memory to write after resolving private copy-on-write faults.
 pub fn bytes_mut(addr: u64, len: usize) -> Result<&'static mut [u8]> {
-    probed(addr, len, probe_write)
+    probe_range(addr, len, probe_write)?;
+    // SAFETY: probed writable above. The caller must avoid overlapping borrows.
+    Ok(if len == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) } })
 }
 
 /// [addr, addr + len), checked, then each page touched by `probe`.
-fn probed(addr: u64, len: usize, probe: Probe) -> Result<&'static mut [u8]> {
+fn probe_range(addr: u64, len: usize, probe: Probe) -> Result<()> {
     access_ok(addr, len)?;
     // SAFETY: a checked range, nonempty.
     if len > 0 && unsafe { probe(addr, addr + len as u64) } != 0 {
         return Err(EFAULT);
     }
-    Ok(memory(addr, len))
+    Ok(())
 }
 
 /// Write `value` (as `write_struct`) at `addr`, unless it is NULL.

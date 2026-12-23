@@ -108,7 +108,7 @@ impl Frames {
         }
         let frame = RAM_START + index as u64 * PAGE_SIZE;
         if zero {
-            bytes(frame).fill(0);
+            bytes_mut(frame).fill(0);
         }
         Some(frame)
     }
@@ -200,7 +200,12 @@ fn is_in_image(frame: u64) -> bool {
 
 /// A frame's bytes, for its owner (the entry or table that holds it) to use
 /// while it holds the frame.
-pub fn bytes(frame: u64) -> &'static mut [u8] {
+pub fn bytes(frame: u64) -> &'static [u8] {
+    // SAFETY: the owner holds the frame in the direct map while reading it.
+    unsafe { slice::from_raw_parts(phys(frame), PAGE_SIZE as usize) }
+}
+
+pub fn bytes_mut(frame: u64) -> &'static mut [u8] {
     // SAFETY: a frame is a page of RAM in the direct map; its owner
     // doesn't keep two of these at once.
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE_SIZE as usize) }

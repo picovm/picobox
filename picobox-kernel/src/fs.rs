@@ -551,7 +551,7 @@ impl Vnode {
         let mut done = 0;
         for (index, in_page, part) in pieces(off, bytes.len()) {
             let Some(frame) = self.ensure_ram_frame(index, part.len()) else { break };
-            frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
+            frame::bytes_mut(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
             done = part.end;
         }
         if done == 0 {
@@ -592,7 +592,7 @@ impl Vnode {
         let preserve = overwritten_bytes < PAGE_SIZE as usize;
         let frame = frame::try_alloc(frame::Lifetime::Lasting, preserve && src.is_none())?;
         if preserve && let Some(src) = src {
-            frame::bytes(frame).copy_from_slice(frame::bytes(src));
+            frame::bytes_mut(frame).copy_from_slice(frame::bytes(src));
         }
         let frames = &mut self.file_mut().frames;
         if i >= frames.len() {
@@ -614,7 +614,7 @@ impl Vnode {
         let tail = (len % PAGE_SIZE) as usize;
         if len < self.stat.size && tail != 0 && self.file().frame(index).is_some() {
             let frame = self.ensure_ram_frame(index, 0).ok_or(ENOSPC)?;
-            frame::bytes(frame)[tail..].fill(0);
+            frame::bytes_mut(frame)[tail..].fill(0);
         }
         self.mark_modified();
         let FileData { image, frames, .. } = self.file_mut();
@@ -623,7 +623,7 @@ impl Vnode {
         for slot in frames.iter_mut().skip(end as usize) {
             let Some(frame) = slot.map(NonZeroU64::get) else { continue };
             if frame::has_other_holders(frame) {
-                frame::bytes(frame).fill(0);
+                frame::bytes_mut(frame).fill(0);
             } else {
                 *slot = None;
                 frame::release(frame);

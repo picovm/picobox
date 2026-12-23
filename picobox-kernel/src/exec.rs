@@ -61,7 +61,8 @@ fn exec(path: &[u8], (mut argv, mut argc): Args, (envp, envc): Args) -> Result<O
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     for depth in 0.. {
-        let head = head(&program.file);
+        let file = program.file.borrow();
+        let head = head(&file);
         let Some(line) = head.strip_prefix(b"#!") else { break };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
@@ -85,7 +86,9 @@ fn exec(path: &[u8], (mut argv, mut argc): Args, (envp, envc): Args) -> Result<O
             Some(arg) => [interp, b"\0", arg, b"\0", script, tail].concat(),
             None => [interp, b"\0", script, tail].concat(),
         };
-        program = program_file(interp)?;
+        let path_len = interp.len();
+        drop(file);
+        program = program_file(&argv[..path_len])?;
     }
     let elf = parse(&program.file).ok_or(ENOEXEC)?;
     let ld = match elf.interp.as_deref() {
@@ -169,8 +172,7 @@ fn program_file(path: &[u8]) -> Result<Program> {
 }
 
 /// The file's first page, where a #! line would be, read in place.
-fn head(vnode: &VnodeRef) -> &'static [u8] {
-    let vnode = vnode.borrow();
+fn head(vnode: &Vnode) -> &[u8] {
     let Body::File(_) = vnode.body else { return &[] };
     let len = vnode.stat.size.min(PAGE_SIZE) as usize;
     vnode.file().frame(0).map_or(&[], |page| &frame::bytes(page)[..len])
