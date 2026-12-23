@@ -208,7 +208,7 @@ fn overlapping(vmas: &[Vma], start: u64, end: u64) -> Range<usize> {
 }
 
 /// The mapping `addr` is in.
-fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
+pub(crate) fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
     let at = vmas.partition_point(|vma| vma.end <= addr);
     vmas.get(at).filter(|vma| vma.start <= addr)
 }
@@ -669,12 +669,4 @@ fn map_around(
             frame::hold(frame);
         }
     }
-}
-
-/// Where `addr` is for every process, if it is in a shared mapping and
-/// mapped: its frame's physical address (a shared futex's key).
-pub fn shared_phys(addr: u64) -> Option<u64> {
-    let mm = process().mm();
-    vma_at(&mm.vmas, addr).filter(|vma| vma.map.is_shared())?;
-    paging::translate(mm.pml4, frame::page_start(addr)).map(|frame| frame + addr % PAGE_SIZE)
 }

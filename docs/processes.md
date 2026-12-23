@@ -153,8 +153,8 @@ into the kernel. Guest timers do not fire mid-loop.
 - **TIDs**: Allocated sequentially from `2`, wrapping at `4,194,304`
   (`/proc/sys/kernel/pid_max`) back to `300`, skipping live IDs (`task::new_tid`).
   `CLONE_CHILD_SETTID` writes the TID when the child first runs.
-- **Futexes**: Keyed by virtual address within the process, or by physical
-  address (`mm::shared_phys`) when in a shared mapping without
+- **Futexes**: Keyed by virtual address within the process, or by inode and
+  byte offset in the file when in a shared mapping without
   `FUTEX_PRIVATE_FLAG` (supporting process-shared semaphores). Bitsets are
   treated as match-any; `FUTEX_WAKE_OP` is supported. Exiting threads zero and
   wake their `CLONE_CHILD_CLEARTID` address.

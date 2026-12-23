@@ -121,13 +121,11 @@ struct Waiter {
     on: Key,
 }
 
-/// A futex. In a shared mapping it is keyed by its physical address, which
-/// is the same in every process mapping it (glibc's process-shared
-/// semaphores, as in Python's multiprocessing locks); otherwise, or with
-/// FUTEX_PRIVATE_FLAG, by its process's pid and address.
+/// In a shared mapping, the word keeps its identity when an image page
+/// is copied to RAM. Mappings at different addresses can name that word.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum FutexKey {
-    Shared(u64),
+    Shared { ino: u64, offset: u64 },
     Private { pid: u32, addr: u64 },
 }
 
@@ -283,7 +281,7 @@ fn is_live(threads: &[Thread], w: &Waiter) -> bool {
 /// matches `key`).
 fn bucket(key: Key) -> usize {
     let n = match key {
-        Key::Futex(FutexKey::Shared(physical)) => physical,
+        Key::Futex(FutexKey::Shared { ino, offset }) => ino ^ offset,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork(id) | Key::Channel(id) | Key::Process(id) => id as u64,
         Key::Ino(n) | Key::Room(n) => n,
@@ -463,15 +461,12 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
 }
 
 pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
-    // Its page is faulted in first, because a shared mapping's page not yet
-    // in the caller's tables (a waker that never touched it) has no frame to
-    // key it by. An unmapped futex is keyed as private, which no waiter can
-    // be on.
     if op & FUTEX_PRIVATE_FLAG == 0
-        && uaccess::read_struct::<u32>(addr).is_ok()
-        && let Some(physical) = mm::shared_phys(addr)
+        && let Some(vma) = mm::vma_at(&process().mm().vmas, addr)
+        && let mm::Map::Shared { vnode, offset, .. } = &vma.map
     {
-        return FutexKey::Shared(physical);
+        let ino = vnode.borrow().ino;
+        return FutexKey::Shared { ino, offset: offset + (addr - vma.start) };
     }
     FutexKey::Private { pid: process().pid, addr }
 }
