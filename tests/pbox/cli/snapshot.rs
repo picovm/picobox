@@ -209,6 +209,12 @@ fn branches_point_at_their_parents() {
     pbox(&["exec", b, "echo", "three"]);
     // Each branch should have released both ends of its startup pipe.
     let fds = |name: &str| {
+        // EXITED can reach the CLI before the server drops the exec socket.
+        // Wait for it to accept and close the next connection.
+        let path = run_dir().join(format!("{name}.sock"));
+        let mut next = std::os::unix::net::UnixStream::connect(path).unwrap();
+        next.shutdown(std::net::Shutdown::Write).unwrap();
+        io::copy(&mut next, &mut io::sink()).unwrap();
         let pid = record(name)["pid"].as_u64().unwrap();
         let data = tests_common::data();
         let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
