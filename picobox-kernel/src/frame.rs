@@ -194,7 +194,7 @@ pub fn ram() -> u64 {
 
 /// Whether `frame` is the image's, which is never written (I1:
 /// `docs/files.md`).
-pub fn is_in_image(frame: u64) -> bool {
+fn is_in_image(frame: u64) -> bool {
     frame >= LAYERS
 }
 

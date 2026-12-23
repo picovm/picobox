@@ -78,8 +78,11 @@ pub enum Body {
 
 impl Body {
     /// A regular file with no pages yet.
-    pub const EMPTY_FILE: Body =
-        Body::File(FileData { image: ImageExtent { start: 0, pages: 0 }, delta: Some(Vec::new()) });
+    pub const EMPTY_FILE: Body = Body::File(FileData {
+        image: ImageExtent { start: 0, pages: 0 },
+        frames: Vec::new(),
+        is_pristine: false,
+    });
 }
 
 /// Where a vnode's name is: the root's; in a directory, by its parent
@@ -232,38 +235,35 @@ pub struct ImageExtent {
 }
 
 impl ImageExtent {
-    pub fn page(self, index: u64) -> Option<u64> {
+    pub fn frame(self, index: u64) -> Option<u64> {
         (index < self.pages as u64).then(|| LAYERS + (self.start as u64 + index) * PAGE_SIZE)
     }
 }
 
 pub struct FileData {
     image: ImageExtent,
-    /// None only for unchanged image data. Even an empty delta (after
-    /// truncation, for example) makes faults go through the vnode.
-    delta: Option<Vec<Option<NonZeroU64>>>,
+    frames: Vec<Option<NonZeroU64>>,
+    // Shared reads can cache a page without changing the file.
+    pub is_pristine: bool,
 }
 
 impl FileData {
-    /// A private mapping can keep this extent only before the first change.
-    pub fn unchanged_extent(&self) -> Option<ImageExtent> {
-        self.delta.is_none().then_some(self.image)
+    pub fn pristine_extent(&self) -> Option<ImageExtent> {
+        self.is_pristine.then_some(self.image)
     }
 
-    pub fn ram(&self, index: u64) -> Option<u64> {
-        self.delta.as_ref()?.get(index as usize)?.map(NonZeroU64::get)
+    pub fn ram_frame(&self, index: u64) -> Option<u64> {
+        self.frames.get(index as usize)?.map(NonZeroU64::get)
     }
 
-    pub fn page(&self, index: u64) -> Option<u64> {
-        self.ram(index).or_else(|| self.image.page(index))
+    pub fn frame(&self, index: u64) -> Option<u64> {
+        self.ram_frame(index).or_else(|| self.image.frame(index))
     }
 }
 
 impl Drop for FileData {
     fn drop(&mut self) {
-        if let Some(frames) = &self.delta {
-            frames.iter().flatten().for_each(|f| frame::release(f.get()));
-        }
+        self.frames.iter().flatten().for_each(|f| frame::release(f.get()));
     }
 }
 
@@ -420,7 +420,7 @@ impl Vnode {
 
     fn has_delta(&self) -> bool {
         match &self.body {
-            Body::File(pages) => pages.delta.is_some(),
+            Body::File(pages) => !pages.is_pristine,
             Body::Dir(dir) => dir.delta.is_some(),
             _ => false,
         }
@@ -473,7 +473,7 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
         _ => {
             let pages = inode.stat.size.div_ceil(PAGE_SIZE) as u32;
             let image = ImageExtent { start: inode.off, pages };
-            Body::File(FileData { image, delta: None })
+            Body::File(FileData { image, frames: Vec::new(), is_pristine: true })
         }
     };
     let n = Vnode { ino: ino as u64, stat: inode.stat, name, pinned: false, body };
@@ -534,7 +534,7 @@ impl Vnode {
         let n = self.stat.size.saturating_sub(off).min(out.len() as u64) as usize;
         for (index, in_page, part) in pieces(off, n) {
             let out = &mut out[part];
-            match pages.page(index) {
+            match pages.frame(index) {
                 Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
                 None => out.fill(0),
             }
@@ -550,22 +550,61 @@ impl Vnode {
         }
         let mut done = 0;
         for (index, in_page, part) in pieces(off, bytes.len()) {
-            let Some(frame) = self.ensure_frame(index, part.len()) else { break };
+            let Some(frame) = self.ensure_ram_frame(index, part.len()) else { break };
             frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
             done = part.end;
         }
         if done == 0 {
             return Err(ENOSPC);
         }
+        self.mark_modified();
         self.stat.size = self.stat.size.max(off + done as u64);
         self.stat.mtime = crate::time::realtime_ns();
         Ok(done)
     }
 
-    fn file_delta(&mut self) -> (&mut ImageExtent, &mut Vec<Option<NonZeroU64>>) {
-        self.pin();
+    fn file_mut(&mut self) -> &mut FileData {
         let Body::File(pages) = &mut self.body else { unreachable!("not a file") };
-        (&mut pages.image, pages.delta.get_or_insert_default())
+        pages
+    }
+
+    /// The stable frame for a write or shared mapping, if RAM permits.
+    /// A full-page store immediately replaces every byte, even on a reused frame.
+    pub fn ensure_ram_frame(&mut self, index: u64, overwritten_bytes: usize) -> Option<u64> {
+        let pages = self.file();
+        let i = index as usize;
+        if let Some(frame) = pages.ram_frame(index) {
+            return Some(frame);
+        }
+        // The slots up to the page are on the heap, whose room used up ends
+        // the run: a write so far past the data that they could take what is
+        // left is ENOSPC. They could take eight times their size: the vector's
+        // doubling, its block's class and the block's alignment each up to
+        // double it.
+        let slots = pages.frames.capacity();
+        let may_take = (index + 1) * 8 * size_of::<u64>() as u64;
+        if i >= slots && may_take > crate::heap::left() {
+            missing!("a sparse file's slots past the heap's room (ENOSPC)");
+            return None;
+        }
+        // ENOSPC must leave even the first write out of /proc/diff.
+        let src = pages.image.frame(index);
+        let preserve = overwritten_bytes < PAGE_SIZE as usize;
+        let frame = frame::try_alloc(frame::Lifetime::Lasting, preserve && src.is_none())?;
+        if preserve && let Some(src) = src {
+            frame::bytes(frame).copy_from_slice(frame::bytes(src));
+        }
+        let frames = &mut self.file_mut().frames;
+        if i >= frames.len() {
+            frames.resize(i + 1, None);
+        }
+        frames[i] = NonZeroU64::new(frame);
+        Some(frame)
+    }
+
+    pub fn mark_modified(&mut self) {
+        self.pin();
+        self.file_mut().is_pristine = false;
     }
 
     pub fn truncate(&mut self, len: u64) -> Result<()> {
@@ -573,11 +612,12 @@ impl Vnode {
         let end = len.div_ceil(PAGE_SIZE);
         let index = len / PAGE_SIZE;
         let tail = (len % PAGE_SIZE) as usize;
-        if len < self.stat.size && tail != 0 && self.file().page(index).is_some() {
-            let frame = self.ensure_frame(index, 0).ok_or(ENOSPC)?;
+        if len < self.stat.size && tail != 0 && self.file().frame(index).is_some() {
+            let frame = self.ensure_ram_frame(index, 0).ok_or(ENOSPC)?;
             frame::bytes(frame)[tail..].fill(0);
         }
-        let (image, frames) = self.file_delta();
+        self.mark_modified();
+        let FileData { image, frames, .. } = self.file_mut();
         image.pages = end.min(image.pages as u64) as u32;
         // Keep mapped frames in place so their mappings see later regrowth.
         for slot in frames.iter_mut().skip(end as usize) {
@@ -592,40 +632,6 @@ impl Vnode {
         self.stat.size = len;
         self.stat.mtime = crate::time::realtime_ns();
         Ok(())
-    }
-
-    /// The stable frame for a write or shared mapping, if RAM permits.
-    /// A full-page store immediately replaces every byte, even on a reused frame.
-    pub fn ensure_frame(&mut self, index: u64, replaced: usize) -> Option<u64> {
-        let i = index as usize;
-        let pages = self.file();
-        if let Some(frame) = pages.ram(index) {
-            return Some(frame);
-        }
-        // The slots up to the page are on the heap, whose room used up ends
-        // the run: a write so far past the data that they could take what is
-        // left is ENOSPC. They could take eight times their size: the vector's
-        // doubling, its block's class and the block's alignment each up to
-        // double it.
-        let slots = pages.delta.as_ref().map_or(0, Vec::capacity);
-        let may_take = (index + 1) * 8 * size_of::<u64>() as u64;
-        if i >= slots && may_take > crate::heap::left() {
-            missing!("a sparse file's slots past the heap's room (ENOSPC)");
-            return None;
-        }
-        // ENOSPC must leave even the first write out of /proc/diff.
-        let src = pages.image.page(index);
-        let preserve = replaced < PAGE_SIZE as usize;
-        let frame = frame::try_alloc(frame::Lifetime::Lasting, preserve && src.is_none())?;
-        if preserve && let Some(src) = src {
-            frame::bytes(frame).copy_from_slice(frame::bytes(src));
-        }
-        let (_, frames) = self.file_delta();
-        if i >= frames.len() {
-            frames.resize(i + 1, None);
-        }
-        frames[i] = NonZeroU64::new(frame);
-        Some(frame)
     }
 }
 

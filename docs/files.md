@@ -37,16 +37,16 @@ other bytes. A full-page write skips reading the old page. Truncation caps
 the image extent and clears the tail of a retained partial page so regrowth
 cannot reveal discarded image bytes.
 
-Each regular file has `FileData` with a retained `ImageExtent` and an
-optional delta. Only an unchanged image file has no delta. A private
-mapping made then keeps its own copy of the extent, even if the file
+Each regular file has `FileData` with a retained `ImageExtent` and a
+vector of RAM frames. A shared read can cache a frame while the file
+is still pristine. A private mapping made then keeps its own copy of the extent, even if the file
 changes before the first fault. Shared mappings consult the current file
 on each fault. Both paths use the selected extent or the current file
 size to find the last page. New files and files truncated to zero have
 an empty image extent.
 
-The delta is a vector with one slot per page through the last page
-written. An empty slot costs 8 bytes. Truncation keeps the slots, drops
+The vector has one slot per page through the last page
+cached or written. An empty slot costs 8 bytes. Truncation keeps the slots, drops
 unmapped frames past the new end and zeroes those still mapped.
 A write so far past the data that
 its slots could use up the kernel heap's room (past about 50 GiB with the
@@ -368,23 +368,23 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | `ImageExtent` from the inode's offset and size | First write, truncate, or `MAP_SHARED` write fault (`Vnode::file_delta`) | RAM overrides in `FileData::delta` and retained image extent |
+| **File data** | `ImageExtent` from the inode's offset and size | Write, truncate or shared fault | RAM overrides in `FileData::frames` and retained image extent |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
-| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::file_delta`), pinning the vnode | Mutable `Vnode` stat |
+| **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::mark_modified`), pinning the vnode | Mutable `Vnode` stat |
 
 Three invariants govern image access, copy-up, and checkpointing:
 
 - **L1. Contiguous image files**: Every file in the image is a single extent
   (`off` and length), so locating page `i` is arithmetic with no lookup.
 - **L2. Page-aligned image files**: Every image file starts on a page boundary,
-  so `mmap` maps it in place with zero copies.
+  so a private mapping can use it in place.
 - **I1. The image is never written**: The host maps the image read-only and a
   stray write terminates the VM ([vmm.md](vmm.md)). Writes target RAM frames.
   Private mappings created before the first change keep the image extent.
-  Shared mappings keep already mapped image pages until a write faults.
-  After a change, read faults within the file through its vnode use
-  stable RAM frames so later writes through another mapping or fd remain visible.
+  Shared mappings and file writes use the same RAM frames. A clean
+  frame is released when the last reference to its unpinned vnode goes
+  away. A write pins the vnode even if the page was already in RAM.
 
 ### Three kinds of state
 

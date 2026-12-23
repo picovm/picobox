@@ -612,7 +612,7 @@ import errno, mmap, os, signal
 f = "/usr/local/lib/libpython3.15.so.1.0"
 fd = os.open(f, os.O_RDWR)
 m = mmap.mmap(fd, 0)
-original = m[::4096]
+original = os.pread(fd, len(m), 0)[::4096]
 fill = os.open("/tmp/fill", os.O_CREAT | os.O_WRONLY)
 block = bytes(1048576)
 try:
@@ -711,10 +711,15 @@ fn a_private_mapping_keeps_the_image() {
 fd = os.open('/usr/lib/x86_64-linux-gnu/libcrypto.so.3', os.O_RDWR)
 at = 4 << 20
 old = os.pread(fd, 1, at)
+shared = mmap.mmap(fd, 4096, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ, offset=at)
+assert shared[:1] == old
+assert b'libcrypto.so.3' not in open('/proc/diff', 'rb').read()
 before = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
 before[:1]
 tail = mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ, offset=at)
 os.pwrite(fd, b'Z' if old != b'Z' else b'Y', at)
+assert shared[:1] != old
+assert b'libcrypto.so.3' in open('/proc/diff', 'rb').read()
 after = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
 # After truncation there are no RAM frames, but new mappings must
 # still see writes made before the first fault.

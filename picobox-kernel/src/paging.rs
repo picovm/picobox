@@ -166,12 +166,6 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     }
 }
 
-/// Unmap `e`, the entry of `addr`.
-pub fn clear_entry(e: &mut u64, addr: u64) {
-    *e = 0;
-    flush(addr);
-}
-
 /// Drop `addr`'s entry from the TLB.
 fn flush(addr: u64) {
     // SAFETY: invlpg only drops a TLB entry (any address).

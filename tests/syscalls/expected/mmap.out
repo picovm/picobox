@@ -47,6 +47,7 @@ file pages mapped after a read of one: 8
 private file mapping around a read: [9, 77, 99, 14], the file [10, 12]
 shared file mapping: 1, 8 pages mapped, the file 55
 a file mapping across page tables: [10, 11, 1, 18], every page as written: true
+shared across pwrite: h K
 image file, shared: Ok("Jello")
 cut and grown, mapped: 0
 unlinked, written, unmapped

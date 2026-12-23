@@ -547,11 +547,14 @@ pub fn run() -> u64 {
     guest::println!("a file mapping across page tables: {edges:?}, every page as written: {all}");
     guest::close(fd);
 
-    // A shared mapping of an image file: writes reach the file, and still
-    // work once it is unlinked. A new file truncated and regrown reads
-    // zeros (an image file keeps its pages, unlike on Linux).
+    // A shared mapping sees pwrite after a read fault, and can still
+    // write the file after unlink.
     let fd = guest::open(c"data/hello.txt", O_RDWR) as u64;
     let p = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 0) as *mut u8;
+    let before = unsafe { p.read_volatile() };
+    guest::syscall4(__NR_pwrite64, fd, b"K".as_ptr() as u64, 1, 0);
+    let after = unsafe { p.read_volatile() };
+    guest::println!("shared across pwrite: {} {}", before as char, after as char);
     unsafe { p.write_volatile(b'J') };
     let mut hello = [0u8; 5];
     guest::syscall4(__NR_pread64, fd, hello.as_mut_ptr() as u64, 5, 0);

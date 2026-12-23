@@ -70,7 +70,7 @@ for concurrent branches to make private copies of shared pages.
 
 The image is mapped read-only at fixed physical bases (`META` and `LAYERS`; [vmm.md](vmm.md)), with each layer 2 MiB-aligned so the host can map page-cache folios in 2 MiB pages.
 
-- **Copy-on-first-write**: Unmodified image files reference image frames directly (`frame::is_in_image`). Changes allocate individual RAM frames ([files.md](files.md#copy-up-and-file-storage)). Truncating to zero copies nothing.
+- **Copy-on-first-write**: Reads and private mappings of unmodified image files can use image frames directly (`frame::is_in_image`). Changes allocate individual RAM frames ([files.md](files.md#copy-up-and-file-storage)). Truncating to zero copies nothing.
 - **No reference counts**: Image frames are never freed and carry no `FRAMES` entry (`frame::hold`/`release` ignore them; `has_other_holders` is always true).
 - **Space accounting**: File pages in RAM count against `-m` alongside program memory. When RAM is full, file writes return `ENOSPC`.
 - **Compact vnodes**: Each live image vnode (`fs::Fs.image_vnodes`) is 120 bytes (128-byte heap class), storing a 24-byte `Stat` plus its body, and is evicted once unreferenced and unmodified ([files.md](files.md)).
@@ -102,7 +102,7 @@ Pages still in use remain shared copy-on-write after `fork`; writing to a shared
 Each process address space (`Mm`, shared by threads and `vfork` children via `Rc`) pairs a page table with a sorted `Vec` of VMAs. Each VMA stores its range, protections, and a `Map` enum (anonymous, private file, or shared file—keeping flags consistent by construction, at most 56 bytes).
 
 - Lookups use binary search (`overlapping`), and unmaps drain VMAs in place.
-- **`MAP_SHARED` files** share RAM frames across processes and `fork`. Already mapped image pages have [separate rules](files.md#vnodes). Read-only fds cannot be mapped or `mprotect`ed writable (`EACCES`, checked via `may_write`).
+- **`MAP_SHARED` files** share RAM frames across processes and `fork`. Read-only fds cannot be mapped or `mprotect`ed writable (`EACCES`, checked via `may_write`).
 - **Shared anonymous memory** is backed by an unlinked internal file (`/dev/zero (deleted)` in `/proc/self/maps`), so it shares naturally across `fork` with its pages in RAM.
 - File offsets past `MAX_LFS_FILESIZE` fail with `EOVERFLOW`.
 
@@ -115,7 +115,7 @@ Each process address space (`Mm`, shared by threads and `vfork` children via `Rc
 Pages are populated on first touch in a single page-table walk to the leaf table:
 
 - **Anonymous**: maps a zeroed RAM frame.
-- **Shared file** reads map unchanged image pages read-only. A write copies the touched page into file RAM. Faults past the last page raise `SIGBUS`.
+- **Shared file** faults use stable RAM frames even for reads. The first write traps so a read alone never marks the file as changed. Faults past the last page raise `SIGBUS`.
 - **Private file** reads use the original image if the file was unchanged at mapping time. The mapping keeps that view even after writes or truncation.
 - **File RAM** backs other in-range reads. A missing frame is initialized from the retained image page or filled with zeros for a hole. Subsequent file writes are visible through that frame.
 - **Fault-around (reads)**: maps up to an aligned 32 KiB window (`FAULT_AROUND`) of present file pages read-only around the faulting page.
