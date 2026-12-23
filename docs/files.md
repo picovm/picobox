@@ -44,8 +44,8 @@ on each fault. Both paths use the selected extent or the current file
 size to find the last page. New files and files truncated to zero have
 an empty image extent.
 
-The vector has one slot per page through the last page
-cached or written. An empty slot costs 8 bytes. Truncation keeps the slots, drops
+The vector covers every page through the highest page ever materialized
+in RAM. An empty slot costs 8 bytes. Truncation keeps the slots, drops
 unmapped frames past the new end and zeroes those still mapped.
 A write so far past the data that
 its slots could use up the kernel heap's room (past about 50 GiB with the

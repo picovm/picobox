@@ -416,7 +416,16 @@ fn reused_memory_reads_zero() {
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
     let mut vm = boot(python, &test_run(&["sh"], &env, "/"));
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
-    let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
+    let check = "python3 -c \"import mmap, os
+free = lambda: os.sysconf('SC_AVPHYS_PAGES')
+before = free()
+m = mmap.mmap(-1, 256 << 20, flags=mmap.MAP_PRIVATE)
+assert not any(m[::4096])
+assert before - free() < 1024
+# Force real frames to be reused, then check the bytes we did not write.
+m[::4096] = bytes(len(m) // 4096)
+assert before - free() >= len(m) // 4096
+print(m.find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.source.input.is_empty() {
         assert_eq!(picobox_runtime::run(&mut vm, &mut host).unwrap(), Ran::Stopped);

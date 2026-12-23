@@ -27,6 +27,7 @@ The kernel's first GiB is laid out by [memory.rs](../picobox-abi/src/memory.rs):
 
 - **First 2 MiB**: the kernel stack (grows downward toward unmapped page `0`, so a stack overflow faults and ends the VM), `KERNEL_SLOT` (including the static boot page tables), and `HYPERCALL_AREA`.
 - **Kernel tables (from 2 MiB)**: sized for the maximum limits (63 GiB RAM, 4 million inodes) and accessed through the direct map—`HUGE_PAGES` (per-2-MiB-page allocation counts), `FRAMES` (per-frame reference count minus 1), and `IMAGE_VNODES` (live vnode pointers). Boot does not touch them, so the host only backs pages that are actually populated.
+- **Zero frame (`ZERO_FRAME`)**: one 4 KiB page between the tables and heap. Anonymous reads and file holes map it read-only.
 - **Kernel heap (`HEAP`)**: grows upward toward `RAM_START`, backed in 4 KiB pages outside `-m`. Uses power-of-two size-class free lists (starting at 16 bytes); freed blocks remain on their class's list and are never returned to the host. `/proc/meminfo` reports allocated heap space as `Slab`.
 
 Guest RAM starts at `RAM_START` (1 GiB, default 2 GiB via `pbox run -m`) and is allocated from both ends (`frame::Lifetime`):
