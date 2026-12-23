@@ -95,6 +95,8 @@ Each process owns a file descriptor table (`fd.rs`), shared by its threads and
 copied on `fork`, along with its working directory, root (`/` until `chroot`),
 and `umask`. Before copying, the parent trims empty slots above its last
 open fd and keeps its table capacity for reuse.
+`pipe2` and `socketpair` find both free slots and write the numbers to the
+caller before installing either end. A failed write leaves both slots free.
 The soft `RLIMIT_NOFILE` starts at `1,024` and can be raised via
 `prlimit64` (for the caller or another live process) up to `524,288` (exceeding it returns `EMFILE`, or `EBADF` for
 `dup2` out of range).

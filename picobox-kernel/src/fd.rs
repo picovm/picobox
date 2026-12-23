@@ -146,14 +146,17 @@ pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
-/// Install both of `ends` with `install`, in turn, and write the two fds as
-/// ints at `at` (pipe2's and socketpair's pair). If there is no fd for the
-/// second, the first is closed again, because Linux makes neither.
-pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>) -> Result<u64> {
-    let [first, second] = ends;
-    let first = install(first)?;
-    let second = install(second).inspect_err(|_| _ = close(first))?;
-    uaccess::write_struct(at, &[first as u32, second as u32]).map(|_| 0)
+/// Neither slot is taken until both numbers have reached the caller.
+pub fn install_pair(at: u64, ends: [(Backing, u32); 2], flags: u32) -> Result<u64> {
+    let files = process().files();
+    let first = files.lowest_free(0)?;
+    let second = files.lowest_free(first + 1)?;
+    uaccess::write_struct(at, &[first as u32, second as u32])?;
+    for (fd, (backing, access)) in [first, second].into_iter().zip(ends) {
+        let file = open_file(backing, access | flags & O_NONBLOCK);
+        process().files().install_at(fd, file, flags & O_CLOEXEC != 0);
+    }
+    Ok(0)
 }
 
 /// An fd for a new open file of `backing`, opened for `access`; `flags` may

@@ -2,7 +2,7 @@
 //! for sockets connected inside it (a socketpair, loopback, Unix), with
 //! what a Unix socket's write passes besides (files, credentials).
 
-use crate::fd::{self, install_backing};
+use crate::fd;
 use crate::file::{Backing, OpenFileRef};
 use crate::wait::{self, Key, would_block};
 use crate::{Result, Unchecked, task};
@@ -167,15 +167,9 @@ pub struct PipeEnds {
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
-    let flags = flags as u32;
     let pipe = Pipe::new();
-    // Both ends are opened before either is installed, so that if what
-    // follows the first install fails (writing `fds`, the second install),
-    // that fd reads the end rather than waiting for a writer never opened.
-    let reader = (open_end(&pipe, O_RDONLY), O_RDONLY);
-    let writer = (open_end(&pipe, O_WRONLY), O_WRONLY);
-    let install = |(end, access)| install_backing(Backing::Pipe(end), access, flags);
-    fd::install_pair(fds, [reader, writer], install)
+    let ends = [O_RDONLY, O_WRONLY].map(|access| (Backing::Pipe(open_end(&pipe, access)), access));
+    fd::install_pair(fds, ends, flags as u32)
 }
 
 /// Open a named pipe: an end of its pipe, as an open's `flags` ask. A new

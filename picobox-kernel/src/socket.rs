@@ -160,7 +160,8 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     if domain as u32 != AF_UNIX || !matches!(ty, SOCK_STREAM | SOCK_SEQPACKET) {
         return Err(missing!(EOPNOTSUPP, "socketpair({domain}, {ty})"));
     }
-    fd::install_pair(sv, pair(ty), |end| install(Rc::new(RefCell::new(end)), flags))
+    let ends = pair(ty).map(|end| (Backing::Socket(Rc::new(RefCell::new(end))), O_RDWR));
+    fd::install_pair(sv, ends, flags)
 }
 
 /// Bind to one of the guest's own addresses, which is kept here. A host

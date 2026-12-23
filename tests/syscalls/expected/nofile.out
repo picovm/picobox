@@ -3,6 +3,7 @@ hard limit past 4096: true
 both raised past the hard: -1
 a child's fds up to: (63, -24)
 fds up to: (63, -24), dup2 to 64: -9
+bad outputs: -14, -14, next fd: 62
 a pipe at one fd free: -24, then a dup: 63
 an open to truncate: -24, to create: -24
 the file after: Ok(5), the new name: Some(-2)

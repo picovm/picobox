@@ -3,6 +3,7 @@
 //! argument, a select past FD_SETSIZE with such an fd open: EINVAL here.
 
 use guest::linux::*;
+use guest::net::{AF_UNIX, SOCK_STREAM};
 use guest::{println, syscall3, syscall6};
 
 pub fn run() -> u64 {
@@ -35,8 +36,13 @@ pub fn run() -> u64 {
     }
     guest::wait(child);
     println!("fds up to: {:?}, dup2 to 64: {}", fill(), syscall3(__NR_dup2, 0, 64, 0));
-    // One fd free: a pipe is EMFILE, and leaves the free one free.
+    // With exactly two slots left, a bad output address must leave both free.
+    guest::close(62);
     guest::close(63);
+    let pipe = syscall3(__NR_pipe2, 0, 0, 0);
+    let pair = guest::syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0);
+    println!("bad outputs: {pipe}, {pair}, next fd: {}", syscall3(__NR_dup, 0, 0, 0));
+    // One fd free: a pipe is EMFILE, and leaves the free one free.
     let mut fds = [0u32; 2];
     let pipe = syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     println!("a pipe at one fd free: {pipe}, then a dup: {}", syscall3(__NR_dup, 0, 0, 0));
