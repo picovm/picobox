@@ -76,7 +76,7 @@ The kernel encodes requests exclusively through `Hypercall::encode`, and the VMM
 
 ### Channels and debug probes
 
-Channels `0`–`3` exist from boot and are exposed in the guest as sockets:
+Channels `0`–`3` exist from boot. Init gets the first three as [file descriptors](files.md). The kernel writes directly to the console.
 
 - `CONTROL` (`0`): bidirectional exec protocol (stdin / live commands in, exit codes out; [environments.md](environments.md)).
 - `STDOUT` (`1`) and `STDERR` (`2`): kept separate, as in `docker run`.

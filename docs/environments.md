@@ -189,11 +189,11 @@ in the init layer over every image ([images.md](images.md)), hiding any file
 at that path in the image. The kernel boots `/pbox-init` as pid 1 with no
 arguments, where it also reaps orphaned processes.
 
-Init starts with three VM channel sockets pre-opened:
+Init starts with three open [channel descriptors](files.md).
 
 - `fd 0`: `CONTROL` (close-on-exec)
-- `fd 1`: `stdout`
-- `fd 2`: `stderr`
+- `fd 1`: `stdout` (write-only)
+- `fd 2`: `stderr` (write-only)
 
 `CONTROL` carries **the exec protocol** (the third of
 [design.md](design.md)'s three interfaces). Requests to init are a byte

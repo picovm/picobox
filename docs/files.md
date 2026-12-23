@@ -106,7 +106,7 @@ An open file pairs status flags (`F_GETFL`) with a `Backing`:
 - `Backing::File`: a tree `Vnode` and byte offset.
 - `Backing::Dir`: a directory `Vnode`, cursor position, and last listed name,
   allocated once a listing gives one.
-- Anonymous files (no tree `Vnode` or path): pipe ends, sockets, PTY ends,
+- Anonymous files (no tree `Vnode` or path): pipe ends, boot channels, sockets, PTY ends,
   eventfds, epolls, and inotify fds.
 
 #### Anonymous file `fstat` and metadata
@@ -114,7 +114,10 @@ An open file pairs status flags (`F_GETFL`) with a `Backing`:
 `OpenFile::anon_stat` synthesizes `fstat` results for anonymous files:
 - **Pipes**: `S_IFIFO` `0600`, sharing one inode number from `fs::new_ino`
   between both ends (never exposing kernel heap addresses).
-- **Sockets** (and init's VMM channels on fds 0–2): `S_IFSOCK` `0777`, with
+- **Boot channels** (fds 0–2) report `S_IFIFO` `0600` and `pipe:[N]`.
+  Data goes directly to or from the VMM. Reopening permits only reading
+  CONTROL or writing stdout and stderr. Other directions fail with `ENXIO`.
+- **Sockets**: `S_IFSOCK` `0777`, with
   sequential inode numbers and `/proc/self/fd` target `socket:[N]`.
 - **PTY masters**: stat of the underlying read pipe.
 - **Eventfd, epoll, inotify**: `S_IFREG` `0600`, size 0, timestamp 0, sharing a
