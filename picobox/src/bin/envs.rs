@@ -34,6 +34,6 @@ pub(super) fn ps(data: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// `--at`'s index.
-pub(super) fn at(n: &str) -> Result<usize, Box<dyn Error>> {
+pub(super) fn at(n: &str) -> Result<u64, Box<dyn Error>> {
     Ok(n.parse().map_err(|_| format!("{n}: not an index"))?)
 }

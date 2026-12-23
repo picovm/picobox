@@ -14,9 +14,9 @@ mod transfer;
 
 pub use env::{Env, Snapshot, Source};
 pub use exec::{ExecOptions, Stdin};
-#[doc(hidden)]
-pub use protocol::LaunchRequest;
 pub use protocol::{Count, Counts, EnvConfig, Exec, Exited};
+#[doc(hidden)]
+pub use protocol::{LaunchRequest, Saved};
 pub use registry::{Listing, data_dir, list};
 pub use start::{branch, load, memory_size};
 use std::io;

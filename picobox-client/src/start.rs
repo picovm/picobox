@@ -2,7 +2,7 @@
 //! which watches this process through a pidfd.
 
 use crate::env::Socket;
-use crate::{Check, Env, EnvConfig, LaunchRequest, Snapshot, Source, Waiting};
+use crate::{Check, Env, EnvConfig, LaunchRequest, Saved, Snapshot, Source, Waiting};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -121,13 +121,13 @@ impl EnvConfig {
 }
 
 /// A live branch of a checkpoint, or of a journal at an index.
-pub fn branch(path: impl Into<PathBuf>, at: Option<usize>) -> io::Result<Env> {
-    LaunchRequest::Branch { path: path.into(), at }.start(Command::new("pbox"), None, None)
+pub fn branch(path: impl Into<PathBuf>, at: Option<u64>) -> io::Result<Env> {
+    LaunchRequest::Branch(Saved { path: path.into(), at }).start(Command::new("pbox"), None, None)
 }
 
 /// A retained snapshot of a checkpoint, or of a journal at an index.
-pub fn load(path: impl Into<PathBuf>, at: Option<usize>) -> io::Result<Snapshot> {
-    let request = LaunchRequest::Load { path: path.into(), at };
+pub fn load(path: impl Into<PathBuf>, at: Option<u64>) -> io::Result<Snapshot> {
+    let request = LaunchRequest::Load(Saved { path: path.into(), at });
     request.start(Command::new("pbox"), None, None)
 }
 

@@ -23,9 +23,8 @@ mod serve;
 mod start;
 pub use foreground::Foreground;
 use picobox_client::registry::{self, name_of};
-pub use restore::Saved;
 pub use serve::{Endpoint, serve};
-pub use start::{Started, plan, run};
+pub use start::{Started, branch, plan, run, snapshot};
 
 use std::fs::File;
 use std::io::{self, Read};

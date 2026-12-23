@@ -16,9 +16,9 @@ pub struct Replay<H, R> {
     pub(crate) host: H,
     events: R,
     /// The responses given so far: the index.
-    at: usize,
+    at: u64,
     /// The index the VM stops at (`until`).
-    until: Option<usize>,
+    until: Option<u64>,
 }
 
 impl<'a, H: HostIo> Replay<H, &'a [u8]> {
@@ -34,14 +34,14 @@ impl<'a, H: HostIo> Replay<H, &'a [u8]> {
 
 impl<H: HostIo, R: BufRead> Replay<H, R> {
     /// Responses starting at event `at`.
-    pub(crate) fn from_events(host: H, events: R, at: usize) -> Self {
+    pub(crate) fn from_events(host: H, events: R, at: u64) -> Self {
         Replay { host, events, at, until: None }
     }
 
     /// Stop the run after its `index`-th response (`RunOutcome::Paused`), at
     /// whatever call that was, the journal read up to it: then `rest` is
     /// what is left of it. An index is a count of events (`events`).
-    pub fn until(self, index: usize) -> Self {
+    pub fn until(self, index: u64) -> Self {
         Replay { until: Some(index), ..self }
     }
 

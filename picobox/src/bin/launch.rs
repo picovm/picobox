@@ -4,7 +4,7 @@
 use picobox::EnvConfig;
 use picobox_client::LaunchRequest;
 use picobox_client::registry::name_of;
-use picobox_runtime::env::{self, Saved, Started};
+use picobox_runtime::env::{self, Started};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -35,12 +35,8 @@ pub(super) fn serve(
 ) -> Result<(), Box<dyn Error>> {
     match request {
         LaunchRequest::Create(env) => image(data, env, &[], Mode::Serve(owner)),
-        LaunchRequest::Branch { path, at } => {
-            start(owner, |owner| Saved { file: &path, at }.branch(data, owner))
-        }
-        LaunchRequest::Load { path, at } => {
-            start(owner, |owner| Saved { file: &path, at }.snapshot(data, owner))
-        }
+        LaunchRequest::Branch(saved) => start(owner, |owner| env::branch(data, saved, owner)),
+        LaunchRequest::Load(saved) => start(owner, |owner| env::snapshot(data, saved, owner)),
     }
 }
 

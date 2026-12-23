@@ -44,7 +44,7 @@ fn rust_client() {
     vm.stop().unwrap();
     assert_eq!(out, b"/tmp\n");
     let copy = picobox::branch(&path, None).unwrap();
-    let snapshot = picobox::load(&journal, Some(index as usize)).unwrap();
+    let snapshot = picobox::load(&journal, Some(index)).unwrap();
     let replay = snapshot.branch().unwrap();
     snapshot.stop().unwrap();
     for env in [copy, replay] {

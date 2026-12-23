@@ -14,7 +14,9 @@ mod parse;
 use crate::layer::{Manifest, changes_then_stop, name_stored};
 use crate::{Hashed, hex, sha256};
 use parse::{Instruction, command, instructions, words};
-use picobox_client::{Env, EnvConfig, Exec, ExecOptions, Exited, LaunchRequest, Source, Upload};
+use picobox_client::{
+    Env, EnvConfig, Exec, ExecOptions, Exited, LaunchRequest, Saved, Source, Upload,
+};
 use picobox_runtime::image::{forget, is_here, qualified};
 use picobox_runtime::journal;
 use picobox_runtime::store::{aside, step_cache};
@@ -434,7 +436,7 @@ impl Building<'_> {
         };
         let fields: Vec<&str> = entry.split(' ').collect();
         let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
-        let at: usize = at.parse()?;
+        let at: u64 = at.parse()?;
         fs::hard_link(cached.join("journal"), journal)?;
         if is_here(self.data, hex) {
             eprintln!("pbox build: cached, sha256:{hex}");
@@ -592,14 +594,14 @@ impl Building<'_> {
 fn replay_step(
     data: &Path,
     journal: &Path,
-    at: usize,
+    at: u64,
     layer: &str,
 ) -> Result<(String, u64), Box<dyn Error>> {
     let (header, _) = journal::open(journal)?;
     // The image it ran on with our files of it, which `pbox` writes none of.
     crate::layers(data, &header.image)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-    let branch = LaunchRequest::Branch { path: journal.into(), at: Some(at) };
+    let branch = LaunchRequest::Branch(Saved { path: journal.into(), at: Some(at) });
     let env = pbox(branch)?;
     // The branch's own journal, a branch of the build's.
     let branched = journal::branch_path(journal.as_ref(), env.name());

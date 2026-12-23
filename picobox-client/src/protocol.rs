@@ -24,13 +24,20 @@ pub struct EnvConfig {
     pub console: bool,
 }
 
+/// A checkpoint file or a journal prefix ending at an event index.
+#[derive(Deserialize, Serialize)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub at: Option<u64>,
+}
+
 /// Internal startup request for a child server. Live servers use the socket API.
 #[doc(hidden)]
 #[derive(Deserialize, Serialize)]
 pub enum LaunchRequest {
     Create(EnvConfig),
-    Branch { path: PathBuf, at: Option<usize> },
-    Load { path: PathBuf, at: Option<usize> },
+    Branch(Saved),
+    Load(Saved),
 }
 
 /// A command as our init's EXEC carries it (picobox-abi's `control`), an

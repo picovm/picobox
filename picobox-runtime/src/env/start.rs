@@ -5,7 +5,7 @@
 use super::address::reserve_address;
 use super::branch::{Launch, Snapshot, serve_snapshot};
 use super::registry::{Parent, remove_gone};
-use super::restore::{Loaded, Saved};
+use super::restore::{self, Loaded};
 use super::serve::{Outside, exit, exit_before_teardown, serve};
 use super::{absolute, private_file, random_name};
 use crate::Image;
@@ -14,6 +14,7 @@ use crate::journal::Header;
 use crate::live::Live;
 use crate::record::Recorder;
 use picobox_abi::HUGE_PAGE_SIZE;
+use picobox_client::Saved;
 use picobox_client::protocol::EnvConfig;
 use picobox_vmm::Vm;
 use std::error::Error;
@@ -118,47 +119,45 @@ fn serve_live((vm, host): (Vm, Outside)) -> ! {
     exit(serve(vm, host).map(exit_before_teardown))
 }
 
-impl Saved<'_> {
-    /// Start one live environment, without publishing a temporary snapshot.
-    pub fn branch(self, data: &Path, owner: Option<OwnedFd>) -> Started<impl FnOnce()> {
-        let path = saved_socket(data)?;
-        let (loaded, source) = self.load(data)?;
-        let vm = match loaded {
-            Loaded::Running(mut vm) => {
-                // Replay can leave a whole installation's scratch space resident.
-                vm.memory.give_back(libc::MADV_DONTNEED);
-                vm
-            }
-            Loaded::Frozen(state) => state.resume()?,
-        };
-        let name = self
-            .file
-            .file_name()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
-            .to_string_lossy()
-            .into_owned();
-        let parent = Parent { name, index: source.index };
-        let dest = Launch::restored(&path, owner, &source.header, Some(parent));
-        let state = dest.branch(vm, source)?;
-        Ok((path, move || serve_live(state)))
-    }
+/// Start one live environment, without publishing a temporary snapshot.
+pub fn branch(data: &Path, saved: Saved, owner: Option<OwnedFd>) -> Started<impl FnOnce()> {
+    let path = saved_socket(data)?;
+    let (loaded, source) = restore::load(data, &saved)?;
+    let vm = match loaded {
+        Loaded::Running(mut vm) => {
+            // Replay can leave a whole installation's scratch space resident.
+            vm.memory.give_back(libc::MADV_DONTNEED);
+            vm
+        }
+        Loaded::Frozen(state) => state.resume()?,
+    };
+    let name = saved
+        .path
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
+        .to_string_lossy()
+        .into_owned();
+    let parent = Parent { name, index: source.index };
+    let dest = Launch::restored(&path, owner, &source.header, Some(parent));
+    let state = dest.branch(vm, source)?;
+    Ok((path, move || serve_live(state)))
+}
 
-    /// Keep a frozen server for repeated branches.
-    pub fn snapshot(self, data: &Path, owner: Option<OwnedFd>) -> Started<impl FnOnce()> {
-        let path = saved_socket(data)?;
-        let (loaded, source) = self.load(data)?;
-        let state = match loaded {
-            Loaded::Running(mut vm) => {
-                let cpu = vm.prepare_fork()?;
-                vm.into_state(cpu)
-            }
-            Loaded::Frozen(state) => state,
-        };
-        let dest = Launch::restored(&path, owner, &source.header, None);
-        let server = dest.bind(&source.header.image, None, &[])?;
-        let snapshot = Snapshot { state, source };
-        Ok((path, move || exit(serve_snapshot(snapshot, server))))
-    }
+/// Keep a frozen server for repeated branches.
+pub fn snapshot(data: &Path, saved: Saved, owner: Option<OwnedFd>) -> Started<impl FnOnce()> {
+    let path = saved_socket(data)?;
+    let (loaded, source) = restore::load(data, &saved)?;
+    let state = match loaded {
+        Loaded::Running(mut vm) => {
+            let cpu = vm.prepare_fork()?;
+            vm.into_state(cpu)
+        }
+        Loaded::Frozen(state) => state,
+    };
+    let dest = Launch::restored(&path, owner, &source.header, None);
+    let server = dest.bind(&source.header.image, None, &[])?;
+    let snapshot = Snapshot { state, source };
+    Ok((path, move || exit(serve_snapshot(snapshot, server))))
 }
 
 impl Launch {

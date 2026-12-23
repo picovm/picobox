@@ -3,7 +3,7 @@
 
 use picobox_client as client;
 use picobox_client::{
-    Check, EnvConfig, Exec, ExecOptions, LaunchRequest, Source, Stdin, TransferError, Upload,
+    Check, EnvConfig, Exec, ExecOptions, LaunchRequest, Saved, Source, Stdin, TransferError, Upload,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -305,13 +305,13 @@ fn create(
 }
 
 #[pyfunction]
-fn branch(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<usize>) -> PyResult<Env> {
-    start(py, pbox, LaunchRequest::Branch { path, at }, None).map(Env)
+fn branch(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<u64>) -> PyResult<Env> {
+    start(py, pbox, LaunchRequest::Branch(Saved { path, at }), None).map(Env)
 }
 
 #[pyfunction]
-fn load(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<usize>) -> PyResult<Snapshot> {
-    start(py, pbox, LaunchRequest::Load { path, at }, None).map(Snapshot)
+fn load(py: Python<'_>, pbox: PathBuf, path: PathBuf, at: Option<u64>) -> PyResult<Snapshot> {
+    start(py, pbox, LaunchRequest::Load(Saved { path, at }), None).map(Snapshot)
 }
 
 #[pymodule]

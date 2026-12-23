@@ -8,18 +8,12 @@ use crate::live::HostIo;
 use crate::replay::Replay;
 use crate::store;
 use picobox_abi::Channel;
+use picobox_client::Saved;
 use picobox_vmm::{RunOutcome, Vm, VmState};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-
-/// A saved point to branch once or keep as a snapshot.
-pub struct Saved<'a> {
-    pub file: &'a Path,
-    /// An index selects a journal prefix. Without one, the file is a checkpoint.
-    pub at: Option<usize>,
-}
 
 /// Replaying has already created the KVM VM a branch needs.
 #[expect(clippy::large_enum_variant, reason = "one temporary on the host stack per start")]
@@ -28,61 +22,58 @@ pub(super) enum Loaded {
     Frozen(VmState),
 }
 
-impl Saved<'_> {
-    pub(super) fn load(&self, data: &Path) -> Result<(Loaded, BranchState), Box<dyn Error>> {
-        let file = self.file;
-        let (file, checkpoint, n) = if let Some(at) = self.at {
-            let file = absolute(file)?;
-            let nearest = nearest_checkpoint(&file, at as u64)?;
-            (file, nearest, at as u64)
-        } else {
-            let input = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let checkpoint = Checkpoint::open(input)?;
-            let checkpoint_path = std::path::absolute(file)?;
-            let journal =
-                checkpoint_path.parent().unwrap().with_file_name(&checkpoint.journal.name);
-            let index = checkpoint.index;
-            (journal.to_string_lossy().into_owned(), Some(checkpoint), index)
-        };
-        // There, read or not: its branches' journals point at it.
-        if !fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?.is_file() {
-            return Err(format!("{file}: branching requires a regular file").into());
-        }
-        let live_image = |header: &Header| {
-            if !header.run.exec.argv.is_empty() {
-                return Err("not a live environment's journal".into());
-            }
-            store::local_image(data, &header.image)
-        };
-        let (header, loaded, end) = match checkpoint {
-            None => {
-                let mut events = History::open(file.as_ref(), 0, n)?;
-                let header = journal::read_header(&mut events)?;
-                let image = live_image(&header)?;
-                let vm = crate::boot(data, &image, &header.run, false)?;
-                let loaded = replay_to(vm, Replay::from_events(Quiet, &mut events, 0), n)?;
-                (header, loaded, History::offset(&events))
-            }
-            Some(mut checkpoint) => {
-                let image = live_image(&checkpoint.header)?;
-                let state = checkpoint.read(data, &image)?;
-                let (loaded, end) = if checkpoint.index < n {
-                    let start = checkpoint.journal.end;
-                    let mut events = History::open(file.as_ref(), start, n)?;
-                    let replay = Replay::from_events(Quiet, &mut events, checkpoint.index as usize);
-                    let loaded = replay_to(state.resume()?, replay, n)?;
-                    (loaded, History::offset(&events))
-                } else {
-                    (Loaded::Frozen(state), checkpoint.journal.end)
-                };
-                (checkpoint.header, loaded, end)
-            }
-        };
-        let journal = Some(Prefix { name: file, end });
-        // Restores inherit no host listeners.
-        let listeners = Vec::new();
-        Ok((loaded, BranchState { header, journal, index: n, console: false, listeners }))
+pub(super) fn load(data: &Path, saved: &Saved) -> Result<(Loaded, BranchState), Box<dyn Error>> {
+    let file = &saved.path;
+    let (file, checkpoint, n) = if let Some(at) = saved.at {
+        let file = absolute(file)?;
+        let nearest = nearest_checkpoint(&file, at)?;
+        (file, nearest, at)
+    } else {
+        let input = File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let checkpoint = Checkpoint::open(input)?;
+        let checkpoint_path = std::path::absolute(file)?;
+        let journal = checkpoint_path.parent().unwrap().with_file_name(&checkpoint.journal.name);
+        let index = checkpoint.index;
+        (journal.to_string_lossy().into_owned(), Some(checkpoint), index)
+    };
+    // There, read or not: its branches' journals point at it.
+    if !fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?.is_file() {
+        return Err(format!("{file}: branching requires a regular file").into());
     }
+    let live_image = |header: &Header| {
+        if !header.run.exec.argv.is_empty() {
+            return Err("not a live environment's journal".into());
+        }
+        store::local_image(data, &header.image)
+    };
+    let (header, loaded, end) = match checkpoint {
+        None => {
+            let mut events = History::open(file.as_ref(), 0, n)?;
+            let header = journal::read_header(&mut events)?;
+            let image = live_image(&header)?;
+            let vm = crate::boot(data, &image, &header.run, false)?;
+            let loaded = replay_to(vm, Replay::from_events(Quiet, &mut events, 0), n)?;
+            (header, loaded, History::offset(&events))
+        }
+        Some(mut checkpoint) => {
+            let image = live_image(&checkpoint.header)?;
+            let state = checkpoint.read(data, &image)?;
+            let (loaded, end) = if checkpoint.index < n {
+                let start = checkpoint.journal.end;
+                let mut events = History::open(file.as_ref(), start, n)?;
+                let replay = Replay::from_events(Quiet, &mut events, checkpoint.index);
+                let loaded = replay_to(state.resume()?, replay, n)?;
+                (loaded, History::offset(&events))
+            } else {
+                (Loaded::Frozen(state), checkpoint.journal.end)
+            };
+            (checkpoint.header, loaded, end)
+        }
+    };
+    let journal = Some(Prefix { name: file, end });
+    // Restores inherit no host listeners.
+    let listeners = Vec::new();
+    Ok((loaded, BranchState { header, journal, index: n, console: false, listeners }))
 }
 
 /// The latest checkpoint on this history. A parent can keep recording
@@ -132,7 +123,7 @@ fn replay_to(
     replay: Replay<Quiet, impl io::BufRead>,
     n: u64,
 ) -> Result<Loaded, Box<dyn Error>> {
-    let mut replay = replay.until(n as usize);
+    let mut replay = replay.until(n);
     if n != 0 {
         match crate::run(&mut vm, &mut replay) {
             Ok(RunOutcome::Paused) => {}

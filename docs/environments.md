@@ -91,10 +91,10 @@ The calling thread spawns the server directly and can return or exit
 while the environment runs. The client kills and reaps the child on
 startup timeout or interruption, including during replay.
 
-- `run` (`pbox create`) starts an `Env`. A `Saved` identifies a checkpoint
-  file or, with an index, a journal prefix. Its `branch` starts an `Env`
-  directly. Its `snapshot` keeps a frozen server for repeated branches
-  (from a checkpoint file or a journal with `--at`).
+- `run` (`pbox create`) starts an `Env`. The client and runtime share a
+  `Saved` source, a checkpoint path or a journal path with a 64-bit event
+  index. `env::branch` starts a live copy and `env::snapshot` keeps a frozen
+  server for repeated branches.
 - `Env::open` connects to either server by name on `run/<name>.sock`.
   Live environments accept commands and can make snapshots. A frozen
   server rejects both operations. Python handles come from creation,
@@ -512,7 +512,7 @@ Key properties:
 **Costs:** File size is roughly the amount of memory the guest has written.
 Writing takes milliseconds to ~0.1 s; mapped restores take milliseconds.
 
-## Restore (`picobox_runtime::env::Saved::snapshot`, `pbox load <file>`)
+## Restore (`picobox_runtime::env::snapshot`, `pbox load <file>`)
 
 `pbox load <file>` loads a checkpoint into a snapshot (requiring the image
 to be present in the local store) and prints its name. Every restore, including a direct
@@ -527,9 +527,9 @@ offset needed for new branch journals (`<name>.journal`). Branches resume
 with host connections reset and the original boot console setting (`--console`
 cannot be changed after boot).
 
-## Replay to an index (`picobox_runtime::env::Saved::snapshot`, `pbox load <journal> --at <index>`)
+## Replay to an index (`picobox_runtime::env::snapshot`, `pbox load <journal> --at <index>`)
 
-`picobox-runtime/src/env/restore.rs` finds the nearest usable checkpoint and replays any remaining events. In `start.rs`, `Saved::branch` resumes the VM and `Saved::snapshot` keeps it frozen for repeated branches.
+`picobox-runtime/src/env/restore.rs` finds the nearest usable checkpoint and replays any remaining events. In `start.rs`, `env::branch` resumes the VM and `env::snapshot` keeps it frozen for repeated branches.
 
 Replaying a journal to an index starts a snapshot of the environment as it
 stood then ([journals.md](journals.md#indexes-and-replaying-to-an-index)).
