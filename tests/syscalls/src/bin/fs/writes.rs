@@ -248,6 +248,12 @@ pub fn run() -> u64 {
     let read2 = guest::syscall6(__NR_preadv2, fd, into.as_ptr() as u64, 2, 19, 0, 0);
     let pos = syscall3(__NR_lseek, fd, 0, SEEK_CUR as u64);
     println!("preadv2 {read2}: {x:?} {y:?}; position {pos}");
+    // The first destination overwrites the second descriptor. Both were
+    // supplied before any data was read.
+    let mut overlap = [0u64, 16, x.as_mut_ptr() as u64, 1];
+    overlap[0] = overlap[2..].as_mut_ptr() as u64;
+    let read = guest::syscall6(__NR_preadv, fd, overlap.as_mut_ptr() as u64, 2, 4, 0, 0);
+    println!("overlapping preadv {read}: {}", x[0]);
     guest::close(fd);
     at(__NR_unlinkat, c"data/w/v.bin", 0);
 

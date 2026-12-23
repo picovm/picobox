@@ -641,7 +641,9 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 /// call restarts (musl's stdio reads so).
 pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> Result<u64> {
     let mut total = 0;
-    for v in uaccess::iovecs(iov, count as usize, EINVAL)? {
+    // A read destination can overlap the descriptors themselves.
+    let vectors: Vec<_> = uaccess::iovecs(iov, count as usize, EINVAL)?.collect();
+    for v in vectors {
         let n = match io(fd, v.iov_base as u64, v.iov_len, at) {
             Err(_) if total > 0 => break,
             r => r?,

@@ -913,11 +913,14 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u32, flags: u32) -> Result<u64> {
 pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let m: msghdr = uaccess::read_struct(msg)?;
-    let iovs = uaccess::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)?;
-    let bufs: Vec<_> = iovs
-        .map(|v| uaccess::bytes_mut(v.iov_base as u64, v.iov_len as usize))
-        .collect::<Result<_>>()?;
-    let room = bufs.iter().map(|b| b.len()).sum::<usize>();
+    // The destinations may overlap each other or even the iovec array.
+    // Snapshot the descriptors before probing, and probe before consuming data.
+    let bufs: Vec<_> = uaccess::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)?.collect();
+    let mut room = 0;
+    for v in &bufs {
+        uaccess::bytes_mut(v.iov_base as u64, v.iov_len as usize)?;
+        room += v.iov_len as usize;
+    }
     let mut buf = vec![0; room.min(MAX_RECV)];
     let peek = flags & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
@@ -944,9 +947,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     // What was copied, or a datagram's whole length, past it (MSG_TRUNC).
     let n = if flags & MSG_TRUNC != 0 { (buf.len() as u64).max(len) } else { buf.len() as u64 };
     let mut rest = &buf[..];
-    for iov in bufs {
-        let part = rest.len().min(iov.len());
-        iov[..part].copy_from_slice(&rest[..part]);
+    for v in bufs {
+        let part = rest.len().min(v.iov_len as usize);
+        uaccess::write_struct(v.iov_base as u64, &rest[..part])?;
         rest = &rest[part..];
     }
     if !m.msg_name.is_null() {

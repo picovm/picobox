@@ -160,7 +160,8 @@ writes to return `EIO`.
   bytes actually written are consumed. Reads are bounded by available room in a
   destination pipe or socket (blocking if full). Writing into a broken pipe or
   closed stream returns `EPIPE` and sends `SIGPIPE` before reading the source.
-- **`readv` / `writev`**: Process buffers sequentially and stop on a short
+- **`readv` / `writev`**: Snapshot the descriptors before touching the buffers,
+  as a read may overwrite the descriptors. Process each buffer in order and stop on a short
   transfer. More than `UIO_MAXIOV` (`1,024`) buffers returns `EINVAL`
   (`EMSGSIZE` for `msghdr`).
 
