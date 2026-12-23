@@ -168,7 +168,7 @@ impl Mm {
     fn unmap(&mut self, start: u64, end: u64) {
         let gone = self.split(start, end);
         for vma in self.vmas.drain(gone) {
-            paging::unmap(self.pml4, vma.start, vma.end, &mut |_, frame| frame::release(frame));
+            paging::unmap(self.pml4, vma.start, vma.end);
         }
     }
 
@@ -326,7 +326,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let new = mm.find_gap(new_len)?;
     let at = mm.split(old, old_end).start;
     let moved = mm.vmas.remove(at);
-    paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&moved, frame));
+    paging::move_pages(mm.pml4, old, old_end, new);
     mm.insert(new, new + new_len, moved.prot, moved.map);
     Ok(new)
 }
@@ -367,7 +367,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     let range = overlapping(&mm.vmas, addr, end);
     for vma in mm.vmas[range].iter().filter(|vma| !vma.map.is_shared()) {
         let (start, end) = (vma.start.max(addr), vma.end.min(end));
-        paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::release(frame));
+        paging::unmap(mm.pml4, start, end);
     }
     Ok(0)
 }

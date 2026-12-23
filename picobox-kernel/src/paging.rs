@@ -2,6 +2,7 @@
 //! half (1 GiB pages) comes from the boot page tables.
 
 use core::arch::asm;
+use core::cell::Cell;
 use linux_raw_sys::general::*;
 use picobox_abi::*;
 
@@ -47,6 +48,13 @@ const fn span(level: u32) -> u64 {
 
 const fn index(addr: u64, level: u32) -> usize {
     (addr >> (PAGE_SHIFT + LEVEL_BITS * level)) as usize % ENTRIES
+}
+
+/// A move can walk both sides of a table simultaneously.
+fn entries(addr: u64) -> &'static [Cell<u64>; ENTRIES] {
+    // SAFETY: aligned direct-mapped page table, no exclusive table borrow
+    // during a walk. Only the current CPU edits the entries.
+    unsafe { &*crate::arch::phys(addr).cast() }
 }
 
 fn table(addr: u64) -> &'static mut [u64; ENTRIES] {
@@ -182,15 +190,15 @@ pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
 fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
     let mut t = pml4;
     for level in (1..=TOP).rev() {
-        let e = &mut table(t)[index(addr, level)];
-        if *e & PRESENT == 0 {
+        let e = &entries(t)[index(addr, level)];
+        if e.get() & PRESENT == 0 {
             if !create {
                 return None;
             }
             let frame = crate::frame::try_alloc(crate::frame::Lifetime::Program, true)?;
-            *e = frame | PRESENT | WRITABLE | USER | ACCESSED;
+            e.set(frame | PRESENT | WRITABLE | USER | ACCESSED);
         }
-        t = *e & ADDR_MASK;
+        t = e.get() & ADDR_MASK;
     }
     Some(t)
 }
@@ -204,10 +212,10 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
     let mut entry = entry_cursor(to);
     walk(from, TOP, 0, start, end, &mut |addr, e| {
         if !writable {
-            *e &= !WRITABLE;
+            e.set(e.get() & !WRITABLE);
         }
-        crate::frame::hold(*e & ADDR_MASK);
-        *entry(addr) = *e;
+        crate::frame::hold(e.get() & ADDR_MASK);
+        entry(addr).set(e.get());
     });
 }
 
@@ -215,39 +223,34 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
 /// protection `prot` says for its frame.
 pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
     update_range(pml4, start, end, |_, e| {
-        let frame = *e & ADDR_MASK;
-        *e = frame | pte_flags(prot(frame));
+        let frame = e.get() & ADDR_MASK;
+        e.set(frame | pte_flags(prot(frame)));
     });
 }
 
-/// Unmap the pages in [start, end) of the active space, handing each
-/// page's address and frame to `free`.
-pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
-    update_range(pml4, start, end, |addr, e| free(addr, core::mem::replace(e, 0) & ADDR_MASK));
+/// Drop all pages in the active space in [start, end).
+pub fn unmap(pml4: u64, start: u64, end: u64) {
+    update_range(pml4, start, end, |_, e| crate::frame::release(e.take() & ADDR_MASK));
 }
 
-/// Move the pages of [start, end) of the active space to the range from
-/// `to`, which has none mapped, each with the protection `prot` says for
-/// its frame.
-pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64, prot: &dyn Fn(u64) -> u32) {
+/// The destination is empty. Keep even temporary write protection intact.
+pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64) {
     let mut entry = entry_cursor(pml4);
-    unmap(pml4, start, end, &mut |addr, frame| {
-        *entry(to + (addr - start)) = frame | pte_flags(prot(frame));
-    });
+    update_range(pml4, start, end, |addr, e| entry(to + (addr - start)).set(e.take()));
 }
 
 /// Each address's entry in `pml4`, its tables made if missing, for a run
 /// of addresses: a leaf table is walked to once for each 2 MiB, not once
 /// a page (a big allocation maps many pages, fork shares them, mremap
 /// moves them).
-fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
+fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static Cell<u64> {
     let (mut run, mut leaf) = (u64::MAX, 0);
     move |addr| {
         if addr / span(1) != run {
             run = addr / span(1);
             leaf = walk_to_leaf(pml4, addr, true).unwrap_or_else(|| crate::frame::out_of_memory());
         }
-        &mut table(leaf)[index(addr, 0)]
+        &entries(leaf)[index(addr, 0)]
     }
 }
 
@@ -262,33 +265,33 @@ fn walk(
     base: u64,
     start: u64,
     end: u64,
-    f: &mut impl FnMut(u64, &mut u64),
+    f: &mut impl FnMut(u64, &Cell<u64>),
 ) {
     let size = span(level);
-    let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
+    let count = if level == TOP { USER_ENTRIES } else { ENTRIES };
     let first = (start.saturating_sub(base) / size) as usize;
-    let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
-    let (lines, _) = table(table_frame).as_chunks_mut::<LINE>();
+    let last = (end.saturating_sub(base).div_ceil(size) as usize).min(count);
+    let (lines, _) = entries(table_frame).as_chunks::<LINE>();
     let first_line = first / LINE;
     let end_line = last.div_ceil(LINE);
-    for (line, line_index) in lines[first_line..end_line].iter_mut().zip(first_line..) {
+    for (line, line_index) in lines[first_line..end_line].iter().zip(first_line..) {
         // A leaf table's entries are mostly empty (the stack's 8 MiB, a
         // heap's reserve): a line of eight is passed over with one OR, as in
         // `free_user_half`. Above the leaves a range covers an entry or two,
         // where the OR only costs.
-        if level == 0 && line.iter().fold(0, |all, entry| all | entry) == 0 {
+        if level == 0 && line.iter().fold(0, |all, entry| all | entry.get()) == 0 {
             continue;
         }
         let line_start = line_index * LINE;
         for i in first.max(line_start)..last.min(line_start + LINE) {
-            let entry = &mut line[i % LINE];
+            let entry = &line[i % LINE];
             let addr = base + i as u64 * size;
-            if *entry == 0 {
+            if entry.get() == 0 {
                 continue; // not a PROT_NONE page's either, which isn't present
             }
             match level {
                 0 => f(addr, entry),
-                _ => walk(*entry & ADDR_MASK, level - 1, addr, start, end, f),
+                _ => walk(entry.get() & ADDR_MASK, level - 1, addr, start, end, f),
             }
         }
     }
@@ -297,7 +300,7 @@ fn walk(
 /// Call `f` to change the entry of each page mapped in [start, end) of the
 /// active space, then flush those pages from the TLB: page by page, or all
 /// at once past FLUSH_ALL_PAST pages.
-fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64)) {
+fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &Cell<u64>)) {
     let mut changed = 0;
     walk(pml4, TOP, 0, start, end, &mut |addr, e| {
         f(addr, e);

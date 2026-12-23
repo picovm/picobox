@@ -105,10 +105,7 @@ Unchecked invariants the kernel relies on:
 - **User memory slices**: `uaccess` slices are probed first, so every page of one stays mapped for the rest of the syscall; two slices in one syscall may overlap.
 - **`Fd` drop ordering**: dropping an `Fd` releases record locks via `process()`, so fds are never dropped while holding `&mut` to a process or thread (`end_process` and `begin_new_exec` close fds first).
 
-Two known aliasing violations exist today and are kept deliberately:
-
-- `paging::move_pages` (`mremap`) holds an `&mut` to a leaf page table while `entry_cursor` writes to disjoint entries in the same table when source and destination share a leaf table. Avoiding this would require buffering moved entries per `mremap`.
-- Overlapping user buffers passed to a single syscall can alias as `&'static mut` slices; this relies on syscalls reading inputs before writing outputs.
+Overlapping user buffers passed to a single syscall can still alias as `&'static mut` slices. Probing a range establishes access but cannot establish exclusive ownership.
 
 ## Syscalls (`main.rs`, `uaccess.rs`, `hypercall.rs`)
 
