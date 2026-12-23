@@ -37,17 +37,22 @@ other bytes. A full-page write skips reading the old page. Truncation caps
 the image extent and clears the tail of a retained partial page so regrowth
 cannot reveal discarded image bytes.
 
-An unchanged file stores just its starting image page. New and modified
-files use one `PageMap`. Its `frames` vector has a slot for each page from
-zero up to the last one written, empty for a page with no RAM frame, so a
-gap costs 8 bytes for each of its pages. A write so far past the data that
+Each regular file has `FilePages` with a retained `ImageExtent` and an
+optional delta. Only an unchanged image file has no delta. A private
+mapping made then keeps its own copy of the extent, even if the file
+changes before the first fault. New files and files truncated to zero
+have an empty image extent.
+
+The delta is a vector with one slot per page through the last page
+written. An empty slot costs 8 bytes. Truncation keeps the slots, drops
+unmapped frames past the new end and zeroes those still mapped.
+A write so far past the data that
 its slots could use up the kernel heap's room (past about 50 GiB with the
 heap mostly unused, sooner as it fills) is `ENOSPC`. Rewriting a page
 reuses its frame.
 
-The first `image_pages` pages fall back to the image at `image_start`.
-For a new file that count is zero. A page of zeros written by a program
-is still a RAM page and hides any underlying image bytes.
+A page of zeros written by a program still has a RAM frame and hides
+any underlying image bytes.
 
 #### Directories, paths, and vnode lifetime
 
@@ -55,7 +60,7 @@ is still a RAM page and hides any underlying image bytes.
   newly created files allocate sequentially after that, keeping inode numbers
   small and deterministic across runs.
 - **Directory deltas**: A `fs::Dir` combines its sorted image entries with an
-  in-RAM `Delta` (removed image names plus a map of added names). Directory
+  in-RAM `DirDelta` (removed image names plus a map of added names). Directory
   listings iterate in deterministic name order and resume strictly after the
   last returned name, so deleting entries during iteration skips nothing.
 - **Hard links and renames**: Hard links add a second name pointing to the same
@@ -272,7 +277,7 @@ files live in the init layer:
   `Fs.image_vnodes`, so a scan of that table finds them all: `C` for one whose
   data, mode, owner or time differs from its image inode's, or a directory whose
   names changed (a count of names alone is not a change: its names are), and
-  for a directory with a `Delta`, `D` for each image name gone and `A` for each
+  for a directory with a `DirDelta`, `D` for each image name gone and `A` for each
   name added (made, linked or renamed in). Unlike `docker diff`'s, an `A` stands
   for all under it: a file made inside a new directory has no record of its own.
   A `C` record's path is `path_of`'s, the name the vnode was last given in its
@@ -361,7 +366,7 @@ Every `Vnode` combines immutable image data with in-RAM mutations:
 
 | Component | In the image | Copy-up trigger | In RAM |
 |---|---|---|---|
-| **File data** | Contiguous extent (`picobox_abi::image::Inode` `off` + `size`, `Pages::Image`) | First write, truncate, or `MAP_SHARED` write fault (`Vnode::pages_mut`) | RAM overrides and retained image extent (`Pages::Mutable`) |
+| **File data** | `ImageExtent` from the inode's offset and size | First write, truncate, or `MAP_SHARED` write fault (`Vnode::pages_mut`) | RAM overrides in `FilePages::delta` and retained image extent |
 | **Directory entries** | Sorted dirent range | Adding or removing a name | Removed-entry flags + map of added names |
 | **Symlink target** | Target string in metadata | Never (new target is a new symlink) | Target string for newly created symlinks |
 | **`Stat`** | Copied into `Vnode` on lookup | Metadata change (`fs::pin_mut`) or write/truncate (`Vnode::pages_mut`), pinning the vnode | Mutable `Vnode` stat |

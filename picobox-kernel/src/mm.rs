@@ -7,7 +7,7 @@
 //! through uaccess.rs.
 
 use crate::frame;
-use crate::fs::{Body, VnodeRef, new_owned, new_vnode};
+use crate::fs::{Body, ImageExtent, VnodeRef, new_owned, new_vnode};
 use crate::task::process;
 use crate::{Result, Unchecked, paging, uaccess};
 use alloc::rc::Rc;
@@ -48,7 +48,7 @@ pub enum Map {
     /// there, so that a fault finds its page by arithmetic, borrowing no
     /// vnode. The mapping keeps these even if the file changes later,
     /// unlike Linux's. With no `extent`, a fault goes through the vnode.
-    Private { vnode: VnodeRef, offset: u64, extent: Option<(u32, u32)> },
+    Private { vnode: VnodeRef, offset: u64, extent: Option<ImageExtent> },
     /// MAP_SHARED maps the file's RAM frames. Image pages mapped before
     /// the first change keep their old bytes until a write fault.
     /// `may_write` is false for a file open only to read, so the mapping
@@ -58,7 +58,7 @@ pub enum Map {
 
 impl Map {
     pub fn private(vnode: VnodeRef, offset: u64) -> Map {
-        let extent = vnode.borrow().image_extent();
+        let extent = vnode.borrow().unchanged_extent();
         Map::Private { vnode, offset, extent }
     }
 
@@ -590,12 +590,9 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         paging::clear_entry(e, page);
     }
     match &vma.map {
-        Map::Private { offset, extent: Some((first_page, image_pages)), .. } => {
-            let image = |index| {
-                (index < *image_pages as u64).then(|| frame::image_page(*first_page, index))
-            };
-            match image((offset + page - vma.start) / PAGE_SIZE) {
-                Some(_) if !write => map_around(leaf, page, vma, *offset, image),
+        Map::Private { offset, extent: Some(image), .. } => {
+            match image.page((offset + page - vma.start) / PAGE_SIZE) {
+                Some(_) if !write => map_around(leaf, page, vma, *offset, |i| image.page(i)),
                 src => {
                     let frame = page_frame(src.is_none())?;
                     if let Some(src) = src {
@@ -618,23 +615,23 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
                 let frame = page_frame(true)?;
                 vnode.read(at, frame::bytes(frame));
                 paging::set_entry(e, page, frame, vma.prot);
-            } else if !write && vnode.image_extent().is_some() {
-                map_around(leaf, page, vma, *offset, vnode.pages());
+            } else if !write && let Some(image) = vnode.unchanged_extent() {
+                map_around(leaf, page, vma, *offset, |i| image.page(i));
             } else {
                 // After a change, even a private read needs a stable frame
                 // so later file writes are visible (Wine's session memory).
-                let frame = vnode.page_for_write(index, 0).ok_or(Fault::Bus)?;
+                let frame = vnode.ensure_frame(index, 0).ok_or(Fault::Bus)?;
                 if shared {
                     frame::hold(frame);
                     paging::set_entry(e, page, frame, vma.prot);
                 }
                 if !write {
-                    let page_of = vnode.pages();
+                    let pages = vnode.pages();
                     map_around(leaf, page, vma, *offset, |i| {
                         if i >= end {
                             return None;
                         }
-                        page_of(i).filter(|f| !frame::is_in_image(*f))
+                        pages.ram(i)
                     });
                 }
             }

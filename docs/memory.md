@@ -8,7 +8,7 @@ Image files begin as read-only image frames that are never written; modified or 
 
 - **frame**: a 4 KiB page of guest-physical memory—the kernel's unit of allocation and of `FRAMES`.
 - **2 MiB page**: a 2 MiB-aligned block of RAM, the host's transparent huge page unit (excluding RAM's first and last 2 MiB). `HUGE_PAGES` tracks how many frames are allocated in each 2 MiB page so give-back can reclaim it whole when the count reaches `0`.
-- **extent**: a contiguous range of pages—either in a checkpoint file (guest address, page count, bytes) or an unmodified image file ([files.md](files.md)).
+- **extent**: a contiguous range of pages—either in a checkpoint file (guest address, page count, bytes) or the retained image prefix of a file ([files.md](files.md)).
 - **run**: a single VM execution from boot to exit.
 - **give-back** (`give_back`): reclaiming free 2 MiB pages back to the host while the guest continues running.
 

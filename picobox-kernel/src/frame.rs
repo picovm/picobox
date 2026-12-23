@@ -72,7 +72,7 @@ struct Frames {
     /// freed first), and its place on its end's list of pages.
     huge_pages: &'static mut [HugePage],
     /// For each of RAM's frames, how many hold it, less one (`refs`). A
-    /// file's frame counts the file (`fs::Pages`) and each mapping; a new
+    /// file's frame counts the file (`fs::FilePages`) and each mapping; a new
     /// frame's count is zero, as the host gave it. The counts are at abi's
     /// `FRAMES`. A freed frame's count is instead its link in its page's
     /// free list (the next freed frame's place in the page, plus one), not
@@ -196,11 +196,6 @@ pub fn ram() -> u64 {
 /// `docs/files.md`).
 pub fn is_in_image(frame: u64) -> bool {
     frame >= LAYERS
-}
-
-/// Page `index` of a file still the image's, whose pages start at `first`.
-pub fn image_page(first: u32, index: u64) -> u64 {
-    LAYERS + (first as u64 + index) * PAGE_SIZE
 }
 
 /// A frame's bytes, for its owner (the entry or table that holds it) to use

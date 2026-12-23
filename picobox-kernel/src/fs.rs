@@ -2,7 +2,7 @@
 //! metadata, which merges its layers, at abi's `META`) and is filled in
 //! lazily. A directory is its names in the metadata, read in place, under
 //! the program's changes to them (`Dir`). A file's data stays a layer's
-//! except for pages replaced in RAM (`Pages`). Deleting just
+//! except for pages replaced in RAM (`FilePages`). Deleting just
 //! removes the name, so the guest writes no whiteouts.
 use crate::file::as_vnode;
 use crate::frame;
@@ -21,11 +21,11 @@ use core::num::NonZeroU64;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::PAGE_SIZE;
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 use picobox_abi::image::{Dirent, Inode, Meta, Perm, ROOT, Stat, key};
+use picobox_abi::{LAYERS, PAGE_SIZE};
 
-// ## The tree's types: `Vnode`, `Body`, `Dir` and its delta, `Pages`
+// ## The tree's types: `Vnode`, `Body`, `Dir` and its delta, `FilePages`
 
 pub type VnodeRef = Rc<RefCell<Vnode>>;
 
@@ -52,7 +52,7 @@ const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Vnode>>() <= 12
 
 pub enum Body {
     // The tree's own: a file, a symlink, a directory.
-    File(Pages),
+    File(FilePages),
     /// Its target: an image symlink's borrowed from the metadata, not copied.
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
@@ -78,7 +78,8 @@ pub enum Body {
 
 impl Body {
     /// A regular file with no pages yet.
-    pub const EMPTY_FILE: Body = Body::File(Pages::Mutable(PageMap { .. }));
+    pub const EMPTY_FILE: Body =
+        Body::File(FilePages { image: ImageExtent { start: 0, len: 0 }, delta: Some(Vec::new()) });
 }
 
 /// Where a vnode's name is: the root's; in a directory, by its parent
@@ -95,7 +96,7 @@ enum Name {
 
 /// A directory: its children in the metadata (sorted by name and read in
 /// place; their vnodes, once made, are in `Fs.image_vnodes`), and the
-/// program's changes to them (`Delta`), made only when first needed so
+/// program's changes to them (`DirDelta`), made only when first needed so
 /// that a vnode stays in a 128-byte block.
 #[derive(Default)]
 pub struct Dir {
@@ -103,11 +104,11 @@ pub struct Dir {
     pub(crate) image: &'static [Dirent],
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
-    delta: Option<Box<Delta>>,
+    delta: Option<Box<DirDelta>>,
 }
 
 #[derive(Default)]
-struct Delta {
+struct DirDelta {
     /// The image's names removed, by position.
     gone: Vec<bool>,
     /// The names it added, by their key (`picobox_abi::image::key`), each key's names in
@@ -119,7 +120,7 @@ struct Delta {
 /// One key's added names and their vnodes, in byte order.
 type Bucket = Vec<(Box<[u8]>, VnodeRef)>;
 
-impl Delta {
+impl DirDelta {
     fn is_gone(&self, at: usize) -> bool {
         self.gone.get(at).copied().unwrap_or(false)
     }
@@ -152,7 +153,7 @@ impl Dir {
     /// (/proc/self/fd's and /proc/<pid>'s as they are read; /proc's self
     /// and processes, beside its names in the metadata).
     pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
-        let mut delta = Box::<Delta>::default();
+        let mut delta = Box::<DirDelta>::default();
         names.for_each(|(name, vnode)| delta.add(name, vnode));
         Dir { image, delta: Some(delta), ..Dir::default() }
     }
@@ -219,24 +220,42 @@ impl Dir {
     }
 }
 
-/// Unchanged image files also give private mappings a fixed extent.
-pub enum Pages {
-    Image(u32),
-    Mutable(PageMap),
+/// A file's retained prefix in the image, in pages. Private mappings
+/// of unchanged files keep their own copy even if the file changes.
+#[derive(Clone, Copy)]
+pub struct ImageExtent {
+    start: u32,
+    len: u32,
 }
 
-/// A RAM frame overrides its image page. Missing pages beyond the retained
-/// image extent read as zeros.
-pub struct PageMap {
-    image_start: u32 = 0,
-    image_pages: u32 = 0,
-    /// Each page's RAM frame, if it has one, up to the last page written.
-    frames: Vec<Option<NonZeroU64>> = Vec::new(),
+impl ImageExtent {
+    pub fn page(self, index: u64) -> Option<u64> {
+        (index < self.len as u64).then(|| LAYERS + (self.start as u64 + index) * PAGE_SIZE)
+    }
 }
 
-impl Drop for PageMap {
+pub struct FilePages {
+    image: ImageExtent,
+    /// None only for unchanged image data. Even an empty delta (after
+    /// truncation, for example) makes faults go through the vnode.
+    delta: Option<Vec<Option<NonZeroU64>>>,
+}
+
+impl FilePages {
+    pub fn ram(&self, index: u64) -> Option<u64> {
+        self.delta.as_ref()?.get(index as usize)?.map(NonZeroU64::get)
+    }
+
+    pub fn page(&self, index: u64) -> Option<u64> {
+        self.ram(index).or_else(|| self.image.page(index))
+    }
+}
+
+impl Drop for FilePages {
     fn drop(&mut self) {
-        self.frames.iter().flatten().for_each(|f| frame::release(f.get()));
+        if let Some(frames) = &self.delta {
+            frames.iter().flatten().for_each(|f| frame::release(f.get()));
+        }
     }
 }
 
@@ -385,11 +404,9 @@ impl Vnode {
         dir.list(None).next().is_none()
     }
 
-    /// Whether its data or names were copied from the image's to change
-    /// them.
-    fn is_copied(&self) -> bool {
+    fn has_delta(&self) -> bool {
         match &self.body {
-            Body::File(Pages::Mutable(_)) => true,
+            Body::File(pages) => pages.delta.is_some(),
             Body::Dir(dir) => dir.delta.is_some(),
             _ => false,
         }
@@ -411,7 +428,7 @@ impl Drop for Vnode {
             // without pinning it (`pin_mut`, `pages_mut`) would be lost.
             // One whose last name is gone is never found again.
             let remade = self.stat.nlink > 0 && !self.pinned;
-            let kept = self.stat == image_inode(self.ino as u32).stat && !self.is_copied();
+            let kept = self.stat == image_inode(self.ino as u32).stat && !self.has_delta();
             assert!(!remade || kept, "{} lost", self.ino);
             *slot = None;
         }
@@ -439,7 +456,11 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
         S_IFDIR => Body::Dir(Dir { image: meta.children(inode), ..Dir::default() }),
         S_IFLNK => Body::Symlink(meta.target(inode).into()),
         S_IFCHR => Body::Dev(inode.off),
-        _ => Body::File(Pages::Image(inode.off)),
+        _ => {
+            let len = inode.stat.size.div_ceil(PAGE_SIZE) as u32;
+            let image = ImageExtent { start: inode.off, len };
+            Body::File(FilePages { image, delta: None })
+        }
     };
     let n = Vnode { ino: ino as u64, stat: inode.stat, name, pinned: false, body };
     let vnode = Rc::new(RefCell::new(n));
@@ -486,20 +507,20 @@ fn slot_vnode(p: core::ptr::NonNull<RefCell<Vnode>>) -> VnodeRef {
 
 /// A regular file's methods: each panics on any other vnode.
 impl Vnode {
-    fn data(&self) -> &Pages {
-        let Body::File(data) = &self.body else { unreachable!("not a file") };
-        data
+    pub fn pages(&self) -> &FilePages {
+        let Body::File(pages) = &self.body else { unreachable!("not a file") };
+        pages
     }
 
     /// Copy what is at `off` into `out`, up to the end; how much.
     /// For both reads and writes, uaccess probes a program's buffer before
     /// the vnode is borrowed: the buffer may map this very file.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        let page = self.pages();
+        let pages = self.pages();
         let n = self.stat.size.saturating_sub(off).min(out.len() as u64) as usize;
         for (index, in_page, part) in pieces(off, n) {
             let out = &mut out[part];
-            match page(index) {
+            match pages.page(index) {
                 Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
                 None => out.fill(0),
             }
@@ -515,7 +536,7 @@ impl Vnode {
         }
         let mut done = 0;
         for (index, in_page, part) in pieces(off, bytes.len()) {
-            let Some(frame) = self.page_for_write(index, part.len()) else { break };
+            let Some(frame) = self.ensure_frame(index, part.len()) else { break };
             frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
             done = part.end;
         }
@@ -527,16 +548,10 @@ impl Vnode {
         Ok(done)
     }
 
-    /// Keep the image as the source for pages that have no RAM frame.
-    fn pages_mut(&mut self) -> &mut PageMap {
+    fn pages_mut(&mut self) -> (&mut ImageExtent, &mut Vec<Option<NonZeroU64>>) {
         self.pin();
-        let extent = self.image_extent();
-        let Body::File(data) = &mut self.body else { unreachable!("not a file") };
-        if let Some((image_start, image_pages)) = extent {
-            *data = Pages::Mutable(PageMap { image_start, image_pages, .. });
-        }
-        let Pages::Mutable(pages) = data else { unreachable!() };
-        pages
+        let Body::File(pages) = &mut self.body else { unreachable!("not a file") };
+        (&mut pages.image, pages.delta.get_or_insert_default())
     }
 
     pub fn truncate(&mut self, len: u64) -> Result<()> {
@@ -544,14 +559,14 @@ impl Vnode {
         let end = len.div_ceil(PAGE_SIZE);
         let index = len / PAGE_SIZE;
         let tail = (len % PAGE_SIZE) as usize;
-        if len < self.stat.size && tail != 0 && self.pages()(index).is_some() {
-            let frame = self.page_for_write(index, 0).ok_or(ENOSPC)?;
+        if len < self.stat.size && tail != 0 && self.pages().page(index).is_some() {
+            let frame = self.ensure_frame(index, 0).ok_or(ENOSPC)?;
             frame::bytes(frame)[tail..].fill(0);
         }
-        let pages = self.pages_mut();
-        pages.image_pages = end.min(pages.image_pages as u64) as u32;
+        let (image, frames) = self.pages_mut();
+        image.len = end.min(image.len as u64) as u32;
         // Keep mapped frames in place so their mappings see later regrowth.
-        for slot in pages.frames.iter_mut().skip(end as usize) {
+        for slot in frames.iter_mut().skip(end as usize) {
             let Some(frame) = slot.map(NonZeroU64::get) else { continue };
             if frame::has_other_holders(frame) {
                 frame::bytes(frame).fill(0);
@@ -567,10 +582,10 @@ impl Vnode {
 
     /// The stable frame for a write or shared mapping, if RAM permits.
     /// A full-page store immediately replaces every byte, even on a reused frame.
-    pub fn page_for_write(&mut self, index: u64, replaced: usize) -> Option<u64> {
+    pub fn ensure_frame(&mut self, index: u64, replaced: usize) -> Option<u64> {
         let i = index as usize;
-        let src = self.pages()(index);
-        if let Some(frame) = src.filter(|f| !frame::is_in_image(*f)) {
+        let pages = self.pages();
+        if let Some(frame) = pages.ram(index) {
             return Some(frame);
         }
         // The slots up to the page are on the heap, whose room used up ends
@@ -578,22 +593,20 @@ impl Vnode {
         // left is ENOSPC. They could take eight times their size: the vector's
         // doubling, its block's class and the block's alignment each up to
         // double it.
-        let slots = match self.data() {
-            Pages::Mutable(pages) => pages.frames.capacity(),
-            Pages::Image(_) => 0,
-        };
+        let slots = pages.delta.as_ref().map_or(0, Vec::capacity);
         let may_take = (index + 1) * 8 * size_of::<u64>() as u64;
         if i >= slots && may_take > crate::heap::left() {
             missing!("a sparse file's slots past the heap's room (ENOSPC)");
             return None;
         }
         // ENOSPC must leave even the first write out of /proc/diff.
+        let src = pages.image.page(index);
         let preserve = replaced < PAGE_SIZE as usize;
         let frame = frame::try_alloc(frame::Lifetime::Lasting, preserve && src.is_none())?;
         if preserve && let Some(src) = src {
             frame::bytes(frame).copy_from_slice(frame::bytes(src));
         }
-        let frames = &mut self.pages_mut().frames;
+        let (_, frames) = self.pages_mut();
         if i >= frames.len() {
             frames.resize(i + 1, None);
         }
@@ -601,30 +614,10 @@ impl Vnode {
         Some(frame)
     }
 
-    /// Its first page in the image and how many of its pages are there:
-    /// none for a file changed or new.
-    pub fn image_extent(&self) -> Option<(u32, u32)> {
-        let Pages::Image(first) = *self.data() else { return None };
-        Some((first, self.stat.size.div_ceil(PAGE_SIZE) as u32))
-    }
-
-    /// Each page `index`, if the file has it: in the image, or a frame, the
-    /// file's kind checked once for many pages (a fault's around).
-    #[inline(always)]
-    pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
-        let (data, size) = (self.data(), self.stat.size);
-        move |index| match *data {
-            Pages::Image(first) => {
-                (index * PAGE_SIZE < size).then(|| frame::image_page(first, index))
-            }
-            Pages::Mutable(ref pages) => {
-                if let Some(Some(frame)) = pages.frames.get(index as usize) {
-                    return Some(frame.get());
-                }
-                (index < pages.image_pages as u64)
-                    .then(|| frame::image_page(pages.image_start, index))
-            }
-        }
+    /// A private mapping can keep this extent only before the first change.
+    pub fn unchanged_extent(&self) -> Option<ImageExtent> {
+        let pages = self.pages();
+        pages.delta.is_none().then_some(pages.image)
     }
 }
 
@@ -1302,7 +1295,7 @@ pub fn diff() -> Vec<u8> {
         let path = path_of(&vnode, &process().files().root);
         let as_image = image_inode(n.ino as u32).stat;
         let but_names = Stat { nlink: as_image.nlink, ..n.stat };
-        if n.is_copied() || but_names != as_image {
+        if n.has_delta() || but_names != as_image {
             out.extend([&[CHANGED][..], &path, &[0]].concat());
         }
         let Body::Dir(Dir { image, delta: Some(delta), .. }) = &n.body else { continue };

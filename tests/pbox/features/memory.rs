@@ -716,6 +716,14 @@ before[:1]
 tail = mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ, offset=at)
 os.pwrite(fd, b'Z' if old != b'Z' else b'Y', at)
 after = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+# After truncation there are no RAM frames, but new mappings must
+# still see writes made before the first fault.
+other = os.open('/bin/sh', os.O_RDWR)
+os.ftruncate(other, 0)
+os.ftruncate(other, 4096)
+regrown = mmap.mmap(other, 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+os.pwrite(other, b'X', 0)
+assert regrown[:2] == b'X' + bytes(1)
 print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
     let out = python(script);
     assert_eq!(out.output, "True True True\n");
