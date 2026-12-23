@@ -234,7 +234,8 @@ directory, user and additional environment variables. Strings are
 NUL-delimited with no shell parsing. The client rejects an embedded NUL
 before boot or a later request with `InvalidInput`.
 
-A file request chooses content or copy format. It uses the argument
+A file request chooses content or copy format. The client encodes borrowed
+paths directly into the EXEC frame. Init uses the argument
 strings for a path relative to `/` and, for Dockerfile COPY into a
 directory, a basename. A `GET` reads that path as root. A `GET` without a
 path exports the layer tar as the environment's user. A `PUT` writes

@@ -562,6 +562,8 @@ fn a_nul_in_a_command_is_refused() {
         let ran = served.env.exec(&command, options, &mut io::sink(), &mut io::sink());
         assert_eq!(ran.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{command:?}");
     }
+    let err = served.env.write("/tmp/file\0suffix", b"data").unwrap_err();
+    assert_eq!(err.downcast::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
     assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }
@@ -1329,7 +1331,7 @@ fn diagnostic(errno: i32, path: &[u8]) -> Vec<u8> {
 /// Exercise the wire stream directly, including deliberately short PUTs.
 fn transfer(served: &Served, flags: u8, path: &str, data: &[u8]) -> (Vec<u8>, Vec<u8>, i32) {
     let mut s = std::os::unix::net::UnixStream::connect(served.dir.join("run/env.sock")).unwrap();
-    let mut msg = exec(&[path]).message(flags);
+    let mut msg = exec(&[path]).message(flags).unwrap();
     msg.extend(data);
     s.write_all(&msg).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();

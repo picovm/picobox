@@ -55,23 +55,14 @@ pub struct Exec {
 }
 
 impl Exec {
-    // An embedded NUL would shift every following field in init's EXEC.
-    pub fn validate(&self) -> io::Result<()> {
-        let Exec { cwd, user, argv, env } = self;
-        let mut strings = [cwd, user].into_iter().chain(argv).chain(env);
-        if strings.any(|s| s.contains('\0')) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(())
-    }
-
-    /// Its EXEC: flags (a terminal, counts, or a file request), then the
+    /// Its EXEC: flags (a terminal or counts), then the
     /// command. The server forwards this request from the API socket to
     /// init with `COUNTED` removed. Raw stdin follows on the socket unless
     /// `EMPTY_STDIN` is set. A write half-close ends the stream.
-    pub fn message(&self, flags: u8) -> Vec<u8> {
+    pub fn message(&self, flags: u8) -> io::Result<Vec<u8>> {
         let Exec { cwd, user, argv, env } = self;
         control::Command::message(flags, cwd, user, argv, env)
+            .ok_or(io::ErrorKind::InvalidInput.into())
     }
 }
 
@@ -255,8 +246,8 @@ mod tests {
     #[test]
     fn a_counted_exec_reaches_init_as_an_uncounted_one() {
         let command = Exec { cwd: "/".into(), argv: vec!["true".into()], ..Exec::default() };
-        let mut counted = command.message(COUNTED);
-        let plain = command.message(0);
+        let mut counted = command.message(COUNTED).unwrap();
+        let plain = command.message(0).unwrap();
         assert!(take_counted_flag(&mut counted[HEAD..]));
         assert_eq!(counted, plain);
         assert!(!take_counted_flag(&mut counted[HEAD..]));

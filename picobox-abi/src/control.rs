@@ -4,7 +4,6 @@
 //! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, CANCEL) and
 //! takes init's (STDIN, STDOUT, STDERR, EXITED).
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 /// A message's head: its type and its payload's length.
@@ -82,10 +81,23 @@ impl<'a> Command<'a> {
     }
 
     /// An EXEC whole, its head too, whose payload `read` reads.
-    pub fn message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[String]) -> Vec<u8> {
-        let vectors = argv.iter().chain(env).map(String::as_str);
+    /// Reject embedded NULs before they can shift the following fields.
+    pub fn message<S: AsRef<str>>(
+        flags: u8,
+        cwd: &str,
+        user: &str,
+        argv: &[S],
+        env: &[S],
+    ) -> Option<Vec<u8>> {
+        let vectors = argv.iter().chain(env).map(AsRef::as_ref);
         let strings = [cwd, user].into_iter().chain(vectors);
-        let bytes: usize = strings.clone().map(|s| s.len() + 1).sum();
+        let mut bytes = 0;
+        for s in strings.clone() {
+            if s.contains('\0') {
+                return None;
+            }
+            bytes += s.len() + 1;
+        }
         let len = EXEC_PREFIX + bytes;
         let mut message = Vec::with_capacity(HEAD + len);
         message.extend(head(EXEC, len));
@@ -96,7 +108,7 @@ impl<'a> Command<'a> {
             message.extend_from_slice(s.as_bytes());
             message.push(0);
         }
-        message
+        Some(message)
     }
 }
 

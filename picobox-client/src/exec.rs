@@ -47,7 +47,8 @@ impl Env {
         let counts = if stat { protocol::COUNTED } else { 0 };
         let empty = if stdin.is_none() { EMPTY_STDIN } else { 0 };
         let mut waiting = Waiting::new(deadline, check);
-        let (mut replies, request) = self.request(command, tty | counts | empty)?;
+        let request = command.message(tty | counts | empty)?;
+        let mut replies = Replies::new(self.socket().connect()?);
         let mut bufs;
         let mut pending = match stdin {
             Some(Stdin::Stream(reader)) => {
@@ -101,12 +102,6 @@ impl Env {
                 if pending.is_empty() { libc::POLLIN } else { libc::POLLIN | libc::POLLOUT };
             ready = waiting.wait(replies.s.as_raw_fd(), events)?;
         }
-    }
-
-    pub(super) fn request(&self, command: &Exec, flags: u8) -> io::Result<(Replies, Vec<u8>)> {
-        command.validate()?;
-        let s = self.socket().connect()?;
-        Ok((Replies::new(s), command.message(flags)))
     }
 }
 

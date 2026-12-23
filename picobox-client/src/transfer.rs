@@ -3,9 +3,8 @@
 //! image tools. All input travels through exec so replay sees it too.
 //! A GET without a path emits an OCI layer tar.
 
-use super::{Env, Exited};
-use crate::{Exec, exec::Replies};
-use picobox_abi::control::{EMPTY_STDIN, FileHeader, Format, GET, MOST_STDIN, PUT};
+use crate::{Env, Exited, Source, exec::Replies};
+use picobox_abi::control::{Command, EMPTY_STDIN, FileHeader, Format, GET, MOST_STDIN, PUT};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -179,9 +178,9 @@ impl Env {
     }
 
     fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(FileReply, Vec<u8>)> {
-        let argv = args.iter().map(|s| s.to_string()).collect();
-        let command = Exec { argv, ..Exec::default() };
-        let (replies, request) = self.request(&command, flags)?;
+        let request =
+            Command::message(flags, "", "", args, &[]).ok_or(io::ErrorKind::InvalidInput)?;
+        let replies = Replies::new(self.socket().connect()?);
         Ok((FileReply { replies, remaining: 0, err: Vec::new() }, request))
     }
 }

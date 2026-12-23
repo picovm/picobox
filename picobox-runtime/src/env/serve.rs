@@ -547,7 +547,7 @@ mod tests {
             Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
         let mut client = UnixStream::connect(&path).unwrap();
         let exec = crate::Exec { argv: vec!["true".into()], ..Default::default() };
-        client.write_all(&exec.message(0)).unwrap();
+        client.write_all(&exec.message(0).unwrap()).unwrap();
         let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
         // SAFETY: the kernel reads `few`.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);
@@ -604,7 +604,8 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let mut server =
             Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
-        let exec = crate::Exec { argv: vec!["yes".into()], ..Default::default() }.message(0);
+        let exec =
+            crate::Exec { argv: vec!["yes".into()], ..Default::default() }.message(0).unwrap();
         let kill = message(CANCEL, &[]);
         // The client goes with all of its EXEC read, or part of it.
         for read_before in [exec.len(), HEAD] {
@@ -646,7 +647,7 @@ mod tests {
         assert!(server.input.capacity() <= HEAD + MOST_STDIN);
 
         let mut client = UnixStream::connect(path).unwrap();
-        let exec = crate::Exec::default().message(0);
+        let exec = crate::Exec::default().message(0).unwrap();
         client.write_all(&exec).unwrap();
         let mut buf = [0; 64];
         let Input::Read(n) = server.stdin(&mut buf).unwrap() else { panic!("no exec") };

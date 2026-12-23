@@ -96,8 +96,7 @@ pub struct BootConfig {
 impl BootConfig {
     /// Encode once for the VM and its recording.
     pub fn boot_block(&self) -> io::Result<Vec<u8>> {
-        self.exec.validate()?;
-        let entry = self.exec.message(0);
+        let entry = self.exec.message(0)?;
         let head = Boot { boot_time_ns: self.boot_time_ns, console: false, ram: self.ram };
         Ok(boot_block(head, &entry))
     }

@@ -279,7 +279,7 @@ pub fn exec(argv: &[&str]) -> Exec {
 
 /// An EXEC of `argv` (`exec`) as a client sends it, no flags.
 pub fn exec_message(argv: &[&str]) -> Vec<u8> {
-    exec(argv).message(0)
+    exec(argv).message(0).unwrap()
 }
 
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must
