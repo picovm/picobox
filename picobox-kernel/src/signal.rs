@@ -143,7 +143,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         return Ok(sig as u64);
     }
     wait_on(Key::Process(process().pid)); // a signal sent to it wakes it
-    wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
+    wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC)?)?;
     Err(EAGAIN)
 }
 
@@ -438,10 +438,11 @@ pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
-    let previous = current().signals.altstack.clone();
-    uaccess::write_unless_null(old, &previous)?;
-    if new != 0 {
-        current().signals.altstack = uaccess::read_struct(new)?;
+    // The new is read before the old is written: they may be one buffer.
+    let next = if new != 0 { Some(uaccess::read_struct(new)?) } else { None };
+    uaccess::write_unless_null(old, &current().signals.altstack)?;
+    if let Some(next) = next {
+        current().signals.altstack = next;
     }
     Ok(0)
 }

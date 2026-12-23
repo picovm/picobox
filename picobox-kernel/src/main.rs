@@ -143,7 +143,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_clock_gettime => time::clock_gettime(a0, a1),
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
-        __NR_clock_getres => time::clock_getres(a1),
+        __NR_clock_getres => time::clock_getres(a0, a1),
         __NR_getrandom => pseudo::getrandom(a0, a1),
         __NR_uname => pseudo::uname(a0),
         __NR_sysinfo => pseudo::sysinfo(a0),
@@ -194,8 +194,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_set_robust_list => Err(missing!(ENOSYS, "set_robust_list")), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).
-        __NR_prlimit64 => task::prlimit64(a1, a2, a3),
-        __NR_getrlimit => task::prlimit64(a0, 0, a1),
+        __NR_prlimit64 => task::prlimit64(a0, a1, a2, a3),
+        __NR_getrlimit => task::prlimit64(0, a0, 0, a1),
         __NR_getrusage => task::getrusage(a1),
         __NR_prctl => task::prctl(a0, a1),
         __NR_capget => task::capget(a0, a1),

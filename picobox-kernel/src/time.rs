@@ -57,7 +57,7 @@ struct Clock {
 static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = now() + offset(clock as u32);
+    let ns = now() + offset(clock as u32)?;
     uaccess::write_struct(ts, &[ns / SEC, ns % SEC]).map(|_| 0)
 }
 
@@ -77,7 +77,8 @@ pub fn time(t: u64) -> Result<u64> {
 /// Every clock reads to the nanosecond. (asyncio fires every timer due
 /// within the resolution, so a wrong resolution fires every timeout at
 /// once.)
-pub fn clock_getres(res: u64) -> Result<u64> {
+pub fn clock_getres(clock: u64, res: u64) -> Result<u64> {
+    offset(clock as u32)?;
     uaccess::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 }).map(|_| 0)
 }
 
@@ -127,11 +128,16 @@ pub fn realtime_ns() -> i64 {
     (now() + CLOCK.boot_time.get()) as i64
 }
 
-/// What `clock` adds to time since boot: the wall clock's offset, or 0.
-fn offset(clock: u32) -> u64 {
+/// What `clock` adds to time since boot: the wall clock's offset (TAI's
+/// too), or 0, also for CPU time, which isn't counted; EINVAL for an id
+/// Linux lacks.
+fn offset(clock: u32) -> Result<u64> {
     match clock {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => CLOCK.boot_time.get(),
-        _ => 0,
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_TAI => Ok(CLOCK.boot_time.get()),
+        CLOCK_MONOTONIC..=CLOCK_BOOTTIME_ALARM => Ok(0),
+        // A process's or thread's CPU-time clock (clock_getcpuclockid's).
+        _ if (clock as i32) < 0 => Ok(0),
+        _ => Err(EINVAL),
     }
 }
 
@@ -193,9 +199,11 @@ const NEVER: u64 = u64::MAX / 2;
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or, with
 /// `absolute`, the time `ns` on `clock`. None if there is no `ns` or the
 /// end is at or past `NEVER`.
-pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
-    let when = if absolute { ns?.saturating_sub(offset(clock)) } else { now().saturating_add(ns?) };
-    (when < NEVER).then_some(when)
+pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Result<Option<u64>> {
+    let offset = offset(clock)?;
+    let Some(ns) = ns else { return Ok(None) };
+    let when = if absolute { ns.saturating_sub(offset) } else { now().saturating_add(ns) };
+    Ok((when < NEVER).then_some(when))
 }
 
 // ## Interval timers: a process's alarm, by pid
@@ -239,7 +247,7 @@ pub fn alarm(pid: u32, secs: u64) -> u64 {
 pub fn set_alarm(pid: u32, value: u64) {
     // An alarm past `deadline`'s NEVER is none, because a wait that jumped
     // the clock to it would run time off its end.
-    let when = deadline((value != 0).then_some(value), false, CLOCK_MONOTONIC);
+    let when = deadline((value != 0).then_some(value), false, CLOCK_MONOTONIC).unwrap();
     let alarms = CLOCK.alarms.get();
     alarms.retain(|&(of, _)| of != pid);
     alarms.extend(when.map(|when| (pid, when)));

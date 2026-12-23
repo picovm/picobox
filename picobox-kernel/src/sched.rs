@@ -299,7 +299,7 @@ fn switch(regs: &mut Regs, next: usize) {
 /// if none can, time jumps there.
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
-    wait_until(time::deadline(Some(time::timespec(req)?), absolute, clock as u32))?;
+    wait_until(time::deadline(Some(time::timespec(req)?), absolute, clock as u32)?)?;
     Ok(0)
 }
 

@@ -1039,6 +1039,9 @@ fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
     if is_removed(&to.dir) {
         return Err(ENOENT);
     }
+    if !has_name(&to.dir) {
+        return Err(EXDEV);
+    }
     let moves_dir = is_dir(&vnode);
     if moves_dir && is_under(&to.dir, &vnode) {
         return Err(EINVAL);
@@ -1055,14 +1058,14 @@ fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
 }
 
 /// The spot of the walk's last name, if it names nothing and its directory
-/// still has a name itself. In a removed directory it is ENOENT, as on
-/// Linux, because a name made there, holding it as its parent, would never
-/// be freed.
+/// still has a name itself. In a removed directory, or one in no directory
+/// (/proc's), it is ENOENT, as on Linux, because a name made there, holding
+/// it as its parent, would never be freed.
 fn vacant_spot(w: &WalkEnd) -> Result<Option<u32>> {
     if w.found.is_some() {
         return Err(EEXIST);
     }
-    if is_removed(&w.dir) {
+    if is_removed(&w.dir) || !has_name(&w.dir) {
         return Err(ENOENT);
     }
     w.spot

@@ -6,11 +6,11 @@ Time inside the VM is virtual so runs repeat identically. Real timestamps enter 
 
 ### Monotonic (boot) clocks
 
-`CLOCK_MONOTONIC` and the other boot clocks are backed by a virtual counter that advances by 10 µs (`time::CHARGE`) when each syscall finishes and on every emulated `rdtsc` or `rdtscp`. Nothing inside a syscall advances the counter; a syscall that blocks and retries is charged once when it completes, so a program's clock does not depend on wake-up mechanics.
+`CLOCK_MONOTONIC` and the other boot clocks (and the CPU-time clocks, since CPU time isn't counted) are backed by a virtual counter that advances by 10 µs (`time::CHARGE`) when each syscall finishes and on every emulated `rdtsc` or `rdtscp`. Nothing inside a syscall advances the counter; a syscall that blocks and retries is charged once when it completes, so a program's clock does not depend on wake-up mechanics.
 
 - **Syscalls vs. pure compute:** syscall loops (such as polling with zero-timeout `select`) advance virtual time deterministically, letting sleeping threads wake and allowing work to race against timers as on Linux. Pure CPU loops without syscalls or `rdtsc` take zero virtual time, and in-guest timers never fire during them. There is no vDSO, so `libc` always enters the kernel for clock reads.
 - **`sched_yield`:** yielding when no other thread is runnable advances time by up to 1 ms (`sched::YIELD_WAIT`, capped at the soonest deadline) while polling any pending host sockets ([processes.md](processes.md)), giving external network responses time to arrive.
-- **Clock resolution:** `clock_getres` reports 1 ns resolution (runtimes like Python's `asyncio` fire every timer due within the reported resolution).
+- **Clock resolution:** `clock_getres` reports 1 ns resolution for every clock id Linux has (an id it lacks is `EINVAL`; runtimes like Python's `asyncio` fire every timer due within the reported resolution).
 - **Sleeps and timeouts:** `nanosleep`, `clock_nanosleep`, and timed waits yield to other runnable threads. When no thread can run, the counter jumps directly to the earliest deadline—unless waiting on a host socket, which waits in real time and advances the counter by the elapsed duration. Waits of 292 years or more (such as `sleep infinity`) have no deadline and block indefinitely without jumping time.
 
 ### Wall clock (`CLOCK_REALTIME`)

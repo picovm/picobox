@@ -29,6 +29,9 @@ pub const STACK_TOP: u64 = TASK_SIZE_MAX;
 pub const STACK_SIZE: u64 = 8 << 20;
 pub const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
 const RW: u32 = PROT_READ | PROT_WRITE;
+/// The bits of `prot` a page's access comes from: Linux's mmap ignores
+/// the rest, and PROT_SEM gives none of its own.
+const ACCESS: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
 
 #[derive(Clone)]
 pub(crate) struct Vma {
@@ -276,7 +279,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         mm.unmap(addr, end);
         addr
     };
-    mm.insert(start, start + len, prot as u32, map);
+    mm.insert(start, start + len, prot as u32 & ACCESS, map);
     Ok(start)
 }
 
@@ -329,6 +332,9 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
+    if prot & !u64::from(ACCESS | PROT_SEM) != 0 {
+        return Err(missing!(EINVAL, "mprotect's prot {prot:#x}"));
+    }
     let end = page_end(addr, len)?;
     let mm = process().mm();
     let vmas = &mm.vmas[overlapping(&mm.vmas, addr, end)];
@@ -338,7 +344,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     }
     let range = mm.split(addr, end);
     for vma in &mut mm.vmas[range.clone()] {
-        vma.prot = prot as u32;
+        vma.prot = prot as u32 & ACCESS;
         paging::protect_range(mm.pml4, vma.start, vma.end, &|frame| page_prot(vma, frame));
     }
     mm.join(range);

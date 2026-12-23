@@ -415,7 +415,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             // The timeout is read once, at the first try.
             let deadline = match saved_deadline {
                 Some(when) => Some(when),
-                None => time::deadline(time::timeout(utime)?, cmd != FUTEX_WAIT, clock),
+                None => time::deadline(time::timeout(utime)?, cmd != FUTEX_WAIT, clock)?,
             };
             // Without a timeout a handler with SA_RESTART runs it again; with
             // one, it ends (Linux would restart it with the time left).

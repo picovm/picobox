@@ -130,6 +130,17 @@ fn main() -> u64 {
     let fourth = guest::syscall4(__NR_faccessat, AT_FDCWD as u64, data, F_OK as u64, u64::MAX);
     println!("faccessat with its fourth register set: {fourth}");
 
+    // A thread's directory under /proc/self/task is in no directory of the
+    // tree: no name goes in it (ENOENT), nor is one moved there (EXDEV).
+    let tid = syscall3(__NR_gettid, 0, 0, 0);
+    let made = at(__NR_mkdirat, guest::path!("/proc/self/task/{tid}/x").cstr(), 0o755);
+    let target = c"a".as_ptr() as u64;
+    let link = guest::path!("/proc/self/task/{tid}/y");
+    let linked = syscall3(__NR_symlinkat, target, AT_FDCWD as u64, link.cstr().as_ptr() as u64);
+    let moved = two(__NR_renameat, c"data/sub2", guest::path!("/proc/self/task/{tid}/z").cstr());
+    let left = guest::stat(c"data/sub2/inner.txt", 0).is_ok();
+    println!("into a thread's directory: mkdir {made}, symlink {linked}, rename {moved} ({left})");
+
     // 20,000 directories deep: getcwd's path, past PATH_MAX and the
     // buffer, fails (Linux's ENAMETOOLONG, ERANGE here).
     let mut buf = [0u8; 8192];

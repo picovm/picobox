@@ -152,7 +152,7 @@ fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> 
         if timeout == Some(0) {
             sched::yield_if_others();
         }
-        let waited = wait::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
+        let waited = wait::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC)?);
         if sigmask != 0 && waited == Err(BLOCK) {
             return signal::rt_sigsuspend(uaccess::read_struct(sigmask)?);
         }

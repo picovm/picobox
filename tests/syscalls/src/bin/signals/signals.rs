@@ -688,6 +688,14 @@ pub fn run() -> u64 {
         guest::exit(unsafe { ON_STACK } as u64);
     }
     println!("a forked child's handler on the stack: {}", guest::wait(pid) >> 8 == 1);
+    // One stack_t as both the new and the old: the new is read first.
+    let mut ss = [alt, 0, 8192];
+    let both = ss.as_mut_ptr() as u64;
+    syscall6(__NR_sigaltstack, both, both, 0, 0, 0, 0);
+    let mut now = [0u64; 3];
+    syscall6(__NR_sigaltstack, 0, now.as_mut_ptr() as u64, 0, 0, 0, 0);
+    println!("sigaltstack with one buffer: the old size {}, now {}", ss[2], now[2]);
+    set(alt, 0, 16384);
 
     // A child's uid after setuid is in waitid's siginfo and its SIGCHLD's
     // (apt's methods drop to _apt): 42 as root, else its own.

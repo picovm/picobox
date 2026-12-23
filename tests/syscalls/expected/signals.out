@@ -40,5 +40,6 @@ ud2 with no handler: killed by 4
 a stack past the end: the parent goes on
 a stack that wraps to 1,284: killed by 11
 a forked child's handler on the stack: true
+sigaltstack with one buffer: the old size 16384, now 8192
 a setuid child's uid: waitid's true, SIGCHLD's true
 setgroups not as root: EPERM true

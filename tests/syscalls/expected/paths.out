@@ -8,4 +8,5 @@ a trailing slash: unlink -20, of the link -20 (rmdir -20), rename to -20, from -
 a directory opened with O_CREAT: -21
 a path of PATH_MAX bytes: -36; of PATH_MAX less one: 0
 faccessat with its fourth register set: 0
+into a thread's directory: mkdir -2, symlink -2, rename -18 (true)
 getcwd 1,000 deep: true; 20,000 deep fails: true

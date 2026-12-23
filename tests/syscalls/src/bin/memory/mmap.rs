@@ -627,6 +627,22 @@ pub fn run() -> u64 {
     guest::read(r, &mut bytes);
     let after = unsafe { (off as *const u64).read() };
     guest::println!("splice with its offset in a mapping of the file: {n} {bytes:?}, at {after}");
+    // PROT_SEM alone gives no access, to a page touched or not; a bit Linux
+    // lacks is EINVAL.
+    let (rw, anon) = ((PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS) as u64);
+    let at = guest::syscall6(__NR_mmap, 0, 8192, rw, anon, u64::MAX, 0) as u64;
+    unsafe { (at as *mut u8).write(1) };
+    let sem = guest::syscall3(__NR_mprotect, at, 8192, PROT_SEM as u64);
+    let odd = guest::syscall3(__NR_mprotect, at, 8192, 0x100);
+    let reads = [at, at + 4096].map(|page| {
+        let pid = guest::fork();
+        if pid == 0 {
+            unsafe { (page as *const u8).read_volatile() };
+            guest::exit(0);
+        }
+        guest::wait(pid) & 0x7f
+    });
+    guest::println!("mprotect PROT_SEM: {sem}, 0x100: {odd}; reads, touched and not: {reads:?}");
     // Last: it leaves the stack in two mappings here, not Linux's one.
     top();
     0

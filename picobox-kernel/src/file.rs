@@ -451,7 +451,7 @@ pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
 
 /// read, or pread64 from `at` (the file's own position not moved).
 pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
-    let file = fd::hold(fd)?;
+    let file = hold_at(fd, at)?;
     // From a file, only what is left of it is probed: a program's buffer is
     // often larger, its pages past that maybe never touched (each probed
     // page is RAM).
@@ -466,7 +466,16 @@ pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
 
 /// write, or pwrite64 at `at` (as `read`).
 pub fn write(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
-    Ok(fd::hold(fd)?.borrow_mut().write_at(uaccess::bytes(buf, len as usize)?, at)?.0)
+    Ok(hold_at(fd, at)?.borrow_mut().write_at(uaccess::bytes(buf, len as usize)?, at)?.0)
+}
+
+/// File `fd`, for I/O at `at`: a stream has no offset to be at (ESPIPE).
+fn hold_at(fd: u64, at: Option<u64>) -> Result<OpenFileRef> {
+    let file = fd::hold(fd)?;
+    if at.is_some() && file.borrow().is_stream() {
+        return Err(ESPIPE);
+    }
+    Ok(file)
 }
 
 /// An offset a call is given, which must not be negative (as a signed

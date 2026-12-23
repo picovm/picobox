@@ -556,10 +556,15 @@ pub fn setsid() -> Result<u64> {
 /// files as the hard limit, and the rest unlimited. Only the soft limit on
 /// files (at first Docker's 1,024) can be changed, up to the hard one (past
 /// it, EPERM); a change to another limit is dropped and logged as missing.
-pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
+pub fn prlimit64(pid: u64, resource: u64, new: u64, old: u64) -> Result<u64> {
+    let is_live = |p: &&mut Process| matches!(p.state, State::Live { .. });
+    let target = match pid as u32 {
+        0 => process(),
+        pid => find(pid).filter(is_live).ok_or(ESRCH)?,
+    };
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (process().files().nofile as u64, fd::MAX_FDS as u64),
+        RLIMIT_NOFILE => (target.files().nofile as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
@@ -568,7 +573,7 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
         if soft > fd::MAX_FDS as u64 {
             return Err(EPERM);
         }
-        process().files().nofile = soft as usize;
+        target.files().nofile = soft as usize;
     } else if new != 0 {
         missing!("prlimit64 setting resource {resource}");
     }

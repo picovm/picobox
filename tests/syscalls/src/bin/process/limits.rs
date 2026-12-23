@@ -2,7 +2,7 @@
 //! call touches memory: iovec and message counts, maxevents, nfds, negative
 //! groups, eventfd counts, offsets past i64::MAX, and F_DUPFD's minimum.
 
-use guest::errno::{EINVAL, EMSGSIZE, EOVERFLOW};
+use guest::errno::{EINVAL, EMSGSIZE, EOVERFLOW, ESPIPE, ESRCH};
 use guest::ioctl::TIOCSPGRP;
 use guest::linux::*;
 use guest::net::{MSG_DONTWAIT, SOCK_STREAM};
@@ -21,6 +21,8 @@ fn errno(ret: i64) -> &'static str {
         EINVAL => "EINVAL",
         EMSGSIZE => "EMSGSIZE",
         EOVERFLOW => "EOVERFLOW",
+        ESPIPE => "ESPIPE",
+        ESRCH => "ESRCH",
         _ if ret >= 0 => "ok",
         _ => "another error",
     }
@@ -85,7 +87,39 @@ pub fn run() -> u64 {
     offsets();
     let dups = [1024, u64::MAX].map(|from| syscall3(__NR_fcntl, 0, F_DUPFD as u64, from) < 0);
     println!("F_DUPFD from 1024, from {:#x}: refused {} {}", u64::MAX, dups[0], dups[1]);
+    clocks();
+    child_limit();
     0
+}
+
+/// Clock ids: the wall, boot and CPU-time clocks read; one Linux lacks is EINVAL.
+fn clocks() {
+    let mut ts = [0u64; 2];
+    let ts = ts.as_mut_ptr() as u64;
+    let ids = [CLOCK_TAI, CLOCK_BOOTTIME, CLOCK_PROCESS_CPUTIME_ID, 10, 100];
+    let read = ids.map(|id| errno(syscall3(__NR_clock_gettime, id as u64, ts, 0)));
+    let res = errno(syscall3(__NR_clock_getres, 100, ts, 0));
+    println!("clock_gettime of {ids:?}: {read:?}; clock_getres of 100: {res}");
+}
+
+/// prlimit64 on another process sets that process's limit, not ours.
+fn child_limit() {
+    let (r, w) = guest::pipe(0);
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::read(r, &mut [0]);
+        let mut limit = [0u64; 2];
+        syscall6(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, 0, limit.as_mut_ptr() as u64, 0, 0);
+        guest::exit((limit[0] == 100) as u64);
+    }
+    let limit = [100u64, 1024];
+    let set = syscall6(__NR_prlimit64, pid as u64, RLIMIT_NOFILE as u64, limit.as_ptr() as u64, 0, 0, 0);
+    guest::write(w, b"x");
+    let child_has = guest::wait(pid) >> 8 == 1;
+    let mut own = [0u64; 2];
+    syscall6(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, 0, own.as_mut_ptr() as u64, 0, 0);
+    let gone = syscall6(__NR_prlimit64, pid as u64, RLIMIT_NOFILE as u64, 0, own.as_mut_ptr() as u64, 0, 0);
+    println!("a child's nofile set to 100: {}, it has {child_has}, ours {}; once reaped {}", errno(set), own[0], errno(gone));
 }
 
 /// Offsets past i64::MAX, and a file that long.
@@ -123,6 +157,12 @@ fn offsets() {
         syscall6(__NR_pwritev2, 999, iov, 1, past - 1, 0, 0),
     ];
     println!("writes from a closed fd at -1 and -2: {:?}", writes.map(errno));
+    // A pipe has no offset: ESPIPE, with or without data in it.
+    let (r, w) = guest::pipe(0);
+    let pwrite = syscall6(__NR_pwrite64, w, b, 1, 0, 0, 0);
+    guest::write(w, b"x");
+    let pread = syscall6(__NR_pread64, r, b, 1, 0, 0, 0);
+    println!("pwrite64, pread64 on a pipe: {} {}", errno(pwrite), errno(pread));
 
     let (prot, end) = (PROT_READ as u64, 0xffff_ffff_ffff_f000);
     let private = syscall6(__NR_mmap, 0, 4096, prot, MAP_PRIVATE as u64, file, end);
