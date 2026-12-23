@@ -28,7 +28,7 @@ Three interfaces cross the system's boundaries:
 - **The VM API** ([environments.md](environments.md)) uses each server's Unix socket for `branch`, `snapshot`, `save`, `stop`, and `exec`.
 - **The exec protocol** (`picobox-abi`'s `control`, [environments.md](environments.md)): the host server-to-init protocol over `CONTROL` for launching commands and streaming I/O.
 
-The VM socket and the exec protocol share a single framing format (a 1-byte type, a `u32` length, and a payload), so commands and file requests pass straight through the server to init. The kernel's `CONSOLE` channel is output-only.
+Requests on the exec protocol (a 1-byte type, a `u32` length, and a payload) pass straight through the server to init; init writes each reply, a type byte and its payload, in one SEND, and the server adds the length ([environments.md](environments.md)). The kernel's `CONSOLE` channel is output-only.
 
 ## The one cut: self-contained in-memory state
 
