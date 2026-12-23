@@ -110,6 +110,10 @@ gone, none: never a later one of the same name. It costs the client one fd.
 wrappers around these requests (`branch`, `save`, and `stop` accept
 either an environment or snapshot name). Python opens a connection per request through its held socket file.
 
+A live server accepts one request at a time. It returns to idle after a
+command exits or before forking a copy, so neither side inherits a pending
+request. A stop holds its connection until the socket name is free.
+
 An `exec` request sends the command and reads output while feeding stdin.
 The client tries a nonblocking vectored write of the request and
 `Stdin::Bytes`. After a short write the caller polls the socket for both

@@ -69,8 +69,7 @@ impl Endpoint {
             command_wait,
             input: Vec::new(),
             remaining: 0,
-            command: CommandState::Idle,
-            pending: None,
+            state: ServerState::Idle,
             console,
             index: 0,
             held: None,
@@ -86,9 +85,7 @@ pub struct Server {
     /// complete message to init in pieces as it reads CONTROL.
     input: Vec<u8>,
     remaining: usize,
-    /// The command running, if one is, and its client.
-    command: CommandState,
-    pending: Option<PendingRequest>,
+    state: ServerState,
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
     pub(super) console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
@@ -116,28 +113,32 @@ impl Server {
     /// A chunk of the command's output to its client; a client gone (timed
     /// out) has it cancelled.
     fn send(&mut self, kind: u8, bytes: &[u8]) {
-        let CommandState::Running { client, transfer, .. } = &mut self.command else { return };
+        let ServerState::Running { client, transfer, .. } = &mut self.state else { return };
         // A failed PUT no longer reads. Release a blocked uploader before
         // writing a diagnostic that may itself fill the socket.
         if *transfer && kind == reply::STDERR {
             let _ = client.shutdown(std::net::Shutdown::Read);
         }
         if write_parts(client, [&head(kind, bytes.len()), bytes]).is_err() {
-            self.cancel(false);
+            self.state = ServerState::ClientGone;
         }
     }
 
-    /// Drop the client. With `now`, queue CANCEL. Otherwise let init
-    /// finish reading the current frame before queuing it.
-    fn cancel(&mut self, now: bool) {
-        let (CommandState::Running { .. } | CommandState::ClientGone) = self.command else {
-            return;
-        };
-        self.command = if now { CommandState::Cancelling } else { CommandState::ClientGone };
-        if now {
-            self.input = message(CANCEL, &[]);
-            self.remaining = self.input.len();
-        }
+    /// Called only between frames, so CANCEL never splits an EXEC.
+    fn cancel(&mut self, buf: &mut [u8]) -> Input {
+        self.state = ServerState::Cancelling;
+        self.input = message(CANCEL, &[]);
+        self.remaining = self.input.len();
+        self.read_pending(buf)
+    }
+
+    fn read_pending(&mut self, buf: &mut [u8]) -> Input {
+        let given = self.input.len() - self.remaining;
+        let rest = &self.input[given..];
+        let n = buf.len().min(rest.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        self.remaining -= n;
+        Input::Read(n)
     }
 
     /// The command's end (init's EXITED message, its i32 code), after its
@@ -156,9 +157,9 @@ impl Server {
                 unsafe { libc::malloc_trim(0) };
             }
         }
-        let command = std::mem::replace(&mut self.command, CommandState::Idle);
+        let command = std::mem::take(&mut self.state);
         let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
-        if let CommandState::Running { mut client, counter, .. } = command {
+        if let ServerState::Running { mut client, counter, .. } = command {
             let counts = counter.map(|counter| counts::read(&counter));
             let reply = protocol::exited(code, self.index, counts);
             let header = head(reply::EXITED, reply.len());
@@ -166,21 +167,17 @@ impl Server {
         }
     }
 
-    /// Handle a request while idle. None means a new EXEC frame is
-    /// buffered for init. Otherwise return the result of the guest read.
-    fn handle_request(&mut self) -> io::Result<Option<Input>> {
-        loop {
-            if !is_readable(self.wait.as_raw_fd(), 0) {
-                return Ok(Some(Input::NoneYet));
-            }
+    fn accept(&mut self) {
+        while is_readable(self.wait.as_raw_fd(), 0) {
             if self.is_orphaned() {
-                return Ok(Some(Input::Read(0))); // end of input, as a stop's
+                self.state = ServerState::Stopping(None);
+                return;
             }
             let Ok(next) = accept_request(&self.endpoint.listener, std::mem::take(&mut self.input))
             else {
                 // Out of fds (EMFILE, the guest's sockets at the hard
                 // limit): the client waits, and the guest runs on.
-                return Ok(Some(Input::NoneYet));
+                return;
             };
             let Some((client, request)) = next else { continue };
             match request {
@@ -196,44 +193,35 @@ impl Server {
                     let flags = payload.first().copied().unwrap_or_default();
                     let transfer = flags & (GET | PUT) != 0;
                     let reading = flags & EMPTY_STDIN == 0;
-                    self.command = CommandState::Running { client, transfer, reading, counter };
+                    self.state = ServerState::Running { client, transfer, reading, counter };
                     // Its watch failed (no memory for it): the client let
                     // go, as one cut short, and the guest runs on.
                     if self.watch(libc::EPOLL_CTL_ADD).is_err() {
-                        self.command = CommandState::Idle;
+                        self.state = ServerState::Idle;
                         continue;
                     }
                     self.input = frame;
                     self.remaining = self.input.len();
-                    return Ok(None);
                 }
-                ClientRequest::Stop => {
-                    self.pending = Some(PendingRequest::Stop(client));
-                    return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
-                }
-                ClientRequest::State(op) => {
-                    self.pending = Some(PendingRequest::Pause(op, client));
-                    return Ok(Some(Input::Pause));
-                }
+                ClientRequest::Stop => self.state = ServerState::Stopping(Some(client)),
+                ClientRequest::State(op) => self.state = ServerState::Pausing(op, client),
             }
+            return;
         }
     }
 
     /// Frame the raw stream for init. While the pipe is full, and after
     /// EOF, only a disconnected client or a dead owner wakes CONTROL.
-    fn take_from_client(&mut self, buf: &mut [u8]) -> io::Result<Option<Input>> {
-        let CommandState::Running { client, reading, .. } = &mut self.command else {
-            unreachable!()
-        };
+    fn take_from_client(&mut self, buf: &mut [u8]) -> io::Result<Input> {
+        let ServerState::Running { client, reading, .. } = &mut self.state else { unreachable!() };
         if !*reading {
             if !is_readable(self.command_wait.as_raw_fd(), 0) {
-                return Ok(Some(Input::NoneYet));
+                return Ok(Input::NoneYet);
             }
-            self.cancel(true);
-            return Ok(None);
+            return Ok(self.cancel(buf));
         }
         if !is_readable(client.as_raw_fd(), 0) {
-            return Ok(Some(Input::NoneYet));
+            return Ok(Input::NoneYet);
         }
         // The kernel requests MAX_RECV. A shorter buffer must still fit
         // a header and at least one byte to distinguish a read from EOF.
@@ -243,17 +231,16 @@ impl Server {
         let (header, data) = buf.split_at_mut(HEAD);
         let most = data.len().min(MOST_STDIN);
         let Ok(n) = client.read(&mut data[..most]) else {
-            self.cancel(true);
-            return Ok(None);
+            return Ok(self.cancel(buf));
         };
         header.copy_from_slice(&head(STDIN, n));
         *reading = false;
         self.watch(libc::EPOLL_CTL_MOD)?;
-        Ok(Some(Input::Read(HEAD + n)))
+        Ok(Input::Read(HEAD + n))
     }
 
     fn watch(&self, op: i32) -> io::Result<()> {
-        let CommandState::Running { client, reading, .. } = &self.command else { return Ok(()) };
+        let ServerState::Running { client, reading, .. } = &self.state else { return Ok(()) };
         let events = if *reading { libc::EPOLLIN as u32 } else { 0 };
         let mut event = libc::epoll_event { events, u64: 0 };
         let (epoll, fd) = (self.command_wait.as_raw_fd(), client.as_raw_fd());
@@ -300,13 +287,6 @@ impl ClientRequest {
     }
 }
 
-/// A request awaiting a VM pause or exit.
-enum PendingRequest {
-    /// A stop: the client told `STOPPED` once the journal is whole.
-    Stop(UnixStream),
-    Pause(StateOp, UnixStream),
-}
-
 /// How long a server waits on each read of a client's request: the VM waits
 /// with it, so a client stopped between its connect and its message (a
 /// harness paused, a process killed by SIGSTOP) is let go after it.
@@ -329,11 +309,15 @@ pub(super) fn accept_request(
     Ok(Some((client, request)))
 }
 
-/// The command a live environment runs, if any, as its server sees it.
-/// Its client is watched for input until EOF or a queued STDIN has to
-/// wait for init, and always for hangup, which kills the command.
-enum CommandState {
+/// Only an idle server takes a request. The client stays here until its
+/// command exits, the VM pauses for a copy, or the server shuts down.
+#[derive(Default)]
+enum ServerState {
+    #[default]
     Idle,
+    Pausing(StateOp, UnixStream),
+    /// The owner exited, or a stop client is waiting for STOPPED.
+    Stopping(Option<UnixStream>),
     /// Read stdin until EOF, pausing until init acknowledges each chunk.
     /// `counter`: with `pbox exec --stat`, the guest's counters, if this
     /// host has them, read at its end.
@@ -354,12 +338,12 @@ impl HostIo for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.console) {
             (Channel::STDOUT | Channel::STDERR, _)
-                if matches!(self.command, CommandState::Running { transfer: true, .. }) => {}
+                if matches!(self.state, ServerState::Running { transfer: true, .. }) => {}
             (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
             (Channel::CONTROL, _) => match bytes.split_first_chunk::<HEAD>() {
                 Some(([STDIN, ..], _)) => {
-                    if let CommandState::Running { reading, .. } = &mut self.command {
+                    if let ServerState::Running { reading, .. } = &mut self.state {
                         *reading = true;
                         self.watch(libc::EPOLL_CTL_MOD)?;
                     }
@@ -377,39 +361,32 @@ impl HostIo for Server {
     /// CONTROL carries the next request, then stdin or cancellation.
     /// With nothing ready the guest runs on and waits (`stdin_fd`).
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        if self.remaining == 0 {
-            let next = match &self.command {
-                CommandState::Idle => self.handle_request()?,
-                _ if self.is_orphaned() => Some(Input::Read(0)),
-                CommandState::Running { .. } => self.take_from_client(buf)?,
-                CommandState::Cancelling => Some(Input::NoneYet),
-                CommandState::ClientGone => {
-                    self.cancel(true);
-                    None
-                }
-            };
-            if let Some(input) = next {
-                return Ok(input);
-            }
+        if matches!(self.state, ServerState::Idle) {
+            self.accept();
         }
-        let given = self.input.len() - self.remaining;
-        let rest = &self.input[given..];
-        let n = buf.len().min(rest.len());
-        buf[..n].copy_from_slice(&rest[..n]);
-        self.remaining -= n;
-        Ok(Input::Read(n))
+        if self.remaining != 0 {
+            return Ok(self.read_pending(buf));
+        }
+        match self.state {
+            ServerState::Idle => Ok(Input::NoneYet),
+            ServerState::Stopping(_) => Ok(Input::Read(0)),
+            ServerState::Pausing(..) => Ok(Input::Pause),
+            _ if self.is_orphaned() => Ok(Input::Read(0)),
+            ServerState::Running { .. } => self.take_from_client(buf),
+            ServerState::Cancelling => Ok(Input::NoneYet),
+            ServerState::ClientGone => Ok(self.cancel(buf)),
+        }
     }
 
-    /// What the idle wait polls: the listener's epoll (and the owner's),
-    /// or while a command runs, its client's (`command_wait`); none (ready at once) for a
-    /// SIGKILL to give.
+    /// Wait for the listener while idle, or the command client during exec.
+    /// Both waits include the owner. Other transitions are ready immediately.
     fn stdin_fd(&self) -> Option<RawFd> {
-        match &self.command {
-            CommandState::Idle => Some(self.wait.as_raw_fd()),
-            CommandState::Running { .. } | CommandState::Cancelling => {
+        match &self.state {
+            ServerState::Idle => Some(self.wait.as_raw_fd()),
+            ServerState::Running { .. } | ServerState::Cancelling => {
                 Some(self.command_wait.as_raw_fd())
             }
-            CommandState::ClientGone => None,
+            ServerState::ClientGone | ServerState::Pausing(..) | ServerState::Stopping(_) => None,
         }
     }
 
@@ -443,8 +420,8 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         if let RunOutcome::Exited(_) = crate::run(&mut vm, &mut outside)? {
             break;
         }
-        let pending = outside.host.source.pending.take();
-        let Some(PendingRequest::Pause(op, client)) = pending else {
+        let ServerState::Pausing(op, client) = std::mem::take(&mut outside.host.source.state)
+        else {
             unreachable!("a VM stops only for a pause")
         };
         // A request that fails fails alone: its client, dropped
@@ -465,9 +442,9 @@ pub fn serve(mut vm: Vm, mut outside: Outside) -> Result<Vm, Box<dyn Error>> {
         let _ = (&sent).read(&mut [0]);
     }
     let mut env = outside.finish()?;
-    let pending = env.source.pending.take();
+    let state = std::mem::take(&mut env.source.state);
     drop(env); // its socket removed: the name is free once the stop returns
-    if let Some(PendingRequest::Stop(mut stopper)) = pending {
+    if let ServerState::Stopping(Some(mut stopper)) = state {
         let _ = stopper.write_all(&message(reply::STOPPED, &[]));
     } // the stop's connection ended: it returns
     Ok(vm)
@@ -579,7 +556,10 @@ mod tests {
             taken.push(fd);
         }
         taken.pop(); // one fd left
-        assert!(matches!(server.handle_request(), Ok(None)), "the exec not given to the guest");
+        assert!(
+            matches!(server.stdin(&mut [0; 64]), Ok(Input::Read(1..))),
+            "the exec not given to the guest"
+        );
         drop(taken);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -598,7 +578,7 @@ mod tests {
         let stalled = UnixStream::connect(&path).unwrap();
         let (done, asked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let none_yet = matches!(server.handle_request(), Ok(Some(Input::NoneYet)));
+            let none_yet = matches!(server.stdin(&mut [0; 64]), Ok(Input::NoneYet));
             done.send(none_yet).unwrap();
         });
         let within = REQUEST_READ_TIMEOUT + Duration::from_secs(5);
@@ -662,7 +642,7 @@ mod tests {
         let mut client = UnixStream::connect(&path).unwrap();
         client.write_all(&head(request::EXEC, 2 * MOST_STDIN)).unwrap();
         drop(client);
-        assert!(matches!(server.handle_request(), Ok(Some(Input::NoneYet))));
+        assert!(matches!(server.stdin(&mut [0; 64]), Ok(Input::NoneYet)));
         assert!(server.input.capacity() <= HEAD + MOST_STDIN);
 
         let mut client = UnixStream::connect(path).unwrap();
