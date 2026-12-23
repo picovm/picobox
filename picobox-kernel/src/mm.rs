@@ -117,8 +117,13 @@ impl Mm {
             start_brk: self.start_brk,
             brk: self.brk,
         };
-        for vma in &self.vmas {
-            paging::share_pages(self.pml4, new.pml4, vma.start, vma.end, vma.map.is_shared());
+        // Walk adjacent mappings together when fork treats their PTEs alike.
+        let same_run =
+            |a: &Vma, b: &Vma| a.end == b.start && a.map.is_shared() == b.map.is_shared();
+        for run in self.vmas.chunk_by(same_run) {
+            let first = &run[0];
+            let end = run.last().unwrap().end;
+            paging::share_pages(self.pml4, new.pml4, first.start, end, first.map.is_shared());
         }
         paging::activate(self.pml4); // flush the TLB of the pages made read-only
         Rc::new(Unchecked::new(new))
