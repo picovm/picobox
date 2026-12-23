@@ -325,6 +325,34 @@ print(read, drain(b, lambda s: len(s.recvmsg(1 << 20)[0])))",
     drop(serving.join().unwrap());
 }
 
+/// A wait for a host socket lets the monotonic clock pass as long as the
+/// host waited, as the wall clock does: a total deadline over a slow
+/// stream (aiohttp's, curl's --max-time) comes, and the clocks stay apart
+/// by what they were.
+#[test]
+fn a_host_wait_passes_on_the_monotonic_clock() {
+    let host = host_address();
+    let server = TcpListener::bind((host, 0)).unwrap();
+    let script = format!(
+        "import socket, time
+s = socket.create_connection(('{host}', {}))
+apart = time.time() - time.monotonic()
+start = time.monotonic()
+s.recv(1)
+waited = time.monotonic() - start
+print(waited >= 0.4, abs(time.time() - time.monotonic() - apart) < 0.2)",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        conn.write_all(b"x").unwrap();
+    });
+    let got = python(&script);
+    assert_eq!(got, Outcome { output: "True True\n".into(), exit: Exit::Code(0) });
+    serving.join().unwrap();
+}
+
 /// A poll of a host socket for neither reading nor writing (events 0, an
 /// error or hangup alone) waits for what comes next, here a reset, rather
 /// than finding nothing to wait on.

@@ -303,9 +303,9 @@ impl Net {
     }
 
     /// Wait until one of the channels listed has an event it awaits, or the
-    /// timeout passes: 0, and each one's events. If nothing is ready
-    /// `GIVE_BACK_AFTER_MS` into the wait, `give_back` runs once and the
-    /// wait goes on for the time left.
+    /// timeout passes: how long it waited (0 at the timeout), and each
+    /// one's events. If nothing is ready `GIVE_BACK_AFTER_MS` into the
+    /// wait, `give_back` runs once and the wait goes on for the time left.
     fn poll(
         &self,
         timeout: u64,
@@ -396,7 +396,10 @@ impl Net {
             let edge_bit = if edge { EDGE } else { 0 };
             *word = (ready as u16 as u32 | edge_bit).to_le_bytes();
         }
-        (0, fds.len() * size_of::<u32>())
+        // How long it waited, which the guest's monotonic clock lets pass;
+        // a timeout is 0, because the guest knows it already.
+        let waited = if n == 0 { 0 } else { start.elapsed().as_nanos() as i64 };
+        (waited, fds.len() * size_of::<u32>())
     }
 }
 

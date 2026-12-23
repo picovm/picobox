@@ -219,9 +219,11 @@ fn idle_until_event(yielded: bool) -> bool {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
             inet::Waited::Ready => return false,
-            inet::Waited::TimedOut => {}
-            // Nothing is awaited, so the time passes here.
-            inet::Waited::NothingAwaited => time::jump_to(time::now() + wait),
+            // The host waited it out, or nothing is awaited, so the time
+            // passes here.
+            inet::Waited::TimedOut | inet::Waited::NothingAwaited => {
+                time::jump_to(time::now() + wait);
+            }
         }
         return true;
     }
