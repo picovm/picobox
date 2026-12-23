@@ -9,7 +9,7 @@ use picobox_abi::control::{EMPTY_STDIN, FileHeader, Format, GET, MOST_STDIN, PUT
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -135,25 +135,24 @@ impl Env {
         format: Format,
         send: impl FnOnce(&mut BufWriter<&UnixStream>) -> io::Result<()>,
     ) -> Result<u64, Box<dyn Error>> {
-        let (mut replies, request) = self.file_request(args, PUT | format as u8)?;
+        let (mut input, request) = self.file_request(args, PUT | format as u8)?;
         // A PUT produces no output until completion or failure.
         let sent = {
-            let mut out = BufWriter::with_capacity(MOST_STDIN, &replies.s);
+            let mut out = BufWriter::with_capacity(MOST_STDIN, &input.replies.s);
             out.write_all(&request)?;
             send(&mut out).and_then(|()| out.flush())
         };
-        let _ = replies.s.shutdown(std::net::Shutdown::Write);
-        let mut err = Vec::new();
-        while replies.stdout(&mut err)?.is_some() {}
+        let _ = input.replies.s.shutdown(std::net::Shutdown::Write);
+        io::copy(&mut input, &mut io::sink())?;
         if let Err(e) = sent
             && !matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
         {
             return Err(e.into());
         }
-        let ran = replies.exit.take().unwrap();
+        let ran = input.replies.exit.take().unwrap();
         match ran {
             Exited { code: 0, index, .. } => Ok(index),
-            Exited { code, .. } => Err(failed("put", code, &err)),
+            Exited { code, .. } => Err(failed("put", code, &input.err)),
         }
     }
 
@@ -161,15 +160,14 @@ impl Env {
         &self,
         args: &[&str],
         format: Format,
-        read: impl FnOnce(&mut Input) -> Result<T, Box<dyn Error>>,
+        read: impl FnOnce(&mut FileReply) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        let (mut replies, request) = self.file_request(args, GET | EMPTY_STDIN | format as u8)?;
-        replies.s.write_all(&request)?;
-        let mut input = Input { replies, chunk: io::Cursor::default(), err: Vec::new() };
+        let (mut input, request) = self.file_request(args, GET | EMPTY_STDIN | format as u8)?;
+        input.replies.s.write_all(&request)?;
         let result = read(&mut input);
         // A tar reader can stop before the last padding. Still wait for exit.
         if result.is_ok() {
-            while input.replies.stdout(&mut input.err)?.is_some() {}
+            io::copy(&mut input, &mut io::sink())?;
         }
         if let Some(Exited { code, .. }) = input.replies.exit
             && code != 0
@@ -179,26 +177,32 @@ impl Env {
         result
     }
 
-    fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(Replies, Vec<u8>)> {
+    fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(FileReply, Vec<u8>)> {
         let argv = args.iter().map(|s| s.to_string()).collect();
         let command = Exec { argv, ..Exec::default() };
-        self.request(&command, flags)
+        let (replies, request) = self.request(&command, flags)?;
+        Ok((FileReply { replies, remaining: 0, err: Vec::new() }, request))
     }
 }
 
-struct Input {
+struct FileReply {
     replies: Replies,
-    chunk: io::Cursor<Vec<u8>>,
+    remaining: usize,
     err: Vec<u8>,
 }
 
-impl Read for Input {
+impl Read for FileReply {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while self.chunk.fill_buf()?.is_empty() {
-            let Some(bytes) = self.replies.stdout(&mut self.err)? else { return Ok(0) };
-            self.chunk = io::Cursor::new(bytes);
+        if buf.is_empty() {
+            return Ok(0);
         }
-        self.chunk.read(buf)
+        while self.remaining == 0 && self.replies.exit.is_none() {
+            self.remaining = self.replies.read_reply(&mut self.err)?.unwrap_or_default();
+        }
+        let n = self.remaining.min(buf.len());
+        self.replies.s.read_exact(&mut buf[..n])?;
+        self.remaining -= n;
+        Ok(n)
     }
 }
 
@@ -485,11 +489,29 @@ fn place(base: &Path, name: &Path) -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
-/// `unpack` of fixtures, tars as `get <path>` writes them.
 #[cfg(test)]
 mod tests {
     use super::*;
     use tar::EntryType::{Char, Directory, Fifo, Link, Regular, Symlink};
+
+    #[test]
+    fn partial_file_frame_is_not_eof() {
+        use crate::protocol::{message, reply};
+        let (s, mut server) = UnixStream::pair().unwrap();
+        let mut input = FileReply { replies: Replies::new(s), remaining: 0, err: Vec::new() };
+        for data in [b"ab".as_slice(), b"", b"c"] {
+            server.write_all(&message(reply::STDOUT, data)).unwrap();
+        }
+        let short = message(reply::STDOUT, b"de");
+        server.write_all(&short[..short.len() - 1]).unwrap();
+        drop(server);
+        for byte in b"abcd" {
+            let mut buf = [0];
+            input.read_exact(&mut buf).unwrap();
+            assert_eq!(buf[0], *byte);
+        }
+        assert_eq!(input.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     /// A tar of `entries`: a name (as given, `..` and a root too, which
     /// `append` refuses), its kind, and its data (a file's bytes, a link's

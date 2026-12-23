@@ -162,7 +162,7 @@ pub fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
 /// anything is taken for it.
 const MOST_PAYLOAD: usize = 4 << 20;
 
-fn read_head(from: &mut impl Read) -> io::Result<[u8; HEAD]> {
+pub(crate) fn read_head(from: &mut impl Read) -> io::Result<[u8; HEAD]> {
     let mut head = [0u8; HEAD];
     from.read_exact(&mut head)?;
     let len = payload_len(&head);

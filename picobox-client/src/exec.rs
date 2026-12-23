@@ -1,8 +1,8 @@
 //! Command execution on an environment's socket.
 
-use crate::protocol::{self, Exited, read_message, reply};
+use crate::protocol::{self, Exited, reply};
 use crate::{Check, Env, Exec, Source, Waiting};
-use picobox_abi::control::{EMPTY_STDIN, MOST_STDIN, TERMINAL};
+use picobox_abi::control::{EMPTY_STDIN, MOST_STDIN, TERMINAL, payload_len};
 use std::io::{self, IoSlice, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -89,8 +89,8 @@ impl Env {
                 }
             }
             if ready & !libc::POLLOUT != 0 {
-                if let Some(bytes) = replies.frame(err)? {
-                    out.write_all(&bytes)?;
+                if let Some(len) = replies.read_reply(err)? {
+                    out.write_all(replies.read_payload(len)?)?;
                     out.flush()?;
                 }
                 if let Some(exit) = replies.exit.take() {
@@ -106,13 +106,14 @@ impl Env {
     pub(super) fn request(&self, command: &Exec, flags: u8) -> io::Result<(Replies, Vec<u8>)> {
         command.validate()?;
         let s = self.socket().connect()?;
-        Ok((Replies { s, exit: None }, command.message(flags)))
+        Ok((Replies::new(s), command.message(flags)))
     }
 }
 
 pub(crate) struct Replies {
     pub(crate) s: UnixStream,
     pub exit: Option<Exited>,
+    buf: Vec<u8>,
 }
 
 // Hang up even while a stream reader still owns a copy of the socket.
@@ -123,30 +124,35 @@ impl Drop for Replies {
 }
 
 impl Replies {
-    pub fn stdout(&mut self, err: &mut dyn Write) -> io::Result<Option<Vec<u8>>> {
-        while self.exit.is_none() {
-            if let Some(bytes) = self.frame(err)? {
-                return Ok(Some(bytes));
-            }
-        }
-        Ok(None)
+    pub(crate) fn new(s: UnixStream) -> Self {
+        Self { s, exit: None, buf: Vec::new() }
     }
 
-    fn frame(&mut self, err: &mut dyn Write) -> io::Result<Option<Vec<u8>>> {
+    fn read_payload(&mut self, len: usize) -> io::Result<&[u8]> {
+        self.buf.resize(len, 0);
+        self.s.read_exact(&mut self.buf)?;
+        Ok(&self.buf)
+    }
+
+    /// Leave stdout on the socket so a file reader can supply its own buffer.
+    pub(crate) fn read_reply(&mut self, err: &mut dyn Write) -> io::Result<Option<usize>> {
         let ended = || io::Error::new(io::ErrorKind::UnexpectedEof, "the command ended unfinished");
-        let (kind, payload) = read_message(&mut self.s).map_err(|_| ended())?;
-        match kind {
+        let head = protocol::read_head(&mut self.s).map_err(|_| ended())?;
+        let len = payload_len(&head);
+        match head[0] {
             reply::EXITED => {
-                self.exit = Some(protocol::read_exited(&payload).ok_or_else(ended)?);
+                self.exit = Some(protocol::read_exited(self.read_payload(len)?).ok_or_else(ended)?);
             }
             reply::FROZEN => {
-                return Err(io::Error::other(String::from_utf8_lossy(&payload).into_owned()));
+                return Err(io::Error::other(
+                    String::from_utf8_lossy(self.read_payload(len)?).into_owned(),
+                ));
             }
             reply::STDERR => {
-                err.write_all(&payload)?;
+                err.write_all(self.read_payload(len)?)?;
                 err.flush()?;
             }
-            _ => return Ok(Some(payload)),
+            _ => return Ok(Some(len)),
         }
         Ok(None)
     }

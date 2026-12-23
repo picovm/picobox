@@ -248,6 +248,10 @@ errno (little-endian `u32`) followed by the failing path. The client
 formats the diagnostic. The child can be killed and
 reaped like other commands. Replay repeats the request without printing
 its private response to the terminal.
+The client reads file data from the socket into the caller’s buffer.
+It tracks the bytes left in the current frame and drains any final tar
+padding before checking the exit status. Commands reuse one buffer for
+stdout and stderr and poll between frames.
 
 Each ordinary command runs as a `vfork`'d child in its own session and process group:
 
