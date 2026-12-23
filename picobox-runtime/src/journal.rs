@@ -16,7 +16,7 @@
 use picobox_abi::*;
 use std::error::Error;
 use std::fs;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// What a journal ran: enough, with the image, to run it again.
@@ -61,25 +61,26 @@ impl Header {
     }
 
     /// Image and boot block, with the console off for replay.
-    pub(crate) fn boot_frame(&self) -> Vec<u8> {
-        framed(&[&[BOOT, self.publish as u8], self.image.as_bytes(), &[0], &self.boot].concat())
+    pub(crate) fn write_boot(&self, out: &mut impl Write) -> io::Result<u64> {
+        let tag = [BOOT, self.publish as u8];
+        write_header(out, [&tag, self.image.as_bytes(), &[0], &self.boot])
     }
 }
 
 impl Prefix {
     /// A branch or checkpoint names its parent by filename so the
     /// directory can move as a whole.
-    pub(crate) fn branch_frame(&self, index: u64) -> Vec<u8> {
-        let name = Path::new(&self.name).file_name().unwrap();
-        let end = self.end.to_le_bytes();
-        framed(&[&[BRANCH], &end[..], &index.to_le_bytes(), name.as_encoded_bytes()].concat())
+    pub(crate) fn write_branch(&self, out: &mut impl Write, index: u64) -> io::Result<u64> {
+        let name = Path::new(&self.name).file_name().unwrap().as_encoded_bytes();
+        write_header(out, [&[BRANCH], &self.end.to_le_bytes(), &index.to_le_bytes(), name])
     }
 }
 
-/// `bytes` framed as a journal's events are (its header too):
-/// their length (u32), then them (read back by `field`).
-fn framed(bytes: &[u8]) -> Vec<u8> {
-    [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
+fn write_header(out: &mut impl Write, fields: [&[u8]; 4]) -> io::Result<u64> {
+    let len = fields.iter().map(|field| field.len()).sum::<usize>();
+    let [a, b, c, d] = fields;
+    crate::write_parts(out, [&(len as u32).to_le_bytes(), a, b, c, d])?;
+    Ok((size_of::<u32>() + len) as u64)
 }
 
 /// Read the boot header and leave a buffered stream of its events.
@@ -364,6 +365,16 @@ mod tests {
         }
     }
 
+    fn boot_frame() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        header().write_boot(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn framed(bytes: &[u8]) -> Vec<u8> {
+        [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
+    }
+
     fn header() -> Header {
         with_args(vec!["sh".into()])
     }
@@ -424,9 +435,8 @@ mod tests {
     /// Any console byte reads (a replay writes its console as it asks).
     #[test]
     fn a_header_of_any_console_reads() {
-        let frame = header().boot_frame();
-        let boot = frame.len() - header().boot.len();
-        let mut console = frame.clone();
+        let mut console = boot_frame();
+        let boot = console.len() - header().boot.len();
         let console_at = size_of::<u64>(); // after the clock
         console[boot + console_at] = 2;
         assert_eq!(parse(&console).unwrap().0, header());
@@ -591,7 +601,7 @@ mod tests {
     fn indexed_read_crosses_a_split_length() {
         let dir = scratch("split");
         let path = dir.join("journal");
-        let mut bytes = header().boot_frame();
+        let mut bytes = boot_frame();
         // Two bytes of the next length fall in each read.
         let len = (64 << 10) - bytes.len() - 4 - 2;
         bytes.extend(framed(&vec![0; len]));
@@ -633,8 +643,9 @@ mod tests {
         let end = branch(&mut rec, &a, 1);
         take_input(&mut rec);
         let file = fs::read(&a).unwrap();
-        let parent = Prefix { name: "p".into(), end };
-        assert!(file.starts_with(&parent.branch_frame(1)));
+        let frame = read_field(&mut file.as_slice()).unwrap();
+        let cut = parent(&frame).unwrap().unwrap();
+        assert_eq!((cut.journal.name.as_str(), cut.journal.end, cut.index), ("p", end, 1));
         let boot = header().boot;
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
         copy.extend(own(&a));
@@ -651,11 +662,11 @@ mod tests {
         assert_eq!(chained, copy);
         assert_eq!(events(&own(&b)).count(), 1);
         // Flattening keeps the boot header and needs no parent after the move.
-        assert!(chained.starts_with(&header().boot_frame()));
+        let boot = boot_frame();
+        assert!(chained.starts_with(&boot));
         let (found, rest) = parse(&chained).unwrap();
         assert_eq!(found, header());
         assert_eq!(events(rest).count(), 3);
-        let boot = header().boot_frame();
         assert_eq!(prefix(&b, 0, 0..0), boot);
         assert_eq!(prefix(&b, 0, 0..1), chained[..end as usize]);
         let second = own(&moved.join("p.a"));
@@ -671,7 +682,7 @@ mod tests {
         // Rewinding b into the root skips both intervening tails.
         let early = Prefix { name: name(&b), end };
         let child = moved.join("p.c");
-        fs::write(&child, early.branch_frame(1)).unwrap();
+        early.write_branch(&mut File::create(&child).unwrap(), 1).unwrap();
         assert_eq!(read(&child).unwrap(), chained[..end as usize]);
         let flat = moved.join("flat");
         fs::write(&flat, &chained).unwrap();
@@ -709,7 +720,7 @@ mod tests {
     #[test]
     fn an_accept_on_another_channel_is_caught() {
         let journal = [
-            header().boot_frame(),
+            boot_frame(),
             response(LISTEN, 5, 0, 0, b""),
             response(ACCEPT, 5, 7, 1, &[0; SOCKADDR_IN6_SIZE]),
         ]
@@ -737,7 +748,7 @@ mod tests {
     fn a_journal_shows() {
         let s = 1_000_000_000;
         let journal = [
-            header().boot_frame(),
+            boot_frame(),
             response(RECV, CONTROL, 3, s, b"ls\n"),
             response(POLL, 0, 0, 2 * s, &[1, 0, 0, 0]),
         ]
@@ -809,7 +820,7 @@ mod tests {
     /// for a POLL awaiting another count of channels, is caught.
     #[test]
     fn a_timeout_replayed_for_another_call_is_caught() {
-        let journal = [header().boot_frame(), framed(&1u32.to_le_bytes())].concat();
+        let journal = [boot_frame(), framed(&1u32.to_le_bytes())].concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, 64).unwrap_err();
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";

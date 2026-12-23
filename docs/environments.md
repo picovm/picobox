@@ -196,9 +196,11 @@ Init starts with three VM channel sockets pre-opened:
 - `fd 2`: `stderr`
 
 `CONTROL` carries **the exec protocol** (the third of
-[design.md](design.md)'s three interfaces) bidirectionally, framed as a type
-byte, a little-endian `u32` length, and a payload (`picobox-abi`'s `control`
-module, which init and the host both use).
+[design.md](design.md)'s three interfaces). Requests to init are a byte
+stream framed with a type byte and a little-endian `u32` payload length.
+Init replies with a type byte and payload in one write. Each reply fits
+one `SEND` hypercall (at most 64 KiB against a 256 KiB limit), so the
+hypercall supplies the length.
 
 ### Startup
 
@@ -290,7 +292,7 @@ immediately, terminating the VM like `docker kill`.
 Clients talk to an environment or snapshot over its Unix stream socket at
 `run/<name>.sock` in the data directory.
 This socket speaks **the VM API**—the second of [design.md](design.md)'s three
-interfaces—using the same length-prefixed framing as init (`picobox-client/src/protocol.rs`).
+interfaces—using the same length-prefixed framing as requests to init (`picobox-client/src/protocol.rs`).
 A message type's letter means one thing in both: `x` is EXEC and `e` EXITED in
 either protocol. Both use `o` and `r` for output.
 

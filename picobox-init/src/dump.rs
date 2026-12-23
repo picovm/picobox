@@ -19,7 +19,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{Format, HEAD, STDERR, STDOUT, head};
+use picobox_abi::control::{Format, STDERR, STDOUT};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -435,16 +435,20 @@ fn order(a: &[u8], b: &[u8]) -> Ordering {
     path(a).cmp(path(b)).then(kind(a).cmp(&kind(b)))
 }
 
-/// A single CONTROL frame.
+// One write must fit one SEND, which supplies the reply length.
+const REPLY_SIZE: usize = 64 << 10;
+const _: () = assert!(REPLY_SIZE <= picobox_abi::MAX_SEND);
+
 struct Out {
-    kind: u8,
-    bytes: [u8; 1 << 16],
+    bytes: [u8; REPLY_SIZE],
     used: usize,
 }
 
 impl Out {
     fn new(kind: u8) -> Self {
-        Self { kind, bytes: [0; 1 << 16], used: HEAD }
+        let mut bytes = [0; REPLY_SIZE];
+        bytes[0] = kind;
+        Self { bytes, used: 1 }
     }
 
     fn put(&mut self, mut bytes: &[u8]) {
@@ -460,11 +464,10 @@ impl Out {
     }
 
     fn flush(&mut self) {
-        self.bytes[..HEAD].copy_from_slice(&head(self.kind, self.used - HEAD));
         if write_all(REPLY, &self.bytes[..self.used]).is_err() {
             exit(1)
         }
-        self.used = HEAD;
+        self.used = 1;
     }
 }
 

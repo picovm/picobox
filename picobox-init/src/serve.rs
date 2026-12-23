@@ -324,7 +324,7 @@ fn feed(child: &mut Child, chunk: &[u8]) {
         end_input(child);
     }
     if child.feeding.is_empty() {
-        let _ = write_all(CONTROL, &head(STDIN, 0));
+        let _ = write_all(CONTROL, &[STDIN]);
     }
 }
 
@@ -360,10 +360,8 @@ fn drop_bytes(mut len: usize) {
 /// The command's end, `code`, on CONTROL; no command running, so that a
 /// start refused returns it.
 fn exited(code: u32) -> Option<Child> {
-    let mut message = [0u8; HEAD + 4];
-    message[..HEAD].copy_from_slice(&head(EXITED, 4));
-    message[HEAD..].copy_from_slice(&code.to_le_bytes());
-    let _ = write_all(CONTROL, &message);
+    let [a, b, c, d] = code.to_le_bytes();
+    let _ = write_all(CONTROL, &[EXITED, a, b, c, d]);
     None
 }
 

@@ -162,7 +162,7 @@ fn an_exit_code_cannot_be_forged() {
     let read =
         format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
     assert_eq!(run(env, "", &["sh", "-c", &read]).1, 6);
-    let event = r"printf 'e\004\000\000\000\000\000\000\000' > /proc/1/fd/0 || exit 7; exit 8";
+    let event = r"printf 'e\000\000\000\000' > /proc/1/fd/0 || exit 7; exit 8";
     assert_eq!(run(env, "", &["sh", "-c", event]).1, 7);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();

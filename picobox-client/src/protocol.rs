@@ -1,10 +1,10 @@
 //! Host interfaces shared by the client, launcher and runtime. The launcher
-//! reads one JSON request. Live servers use the same message framing as
-//! init (picobox-abi's `control`), with a type byte and a u32 payload length.
+//! reads one JSON request. API socket frames and requests to
+//! init share a type byte and a u32 payload length (picobox-abi's `control`).
 
 use picobox_abi::control::{self, HEAD, head, payload_len};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read};
+use std::io::{self, IoSlice, Read, Write};
 use std::path::PathBuf;
 
 /// Settings for an environment. Only init runs until the first exec.
@@ -117,15 +117,38 @@ pub struct Exited {
     pub counts: Option<Counts>,
 }
 
-/// `EXITED`'s payload: `code`, init's (an i32, the guest's bytes), the
-/// index, then the counts as JSON if the command was counted (nothing if
-/// not).
-pub fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8> {
-    let counts = counts.map_or_default(|c| serde_json::to_vec(&c).unwrap());
-    [code, &index.to_le_bytes(), &counts].concat()
+/// Write a frame without copying its parts into a contiguous allocation.
+pub fn write_parts<const N: usize>(out: &mut impl Write, buffers: [&[u8]; N]) -> io::Result<()> {
+    let mut slices = buffers.map(IoSlice::new);
+    let mut parts = &mut slices[..];
+    while !parts.is_empty() {
+        let written = match out.write_vectored(parts) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            written => written?,
+        };
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        IoSlice::advance_slices(&mut parts, written);
+    }
+    Ok(())
 }
 
-/// An `EXITED`'s payload (`exited`) read back; None if it is cut short.
+/// Write the complete EXITED frame with init's exit code, the journal
+/// index and, for a counted command, the counts as JSON.
+pub fn write_exited(
+    out: &mut impl Write,
+    code: &[u8],
+    index: u64,
+    counts: Option<Counts>,
+) -> io::Result<()> {
+    let counts = counts.map_or_default(|c| serde_json::to_vec(&c).unwrap());
+    let index = index.to_le_bytes();
+    let header = head(reply::EXITED, code.len() + index.len() + counts.len());
+    write_parts(out, [&header, code, &index, &counts])
+}
+
+/// An `EXITED`'s payload (`write_exited`) read back; None if it is cut short.
 pub fn read_exited(payload: &[u8]) -> Option<Exited> {
     let (code, rest) = payload.split_first_chunk()?;
     let (index, rest) = rest.split_first_chunk()?;
@@ -199,7 +222,7 @@ pub mod request {
 }
 
 /// The server's replies' types: a command's output as it comes, `STDOUT`
-/// or `STDERR`, then `EXITED` (`exited`); a stop's, `TAKEN` once the
+/// or `STDERR`, then `EXITED` (`write_exited`); a stop's, `TAKEN` once the
 /// server has taken it, `STOPPED` once it has ended, its journal whole; a
 /// branch's, a snapshot's, or a checkpoint's, from each child that makes
 /// one, `MADE` and its name (a checkpoint's path) once it is there, whole,
@@ -222,7 +245,13 @@ mod tests {
     /// short, or with bytes after its counts, is none.
     #[test]
     fn exited_reads_back() {
-        let code = 3i32.to_le_bytes();
+        let exited = |counts| {
+            let mut bytes = Vec::new();
+            write_exited(&mut bytes, &3i32.to_le_bytes(), 7, counts).unwrap();
+            let (kind, payload) = read_message(&mut bytes.as_slice()).unwrap();
+            assert_eq!(kind, reply::EXITED);
+            payload
+        };
         let counts = |instructions, branches| Some(Counts { instructions, branches });
         let all = [
             None,
@@ -232,13 +261,13 @@ mod tests {
             counts(Count::Multiplexed, Count::Multiplexed),
         ];
         for counts in all {
-            let payload = exited(&code, 7, counts);
+            let payload = exited(counts);
             assert_eq!(read_exited(&payload), Some(Exited { code: 3, index: 7, counts }));
         }
-        let counted = exited(&code, 7, counts(Count::Counted(5), Count::Counted(2)));
+        let counted = exited(counts(Count::Counted(5), Count::Counted(2)));
         assert_eq!(read_exited(&counted[..counted.len() - 1]), None);
         assert_eq!(read_exited(&counted[..11]), None);
-        let unknown = [&exited(&code, 7, None)[..], &[3]].concat();
+        let unknown = [&exited(None)[..], &[3]].concat();
         assert_eq!(read_exited(&unknown), None);
     }
 

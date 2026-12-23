@@ -10,7 +10,7 @@ use crate::record::Recorder;
 use crate::write_parts;
 use picobox_abi::Channel;
 use picobox_abi::control::{
-    CANCEL, EMPTY_STDIN, GET, HEAD, MOST_STDIN, PUT, STDERR, STDIN, STDOUT, head,
+    CANCEL, EMPTY_STDIN, EXITED, GET, HEAD, MOST_STDIN, PUT, STDERR, STDIN, STDOUT, head,
 };
 use picobox_client::protocol::{self, is_readable, message, read_frame, reply, request};
 use picobox_vmm::{RunOutcome, Vm};
@@ -144,7 +144,7 @@ impl Server {
     /// The command's end (init's EXITED message, its i32 code), after its
     /// output: its client's answer ends. What the guest hasn't read of
     /// CONTROL is dropped.
-    fn exited(&mut self, exited: &[u8]) {
+    fn exited(&mut self, code: &[u8]) {
         // Keep small buffers across commands. Release a large EXEC after use.
         self.remaining = 0;
         if self.input.capacity() > HEAD + MOST_STDIN {
@@ -158,12 +158,9 @@ impl Server {
             }
         }
         let command = std::mem::take(&mut self.state);
-        let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
         if let ServerState::Running { mut client, counter, .. } = command {
             let counts = counter.map(|counter| counts::read(&counter));
-            let reply = protocol::exited(code, self.index, counts);
-            let header = head(reply::EXITED, reply.len());
-            let _ = write_parts(&mut client, [&header, &reply]);
+            let _ = protocol::write_exited(&mut client, code, self.index, counts);
         }
     }
 
@@ -341,16 +338,16 @@ impl HostIo for Server {
                 if matches!(self.state, ServerState::Running { transfer: true, .. }) => {}
             (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
-            (Channel::CONTROL, _) => match bytes.split_first_chunk::<HEAD>() {
-                Some(([STDIN, ..], _)) => {
+            (Channel::CONTROL, _) => match bytes {
+                [STDIN] => {
                     if let ServerState::Running { reading, .. } = &mut self.state {
                         *reading = true;
                         self.watch(libc::EPOLL_CTL_MOD)?;
                     }
                 }
-                // Use the actual length, never a guest-supplied size on the client socket.
-                Some(([kind @ (STDOUT | STDERR), ..], data)) => self.send(*kind, data),
-                _ => self.exited(bytes),
+                [kind @ (STDOUT | STDERR), data @ ..] => self.send(*kind, data),
+                [EXITED, code @ ..] if code.len() == 4 => self.exited(code),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
             },
             (_, Some(console)) => console.write_all(bytes)?,
             (_, None) => {}
@@ -528,7 +525,6 @@ unsafe fn bare_syscall(number: libc::c_long, a: usize, b: usize, c: usize) -> is
 #[cfg(test)]
 mod tests {
     use super::*;
-    use picobox_abi::control::EXITED;
     use std::fs;
 
     /// An exec requested with one fd left, the accept's, runs: its watch takes
@@ -627,7 +623,7 @@ mod tests {
             assert!(matches!(server.stdin(&mut [0; 64]), Ok(Input::NoneYet)));
             let waits_on = server.stdin_fd().expect("the command's end awaited");
             assert!(!is_readable(waits_on, 0));
-            let exited = [&[EXITED; HEAD][..], &137i32.to_le_bytes()].concat();
+            let exited = [&[EXITED][..], &137i32.to_le_bytes()].concat();
             server.output(Channel::CONTROL, &exited).unwrap();
         }
         drop(server);

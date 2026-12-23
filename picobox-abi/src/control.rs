@@ -1,8 +1,7 @@
-//! The exec protocol between the host and our init (picobox-init's
-//! main.rs and serve.rs): messages, each its type (a byte), its payload's
-//! length (a u32), and the payload; numbers little-endian. CONTROL
-//! (channel 0, init's fd 0) brings the host's (EXEC, STDIN, CANCEL) and
-//! takes init's (STDIN, STDOUT, STDERR, EXITED).
+//! CONTROL (channel 0, init's fd 0). The host sends EXEC, STDIN and
+//! CANCEL as a type byte, a little-endian u32 length and a payload.
+//! Each reply (STDIN, STDOUT, STDERR or EXITED) fits one SEND, so
+//! init writes only its type byte and payload.
 
 use alloc::vec::Vec;
 

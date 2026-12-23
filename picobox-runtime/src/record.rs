@@ -25,7 +25,7 @@ pub(crate) struct Recording<W> {
 
 impl<W: Write> Recording<W> {
     pub(crate) fn branch(mut out: W, name: String, parent: Prefix, index: u64) -> io::Result<Self> {
-        out.write_all(&parent.branch_frame(index))?;
+        parent.write_branch(&mut out, index)?;
         let prefix = Prefix { name, end: parent.end };
         Ok(Self { out, prefix: Some(prefix) })
     }
@@ -34,9 +34,8 @@ impl<W: Write> Recording<W> {
 impl<H: Responder, W: Write> Recorder<H, W> {
     /// Record to a writer, optionally naming its journal for future branches.
     pub fn new(host: H, mut out: W, header: Header, name: Option<String>) -> io::Result<Self> {
-        let boot = header.boot_frame();
-        out.write_all(&boot)?;
-        let prefix = name.map(|name| Prefix { name, end: boot.len() as u64 });
+        let end = header.write_boot(&mut out)?;
+        let prefix = name.map(|name| Prefix { name, end });
         Ok(Self { host, header, recording: Some(Recording { out, prefix }) })
     }
 

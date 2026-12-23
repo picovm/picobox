@@ -1,8 +1,8 @@
 //! Checkpoints: a recorded environment's snapshot (`picobox_vmm::VmState`)
 //! as a file, written in one pass, to take a VM to another machine. In
 //! order:
-//! - the journal prefix and event index (`Prefix::branch_frame`) and its
-//!   boot header (`Header::boot_frame`). Even a branch includes the image
+//! - the journal prefix and event index (`Prefix::write_branch`) and its
+//!   boot header (`Header::write_boot`). Even a branch includes the image
 //!   digest and boot block so restore needs no journal reads.
 //! - the vCPU's state (`Cpu`'s bytes) and the count of extents of guest
 //!   memory (a u64),
@@ -44,8 +44,8 @@ pub(crate) fn write(
     let memory = snapshot.memory.guest_bytes();
     let extents = extents(&snapshot.memory)?;
     let mut out = io::BufWriter::new(out);
-    out.write_all(&journal.branch_frame(at))?;
-    out.write_all(&header.boot_frame())?;
+    journal.write_branch(&mut out, at)?;
+    header.write_boot(&mut out)?;
     out.write_all(snapshot.cpu.as_bytes())?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;
     for extent in &extents {
