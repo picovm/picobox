@@ -229,17 +229,6 @@ pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32)
     });
 }
 
-/// Include PROT_NONE entries. Immutable frames need no release.
-pub fn discard_stale(pml4: u64, start: u64, end: u64, backing: impl Fn(u64) -> Option<u64>) {
-    walk(pml4, TOP, 0, start, end, &mut |addr, e| {
-        let frame = e.get() & ADDR_MASK;
-        if crate::frame::is_immutable(frame) && backing(addr) != Some(frame) {
-            e.set(0);
-            flush(addr);
-        }
-    });
-}
-
 /// Drop all pages in the active space in [start, end).
 pub fn unmap(pml4: u64, start: u64, end: u64) {
     update_range(pml4, start, end, |_, e| crate::frame::release(e.take() & ADDR_MASK));

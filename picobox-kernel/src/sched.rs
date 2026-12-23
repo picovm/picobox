@@ -264,12 +264,10 @@ fn switch(regs: &mut Regs, next: usize) {
     }
     let old = page_table(me);
     let t = &mut tasks.threads[next];
-    let new = t.process.get().mm();
-    if old != Some(new.pml4) {
-        paging::activate(new.pml4);
+    let new = page_table(t).unwrap();
+    if old != Some(new) {
+        paging::activate(new);
     }
-    // Resolve stale aliases before set_child_tid or signal delivery.
-    new.refresh();
     // `next` is current from here, so a fault while writing its memory is
     // in its space.
     let left = mem::replace(&mut tasks.current, next);

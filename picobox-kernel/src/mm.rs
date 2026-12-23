@@ -6,7 +6,6 @@
 //! grows down from below the stack. Syscalls reach the program's memory
 //! through uaccess.rs.
 
-use crate::OneCpu;
 use crate::frame;
 use crate::frame::Init;
 use crate::fs::{Body, ImageExtent, VnodeRef, new_owned, new_vnode};
@@ -14,7 +13,6 @@ use crate::task::process;
 use crate::{Result, Unchecked, paging, uaccess};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::Cell;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -55,7 +53,7 @@ pub enum Map {
     /// vnode. The mapping keeps these even if the file changes later,
     /// unlike Linux's. With no `extent`, a fault goes through the vnode.
     Private { vnode: VnodeRef, offset: u64, extent: Option<ImageExtent> },
-    /// MAP_SHARED follows the file, including pages still in the image.
+    /// MAP_SHARED maps the file's RAM frames.
     /// `may_write` is false for a file open only to read, so the mapping
     /// can't be made writable (EACCES).
     Shared { vnode: VnodeRef, offset: u64, may_write: bool },
@@ -85,25 +83,8 @@ pub struct Mm {
     pub(crate) argv: Rc<Vec<u8>>,
     /// Sorted, non-overlapping.
     pub(crate) vmas: Vec<Vma>,
-    generation: u64,
     start_brk: u64,
     brk: u64,
-}
-
-static GENERATION: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
-// Bound the file offsets changed since the last safe point. The backing
-// check below filters unrelated files and unchanged pages within the span.
-static CHANGED: OneCpu<Cell<Option<(u64, u64)>>> = OneCpu(Cell::new(None));
-
-pub fn backing_changed(start: u64, end: u64) {
-    let (lo, hi) = CHANGED.get().unwrap_or((start, end));
-    CHANGED.set(Some((lo.min(start), hi.max(end))));
-}
-
-pub fn synchronize() {
-    if CHANGED.get().is_some() {
-        process().mm().refresh();
-    }
 }
 
 impl Drop for Mm {
@@ -119,64 +100,17 @@ impl Drop for Mm {
 pub fn replace_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<u8>>) {
     let stack = Vma { start: MMAP_TOP, end: STACK_TOP, prot: RW, map: Map::Anon };
     let pml4 = paging::new_page_table();
-    let new = Mm {
-        generation: GENERATION.get(),
-        pml4,
-        exe,
-        argv,
-        vmas: vec![stack],
-        start_brk: 0,
-        brk: 0,
-    };
+    let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     paging::activate(new.pml4);
     *process().mm_slot() = Some(Rc::new(Unchecked::new(new)));
 }
 
 impl Mm {
-    /// No live uaccess borrows here. Inactive spaces may retain immutable
-    /// frames, but recheck their live file mappings before running again.
-    pub fn refresh(&mut self) {
-        let behind = self.generation != GENERATION.get();
-        let changed = CHANGED.take();
-        if changed.is_some() {
-            GENERATION.update(|n| n.wrapping_add(1));
-        } else if !behind {
-            return;
-        }
-        self.generation = GENERATION.get();
-        for vma in &self.vmas {
-            let (Map::Shared { vnode, offset, .. } | Map::Private { vnode, offset, extent: None }) =
-                &vma.map
-            else {
-                continue;
-            };
-            let offset = *offset;
-            let (mut start, mut end) = (vma.start, vma.end);
-            if !behind && let Some((lo, hi)) = changed {
-                let limit = offset + (end - start);
-                if hi <= offset || lo >= limit {
-                    continue;
-                }
-                end -= limit.saturating_sub(hi);
-                start += lo.saturating_sub(offset);
-            }
-            let file = vnode.borrow();
-            paging::discard_stale(self.pml4, start, end, |addr| {
-                let at = offset + addr - vma.start;
-                if at >= file.stat.size && vma.map.is_shared() {
-                    return None;
-                }
-                Some(file.file().mapped_frame(at / PAGE_SIZE))
-            });
-        }
-    }
-
     /// A copy of the current space, for fork: both share its pages, read-only,
     /// until one of them writes; a shared mapping's stay writable in both.
     pub fn fork(&self) -> Rc<Unchecked<Mm>> {
         let new = Mm {
             pml4: paging::new_page_table(),
-            generation: self.generation,
             exe: self.exe.clone(),
             argv: self.argv.clone(),
             vmas: self.vmas.clone(),
@@ -488,10 +422,10 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
     end.filter(|&e| addr.is_multiple_of(PAGE_SIZE) && e <= TASK_SIZE_MAX).ok_or(EINVAL)
 }
 
-/// Shared RAM can be written in place. Private writes require sole ownership.
+/// Keep the first shared write trapped until the vnode records the change.
 fn page_prot(vma: &Vma, frame: u64) -> u32 {
     let read_only = match &vma.map {
-        Map::Shared { .. } => frame::is_immutable(frame),
+        Map::Shared { vnode, .. } => vnode.borrow().file().is_pristine,
         _ => frame::has_other_holders(frame),
     };
     if read_only { vma.prot & !PROT_WRITE } else { vma.prot }
@@ -650,64 +584,74 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     }
     let leaf = paging::leaf_table(mm.pml4, page).ok_or(Fault::OutOfMemory)?;
     let e = paging::entry_in(leaf, page);
-    let shared = vma.map.is_shared();
     if let Some(frame) = paging::entry_frame(*e) {
         if !write {
             return Err(Fault::Segv);
         }
-        if !shared {
-            let ram = frame::make_private(frame).ok_or(Fault::OutOfMemory)?;
-            paging::set_entry(e, page, ram, vma.prot);
+        if let Map::Shared { vnode, .. } = &vma.map {
+            vnode.borrow_mut().mark_modified();
+        } else if frame::has_other_holders(frame) {
+            let copy = page_frame(Init::CopyFrom(frame))?;
+            paging::set_entry(e, page, copy, vma.prot);
+            frame::release(frame);
             return Ok(());
         }
+        paging::set_entry(e, page, frame, vma.prot);
+        return Ok(());
     }
     let (vnode, offset, image) = match &vma.map {
         Map::Anon => {
-            let frame = if write { page_frame(None)? } else { ZERO_FRAME };
+            // A read maps the zero frame, which a write then copies (above).
+            let frame = if write { page_frame(Init::Zero)? } else { ZERO_FRAME };
             paging::set_entry(e, page, frame, page_prot(vma, frame));
             return Ok(());
         }
         Map::Private { vnode, offset, extent } => (vnode, *offset, *extent),
         Map::Shared { vnode, offset, .. } => (vnode, *offset, None),
     };
+    let shared = vma.map.is_shared();
     let at = offset + page - vma.start;
     let index = at / PAGE_SIZE;
-    if let Some(image) = image {
-        if !write && index < image.pages as u64 {
-            map_around(leaf, page, vma, offset, |i| image.frame(i));
-        } else {
-            paging::set_entry(e, page, page_frame(image.frame(index))?, vma.prot);
-        }
-        return Ok(());
-    }
-    let mut file = vnode.borrow_mut();
-    let end = file.stat.size.div_ceil(PAGE_SIZE);
+    let end = match image {
+        Some(image) => image.pages as u64,
+        None => vnode.borrow().stat.size.div_ceil(PAGE_SIZE),
+    };
     if shared && index >= end {
         return Err(Fault::Bus);
     }
-    // An older mapping may still write a retained RAM page past EOF.
-    // A new private fault there gets its own zeroed page.
-    let retained = index >= end && file.file().mapped_frame(index) != ZERO_FRAME;
-    if !write && !retained {
-        map_around(leaf, page, vma, offset, |i| {
-            (i < end || i == index).then(|| file.file().mapped_frame(i))
-        });
-    } else if shared {
-        let ram = file.ensure_ram_frame(index, 0).ok_or(Fault::Bus)?;
-        // A shared RAM page already has the VMA's write permission.
-        // Only an absent or immutable page faults here.
-        frame::hold(ram);
-        paging::set_entry(e, page, ram, vma.prot);
+    if !shared && (write || index >= end) {
+        let src = image.and_then(|image| image.frame(index));
+        let frame = page_frame(src.map_or(Init::Zero, Init::CopyFrom))?;
+        if src.is_none() && index < end {
+            vnode.borrow().read(at, frame::bytes_mut(frame));
+        }
+        paging::set_entry(e, page, frame, vma.prot);
+    } else if !write && let Some(image) = image {
+        map_around(leaf, page, vma, offset, |i| image.frame(i));
     } else {
-        let ram = page_frame(None)?;
-        file.read(at, frame::bytes_mut(ram));
-        paging::set_entry(e, page, ram, vma.prot);
+        // Even a private read needs a stable frame so later file writes
+        // are visible (Wine's session memory).
+        let mut vnode = vnode.borrow_mut();
+        let frame = vnode.ensure_ram_frame(index, 0).ok_or(Fault::Bus)?;
+        if write {
+            vnode.mark_modified();
+        }
+        if shared && !vnode.file().is_pristine {
+            frame::hold(frame);
+            paging::set_entry(e, page, frame, vma.prot);
+        }
+        if !write {
+            let pages = vnode.file();
+            map_around(leaf, page, vma, offset, |i| pages.ram_frame(i).filter(|_| i < end));
+        }
     }
     Ok(())
 }
 
-fn page_frame(source: Option<u64>) -> core::result::Result<u64, Fault> {
-    let init = source.map_or(Init::Zero, Init::CopyFrom);
+/// A frame for a program's page, initialized as requested. With RAM all used, the
+/// process that faulted ends, as SIGKILL ends it. No victim is looked for,
+/// so a hog that is asleep lives on and a newcomer touching a page dies.
+fn page_frame(init: Init) -> core::result::Result<u64, Fault> {
     frame::try_alloc(frame::Lifetime::Program, init).ok_or(Fault::OutOfMemory)
 }
 
@@ -715,7 +659,7 @@ fn page_frame(source: Option<u64>) -> core::result::Result<u64, Fault> {
 /// window around it, as Linux's fault-around does.
 const FAULT_AROUND: u64 = 8 * PAGE_SIZE;
 
-/// Map a read fault's page with the pages of the aligned window
+/// Map a read fault's page read-only, with the pages of the aligned window
 /// around it that the file has and that aren't mapped yet. `page_of` finds
 /// a page by its index in the file, where the mapping starts at `offset`.
 fn map_around(
@@ -732,8 +676,8 @@ fn map_around(
         if paging::entry_frame(*e).is_none()
             && let Some(frame) = page_of((offset + p - vma.start) / PAGE_SIZE)
         {
+            paging::set_entry(e, p, frame, vma.prot & !PROT_WRITE);
             frame::hold(frame);
-            paging::set_entry(e, p, frame, page_prot(vma, frame));
         }
     }
 }

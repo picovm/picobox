@@ -193,7 +193,7 @@ pub fn ram() -> u64 {
 }
 
 /// Image frames and the zero frame are immutable and never freed.
-pub fn is_immutable(frame: u64) -> bool {
+fn is_immutable(frame: u64) -> bool {
     !(RAM_START..META).contains(&frame)
 }
 
@@ -253,17 +253,6 @@ fn fresh(lifetime: Lifetime, zero: bool) -> Option<u64> {
     };
     let Some(index) = index else { return frames.pop(other_end, zero) };
     Some(RAM_START + index as u64 * PAGE_SIZE)
-}
-
-/// Consume one mapping's reference to make it writable. On failure
-/// the mapping keeps its original reference.
-pub fn make_private(frame: u64) -> Option<u64> {
-    if !has_other_holders(frame) {
-        return Some(frame);
-    }
-    let copy = try_alloc(Lifetime::Program, Init::CopyFrom(frame))?;
-    release(frame);
-    Some(copy)
 }
 
 /// One more mapping of `frame`. Immutable frames live forever.

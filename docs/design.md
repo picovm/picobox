@@ -140,7 +140,7 @@ All branches resume a frozen state. A direct branch from a checkpoint or journal
 
 When an OCI image is imported, each layer is converted once into a page-aligned format, and the host merges the layer directory trees into a single metadata structure (resolving overrides and whiteouts upfront).
 
-Each VM maps the metadata and layer files privately and read-only at fixed 2 MiB-aligned addresses. The kernel reads the merged metadata for directory lookups and maps pristine private file pages directly from the layers into user processes (shared libraries, Python's standard library). Shared mappings can borrow image pages until the file changes them. Shared writes and file writes use the same RAM frame for each modified page. Holes read as zeros. Materializing a RAM page reserves an index slot for every page through that offset, including gaps.
+Each VM maps the metadata and layer files privately and read-only at fixed 2 MiB-aligned addresses. The kernel reads the merged metadata for directory lookups and maps pristine private file pages directly from the layers into user processes (shared libraries, Python's standard library). Shared mappings and writes use the same RAM frame for each touched file page. Holes read as zeros. Materializing a RAM page reserves an index slot for every page through that offset, including gaps.
 
 As a result, startup does no per-file work, environments share common layers on disk and in the host page cache, and all guest mutations stay in RAM—so they branch automatically with the VM.
 

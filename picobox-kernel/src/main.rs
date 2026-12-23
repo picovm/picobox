@@ -130,7 +130,6 @@ extern "C" fn kmain() -> ! {
 extern "C" fn handle_syscall(regs: &mut Regs) {
     let ret = syscall(regs);
     sched::after_syscall(regs, ret);
-    mm::synchronize();
 }
 
 /// The syscall `regs` asks for, by its number in rax.
@@ -415,14 +414,6 @@ const RDTSCP: [u8; 3] = [0x0f, 0x01, 0xf9];
 const INT_80: [u8; 2] = [0xcd, 0x80];
 
 extern "C" fn handle_exception(regs: &mut Regs) {
-    exception(regs);
-    // Kernel probes resume inside uaccess with potentially live slices.
-    if regs.is_in_user_mode() {
-        mm::synchronize();
-    }
-}
-
-fn exception(regs: &mut Regs) {
     let cr2: u64;
     // SAFETY: reads a register (the faulting address), no memory.
     unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2) };

@@ -652,8 +652,6 @@ pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> R
         if let Some(off) = &mut at {
             *off += n;
         }
-        // A write can change the file backing the next buffer.
-        crate::mm::synchronize();
         if n < v.iov_len {
             break;
         }
