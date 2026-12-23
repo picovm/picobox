@@ -332,7 +332,10 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
-    if prot & !u64::from(ACCESS | PROT_SEM) != 0 {
+    // PROT_GROWSDOWN comes from glibc making the stack executable for a
+    // library dlopen loads; the stack is mapped whole here, so it changes
+    // nothing.
+    if prot & !u64::from(ACCESS | PROT_SEM | PROT_GROWSDOWN | PROT_GROWSUP) != 0 {
         return Err(missing!(EINVAL, "mprotect's prot {prot:#x}"));
     }
     let end = page_end(addr, len)?;

@@ -102,8 +102,24 @@ fn clocks() {
     println!("clock_gettime of {ids:?}: {read:?}; clock_getres of 100: {res}");
 }
 
-/// prlimit64 on another process sets that process's limit, not ours.
+/// What prlimit64 on its own tid gave a thread; 1 until it ran.
+static mut THREAD_GOT: i64 = 1;
+
+extern "C" fn own_tid_limit() {
+    let mut limit = [0u64; 2];
+    let tid = syscall3(__NR_gettid, 0, 0, 0) as u64;
+    let got = syscall6(__NR_prlimit64, tid, RLIMIT_NOFILE as u64, 0, limit.as_mut_ptr() as u64, 0, 0);
+    unsafe { (&raw mut THREAD_GOT).write_volatile(got) };
+}
+
+/// prlimit64 on another process sets that process's limit, not ours; on
+/// a thread's own tid, its process's.
 fn child_limit() {
+    guest::thread(&raw mut guest::STACK, own_tid_limit);
+    while unsafe { (&raw const THREAD_GOT).read_volatile() } == 1 {
+        syscall3(__NR_sched_yield, 0, 0, 0);
+    }
+    println!("prlimit64 on a thread's own tid: {}", errno(unsafe { THREAD_GOT }));
     let (r, w) = guest::pipe(0);
     let pid = guest::fork();
     if pid == 0 {

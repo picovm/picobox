@@ -133,7 +133,9 @@ pub fn realtime_ns() -> i64 {
 /// Linux lacks.
 fn offset(clock: u32) -> Result<u64> {
     match clock {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_TAI => Ok(CLOCK.boot_time.get()),
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_REALTIME_ALARM | CLOCK_TAI => {
+            Ok(CLOCK.boot_time.get())
+        }
         CLOCK_MONOTONIC..=CLOCK_BOOTTIME_ALARM => Ok(0),
         // A process's or thread's CPU-time clock (clock_getcpuclockid's).
         _ if (clock as i32) < 0 => Ok(0),
@@ -198,7 +200,7 @@ const NEVER: u64 = u64::MAX / 2;
 
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or, with
 /// `absolute`, the time `ns` on `clock`. None if there is no `ns` or the
-/// end is at or past `NEVER`.
+/// end is at or past `NEVER`. EINVAL for a clock Linux lacks.
 pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Result<Option<u64>> {
     let offset = offset(clock)?;
     let Some(ns) = ns else { return Ok(None) };

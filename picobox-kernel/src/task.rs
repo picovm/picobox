@@ -565,6 +565,7 @@ pub fn prlimit64(pid: u64, resource: u64, new: u64, old: u64) -> Result<u64> {
     let is_live = |p: &&mut Process| matches!(p.state, State::Live { .. });
     let target = match pid as u32 {
         0 => process(),
+        tid if tid == current().tid => process(),
         pid => find(pid).filter(is_live).ok_or(ESRCH)?,
     };
     let (cur, max) = match resource as u32 {

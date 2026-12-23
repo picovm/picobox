@@ -643,6 +643,12 @@ pub fn run() -> u64 {
         guest::wait(pid) & 0x7f
     });
     guest::println!("mprotect PROT_SEM: {sem}, 0x100: {odd}; reads, touched and not: {reads:?}");
+    // glibc's dlopen of a library that needs an executable stack.
+    let local = 0u8;
+    let page = &raw const local as u64 & !4095;
+    let exec = (PROT_READ | PROT_WRITE | PROT_EXEC | PROT_GROWSDOWN) as u64;
+    let grows = guest::syscall3(__NR_mprotect, page, 4096, exec);
+    guest::println!("mprotect of the stack with PROT_GROWSDOWN: {grows}");
     // Last: it leaves the stack in two mappings here, not Linux's one.
     top();
     0

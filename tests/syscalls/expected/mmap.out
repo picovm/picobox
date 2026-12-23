@@ -56,4 +56,5 @@ read into a mapping of the file: 4096 4096 4096 4096, the pages [(2, 2), (3, 3),
 write from a mapping of the file: 4096 4096 4096 4096, the file [0, 3, 3, 0, 0]
 splice with its offset in a mapping of the file: 8 [0, 0, 0, 0, 0, 0, 0, 0], at 8
 mprotect PROT_SEM: 0, 0x100: -22; reads, touched and not: [11, 11]
+mprotect of the stack with PROT_GROWSDOWN: 0
 the last page: mapped -12; a syscall at the end of the one before: true

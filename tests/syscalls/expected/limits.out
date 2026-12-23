@@ -20,4 +20,5 @@ mmap at 0xfffffffffffff000: a file's EOVERFLOW, anonymous shared Some(0)
 a file truncated to i64::MAX: ok, its size Ok(9223372036854775807)
 F_DUPFD from 1024, from 0xffffffffffffffff: refused true true
 clock_gettime of [11, 7, 2, 10, 100]: ["ok", "ok", "ok", "EINVAL", "EINVAL"]; clock_getres of 100: EINVAL
+prlimit64 on a thread's own tid: ok
 a child's nofile set to 100: ok, it has true, ours 1024; once reaped ESRCH
