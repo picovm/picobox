@@ -27,6 +27,11 @@ pub struct Boot {
     pub ram: u64,
 }
 
+/// Override the console flag after the clock and CONTROL length.
+pub fn set_console(boot: &mut [u8], console: bool) {
+    boot[size_of::<u64>() + size_of::<u32>()] = console as u8;
+}
+
 /// The boot block: `head`, then `control`.
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
     let Boot { boot_time_ns, console, ram } = head;

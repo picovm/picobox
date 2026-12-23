@@ -604,7 +604,9 @@ fn journals_with(
         // A record or cache entry another build is writing at once may be cut short.
         let Ok(bytes) = picobox_runtime::journal::read(&file) else { continue };
         let Ok((header, _)) = picobox_runtime::journal::parse(&bytes) else { continue };
-        if header.run.exec.env.contains(&var) {
+        let cmd = header.command();
+        let mut env = cmd.strings.split(|b| *b == 0).skip(2 + cmd.argc);
+        if env.any(|s| s == var.as_bytes()) {
             headers.push(header);
         }
     }

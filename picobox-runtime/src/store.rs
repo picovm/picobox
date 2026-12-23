@@ -234,11 +234,11 @@ mod tests {
         assert!(crate::env::plan(&data, &mut run, Some(&mut foreground)).unwrap().is_none());
         assert!(!meta_path(&data, &hex).exists());
         fs::write(meta_path(&data, &hex), b"meta").unwrap();
-        let (_, header) =
+        let (_, _, config) =
             crate::env::plan(&data, &mut run, Some(&mut foreground)).unwrap().unwrap();
-        assert_eq!(header.run.boot_time_ns, 1_893_456_000_000_000_000);
-        assert_eq!(header.run.exec.argv, ["echo", "ok"]);
-        assert_eq!(header.run.exec.cwd, "/tmp");
+        assert_eq!(config.boot_time_ns, 1_893_456_000_000_000_000);
+        assert_eq!(config.exec.argv, ["echo", "ok"]);
+        assert_eq!(config.exec.cwd, "/tmp");
         fs::remove_dir_all(&data).unwrap();
     }
 

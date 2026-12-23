@@ -24,8 +24,8 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// A planned run's image and header.
-pub(super) type Planned = (Image, Header);
+/// The mapped image, manifest digest and command settings before CLI overrides.
+pub(super) type Planned = (Image, String, crate::BootConfig);
 
 /// Plan a run from local files, or return None if pbox-oci needs to
 /// pull the image or rebuild its layers. An environment may have no command.
@@ -58,7 +58,7 @@ pub fn plan(
     {
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
     }
-    Ok(Some((image, Header { image: hex, run, publish: !opts.no_publish })))
+    Ok(Some((image, hex, run)))
 }
 
 /// Once bound, the launcher can announce the socket and enter the server.
@@ -104,7 +104,7 @@ pub fn run(
             env.net.listen_at = Some(address);
             env.source.held = Some(socket);
         }
-        let vm = crate::boot(data, &image, &header.run, opts.console)?;
+        let vm = crate::boot(data, &image, &header.boot, opts.console)?;
         drop(image); // Only the VM mappings should survive into its branches.
         Ok((vm, record(env, header, out)?))
     };

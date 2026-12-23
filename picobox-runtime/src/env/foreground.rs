@@ -36,7 +36,7 @@ impl Foreground {
         opts: EnvConfig,
         started: Instant,
     ) -> Result<(), Box<dyn Error>> {
-        let vm = boot(data, image, &header.run, opts.console)?;
+        let vm = boot(data, image, &header.boot, opts.console)?;
         let terminal = Terminal { console: opts.console, stdin: self.stdin };
         let out = start::journal(opts.journal.as_deref())?;
         let mut live = Live::new(terminal);
@@ -51,7 +51,7 @@ impl Foreground {
         let started = Instant::now();
         let (header, events) = journal::open(file.as_ref())?;
         let image = store::local_image(data, &header.image)?;
-        let vm = boot(data, &image, &header.run, console)?;
+        let vm = boot(data, &image, &header.boot, console)?;
         let terminal = Terminal { console, stdin: false };
         let host = Replay::from_events(terminal, events, 0);
         self.run_to_exit(vm, host, started, Replay::finish)

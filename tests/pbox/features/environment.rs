@@ -541,9 +541,8 @@ fn branches() {
 #[test]
 fn boot_refuses_a_nul_in_an_argument() {
     let run = test_run(&["echo", "a\0b", "next"], &[], "/");
-    let layers = image(&reference("busybox"));
-    let error = picobox_runtime::boot(data(), layers, &run, false).err().unwrap();
-    assert_eq!(error.downcast::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
+    let error = run.boot_block().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 }
 
 /// A NUL in any of a command's strings, which execve can't pass, is
@@ -924,7 +923,7 @@ impl Served {
         let header = Header {
             publish: listening,
             image: reference(image),
-            run: test_run(&[], &[&PATH], "/"),
+            boot: test_run(&[], &[&PATH], "/").boot_block().unwrap(),
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
@@ -966,7 +965,8 @@ impl Served {
                 let host = Recorder::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => tests_common::boot(image(&header.image), &header.run),
+                    None => picobox_runtime::boot(data(), image(&header.image), &header.boot, true)
+                        .unwrap(),
                 };
                 picobox_runtime::env::serve(vm, host).unwrap();
             }

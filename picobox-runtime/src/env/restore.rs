@@ -41,7 +41,7 @@ pub(super) fn load(data: &Path, saved: &Saved) -> Result<(Loaded, BranchState), 
         return Err(format!("{file}: branching requires a regular file").into());
     }
     let live_image = |header: &Header| {
-        if !header.run.exec.argv.is_empty() {
+        if header.command().argc != 0 {
             return Err("not a live environment's journal".into());
         }
         store::local_image(data, &header.image)
@@ -51,7 +51,7 @@ pub(super) fn load(data: &Path, saved: &Saved) -> Result<(Loaded, BranchState), 
             let mut events = History::open(file.as_ref(), 0, n)?;
             let header = journal::read_header(&mut events)?;
             let image = live_image(&header)?;
-            let vm = crate::boot(data, &image, &header.run, false)?;
+            let vm = crate::boot(data, &image, &header.boot, false)?;
             let loaded = replay_to(vm, Replay::from_events(Quiet, &mut events, 0), n)?;
             (header, loaded, History::offset(&events))
         }

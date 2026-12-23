@@ -257,7 +257,7 @@ pub static PATH: LazyLock<String> =
 /// A VM for `run` on `image`, as a test makes one: the kernel's console
 /// on (tests read it).
 pub fn boot(image: &Image, run: &BootConfig) -> Vm {
-    picobox_runtime::boot(data(), image, run, true).unwrap()
+    picobox_runtime::boot(data(), image, &run.boot_block().unwrap(), true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -298,18 +298,28 @@ pub fn vm_console(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let header = Header { publish: true, image: String::new(), run: test_run(cmd, env, cwd) };
-    vm_header(image, &header, stdin)
+    vm_run(image, String::new(), &test_run(cmd, env, cwd), stdin)
 }
 
-/// The same, of the run `header` (`pbox run`'s plan, say).
-pub fn vm_header(image: &Image, header: &Header, stdin: Option<&[u8]>) -> (Outcome, String) {
+/// A recording whose image is supplied directly by the test.
+pub fn test_header(run: &BootConfig) -> Header {
+    Header { publish: true, image: String::new(), boot: run.boot_block().unwrap() }
+}
+
+/// Record a planned run and check it against replay.
+pub fn vm_run(
+    image: &Image,
+    digest: String,
+    run: &BootConfig,
+    stdin: Option<&[u8]>,
+) -> (Outcome, String) {
+    let header = Header { image: digest, ..test_header(run) };
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
     let host = Captured { input, ..Captured::default() };
-    let (first, journal) = record(image, header, host, true);
+    let (first, journal) = record(image, &header, host, true);
     let again = replay(image, &journal, true);
-    let cmd = header.run.exec.argv.join(" ");
+    let cmd = run.exec.argv.join(" ");
     assert_eq!(first, again, "{cmd}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
@@ -360,7 +370,7 @@ pub fn vm_instructions(image: &Image, cmd: &[&str]) -> Option<(Outcome, u64)> {
 /// (if `console`).
 pub fn run_on<H: Responder>(
     image: &Image,
-    run: &BootConfig,
+    run: &[u8],
     console: bool,
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
@@ -396,7 +406,7 @@ pub fn record<H: HostIo + Into<Captured>>(
     live.net.listen_at = Some(LISTEN_AT);
     let record = Recorder::new(live, &mut journal, header, None).unwrap();
     let finish = |record: Recorder<Live<H>, _>, _: &Exit| record.finish().map(|l| l.source.into());
-    (run_on(image, &header.run, console, record, finish), journal)
+    (run_on(image, &header.boot, console, record, finish), journal)
 }
 
 /// Where the tests' VMs' servers are on the host (as an environment's are at
@@ -447,7 +457,7 @@ pub fn wait_for<T>(what: &str, ready: impl FnMut() -> Option<T>) -> T {
 pub fn replay(image: &Image, journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = picobox_runtime::boot(data(), image, &header.run, console).unwrap();
+    let mut vm = picobox_runtime::boot(data(), image, &header.boot, console).unwrap();
     let ran = picobox_runtime::run(&mut vm, &mut replay);
     let ran =
         ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", save_failed_journal(journal)));

@@ -94,12 +94,12 @@ pub struct BootConfig {
 }
 
 impl BootConfig {
-    /// The boot block that starts this run, the kernel logging as `console`
-    /// says.
-    pub fn boot_block(&self, console: bool) -> Vec<u8> {
+    /// Encode once for the VM and its recording.
+    pub fn boot_block(&self) -> io::Result<Vec<u8>> {
+        self.exec.validate()?;
         let entry = self.exec.message(0);
-        let head = Boot { boot_time_ns: self.boot_time_ns, console, ram: self.ram };
-        boot_block(head, &entry)
+        let head = Boot { boot_time_ns: self.boot_time_ns, console: false, ram: self.ram };
+        Ok(boot_block(head, &entry))
     }
 }
 
@@ -118,20 +118,16 @@ pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
 /// `console` says. Its RAM and image must be within abi's limits
 /// (`within_limits`), and its command within the call area. The kernel's
 /// file is the data directory `data`'s (`kernel`).
-pub fn boot(
-    data: &Path,
-    image: &Image,
-    run: &BootConfig,
-    console: bool,
-) -> Result<Vm, Box<dyn Error>> {
-    within_limits(run.ram, image.layers_end(), image.meta.mapped_len() as u64)?;
-    run.exec.validate()?;
-    let boot = run.boot_block(console);
+pub fn boot(data: &Path, image: &Image, boot: &[u8], console: bool) -> Result<Vm, Box<dyn Error>> {
+    within_limits(read_boot(boot).0.ram, image.layers_end(), image.meta.mapped_len() as u64)?;
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
     host_has_kernel_features()?;
-    Vm::new(&image.for_vm(data)?, &boot)
+    let mut vm = Vm::new(&image.for_vm(data)?, boot)?;
+    let block = &mut vm.memory.guest_bytes_mut()[HYPERCALL_AREA.0 as usize..];
+    set_console(block, console);
+    Ok(vm)
 }
 
 /// The host's support of each feature the kernel is built to use

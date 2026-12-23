@@ -13,7 +13,6 @@
 //! own events: its journal is its parent's up to the end, then them
 //! (`read`).
 
-use crate::{BootConfig, Exec};
 use picobox_abi::*;
 use std::error::Error;
 use std::fs;
@@ -25,7 +24,7 @@ use std::path::{Path, PathBuf};
 pub struct Header {
     /// The image: its manifest digest (hex), as `pbox run` records it.
     pub image: String,
-    pub run: BootConfig,
+    pub boot: Vec<u8>,
     /// Whether branches should request a host address for guest listeners.
     pub publish: bool,
 }
@@ -56,10 +55,14 @@ pub fn branch_path(parent: &Path, name: &str) -> PathBuf {
 }
 
 impl Header {
+    pub fn command(&self) -> control::Command<'_> {
+        let (_, control) = read_boot(&self.boot);
+        control::Command::read(&control[control::HEAD..]).unwrap()
+    }
+
     /// Image and boot block, with the console off for replay.
     pub(crate) fn boot_frame(&self) -> Vec<u8> {
-        let boot = self.run.boot_block(false);
-        framed(&[&[BOOT, self.publish as u8], self.image.as_bytes(), &[0], &boot].concat())
+        framed(&[&[BOOT, self.publish as u8], self.image.as_bytes(), &[0], &self.boot].concat())
     }
 }
 
@@ -208,27 +211,13 @@ pub(crate) fn parent(bytes: &[u8]) -> Result<Option<Cut>, Box<dyn Error>> {
     }
 }
 
-fn entrypoint(command: control::Command<'_>) -> Exec {
-    let control::Command { argc, envc, strings, .. } = command;
-    let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()).unwrap());
-    let cwd = strings.next().unwrap();
-    let user = strings.next().unwrap();
-    let mut take = |n| strings.by_ref().take(n).collect::<Vec<_>>();
-    Exec { cwd, user, argv: take(argc), env: take(envc) }
-}
-
-/// A boot frame back into its `Header`, its boot
-/// block by abi's `read_boot` (its run in the entrypoint's EXEC,
-/// CONTROL's first message).
 pub(crate) fn boot_header(frame: &[u8]) -> Option<Header> {
     let [BOOT, publish, bytes @ ..] = frame else { return None };
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
-    let (boot, control) = read_boot(&bytes[nul + 1..]);
-    let entry = control::Command::read(&control[control::HEAD..]).unwrap();
-    let run =
-        BootConfig { exec: entrypoint(entry), boot_time_ns: boot.boot_time_ns, ram: boot.ram };
     let image = String::from_utf8(bytes[..nul].to_vec()).unwrap();
-    Some(Header { image, run, publish: *publish != 0 })
+    let mut boot = bytes[nul + 1..].to_vec();
+    set_console(&mut boot, false);
+    Some(Header { image, boot, publish: *publish != 0 })
 }
 
 /// A response with its payload (or its length before the payload is read),
@@ -318,6 +307,7 @@ mod tests {
     use crate::live::{HostIo, Input, Live};
     use crate::record::Recorder;
     use crate::replay::Replay;
+    use crate::{BootConfig, Exec};
     use picobox_vmm::{Answer, Exit, Responder, RunOutcome};
     use std::fs::File;
     use std::io::Write;
@@ -375,14 +365,12 @@ mod tests {
     }
 
     fn header() -> Header {
-        let exec = Exec {
-            cwd: "/".into(),
-            user: "agent".into(),
-            argv: vec!["sh".into()],
-            env: vec!["A=b".into()],
-        };
+        with_args(vec!["sh".into()])
+    }
+    fn with_args(argv: Vec<String>) -> Header {
+        let exec = Exec { cwd: "/".into(), user: "agent".into(), argv, env: vec!["A=b".into()] };
         let run = BootConfig { exec, boot_time_ns: 7, ram: 1 << 30 };
-        Header { image: "ab".into(), run, publish: true }
+        Header { image: "ab".into(), boot: run.boot_block().unwrap(), publish: true }
     }
 
     /// A run of `guest`.
@@ -423,11 +411,13 @@ mod tests {
     fn header_round_trips() {
         let argvs = [vec![], vec![String::new()], vec!["a b".into(), String::new()]];
         for argv in argvs {
-            let mut h = header();
-            h.run.exec.argv = argv;
+            let argc = argv.len();
+            let h = with_args(argv);
             let mut journal = Vec::new();
             Recorder::new(Live::new(Fake::default()), &mut journal, &h, None).unwrap();
-            assert_eq!(parse(&journal).unwrap().0, h);
+            let (parsed, _) = parse(&journal).unwrap();
+            assert_eq!(parsed.command().argc, argc);
+            assert_eq!(parsed, h);
         }
     }
 
@@ -435,7 +425,7 @@ mod tests {
     #[test]
     fn a_header_of_any_console_reads() {
         let frame = header().boot_frame();
-        let boot = frame.len() - header().run.boot_block(false).len();
+        let boot = frame.len() - header().boot.len();
         let mut console = frame.clone();
         let console_at = size_of::<u64>() + size_of::<u32>(); // after the clock and the length
         console[boot + console_at] = 2;
@@ -641,7 +631,7 @@ mod tests {
         let file = fs::read(&a).unwrap();
         let parent = Prefix { name: "p".into(), end };
         assert!(file.starts_with(&parent.branch_frame(1)));
-        let boot = header().run.boot_block(false);
+        let boot = header().boot;
         assert!(!file.windows(boot.len()).any(|bytes| bytes == boot), "the run in a branch");
         copy.extend(own(&a));
         rec.branch(File::create(&b).unwrap(), name(&b), 2).unwrap();

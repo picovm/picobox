@@ -91,7 +91,8 @@ impl Checkpoint {
         let mut cpu = [0; size_of::<Cpu>()];
         input.read_exact(&mut cpu)?;
         let cpu = Cpu::from_bytes(&cpu);
-        let mut memory = Memory::new(self.header.run.ram, &image.for_vm(data)?)?;
+        let mut memory =
+            Memory::new(picobox_abi::read_boot(&self.header.boot).0.ram, &image.for_vm(data)?)?;
         let (extents, mut offset) = table(input)?;
         for (at, pages) in extents {
             let len = pages * PAGE;

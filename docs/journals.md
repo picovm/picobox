@@ -21,7 +21,9 @@ of events:
    - **Boot header:** The host publish setting, image manifest digest and ABI boot block handed
      to the guest ([vmm.md](vmm.md): command, environment, working
      directory, boot wall-clock time, and RAM size). The boot block’s console
-     flag is zeroed so replay can choose its own console. Checkpoints store
+     flag is zeroed so replay can choose its own console. The runtime keeps
+     the encoded block for replay without rebuilding the argument and
+     environment strings. Checkpoints store
      this same record after a branch header
      pointing at their journal.
    - **Branch header:** Names the parent journal, byte offset and event index (see

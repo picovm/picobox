@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
-use tests_common::{Outcome, image, root, target, vm_header};
+use tests_common::{Outcome, image, root, target, vm_run};
 
 /// A case, `name` unique within its image's: run as
 /// `docker run [-i] [--entrypoint E] IMAGE CMD...` (with `-i` and this
@@ -114,9 +114,9 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
         ..Default::default()
     };
     let mut opts = EnvConfig { image: case.reference.clone(), ..EnvConfig::default() };
-    let (mapped, header) = plan(data, &mut opts, Some(&mut foreground)).unwrap().unwrap();
+    let (mapped, hex, run) = plan(data, &mut opts, Some(&mut foreground)).unwrap().unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
-    let (got, log) = vm_header(&mapped, &header, stdin);
+    let (got, log) = vm_run(&mapped, hex, &run, stdin);
     let missing = tests_common::missing(&log);
     let passed = got == case.want;
     let file = |ext: &str| -> PathBuf { dir.join(format!("{}-{}.{ext}", case.image, case.name)) };
@@ -127,6 +127,6 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
         fs::write(file("want"), show(&case.want)).unwrap();
     }
     let result = if passed { "pass".into() } else { format!("FAIL: {got:?}") };
-    let command = header.run.exec.argv.join(" ").replace('|', "\\|").replace('\n', " ");
+    let command = run.exec.argv.join(" ").replace('|', "\\|").replace('\n', " ");
     (passed, format!("| {} | `{command}` | {result} | {} |", full_name(case), missing.join(" ")))
 }

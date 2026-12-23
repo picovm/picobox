@@ -54,7 +54,7 @@ pub(super) fn image(
         };
         env::plan(data, opts, foreground)
     };
-    let (image, mut header) = if let Some(local) = plan(&mut env)? {
+    let (image, hex, mut run) = if let Some(local) = plan(&mut env)? {
         local
     } else {
         // Pull a missing image or rebuild its files with the current init.
@@ -64,13 +64,19 @@ pub(super) fn image(
         }
         plan(&mut env)?.ok_or("the image made local is gone")?
     };
-    if header.run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {
+    if run.exec.argv.is_empty() && matches!(mode, Mode::Foreground(_)) {
         eprintln!("pbox: the image has no command; give one");
         process::exit(2);
     }
     for &(name, value) in vars {
-        picobox_runtime::set_var(&mut header.run.exec.env, name, value);
+        picobox_runtime::set_var(&mut run.exec.env, name, value);
     }
+    let header = picobox_runtime::journal::Header {
+        image: hex,
+        boot: run.boot_block()?,
+        publish: !env.no_publish,
+    };
+    drop(run);
     match mode {
         Mode::Serve(owner) => start(owner, |owner| env::run(data, image, header, env, owner)),
         Mode::Foreground(foreground) => foreground.run(data, &image, header, env, started),

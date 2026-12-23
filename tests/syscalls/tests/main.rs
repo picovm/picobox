@@ -6,7 +6,6 @@
 //! relative paths, so both see the same files.
 
 use picobox_runtime::Image;
-use picobox_runtime::journal::Header;
 use picobox_runtime::live::Live;
 use picobox_runtime::record::Recorder;
 use picobox_vmm::Exit;
@@ -19,7 +18,9 @@ use std::process::{self, Command};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::{fs, os::unix};
-use tests_common::{BUILD, Captured, Content, Outcome, data, image_of, replay, test_run};
+use tests_common::{
+    BUILD, Captured, Content, Outcome, data, image_of, replay, test_header, test_run,
+};
 use tests_common::{PATH, Piped, boot, has_pmu, record, vm, vm_console, vm_instructions, vm_trace};
 
 /// Path of a test program, e.g. `program("files")`.
@@ -284,13 +285,12 @@ fn signals_traced() {
         return;
     }
     let image = image("signals");
-    let header =
-        Header { publish: true, image: String::new(), run: test_run(&["/signals"], &[], "/") };
+    let header = test_header(&test_run(&["/signals"], &[], "/"));
     let record = |traced: bool| {
         let mut journal = Vec::new();
         let mut record =
             Recorder::new(Live::new(Captured::default()), &mut journal, &header, None).unwrap();
-        let mut vm = picobox_runtime::boot(data(), image, &header.run, false).unwrap();
+        let mut vm = picobox_runtime::boot(data(), image, &header.boot, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
             picobox_runtime::run_with(&mut vm, &mut record, Some(&mut trace)).map(|(ran, _)| ran)
@@ -319,9 +319,8 @@ fn signals_traced() {
 #[test]
 fn syscallregs_probed() {
     let image = image("syscallregs");
-    let mut vm =
-        picobox_runtime::boot(data(), image, &test_run(&["/syscallregs"], &[], "/"), false)
-            .unwrap();
+    let boot = test_run(&["/syscallregs"], &[], "/").boot_block().unwrap();
+    let mut vm = picobox_runtime::boot(data(), image, &boot, false).unwrap();
     picobox_runtime::trace::probe(&vm, &[picobox_runtime::trace::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
     let at = picobox_runtime::trace::HANDLE_SYSCALL;
@@ -848,8 +847,7 @@ fn inet() {
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
-    let header =
-        Header { publish: true, image: String::new(), run: test_run(&["/zeroread"], &[], "/") };
+    let header = test_header(&test_run(&["/zeroread"], &[], "/"));
     let image = image("zeroread");
     let (host, _writer) = Piped::new();
     let ((vm, _), _) = record(image, &header, host, true);
@@ -862,8 +860,7 @@ fn zeroread() {
 /// the same.
 #[test]
 fn stdinpoll() {
-    let header =
-        Header { publish: true, image: String::new(), run: test_run(&["/stdinpoll"], &[], "/") };
+    let header = test_header(&test_run(&["/stdinpoll"], &[], "/"));
     let image = image("stdinpoll");
     let (host, mut writer) = Piped::new();
     writer.write_all(b"ab").unwrap();
@@ -879,8 +876,7 @@ fn stdinpoll() {
 /// still fits. Logged once.
 #[test]
 fn manychannels() {
-    let header =
-        Header { publish: true, image: String::new(), run: test_run(&["/manychannels"], &[], "/") };
+    let header = test_header(&test_run(&["/manychannels"], &[], "/"));
     let image = image("manychannels");
     let (host, _writer) = Piped::new();
     let (first, journal) = record(image, &header, host, true);

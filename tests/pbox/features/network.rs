@@ -172,7 +172,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
     let mut counts = [0; 2];
     let counting = Waits(picobox_runtime::live::Live::new(Captured::default()), &mut counts);
-    let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
+    let boot = run.boot_block().unwrap();
+    let (got, log) = run_on(image(&reference), &boot, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
     drop(talking.join().unwrap());
@@ -221,7 +222,7 @@ print(select.select([r, s], [], [], 10)[0] == [s], s.recv(1))",
     let reference = reference("python");
     let cmd = vec!["python3".into(), "-c".into(), script];
     let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
-    let header = Header { publish: true, image: String::new(), run };
+    let header = tests_common::test_header(&run);
     let (got, journal) = record(image(&reference), &header, Captured::default(), true);
     drop(serving.join().unwrap());
     assert_eq!(got, replay(image(&reference), &journal, true), "its replay differs");
@@ -275,7 +276,8 @@ except OSError as e: print(type(e).__name__)",
     let cmd = vec!["python3".into(), "-c".into(), script];
     let run = tests_common::config(tests_common::data(), &reference).exec(cmd);
     let host = Undialed(picobox_runtime::live::Live::new(Captured::default()));
-    let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
+    let boot = run.boot_block().unwrap();
+    let (got, log) = run_on(image(&reference), &boot, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
 }
@@ -1062,7 +1064,7 @@ fn record_all<const N: usize>(
                     let config = tests_common::config(tests_common::data(), &reference);
                     let args = cmd.iter().map(|s| s.to_string()).collect();
                     let run = config.exec(args);
-                    let header = Header { publish: true, image: reference, run };
+                    let header = Header { image: reference, ..tests_common::test_header(&run) };
                     let ((got, log), journal) =
                         record(image(&header.image), &header, Captured::default(), true);
                     assert_eq!(got, want, "{log}");
