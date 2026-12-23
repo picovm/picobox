@@ -253,6 +253,9 @@ fn pid_dir(pid: u32) -> VnodeRef {
 /// and task only the running process's; mounts and mountinfo links to
 /// /proc's, which our layer holds.
 fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
+    if matches!(name, b"comm" | b"stat" | b"status") {
+        return pid_text(pid, name);
+    }
     let mine = pid == task::process().pid;
     let p = task::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
@@ -271,24 +274,28 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
         b"fd" if mine => (S_IFDIR | 0o500, Body::Proc(ProcNode::Fd)),
         b"task" if mine => (S_IFDIR | 0o555, Body::Proc(ProcNode::Task)),
         b"cmdline" => return text_file(space.map_or(&[], |s| &s.argv[..])),
-        _ => return pid_text(p, name),
+        _ => return Err(ENOENT),
     };
     Ok(new_vnode(mode, body))
 }
 
 /// /proc/<pid>'s comm, stat, or status as a file of its text.
-fn pid_text(p: &task::Process, name: &[u8]) -> Result<VnodeRef> {
-    let pid = p.pid;
-    // Its first thread's name (once that has exited, another's, where
-    // Linux keeps the first's; none once all have).
-    let first = task::threads_of(pid).find(|t| t.tid == pid);
-    let thread = first.or_else(|| task::threads_of(pid).next());
-    let comm = thread.map_or_default(|t| t.comm);
+fn pid_text(pid: u32, name: &[u8]) -> Result<VnodeRef> {
+    let p = task::find(pid).ok_or(ENOENT)?;
+    let state = if matches!(p.state, task::State::Zombie(_)) { 'Z' } else { 'S' };
+    let (ppid, pgid, uid, gid) = (p.ppid, p.pgid, p.cred.euid, p.cred.egid);
+    // threads_of borrows the process again. Prefer the leader, then the
+    // first survivor. A zombie has neither.
+    let mut comm = Default::default();
+    let mut threads = 0;
+    for t in task::threads_of(pid) {
+        if threads == 0 || t.tid == pid {
+            comm = t.comm;
+        }
+        threads += 1;
+    }
     let comm = comm.split(|&b| b == 0).next().unwrap();
     let comm = core::str::from_utf8(comm).unwrap_or("?");
-    // A zombie, or else sleeping (ps's own too: no task asks).
-    let state = if matches!(p.state, task::State::Zombie(_)) { 'Z' } else { 'S' };
-    let (ppid, pgid, threads) = (p.ppid, p.pgid, task::threads_of(pid).count());
     let text = match name {
         b"comm" => format!("{comm}\n").into_bytes(),
         // Linux's 52 fields, with those it counts given as 0 here.
@@ -301,7 +308,7 @@ fn pid_text(p: &task::Process, name: &[u8]) -> Result<VnodeRef> {
             "Name:\t{comm}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
              Uid:\t{0}\t{0}\t{0}\t{0}\nGid:\t{1}\t{1}\t{1}\t{1}\nThreads:\t{threads}\n\
              CapBnd:\t{2:016x}\n",
-            p.cred.euid, p.cred.egid, task::CAPABILITIES
+            uid, gid, task::CAPABILITIES
         )
         .into_bytes(),
         _ => return Err(ENOENT),
