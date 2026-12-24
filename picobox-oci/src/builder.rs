@@ -12,6 +12,9 @@ use std::error::Error;
 use std::io::{self, Read, Write};
 use std::ops::Bound;
 
+/// Linux's, a link target's bound.
+const PATH_MAX: u64 = 4096;
+
 pub(crate) const SEC: i64 = 1_000_000_000;
 
 /// Validate the actual image path, after decoding any OCI whiteout.
@@ -143,6 +146,10 @@ impl<W: Write> LayerBuilder<W> {
             FILE => self.file(data)?,
             DIR => Kind::Dir { opaque: false, implied: false },
             SYMLINK | LINK => {
+                // A guest's record may claim any size.
+                if file.size > PATH_MAX {
+                    return Err(format!("link at {path}: longer than PATH_MAX").into());
+                }
                 let mut link = String::new();
                 data.read_to_string(&mut link).map_err(|e| format!("link at {path}: {e}"))?;
                 if kind == LINK {

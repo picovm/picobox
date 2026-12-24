@@ -109,7 +109,6 @@ impl<H: HostIo, R: BufRead> Responder for Replay<H, R> {
             return Err(diverged(&why));
         }
         self.at += 1;
-        self.host.responded();
         Ok(Answer { response: got, len, pause: self.until == Some(self.at) })
     }
 }

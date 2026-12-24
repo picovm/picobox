@@ -1151,17 +1151,31 @@ fn a_large_upload() {
     served.stop();
 }
 
-fn entries(mut input: impl Read) -> Vec<(String, Record, Vec<u8>)> {
+type Entry = (String, Record, Vec<u8>);
+
+fn entries(mut input: impl Read) -> Vec<Entry> {
     let mut entries = Vec::new();
-    picobox_client::read_records(&mut input, |path, entry, data| {
+    picobox_client::read_records(&mut input, collect(&mut entries)).unwrap();
+    assert_eq!(input.read(&mut [0]).unwrap(), 0);
+    entries
+}
+
+fn layer(env: &Env) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    env.export_layer(collect(&mut entries)).unwrap();
+    entries
+}
+
+/// A visitor of records (`read_records`) that keeps each in `entries`.
+fn collect(
+    entries: &mut Vec<Entry>,
+) -> impl FnMut(&Path, Record, &mut dyn Read) -> Result<(), Box<dyn std::error::Error>> + '_ {
+    |path, entry, data| {
         let mut bytes = vec![0; entry.file.size as usize];
         data.read_exact(&mut bytes)?;
         entries.push((path.display().to_string(), entry, bytes));
         Ok(())
-    })
-    .unwrap();
-    assert_eq!(input.read(&mut [0]).unwrap(), 0);
-    entries
+    }
 }
 
 fn kind(header: &Record) -> char {
@@ -1192,7 +1206,7 @@ fn background_logs_stay_out_of_put_and_layer_export() {
     assert_eq!(code, 1);
     assert!(out.is_empty());
     assert_eq!(err, diagnostic(libc::EIO, b"stdin"));
-    let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
+    let layer = layer(env);
     assert_eq!(layer[0].2, input[Record::LEN..]);
     served.stop();
 }
@@ -1264,7 +1278,7 @@ fn changes_writes_the_layer() {
     let (nlink, code) = run(env, "", &["sh", "-c", change]);
     assert_eq!(code, 0, "{nlink}");
     let nlink: usize = nlink.trim().parse().unwrap();
-    let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
+    let layer = layer(env);
     // /dev is the kernel's, left out of the changes, but `get <path>`
     // still writes a regular file there, alone.
     let (shm, _, _) = transfer(&served, GET, "/dev/shm/x", &[]);

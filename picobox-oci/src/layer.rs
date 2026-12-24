@@ -3,6 +3,7 @@
 
 use crate::builder::LayerBuilder;
 use crate::{Hashed, Stored};
+use picobox_abi::control::Record;
 use picobox_client::{Env, Source};
 use picobox_runtime::image::{
     blob, config_blob, edit_names, is_complete, lock_names, name, read_json,
@@ -12,7 +13,7 @@ use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 /// A built layer's media type: ours, its blocks and then its changeset
@@ -22,15 +23,21 @@ pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 /// Store a build step directly from init's stream, then stop the environment.
 pub(crate) fn changes_then_stop(data: &Path, env: Env) -> Result<(String, u64), Box<dyn Error>> {
     let made = store_layer(data, |layer| {
-        env.export_layer(|dump| {
-            picobox_client::read_records(dump, |path, record, data| {
-                let path = path.to_str().ok_or("layer path is not UTF-8")?;
-                layer.entry(path, record.kind, record.file, data)
-            })
-        })
+        env.export_layer(|path, record, data| add(layer, path, record, data))
     })?;
     env.stop()?;
     Ok(made)
+}
+
+/// A run's change, one of its records, into its layer.
+fn add(
+    layer: &mut LayerBuilder<impl Write>,
+    path: &Path,
+    record: Record,
+    data: &mut dyn Read,
+) -> Result<(), Box<dyn Error>> {
+    let path = path.to_str().ok_or("layer path is not UTF-8")?;
+    layer.entry(path, record.kind, record.file, data)
 }
 
 /// The layer `fill` makes, stored by its digest (the sha256 of its blocks
@@ -135,8 +142,9 @@ fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{TAR, file, header, plain_layer, put_image, store};
+    use crate::fixtures::{TAR, file, plain_layer, put_image, store};
     use crate::sha256;
+    use picobox_abi::control::{FileHeader, record::FILE};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
@@ -174,8 +182,21 @@ mod tests {
         Ok(image.store(data)?.0)
     }
 
-    fn changes(data: &Path, dump: &[u8]) -> Result<(String, u64), Box<dyn Error>> {
-        store_layer(data, |layer| crate::import::entries(dump, layer))
+    /// A layer of a run's changes, init's records of `files` (path,
+    /// mtime, data) as `changes_then_stop` takes them.
+    fn changes(data: &Path, files: &[(&str, u64, &[u8])]) -> Result<(String, u64), Box<dyn Error>> {
+        let mut dump = Vec::new();
+        for &(path, mtime, bytes) in files {
+            let file =
+                FileHeader { mode: 0o644, mtime, size: bytes.len() as u64, ..Default::default() };
+            dump.extend(Record { kind: FILE, path_len: path.len(), file }.encode());
+            dump.extend(path.as_bytes());
+            dump.extend(bytes);
+        }
+        dump.extend(Record::default().encode());
+        store_layer(data, |layer| {
+            picobox_client::read_records(&dump[..], |p, r, d| add(layer, p, r, d))
+        })
     }
 
     /// The same changes made into an image twice are one layer, one image.
@@ -183,11 +204,8 @@ mod tests {
     fn the_same_changes_once() {
         let store = Store::new("twice");
         let made = || {
-            let dump = plain_layer(|t| {
-                file(t, ".wh.keep", b"");
-                file(t, "added", b"new");
-            });
-            let layer = changes(&store.data, &dump[..]).unwrap();
+            let layer =
+                changes(&store.data, &[(".wh.keep", 0, b""), ("added", 0, b"new")]).unwrap();
             layered(&store.data, &store.base, layer).unwrap()
         };
         assert_eq!(made(), made());
@@ -196,8 +214,7 @@ mod tests {
     #[test]
     fn a_layer_s_digest_is_its_files() {
         let store = Store::new("digest");
-        let dump = plain_layer(|t| file(t, "added", b"new"));
-        let (hex, size) = changes(&store.data, &dump[..]).unwrap();
+        let (hex, size) = changes(&store.data, &[("added", 0, b"new")]).unwrap();
         let blocks = store::layer_path(&store.data, &hex);
         let mut both = fs::read(&blocks).unwrap();
         both.extend(fs::read(store::changeset(&blocks)).unwrap());
@@ -215,13 +232,10 @@ mod tests {
             names.map(|e| e.unwrap().file_name()).collect::<BTreeSet<_>>()
         };
         let before = files();
-        let dump = plain_layer(|t| {
-            file(t, "ok", b"ok");
-            let mut later = header(tar::EntryType::Regular, 0, 0o644);
-            later.set_mtime(u64::MAX >> 1);
-            t.append_data(&mut later, "later", &[][..]).unwrap();
-        });
-        let error = changes(&store.data, &dump[..]).unwrap_err().to_string();
+        let later = u64::MAX >> 1;
+        let error = changes(&store.data, &[("ok", 0, b"ok"), ("later", later, b"")])
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("later: an mtime past 2262"), "{error}");
         assert_eq!(files(), before, "a refused layer left a file");
     }

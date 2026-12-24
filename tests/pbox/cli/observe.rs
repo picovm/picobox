@@ -213,7 +213,7 @@ fn exec_stat_counts_a_command() {
     assert_eq!(names, ["instructions", "branches"], "{text}");
     let value = lines[0].0;
     assert_eq!(stderr(&[&env, "true"]), "", "a plain exec's");
-    if !can_count() {
+    if !tests_common::has_pmu() {
         assert_eq!((counts, value), ([[None; 2]; 3], "unavailable"), "the host has no counter");
         return;
     }
@@ -224,15 +224,6 @@ fn exec_stat_counts_a_command() {
         assert!(before < busy && after < busy, "{counts:?}");
     }
     assert!(value.parse::<u64>().is_ok(), "{text}");
-}
-
-/// Whether `pbox run --stat` counts the guest's instructions on this host.
-fn can_count() -> bool {
-    let run = ["run", "--stat=json", &reference("busybox"), "true"];
-    let out = pbox_command().args(run).output().unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
-    !stat["instructions"].is_null()
 }
 
 /// pbox needs nothing but itself to name the kernel's functions: a copy

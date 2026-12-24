@@ -179,7 +179,7 @@ builds the Python package and its extension using maturin. Put the matching
 
 ## Files in and out (`pbox cp` and transfer APIs)
 
-Init handles file transfers directly, so transfers work without host mounts or an image's `sh`, `cat` or `tar`. For plain reads and writes, the stream begins with an eight-byte length. Copies in either direction use a 28-byte header with size, mtime, mode, uid and gid. A regular file carries raw bytes, a directory a stream of entries. Each entry has a kind, path length and file header, then the path and any file bytes or link target. An end record completes the directory. The declared size lets the receiver detect truncated files. A file-only `get` rejects directories before walking them. Dockerfile `COPY` alone can pass a source basename to `put` for use inside a directory.
+Init handles file transfers directly, so transfers work without host mounts or an image's `sh`, `cat` or `tar`. Both directions carry the same stream of records up to an end record. Each record has a kind, path length and a header with size, mtime, mode, uid and gid, then the path and any file bytes or link target. A file alone is one file record with an empty path; a directory starts with its own. The declared size lets the receiver detect truncated files. A read of a directory fails with `EISDIR`. Dockerfile `COPY` alone can pass a source basename to `put` for use inside a directory.
 
 **Name the final path in both directions.** Copying a file to a directory or a directory to a file fails. A directory merges into the destination, keeping unrelated entries. Uploads and downloads create missing parent directories. For example, `env.upload("main.py", "/work/main.py")` writes that file even if `/work` is new.
 

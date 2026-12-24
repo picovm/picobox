@@ -74,7 +74,7 @@ pub struct Listing {
     /// is its source's.
     pub image: String,
     /// The manifest the VM actually booted, even if the name has moved.
-    pub digest: Option<String>,
+    pub digest: String,
     /// Its server's process, and when that process started, in clock
     /// ticks since boot (`pid_start`): one given the pid since has another.
     pub pid: u32,
@@ -111,7 +111,7 @@ fn write_record(
     let status = Listing {
         name: name_of(socket).to_owned(),
         image: image.to_owned(),
-        digest: Some(format!("sha256:{hex}")),
+        digest: format!("sha256:{hex}"),
         pid,
         pid_start: pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?,
         started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
@@ -274,9 +274,6 @@ mod tests {
         assert_eq!(ours.unreachable, unreachable);
         assert!(ours.memory > 0);
         let mut json: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-        json.as_object_mut().unwrap().remove("digest");
-        fs::write(&record, json.to_string()).unwrap();
-        assert!(listed(&record).is_some(), "an unknown digest cannot make a live server stale");
         json["pid_start"] = (ours.pid_start + 1).into();
         fs::write(&record, json.to_string()).unwrap();
         assert!(listed(&record).is_none(), "a pid reused since");

@@ -31,11 +31,6 @@ pub const EMPTY_STDIN: u8 = 16;
 #[derive(Clone, Copy)]
 pub enum Operation {
     Exec { terminal: bool, stdin: bool },
-    File(Transfer),
-}
-
-#[derive(Clone, Copy)]
-pub enum Transfer {
     Get,
     Put,
 }
@@ -43,9 +38,9 @@ pub enum Transfer {
 impl Operation {
     pub fn from_flags(flags: u8) -> Self {
         if flags & GET != 0 {
-            Self::File(Transfer::Get)
+            Self::Get
         } else if flags & PUT != 0 {
-            Self::File(Transfer::Put)
+            Self::Put
         } else {
             Self::Exec { terminal: flags & TERMINAL != 0, stdin: flags & EMPTY_STDIN == 0 }
         }

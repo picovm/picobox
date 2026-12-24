@@ -154,7 +154,7 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     };
     let (terminal, has_stdin) = match operation {
         Operation::Exec { terminal, stdin } => (terminal, stdin),
-        Operation::File(file) => return transfer(memory, file, argc),
+        file => return transfer(memory, file, argc),
     };
     // Its user, if it names one, else the entrypoint's.
     let user = if user.is_empty() {
@@ -198,14 +198,14 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
 }
 
 /// The file child has CONTROL to itself until it exits, even on a fault.
-fn transfer(memory: &mut Memory, file: Transfer, argc: usize) -> Option<Child> {
+fn transfer(memory: &mut Memory, file: Operation, argc: usize) -> Option<Child> {
     let pid = syscall!(__NR_fork);
     if pid == 0 {
         let args = &memory.argv[..argc];
         crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
         let Some(&path) = args.first() else { crate::dump::get(None) };
         let path = cstr(path as *const u8);
-        if let Transfer::Get = file {
+        if let Operation::Get = file {
             crate::dump::get(Some(path))
         }
         // PUT has no stdout or stderr consumer.

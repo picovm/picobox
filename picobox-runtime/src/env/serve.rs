@@ -11,7 +11,7 @@ use crate::record::Recorder;
 use crate::write_parts;
 use picobox_abi::Channel;
 use picobox_abi::control::{
-    CANCEL, EXITED, HEAD, MOST_STDIN, Operation, STDERR, STDIN, STDOUT, Transfer, head,
+    CANCEL, EXITED, HEAD, MOST_STDIN, Operation, STDERR, STDIN, STDOUT, head,
 };
 use picobox_client::protocol::{self, is_readable, message, read_frame, reply, request};
 use picobox_vmm::{RunOutcome, Vm};
@@ -187,8 +187,8 @@ impl Server {
                     let flags = payload.first().copied().unwrap_or_default();
                     let flow = match Operation::from_flags(flags) {
                         Operation::Exec { stdin, .. } => Exec { ready: stdin },
-                        Operation::File(Transfer::Get) => Get,
-                        Operation::File(Transfer::Put) => Put,
+                        Operation::Get => Get,
+                        Operation::Put => Put,
                     };
                     self.state = ServerState::Running { client, flow, counter };
                     // Its watch failed (no memory for it): the client let

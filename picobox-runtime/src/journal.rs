@@ -60,7 +60,7 @@ impl Header {
         control::Command::read(&control[control::HEAD..]).unwrap()
     }
 
-    /// Image and boot block, with the console off for replay.
+    /// Image and boot block.
     pub(crate) fn write_boot(&self, out: &mut impl Write) -> io::Result<u64> {
         let tag = [BOOT, self.publish as u8];
         write_header(out, [&tag, self.image.as_bytes(), &[0], &self.boot])
@@ -216,8 +216,7 @@ pub(crate) fn boot_header(frame: &[u8]) -> Option<Header> {
     let [BOOT, publish, bytes @ ..] = frame else { return None };
     let nul = bytes.iter().position(|&b| b == 0).unwrap();
     let image = String::from_utf8(bytes[..nul].to_vec()).unwrap();
-    let mut boot = bytes[nul + 1..].to_vec();
-    set_console(&mut boot, false);
+    let boot = bytes[nul + 1..].to_vec();
     Some(Header { image, boot, publish: *publish != 0 })
 }
 
@@ -241,7 +240,7 @@ pub(crate) fn event(input: &mut impl Read) -> io::Result<Event<usize>> {
     if word & POLL_TIMEOUT != 0 {
         return Ok(Event::Timeout(word & !POLL_TIMEOUT));
     }
-    let len = (word as usize).checked_sub(RESPONSE_HEAD).ok_or(io::ErrorKind::InvalidData)?;
+    let len = word as usize - RESPONSE_HEAD;
     let mut head = [0; RESPONSE_HEAD];
     input.read_exact(&mut head)?;
     Ok(Event::Response(Response::read(&head), len))
@@ -432,16 +431,6 @@ mod tests {
             assert_eq!(parsed.command().argc, argc);
             assert_eq!(parsed, h);
         }
-    }
-
-    /// Any console byte reads (a replay writes its console as it asks).
-    #[test]
-    fn a_header_of_any_console_reads() {
-        let mut console = boot_frame();
-        let boot = console.len() - header().boot.len();
-        let console_at = size_of::<u64>(); // after the clock
-        console[boot + console_at] = 2;
-        assert_eq!(parse(&console).unwrap().0, header());
     }
 
     /// A file that takes 3 bytes a write, after an interrupted one each

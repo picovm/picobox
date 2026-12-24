@@ -18,13 +18,14 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 impl Env {
-    /// Read layer records with `read_records`. Publish the result only
-    /// once this method returns success, as GET can fail after the last entry.
-    pub fn export_layer<T>(
+    /// Visit the run's changes as layer records (`read_records`). Publish
+    /// what they make only once this returns success, as GET can fail
+    /// after the last record.
+    pub fn export_layer(
         &self,
-        consume: impl FnOnce(&mut dyn Read) -> Result<T, Box<dyn Error>>,
-    ) -> Result<T, Box<dyn Error>> {
-        self.get(&[], |input| consume(input)).map(|(layer, _)| layer)
+        visit: impl FnMut(&Path, Record, &mut dyn Read) -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.get(&[], |input| read_records(input, visit)).map(drop)
     }
 
     /// Copy to exactly `path`, following guest symlinks and merging

@@ -67,11 +67,7 @@ impl Foreground {
         let stat = self.stat.map(|form| Stat::start(form, started));
         let mut stderr = io::stderr();
         let trace = self.trace.then_some(&mut stderr as &mut dyn Write);
-        let (ran, calls) = if stat.is_some() || self.trace {
-            run_with(&mut vm, &mut host, trace)?
-        } else {
-            (crate::run(&mut vm, &mut host)?, counts::Calls::default())
-        };
+        let (ran, calls) = run_with(&mut vm, &mut host, trace)?;
         let RunOutcome::Exited(exit) = ran else { unreachable!("only environments pause") };
         finish(host)?;
         if let Some(stat) = stat {
