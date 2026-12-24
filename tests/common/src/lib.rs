@@ -738,6 +738,15 @@ pub fn start(config: picobox_client::EnvConfig) -> picobox_client::Env {
     picobox_client::LaunchRequest::Create(config).start(command(pbox()), None, None).unwrap()
 }
 
+/// The guest's file `path`, its bytes (`Env::read_with`).
+pub fn read(env: &picobox_client::Env, path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    env.read_with(path, |_, reader| {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })?
+}
+
 /// Whether the host has a PMU for the guest-instruction counter (perf's
 /// `instructions:G`) that the counted runs and the trace open; saying so
 /// when not. Only ENOENT is no PMU (no hardware event, as in a hosted CI

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use tests_common::{LISTEN_AT, PATH, data, exec, free_port, image, reference, test_run};
+use tests_common::{LISTEN_AT, PATH, data, exec, free_port, image, read, reference, test_run};
 
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
@@ -1107,15 +1107,15 @@ fn a_tree_goes_in_and_out_the_same() {
     std::os::unix::fs::symlink(format!("sub/{long}"), from.join("to-long")).unwrap();
     env.upload(Upload::from_path(&from).unwrap(), "/up").unwrap();
     env.download("/up", &back).unwrap();
-    let read = env.read("/up/to-long").unwrap();
-    let why = env.read("/up").unwrap_err().downcast::<picobox::TransferError>().unwrap();
+    let to_long = read(env, "/up/to-long").unwrap();
+    let why = read(env, "/up").unwrap_err().downcast::<picobox::TransferError>().unwrap();
     assert_eq!(why.errno, libc::EISDIR);
     // A layer export would return the first changed file instead.
     env.write("/!first", b"other").unwrap();
     env.write("--changed", b"literal").unwrap();
-    assert_eq!(env.read("--changed").unwrap(), b"literal");
+    assert_eq!(read(env, "--changed").unwrap(), b"literal");
 
-    assert_eq!(read, b"long\n");
+    assert_eq!(to_long, b"long\n");
     assert_eq!(fs::read_to_string(back.join("sub").join(&long)).unwrap(), "long\n");
     let target = fs::read_link(back.join("to-long")).unwrap();
     assert_eq!(target, Path::new(&format!("sub/{long}")));
@@ -1139,7 +1139,7 @@ fn a_large_upload() {
     let why = env.upload(Upload::from_path(&from).unwrap(), "/a/x").unwrap_err().to_string();
     assert!(why.contains("/a: errno 20"), "{why}");
     env.upload(Upload::from_path(&from).unwrap(), "/large").unwrap();
-    assert!(env.read("/large").unwrap() == data);
+    assert!(read(env, "/large").unwrap() == data);
     let back = served.dir.join("back");
     env.download("/large", &back).unwrap();
     assert_eq!(fs::metadata(&back).unwrap().modified().unwrap(), mtime);
@@ -1147,7 +1147,7 @@ fn a_large_upload() {
     let unnamed = served.dir.join(OsStr::from_bytes(&[0xff; 120]));
     fs::write(&unnamed, "x").unwrap();
     env.upload(Upload::from_path(&unnamed).unwrap(), "/nested/file").unwrap();
-    assert_eq!(env.read("/nested/file").unwrap(), b"x");
+    assert_eq!(read(env, "/nested/file").unwrap(), b"x");
     served.stop();
 }
 
@@ -1223,7 +1223,7 @@ fn an_abandoned_get_leaves_the_server_usable() {
     s.read_exact(&mut head).unwrap();
     drop(s);
     served.env.write("/next", b"ok").unwrap();
-    assert_eq!(served.env.read("/next").unwrap(), b"ok");
+    assert_eq!(read(&served.env, "/next").unwrap(), b"ok");
     served.stop();
 }
 
@@ -1251,7 +1251,7 @@ fn put_fails_a_stream_cut_short() {
     assert_eq!(transfer(&served, PUT, "/tree", &input), too_long);
     // The rejected entry's bytes must not become the next command.
     served.env.write("/next", b"ok").unwrap();
-    assert_eq!(served.env.read("/next").unwrap(), b"ok");
+    assert_eq!(read(&served.env, "/next").unwrap(), b"ok");
     served.stop();
 }
 

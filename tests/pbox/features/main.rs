@@ -11,7 +11,7 @@ mod python;
 #[test]
 fn rust_client() {
     use picobox::{EnvConfig, Exec, Source};
-    use tests_common::{command, pbox, reference};
+    use tests_common::{command, pbox, read, reference};
     if std::env::var_os("PBOX_SDK_CHILD").is_none() {
         let status = command(std::env::current_exe().unwrap())
             .args(["--exact", "rust_client"])
@@ -48,7 +48,7 @@ fn rust_client() {
     let replay = snapshot.branch().unwrap();
     snapshot.stop().unwrap();
     for env in [copy, replay] {
-        let bytes = env.read("/saved");
+        let bytes = read(&env, "/saved");
         env.stop().unwrap();
         assert_eq!(bytes.unwrap(), b"ok");
     }

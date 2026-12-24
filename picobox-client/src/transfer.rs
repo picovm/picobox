@@ -3,8 +3,8 @@
 //! image tools. All input travels through exec so replay sees it too.
 //! A GET without a path emits layer records.
 
-use crate::{Env, Exited, Source, exec::Replies};
-use picobox_abi::control::{Command, FileHeader, GET, MOST_STDIN, PUT};
+use crate::{Env, Exec, Exited, Source, exec::Replies};
+use picobox_abi::control::{FileHeader, GET, MOST_STDIN, PUT};
 use picobox_abi::control::{Record, record::*};
 use std::collections::HashSet;
 use std::error::Error;
@@ -57,10 +57,16 @@ impl Env {
     }
 
     /// The environment's `path` copied out to the host's `local` (`get
-    /// <path>`, then `receive`): a file as the file `local`, a directory's
+    /// <path>`, then `unpack`): a file as the file `local`, a directory's
     /// contents into the directory `local`, made if missing. Return the journal index.
     pub fn download(&self, path: &str, local: &Path) -> Result<u64, Box<dyn Error>> {
-        self.get(&[path], |input| receive(input, local)).map(|((), index)| index)
+        let received = self.get(&[path], |input| {
+            if let Some(parent) = local.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            unpack(input, local)
+        });
+        received.map(|((), index)| index)
     }
 
     /// `data` as the file `path`, as an upload of a file is: root's, of
@@ -72,18 +78,9 @@ impl Env {
         self.upload(Upload { entries: vec![file], skipped: Vec::new(), basename: None }, path)
     }
 
-    /// Read a regular file by its reported size, following symlinks.
-    pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        self.read_with(path, |size, reader| {
-            let mut bytes = Vec::new();
-            let _ = bytes.try_reserve_exact(size.min(crate::MAX_PREALLOC));
-            reader.read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })?
-    }
-
-    /// Let a binding fill its own output buffer. The size is reported by
-    /// the guest, so avoid unbounded allocation before receiving the bytes.
+    /// Read a regular file, following symlinks: `read` given its size, as
+    /// the guest reports it (so allocate no more than a bound before the
+    /// bytes come), and its bytes.
     pub fn read_with<T>(
         &self,
         path: &str,
@@ -151,8 +148,8 @@ impl Env {
     }
 
     fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(FileReply, Vec<u8>)> {
-        let request =
-            Command::message(&[], flags, "", "", args, &[]).ok_or(io::ErrorKind::InvalidInput)?;
+        let argv = args.iter().map(|&arg| arg.to_owned()).collect();
+        let request = Exec { argv, ..Exec::default() }.message(flags)?;
         let replies = Replies::new(self.socket().connect()?);
         Ok((FileReply { replies, remaining: 0, err: Vec::new() }, request))
     }
@@ -342,13 +339,6 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     Err(format!("skipped, not a file, directory or symlink: {}", skipped.join(", ")).into())
-}
-
-fn receive(input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    unpack(input, dest)
 }
 
 fn save(target: &Path, mut data: impl Read, mode: u32, mtime: u64) -> Result<(), Box<dyn Error>> {
@@ -541,16 +531,16 @@ mod tests {
     fn a_file_as_a_file() {
         let dir = scratch("file");
         let hosts = records(&[("", FILE, "127.0.0.1\n")]);
-        receive(&hosts[..], &dir.join("copy")).unwrap();
+        unpack(&hosts[..], &dir.join("copy")).unwrap();
         fs::write(dir.join("there"), "longer than the file").unwrap();
-        receive(&hosts[..], &dir.join("there")).unwrap();
+        unpack(&hosts[..], &dir.join("there")).unwrap();
         for name in ["copy", "there"] {
             assert_eq!(read(dir.join(name)), "127.0.0.1\n");
             let meta = fs::metadata(dir.join(name)).unwrap();
             assert_eq!((meta.mode() & 0o7777, meta.mtime()), (0o644, 1000));
         }
         std::os::unix::fs::symlink("there", dir.join("link")).unwrap();
-        assert!(receive(&hosts[..], &dir.join("link")).is_err());
+        assert!(unpack(&hosts[..], &dir.join("link")).is_err());
         remove(&dir);
     }
 
