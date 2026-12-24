@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU64;
-use core::ops::Range;
+use core::ops::{Bound, Range};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
@@ -115,40 +115,15 @@ pub struct DirData {
 struct DirDelta {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, by their key (`picobox_abi::image::key`), each key's names in
-    /// byte order, so all are ordered as the metadata's dirents are: an
-    /// image name here is gone from the image's, and names another vnode.
-    added: BTreeMap<u64, Bucket>,
+    /// The names it added, in byte order, which is the metadata's dirents'
+    /// (`picobox_abi::image::key` first): an image name here is gone from
+    /// the image's, and names another vnode.
+    added: BTreeMap<Box<[u8]>, VnodeRef>,
 }
-
-/// One key's added names and their vnodes, in byte order.
-type Bucket = Vec<(Box<[u8]>, VnodeRef)>;
 
 impl DirDelta {
     fn is_gone(&self, at: usize) -> bool {
         self.gone.get(at).copied().unwrap_or(false)
-    }
-
-    fn added(&self, key: u64, name: &[u8]) -> Option<&VnodeRef> {
-        let names = self.added.get(&key)?;
-        let at = names.binary_search_by(|(n, _)| n.as_ref().cmp(name)).ok()?;
-        Some(&names[at].1)
-    }
-
-    fn add(&mut self, name: Box<[u8]>, vnode: VnodeRef) {
-        let names = self.added.entry(key(&name)).or_default();
-        let at = names.partition_point(|(n, _)| *n < name);
-        names.insert(at, (name, vnode));
-    }
-
-    fn remove(&mut self, name: &[u8]) {
-        let key = key(name);
-        let names = self.added.get_mut(&key).unwrap();
-        let at = names.binary_search_by(|(n, _)| n.as_ref().cmp(name)).unwrap();
-        names.remove(at);
-        if names.is_empty() {
-            self.added.remove(&key);
-        }
     }
 }
 
@@ -161,7 +136,7 @@ impl DirData {
         names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>,
     ) -> Self {
         let mut delta = Box::<DirDelta>::default();
-        names.for_each(|(name, vnode)| delta.add(name, vnode));
+        delta.added.extend(names);
         Self { image, delta: Some(delta), ..Self::default() }
     }
 
@@ -198,14 +173,8 @@ impl DirData {
         // `after`: from its key, less those up to it in that key's names.
         let mut merged = self.delta.as_deref().map(|delta| {
             let kept = (skip..image.len()).filter(move |&i| !delta.is_gone(i));
-            let from = after.map_or(0, key);
-            // Of `after`'s key, the names up to it, which the listing passed.
-            let passed = |after: &[u8]| {
-                let names = delta.added.get(&from).map_or(&[][..], Vec::as_slice);
-                names.partition_point(|(n, _)| **n <= *after)
-            };
-            let of_key = |(&key, names): (&u64, &'a Bucket)| names.iter().map(move |n| (key, n));
-            let added = delta.added.range(from..).flat_map(of_key).skip(after.map_or(0, passed));
+            let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+            let added = delta.added.range::<[u8], _>((from, Bound::Unbounded));
             (kept.map(move |i| &image[i]).peekable(), added.peekable())
         });
         let merged = core::iter::from_fn(move || {
@@ -214,10 +183,10 @@ impl DirData {
                 (None, None) => return None,
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
-                (Some(e), Some((key, (name, _)))) => FS.get().image.order(e, *key, name).is_lt(),
+                (Some(e), Some((name, _))) => FS.get().image.order(e, key(name), name).is_lt(),
             };
             if !from_image {
-                let (_, (name, vnode)) = added.next().unwrap();
+                let (name, vnode) = added.next().unwrap();
                 let n = vnode.borrow();
                 return Some((&name[..], n.ino, n.mode() & S_IFMT));
             }
@@ -668,7 +637,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Lookup {
     let key = key(name);
     let mut n = dir.borrow_mut();
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { return Lookup::NotTreeDir };
-    let added = d.delta.as_ref().and_then(|c| c.added(key, name));
+    let added = d.delta.as_ref().and_then(|c| c.added.get(name));
     if let Some(vnode) = added {
         return Lookup::Found { spot: None, vnode: vnode.clone() };
     }
@@ -719,7 +688,7 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
     if let Some(at) = dirent {
         d.set_gone(at as usize, false);
     } else {
-        d.delta.get_or_insert_default().add(bytes.into(), vnode);
+        d.delta.get_or_insert_default().added.insert(bytes.into(), vnode);
     }
 }
 
@@ -734,7 +703,7 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Option<u32>, is_dir: bool) {
     if let Some(at) = spot {
         d.set_gone(at as usize, true);
     } else {
-        d.delta.as_mut().unwrap().remove(name);
+        d.delta.as_mut().unwrap().added.remove(name);
     }
 }
 
@@ -1312,7 +1281,7 @@ pub fn diff() -> Vec<u8> {
         let Body::Dir(DirData { image, delta: Some(delta), .. }) = &n.body else { continue };
         let gone = image.iter().zip(&delta.gone).filter(|&(_, &gone)| gone);
         let gone = gone.map(|(e, _)| (DELETED, FS.get().image.name(e)));
-        let added = delta.added.values().flatten().map(|(name, _)| (ADDED, &name[..]));
+        let added = delta.added.keys().map(|name| (ADDED, &name[..]));
         let dir = path.strip_suffix(b"/").unwrap_or(&path); // the root's ends in one
         for (kind, name) in gone.chain(added) {
             out.extend([&[kind][..], dir, b"/", name, &[0]].concat());
