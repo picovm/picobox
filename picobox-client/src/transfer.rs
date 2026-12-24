@@ -8,7 +8,7 @@ use picobox_abi::control::{Command, FileHeader, GET, MOST_STDIN, PUT};
 use picobox_abi::control::{Record, record::*};
 use std::collections::HashSet;
 use std::error::Error;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -34,18 +34,15 @@ impl Env {
     /// device, fifo or socket is skipped, an error naming it once the rest
     /// is in. The journal's index after it.
     pub fn upload(&self, upload: Upload, path: &str) -> Result<u64, Box<dyn Error>> {
-        let Upload { entries, skipped } = upload;
+        let Upload { entries, skipped, basename } = upload;
         if entries.is_empty() {
             none_skipped(&skipped)?;
         }
-        // Only a COPY's one file may go into a directory there, by its name.
-        let name = match entries.as_slice() {
-            [Entry { name, content: Content::BuildFile(_), .. }] => {
-                Some(name.to_str().ok_or("invalid COPY basename")?)
-            }
-            _ => None,
+        let basename = match &basename {
+            Some(name) => Some(name.to_str().ok_or("invalid COPY basename")?),
+            None => None,
         };
-        let args: Vec<&str> = [path].into_iter().chain(name).collect();
+        let args: Vec<&str> = [path].into_iter().chain(basename).collect();
         let at = self.put(&args, |out| write_records(&entries, true, out))?;
         none_skipped(&skipped)?;
         Ok(at)
@@ -70,13 +67,9 @@ impl Env {
     /// mode 0644 and mtime now. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
         let mtime = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let size = data.len() as u64;
-        let file = FileHeader { size, mode: 0o644, mtime, ..FileHeader::default() };
-        self.put(&[path], |out| {
-            out.write_all(&Record { kind: FILE, path_len: 0, file }.encode())?;
-            out.write_all(data)?;
-            out.write_all(&Record::default().encode())
-        })
+        let content = Content::Bytes(data.to_vec());
+        let file = Entry { name: PathBuf::new(), mode: 0o644, mtime, content };
+        self.upload(Upload { entries: vec![file], skipped: Vec::new(), basename: None }, path)
     }
 
     /// Read a regular file by its reported size, following symlinks.
@@ -220,7 +213,7 @@ struct Entry {
 
 enum Content {
     File(PathBuf),
-    BuildFile(Vec<u8>),
+    Bytes(Vec<u8>),
     Symlink(PathBuf),
     Directory,
 }
@@ -256,7 +249,7 @@ fn write_records(entries: &[Entry], with_mtimes: bool, out: &mut dyn Write) -> i
                 head(SYMLINK, target.len() as u64)?;
                 out.write_all(target)?;
             }
-            Content::BuildFile(bytes) => {
+            Content::Bytes(bytes) => {
                 head(FILE, bytes.len() as u64)?;
                 out.write_all(bytes)?;
             }
@@ -277,6 +270,8 @@ fn write_records(entries: &[Entry], with_mtimes: bool, out: &mut dyn Write) -> i
 pub struct Upload {
     entries: Vec<Entry>,
     skipped: Vec<String>,
+    /// The name a COPY's one file takes in a directory at the destination.
+    basename: Option<OsString>,
 }
 
 impl Upload {
@@ -285,7 +280,7 @@ impl Upload {
         let own = local.file_name().unwrap_or_default();
         let local = fs::canonicalize(local)?;
         let name = if local.is_dir() { PathBuf::from(".") } else { PathBuf::from(own) };
-        let mut upload = Upload { entries: Vec::new(), skipped: Vec::new() };
+        let mut upload = Upload { entries: Vec::new(), skipped: Vec::new(), basename: None };
         upload.pack(&local, name)?;
         Ok(upload)
     }
@@ -300,10 +295,14 @@ impl Upload {
                 let (mut file, _) = open_source(path)?;
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)?;
-                entry.content = Content::BuildFile(bytes);
+                entry.content = Content::Bytes(bytes);
             }
         }
         write_records(&upload.entries, false, &mut key)?;
+        // Only a COPY's one file may go into a directory there, by its name.
+        if let [Entry { name, content: Content::Bytes(_), .. }] = upload.entries.as_slice() {
+            upload.basename = Some(name.clone().into_os_string());
+        }
         Ok(upload)
     }
 
