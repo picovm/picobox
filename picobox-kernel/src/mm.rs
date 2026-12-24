@@ -603,12 +603,13 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     };
     let at = offset + page - vma.start;
     let index = at / PAGE_SIZE;
-    let end = vnode.borrow().stat.size.div_ceil(PAGE_SIZE);
+    let mut vnode = vnode.borrow_mut();
+    let end = vnode.stat.size.div_ceil(PAGE_SIZE);
     if shared && index >= end {
         return Err(Fault::Bus);
     }
     if !shared && (write || index >= end) {
-        let src = vnode.borrow().file().frame(index).filter(|_| index < end);
+        let src = vnode.file().frame(index).filter(|_| index < end);
         let frame = page_frame(src.map_or(Init::Zero, Init::CopyFrom))?;
         paging::set_entry(e, page, frame, vma.prot);
         return Ok(());
@@ -616,7 +617,6 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     // A shared mapping needs the file's RAM frame, which its writes reach;
     // a private read maps whatever the file has, and RAM only for a hole,
     // so that later file writes show there (Wine's session memory).
-    let mut vnode = vnode.borrow_mut();
     if shared || vnode.file().frame(index).is_none() {
         let frame = vnode.ensure_ram_frame(index, 0).ok_or(Fault::Bus)?;
         if write {
