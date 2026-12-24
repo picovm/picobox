@@ -193,7 +193,7 @@ source!(
     fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<u64> {
         py.detach(|| self.0.upload(Upload::from_path(&local)?, path).map_err(transferred))
     },
-    fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<()> {
+    fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<u64> {
         py.detach(|| self.0.download(path, &local).map_err(transferred))
     },
     fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<u64> {

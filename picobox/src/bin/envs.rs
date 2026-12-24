@@ -8,10 +8,12 @@ use std::path::Path;
 /// Both directions use the final destination path.
 pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Error>> {
     if let Some((env, path)) = from.split_once(':') {
-        return Env::open(data, env)?.download(path, Path::new(dest));
+        Env::open(data, env)?.download(path, Path::new(dest))?;
+    } else if let Some((env, path)) = dest.split_once(':') {
+        Env::open(data, env)?.upload(Upload::from_path(Path::new(from))?, path)?;
+    } else {
+        usage()
     }
-    let Some((env, path)) = dest.split_once(':') else { usage() };
-    Env::open(data, env)?.upload(Upload::from_path(Path::new(from))?, path)?;
     Ok(())
 }
 

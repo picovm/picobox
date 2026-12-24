@@ -23,7 +23,7 @@ impl Env {
         &self,
         consume: impl FnOnce(&mut dyn Read) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        self.get(&[], Format::Copy, |input| consume(input))
+        self.get(&[], Format::Copy, |input| consume(input)).map(|(layer, _)| layer)
     }
 
     /// Copy to exactly `path`, following guest symlinks and merging
@@ -75,13 +75,14 @@ impl Env {
         self.get(&[path], Format::Copy, |input| {
             other.put(&[dest, name], Format::Copy, |out| io::copy(input, out).map(|_| ()))
         })
+        .map(|(destination, _)| destination)
     }
 
     /// The environment's `path` copied out to the host's `local` (`get
     /// <path>`, then `receive`): a file as the file `local`, a directory's
-    /// contents into the directory `local`, made if missing.
-    pub fn download(&self, path: &str, local: &Path) -> Result<(), Box<dyn Error>> {
-        self.get(&[path], Format::Copy, |input| receive(input, local))
+    /// contents into the directory `local`, made if missing. Return the journal index.
+    pub fn download(&self, path: &str, local: &Path) -> Result<u64, Box<dyn Error>> {
+        self.get(&[path], Format::Copy, |input| receive(input, local)).map(|((), index)| index)
     }
 
     /// Create or truncate `path` as the environment's user, following
@@ -121,6 +122,7 @@ impl Env {
             let size = u64::from_le_bytes(size);
             Ok(read(size as usize, &mut input.take(size)))
         })
+        .map(|(value, _)| value)
     }
 
     fn put(
@@ -155,7 +157,7 @@ impl Env {
         args: &[&str],
         format: Format,
         read: impl FnOnce(&mut FileReply) -> Result<T, Box<dyn Error>>,
-    ) -> Result<T, Box<dyn Error>> {
+    ) -> Result<(T, u64), Box<dyn Error>> {
         let (mut input, request) = self.file_request(args, GET | format as u8)?;
         input.replies.s.write_all(&request)?;
         let result = read(&mut input);
@@ -163,12 +165,10 @@ impl Env {
         if result.is_ok() {
             io::copy(&mut input, &mut io::sink())?;
         }
-        if let Some(Exited { code, .. }) = input.replies.exit
-            && code != 0
-        {
-            return Err(failed("get", code, &input.err));
+        match input.replies.exit {
+            Some(Exited { code, .. }) if code != 0 => Err(failed("get", code, &input.err)),
+            _ => result.map(|value| (value, input.replies.exit.as_ref().unwrap().index)),
         }
-        result
     }
 
     fn file_request(&self, args: &[&str], flags: u8) -> io::Result<(FileReply, Vec<u8>)> {

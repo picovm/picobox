@@ -875,8 +875,8 @@ with picobox.create(image) as env:
         pass
     down = os.path.join(dir, "down")
     copy = os.path.join(down, "nested", "copy")
-    env.download("/up/one", copy)
-    env.download("/up", down)
+    first = env.download("/up/one", copy)
+    assert 0 < first < env.download("/up", down)
 want = "/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n/w/bytes 644 0 0\n"
 assert stat == want, stat
 assert times == [b"1000000000", b"1100000000"], times

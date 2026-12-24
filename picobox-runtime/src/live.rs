@@ -64,7 +64,7 @@ pub trait HostIo {
     fn now(&self) -> u64 {
         host_time()
     }
-    /// A response is being given: a live environment counts them.
+    /// Count a response delivered during live execution or replay.
     fn responded(&mut self) {}
 }
 
