@@ -146,7 +146,7 @@ impl OpenFile {
             Backing::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input.
-            Backing::Pipe(_) if out.is_empty() => return Ok(0),
+            Backing::Pipe(_) | Backing::Channel { .. } if out.is_empty() => return Ok(0),
             Backing::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.len),
             Backing::Channel { .. } => {
                 return Ok(crate::inet::read_control(out, nonblock)? as u64);

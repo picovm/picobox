@@ -4,7 +4,7 @@
 //! A GET without a path emits an OCI layer tar.
 
 use crate::{Env, Exited, Source, exec::Replies};
-use picobox_abi::control::{Command, EMPTY_STDIN, FileHeader, Format, GET, MOST_STDIN, PUT};
+use picobox_abi::control::{Command, FileHeader, Format, GET, MOST_STDIN, PUT};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -120,12 +120,7 @@ impl Env {
             let mut size = [0; 8];
             input.read_exact(&mut size)?;
             let size = u64::from_le_bytes(size);
-            let mut file = input.take(size);
-            let result = read(size as usize, &mut file);
-            if file.limit() != 0 || input.read(&mut [0])? != 0 {
-                return Err("read size mismatch".into());
-            }
-            Ok(result)
+            Ok(read(size as usize, &mut input.take(size)))
         })
     }
 
@@ -162,7 +157,7 @@ impl Env {
         format: Format,
         read: impl FnOnce(&mut FileReply) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        let (mut input, request) = self.file_request(args, GET | EMPTY_STDIN | format as u8)?;
+        let (mut input, request) = self.file_request(args, GET | format as u8)?;
         input.replies.s.write_all(&request)?;
         let result = read(&mut input);
         // A tar reader can stop before the last padding. Still wait for exit.

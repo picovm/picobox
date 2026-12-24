@@ -242,7 +242,7 @@ A file request chooses content or copy format. The client encodes borrowed
 paths directly into the EXEC frame. Init uses the argument
 strings for a path relative to `/` and, for Dockerfile COPY into a
 directory, a basename. A `GET` reads that path as root. A `GET` without a
-path exports the layer tar as the environment's user. A `PUT` writes
+path exports the layer tar, as root too. A `PUT` writes
 content as that user or unpacks a copy as root.
 
 For directory uploads and Dockerfile COPY, the client sorts each directory's

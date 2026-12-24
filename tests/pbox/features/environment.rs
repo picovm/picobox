@@ -1213,8 +1213,8 @@ fn background_logs_stay_out_of_put_and_layer_export() {
 /// PUT fails a tar cut short (EIO) rather than ending as if
 /// it were whole, and a name past a path's 4,096 bytes, its NUL too
 /// (ENAMETOOLONG).
-/// A GET whose client left runs to its end with its output dropped; the
-/// CANCEL left behind is dropped too, and the next request is served.
+/// A GET whose client left runs to its end with its output dropped, and
+/// the next request is served.
 #[test]
 fn an_abandoned_get_leaves_the_server_usable() {
     let served = Served::start("get-gone");

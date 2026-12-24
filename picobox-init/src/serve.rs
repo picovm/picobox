@@ -211,10 +211,7 @@ fn transfer(memory: &mut Memory, flags: u8, argc: usize) -> Option<Child> {
         let args = &memory.argv[..argc];
         let user = &memory.entry_user;
         crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
-        let Some(&path) = args.first() else {
-            user.take();
-            crate::dump::get(None)
-        };
+        let Some(&path) = args.first() else { crate::dump::get(None) };
         let path = cstr(path as *const u8);
         let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
         if flags & GET != 0 {

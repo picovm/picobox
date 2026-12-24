@@ -85,10 +85,6 @@ pub fn init(first: Vec<u8>) {
 /// With nothing yet, it is awaited as a host socket's read is.
 pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
     let ahead = AHEAD.get();
-    // No bytes asked: 0 at once, as Linux's, not a wait for input.
-    if out.is_empty() {
-        return Ok(0);
-    }
     if ahead.is_empty() {
         // The last POLL's POLLIN is used up, whatever this RECV brings;
         // CONTROL is readable again once bytes are ahead or a POLL says so.
