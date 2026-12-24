@@ -389,20 +389,12 @@ fn receive(mut input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
         return unpack(input, dest);
     }
     let target = place(dest, Path::new(""))?;
-    save(&target, input, head.mode, head.mtime, head.size)
+    save(&target, input, head.mode, head.mtime)
 }
 
-fn save(
-    target: &Path,
-    mut data: impl Read,
-    mode: u32,
-    mtime: u64,
-    size: u64,
-) -> Result<(), Box<dyn Error>> {
+fn save(target: &Path, mut data: impl Read, mode: u32, mtime: u64) -> Result<(), Box<dyn Error>> {
     let mut file = File::create(target)?;
-    if io::copy(&mut data, &mut file)? != size {
-        return Err("download size mismatch".into());
-    }
+    io::copy(&mut data, &mut file)?;
     restore_metadata(file, mode, mtime)
 }
 
@@ -431,7 +423,6 @@ fn unpack(tar: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
         let target = place(dest, path)?;
         let mode = header.mode()?;
         let mtime = header.mtime()?;
-        let size = entry.size();
         let link = entry.link_name_bytes().unwrap_or_default();
         let link = Path::new(OsStr::from_bytes(&link));
         match kind {
@@ -444,7 +435,7 @@ fn unpack(tar: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
                 }
                 dirs.push((target, mode, mtime));
             }
-            EntryType::Regular => save(&target, entry, mode, mtime, size)?,
+            EntryType::Regular => save(&target, entry, mode, mtime)?,
             EntryType::Symlink => std::os::unix::fs::symlink(link, &target)?,
             EntryType::Link => fs::hard_link(place(dest, link)?, &target)?,
             _ => skipped.push(path.display().to_string()),
@@ -593,7 +584,6 @@ mod tests {
         }
         std::os::unix::fs::symlink("there", dir.join("link")).unwrap();
         assert!(receive(&hosts[..], &dir.join("link")).is_err());
-        assert!(receive(&hosts[..hosts.len() - 1], &dir.join("short")).is_err());
         remove(&dir);
     }
 

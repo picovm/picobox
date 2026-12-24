@@ -27,7 +27,7 @@ pub struct Spawn<'a> {
 
 /// A child's stdio, by fds of init's (close-on-exec, dup'd into place).
 pub enum Stdio {
-    /// A command's: its stdin this fd (a pipe's read end, or /dev/null);
+    /// A command's: its stdin this fd, a pipe's read end;
     /// fds 1 and 2 init's.
     Stdin(usize),
     /// A TERMINAL command's: all three this fd, a pseudo-terminal's

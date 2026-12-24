@@ -35,13 +35,12 @@ pub fn serve(memory: &mut Memory) -> ! {
         [nothing as *const () as usize, SA_RESTORER as usize, restorer as *const () as usize, 0];
     syscall!(__NR_rt_sigaction, SIGCHLD, action.as_ptr(), 0, 8);
     syscall!(__NR_fcntl, CONTROL, F_SETFL, O_NONBLOCK);
-    let null = syscall!(__NR_open, c"/dev/null".as_ptr(), O_RDWR | O_CLOEXEC) as usize;
     let mut running: Option<Child> = None;
     loop {
         reap(&mut running);
         // CONTROL read before any wait, so that its RECV's none yet is the
         // last response before the idle wait.
-        if !take_message(memory, &mut running, null) {
+        if !take_message(memory, &mut running) {
             wait(&mut running, &memory.chunk);
         }
     }
@@ -78,7 +77,7 @@ fn exit_code(status: u32) -> u32 {
 /// while a STDIN message is fed too, so a CANCEL never waits behind stdin
 /// a command doesn't take (the host sends the next STDIN only once this
 /// one is taken).
-fn take_message(memory: &mut Memory, running: &mut Option<Child>, null: usize) -> bool {
+fn take_message(memory: &mut Memory, running: &mut Option<Child>) -> bool {
     let mut head = [0u8; HEAD];
     let got = syscall!(__NR_read, CONTROL, head.as_mut_ptr(), HEAD);
     if got == 0 {
@@ -90,7 +89,7 @@ fn take_message(memory: &mut Memory, running: &mut Option<Child>, null: usize) -
     read_exact(&mut head[got as usize..]);
     let len = payload_len(&head);
     match (head[0], running) {
-        (EXEC, running @ None) => *running = start(memory, len, null),
+        (EXEC, running @ None) => *running = start(memory, len),
         (STDIN, Some(command)) if len == 0 => end_input(command),
         (STDIN, Some(command)) if command.feeding.is_empty() => {
             read_exact(&mut memory.chunk[..len]);
@@ -133,7 +132,7 @@ fn wait(running: &mut Option<Child>, chunk: &[u8]) {
 /// An EXEC's command started, its message `len` long: None if it can't be
 /// (too many strings or a bad message: 126, as E2BIG's; its user not
 /// found: 1, as docker exec's, its error on stderr).
-fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
+fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     if len > memory.exec.len() {
         drop_bytes(len);
         return exited(126);
@@ -155,9 +154,6 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
         return exited(126);
     };
     if flags & (GET | PUT) != 0 {
-        if flags & PUT != 0 && (argc == 0 || flags & EMPTY_STDIN != 0) {
-            return exited(126);
-        }
         return transfer(memory, flags, argc);
     }
     // Its user, if it names one, else the entrypoint's.
@@ -173,26 +169,23 @@ fn start(memory: &mut Memory, len: usize, null: usize) -> Option<Child> {
     let defaults = defaults(user, &memory.hostname, terminal);
     variables(&mut memory.envp, envc, &memory.base_env, &defaults);
     // Its stdio a terminal, typed on through a dup of its master; or its
-    // stdin a pipe init feeds (or /dev/null if none can be made). `theirs`,
-    // the child's end, is closed once it has its own.
-    let (stdio, theirs, stdin, master) = match terminal {
-        true => {
-            let Some([master, pts]) = open_terminal() else {
-                return exited(126);
-            };
-            let typed = syscall!(__NR_fcntl, master, F_DUPFD_CLOEXEC);
-            (Stdio::Terminal(pts), Some(pts), usize::try_from(typed).ok(), Some(master))
-        }
-        false => match stdin_pipe() {
-            Some([read, write]) => (Stdio::Stdin(read), Some(read), Some(write), None),
-            None => (Stdio::Stdin(null), None, None, None),
-        },
+    // stdin a pipe init feeds. `theirs`, the child's end, is closed once
+    // it has its own.
+    let (stdio, theirs, stdin, master) = if terminal {
+        let Some([master, pts]) = open_terminal() else {
+            return exited(126);
+        };
+        let typed = syscall!(__NR_fcntl, master, F_DUPFD_CLOEXEC);
+        (Stdio::Terminal(pts), pts, usize::try_from(typed).ok(), Some(master))
+    } else {
+        let Some([read, write]) = stdin_pipe() else {
+            return exited(126);
+        };
+        (Stdio::Stdin(read), read, Some(write), None)
     };
     let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
     let pid = spawn(&Spawn { argv, envp, cwd, stdio, user }, &mut memory.stack);
-    if let Some(fd) = theirs {
-        close(fd);
-    }
+    close(theirs);
     let mut command = Child { pid, stdin, feeding: 0..0, master };
     if pid < 0 || flags & EMPTY_STDIN != 0 {
         end_input(&mut command);
