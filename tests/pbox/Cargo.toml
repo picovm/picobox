@@ -58,6 +58,7 @@ name = "fuzz_kernel"
 path = "fuzz/kernel.rs"
 
 [dev-dependencies]
+picobox-client.workspace = true
 picobox = { path = "../../picobox" }
 picobox-py = { path = "../../picobox-py", artifact = "cdylib" }
 tests-common = { path = "../common" }

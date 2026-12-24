@@ -4,7 +4,7 @@
 
 use picobox::{Env, Exec, ExecOptions, Source, Stdin, Upload};
 use picobox_abi::control::{
-    self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, head, payload_len,
+    self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, Record, head, payload_len, record,
 };
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Endpoint;
@@ -1037,14 +1037,10 @@ fn out(s: &str, code: i32) -> (String, i32) {
     (s.to_string(), code)
 }
 
-/// GET in copy format writes the tree whole as
-/// a tar (picobox-init's tar.rs), the directory `.` and what is in it by
-/// its names under it, each directory again after what is in it: modes, owners,
-/// times, hard links, symlinks, a fifo, an empty directory, a file past
-/// the dump's buffer, and a name, link and uid past what a tar header's
-/// fields hold.
+/// GET sends the directory twice around its children. Exercise long names
+/// and links, large owners, and a regular file larger than the dump buffer.
 #[test]
-fn get_writes_a_directory_tar() {
+fn get_writes_a_directory() {
     let served = Served::start("dump");
     let env = &served.env;
     let long = format!("d/sub/{}", "n".repeat(120));
@@ -1054,24 +1050,23 @@ fn get_writes_a_directory_tar() {
          && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
     );
     assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
-    let (tar, errors, code) = transfer(&served, GET | Format::Copy as u8, "/d", &[]);
+    let (tree, errors, code) = transfer(&served, GET | Format::Copy as u8, "/d", &[]);
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
     // An entry a line: its kind, mode, owner, size and name, and a link's
     // target; a file's data and mtime kept apart.
     let (mut lines, mut data, mut mtimes) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
-    for (name, header, link, bytes) in entries(&tar[FileHeader::LEN..]) {
-        let (mode, size) = (header.mode().unwrap(), header.size().unwrap());
-        let (uid, gid) = (header.uid().unwrap(), header.gid().unwrap());
+    for (name, header, bytes) in entries(&tree[FileHeader::LEN..]) {
+        let FileHeader { mode, uid, gid, size, mtime } = header.file;
+        let mode = mode & 0o7777;
         let mut line = format!("{} {mode:o} {uid}/{gid} {size} {name}", kind(&header));
-        if let Some(link) = link {
-            line += &format!(" -> {link}");
-        }
-        if header.entry_type() == tar::EntryType::Regular {
+        if matches!(header.kind, record::LINK | record::SYMLINK) {
+            line += &format!(" -> {}", String::from_utf8(bytes).unwrap());
+        } else if header.kind == record::FILE {
             data.insert(name.clone(), bytes);
         }
-        mtimes.insert(name, header.mtime().unwrap());
+        mtimes.insert(name, mtime);
         lines.push(line);
     }
     lines.sort();
@@ -1086,9 +1081,9 @@ fn get_writes_a_directory_tar() {
         "f 644 0/0 168894 big".into(),
         format!("f 644 0/0 5 {sub}"),
         "f 751 0/0 2 a".into(),
-        "h 751 0/0 0 hard -> a".into(),
-        format!("l 777 0/0 0 longsym -> /{long}"),
-        "l 777 0/0 0 sym -> a".into(),
+        "h 751 0/0 1 hard -> a".into(),
+        "l 777 0/0 1 sym -> a".into(),
+        format!("l 777 0/0 {} longsym -> /{long}", long.len() + 1),
         "p 644 0/0 0 fifo".into(),
     ];
     assert_eq!(lines, want);
@@ -1099,10 +1094,7 @@ fn get_writes_a_directory_tar() {
     assert_eq!(mtimes["a"], 1_000_000_000);
 }
 
-/// A host's tree goes in (`Env::upload`, the host's tar, a name and
-/// a link past a header's fields in entries of their own) and comes back
-/// out (`Env::download`, init's), the same: names, a symlink's target,
-/// data and modes; and one file of it reads back (`Env::read`).
+/// Upload and download preserve names, long link targets, contents and modes.
 #[test]
 fn a_tree_goes_in_and_out_the_same() {
     let served = Served::start("in-out");
@@ -1162,34 +1154,33 @@ fn a_large_upload() {
     served.stop();
 }
 
-/// A tar's entries: each one's name, header, link, and data.
-fn entries(tar: impl Read) -> Vec<(String, tar::Header, Option<String>, Vec<u8>)> {
-    let mut archive = tar::Archive::new(tar);
-    let entries = archive.entries().unwrap().map(|entry| {
-        let mut entry = entry.unwrap();
-        let name = entry.path().unwrap().display().to_string();
-        let link = entry.link_name().unwrap().map(|link| link.display().to_string());
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).unwrap();
-        (name, entry.header().clone(), link, data)
-    });
-    entries.collect()
+fn entries(mut input: impl Read) -> Vec<(String, Record, Vec<u8>)> {
+    let mut entries = Vec::new();
+    picobox_client::read_records(&mut input, |path, entry, data| {
+        let mut bytes = vec![0; entry.file.size as usize];
+        data.read_exact(&mut bytes)?;
+        entries.push((path.display().to_string(), entry, bytes));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(input.read(&mut [0]).unwrap(), 0);
+    entries
 }
 
-/// A header's kind as a letter, as `ls -l` gives it, `h` a hard link.
-fn kind(header: &tar::Header) -> char {
-    match header.entry_type() {
-        tar::EntryType::Directory => 'd',
-        tar::EntryType::Regular => 'f',
-        tar::EntryType::Link => 'h',
-        tar::EntryType::Symlink => 'l',
-        tar::EntryType::Fifo => 'p',
+fn kind(header: &Record) -> char {
+    match header.kind {
+        record::DIR => 'd',
+        record::FILE => 'f',
+        record::LINK => 'h',
+        record::SYMLINK => 'l',
+        record::FIFO => 'p',
+        record::REMOVE => 'D',
         other => panic!("{other:?}"),
     }
 }
 
 /// The uploader yields between chunks. A job logging in those
-/// gaps must not contribute to the PUT diagnostic or to the layer tar.
+/// gaps must not contribute to the PUT diagnostic or to the layer records.
 #[test]
 fn background_logs_stay_out_of_put_and_layer_export() {
     let served = Served::start("private");
@@ -1204,13 +1195,10 @@ fn background_logs_stay_out_of_put_and_layer_export() {
     assert!(out.is_empty());
     assert_eq!(err, diagnostic(libc::EIO, b"stdin"));
     let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
-    assert_eq!(layer[0].3, input[8..]);
+    assert_eq!(layer[0].2, input[8..]);
     served.stop();
 }
 
-/// PUT fails a tar cut short (EIO) rather than ending as if
-/// it were whole, and a name past a path's 4,096 bytes, its NUL too
-/// (ENAMETOOLONG).
 /// A GET whose client left runs to its end with its output dropped, and
 /// the next request is served.
 #[test]
@@ -1242,15 +1230,12 @@ fn put_fails_a_stream_cut_short() {
     let mut input = file.encode().to_vec();
     input.push(b'x');
     assert_eq!(transfer(&served, put, "/up", &input), cut);
-    let mut long = tar::Header::new_gnu();
-    long.set_entry_type(tar::EntryType::GNULongName);
-    long.set_size(4097);
-    long.set_cksum();
+    let long = Record { kind: record::FILE, path_len: 4097, ..Record::default() };
     let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
     let mut input = tree.encode().to_vec();
-    input.extend(long.as_bytes());
+    assert_eq!(transfer(&served, put, "/tree", &input), cut);
+    input.extend(long.encode());
     input.extend([b'n'; 4097]);
-    input.resize(input.len().next_multiple_of(512), 0);
     let too_long = (Vec::new(), diagnostic(libc::ENAMETOOLONG, b"stdin"), 1);
     assert_eq!(transfer(&served, put, "/tree", &input), too_long);
     // The rejected entry's bytes must not become the next command.
@@ -1260,8 +1245,8 @@ fn put_fails_a_stream_cut_short() {
 }
 
 /// `export_layer` writes what the run changed (the kernel's
-/// /proc/diff), as a layer's tar: a file written, chmodded, made or
-/// renamed, a whiteout (`.wh.<name>`) for a name gone, a new directory
+/// /proc/diff), as a layer: a file written, chmodded, made or
+/// renamed, a removal for a name gone, a new directory
 /// with what is in it (and again after it), and every
 /// name of a hard-linked image file it touched, each once (a link to the
 /// first one written): /bin/sh's, which the image links under /bin, given
@@ -1284,7 +1269,7 @@ fn changes_writes_the_layer() {
     let nlink: usize = nlink.trim().parse().unwrap();
     let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
     // /dev is the kernel's, left out of the changes, but `get <path>`
-    // still writes a regular file there without tar framing.
+    // still writes a regular file there without directory records.
     let (shm, _, _) = transfer(&served, GET | Format::Copy as u8, "/dev/shm/x", &[]);
     let head = FileHeader::decode(shm[..FileHeader::LEN].try_into().unwrap());
     assert_eq!(head.size, 2);
@@ -1294,13 +1279,11 @@ fn changes_writes_the_layer() {
     // An entry its kind and path (`D` a whiteout's), and a link's first
     // name: /bin's names apart.
     let (mut lines, mut bin, mut nw) = (Vec::new(), Vec::new(), Vec::new());
-    for (path, header, link, _) in layer {
-        let gone = path.rsplit_once(".wh.").map(|(dir, name)| format!("D {dir}{name}"));
-        let line = match (gone, link) {
-            (Some(gone), _) => gone,
-            (None, Some(link)) => format!("{} {path} -> {link}", kind(&header)),
-            (None, None) => format!("{} {path}", kind(&header)),
-        };
+    for (path, header, data) in layer {
+        let mut line = format!("{} {path}", kind(&header));
+        if matches!(header.kind, record::LINK | record::SYMLINK) {
+            line += &format!(" -> {}", String::from_utf8(data).unwrap());
+        }
         match path.split('/').next() {
             Some("bin") if path != "bin" => bin.push(line),
             Some("nw") if path != "nw" => nw.push(line),

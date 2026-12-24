@@ -1,5 +1,5 @@
 //! `pbox build`'s layers, made into our format and stored: a RUN's or a
-//! COPY's changes over its image, from the tar init returns.
+//! COPY's changes over its image, from the records init returns.
 
 use crate::builder::LayerBuilder;
 use crate::{Hashed, Stored};
@@ -12,7 +12,7 @@ use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 /// A built layer's media type: ours, its blocks and then its changeset
@@ -22,7 +22,12 @@ pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 /// Store a build step directly from init's stream, then stop the environment.
 pub(crate) fn changes_then_stop(data: &Path, env: Env) -> Result<(String, u64), Box<dyn Error>> {
     let made = store_layer(data, |layer| {
-        env.export_layer(|dump| crate::import::entries(io::BufReader::new(dump), layer))
+        env.export_layer(|dump| {
+            picobox_client::read_records(dump, |path, record, data| {
+                let path = path.to_str().ok_or("layer path is not UTF-8")?;
+                layer.entry(path, record.kind, record.file, data)
+            })
+        })
     })?;
     env.stop()?;
     Ok(made)
@@ -125,7 +130,7 @@ fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     write_aside(&blob(data, &super::sha256(&bytes)), |f| Ok(f.write_all(&bytes)?))
 }
 
-/// A run's layers, tars as init writes them, over a base
+/// Test layers made from tar fixtures over a base
 /// image of `BASE` (what is in them, `import`'s tests).
 #[cfg(test)]
 mod tests {

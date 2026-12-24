@@ -3,13 +3,11 @@
 //! the image's metadata to merge them by (`crate::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
-use crate::builder::{Changeset, Kind, LayerBuilder, Node};
+use crate::builder::{Changeset, LayerBuilder};
+use picobox_abi::control::{FileHeader, record::*};
 use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
-
-/// A second in ns, the format's times' unit (tar's are seconds).
-const SEC: i64 = 1_000_000_000;
 
 /// Write `out` the blocks of the layer `stream`, gzip or a plain tar (a
 /// pull or load converts a layer as it reads it: `crate::store_blob`), file
@@ -22,8 +20,7 @@ pub fn layer(stream: impl Read, gzip: bool, out: &mut File) -> Result<Changeset,
     Ok(builder.finish()?)
 }
 
-/// Each entry of the tar `layer` into `builder`: a pulled layer's, or a
-/// build step's (`crate::layer`).
+/// Read a registry layer, translating OCI whiteouts and tar metadata.
 pub(crate) fn entries<W: Write>(
     layer: impl Read,
     builder: &mut LayerBuilder<W>,
@@ -33,22 +30,13 @@ pub(crate) fn entries<W: Write>(
         let path = entry.path()?;
         let path = path.to_str().ok_or_else(|| format!("{}: not UTF-8", path.display()))?;
         let path = path.to_owned();
-        if path.split('/').any(|c| c == "..") {
-            return Err(format!("layer path with ..: {path}").into());
-        }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        // Linux's NAME_MAX, the most an image's dirent holds (`Dirent::new`);
-        // a whiteout's is the name it hides.
-        let whited = name.strip_prefix(".wh.").unwrap_or(name);
-        if whited.len() > 255 || dir.split('/').any(|c| c.len() > 255) {
-            return Err(format!("layer path with a name past 255 bytes: {path}").into());
-        }
         if name == ".wh..wh..opq" {
-            builder.opaque(dir);
+            builder.opaque(dir)?;
             continue;
         }
         if let Some(name) = name.strip_prefix(".wh.") {
-            builder.whiteout(&format!("{dir}/{name}"));
+            builder.whiteout(&format!("{dir}/{name}"))?;
             continue;
         }
 
@@ -60,32 +48,27 @@ pub(crate) fn entries<W: Write>(
             }
         }
         let header = entry.header();
-        let (mode, uid, gid) = (header.mode()?, header.uid()?, header.gid()?);
-        let ns = i64::try_from(header.mtime()?).ok().and_then(|secs| secs.checked_mul(SEC));
-        let mtime = ns.ok_or_else(|| format!("{path}: an mtime past 2262"))?;
-        let link = entry.link_name_bytes().map_or_default(|t| t.into_owned());
-        let link = String::from_utf8(link).map_err(|_| format!("non-UTF-8 link at {path}"))?;
+        let file = FileHeader {
+            mode: header.mode()?,
+            uid: header.uid()? as u32,
+            gid: header.gid()? as u32,
+            mtime: header.mtime()?,
+            size: entry.size(),
+        };
         let kind = match header.entry_type() {
-            tar::EntryType::Regular | tar::EntryType::Continuous => builder.file(&mut entry)?,
-            // Not supported, and refused rather than left out (docker writes
-            // none: GNU tar's -S does).
+            tar::EntryType::Regular | tar::EntryType::Continuous => FILE,
             tar::EntryType::GNUSparse => return Err(format!("sparse file at {path}").into()),
-            tar::EntryType::Directory => Kind::Dir { opaque: false, implied: false },
-            tar::EntryType::Symlink => Kind::Symlink(link),
-            tar::EntryType::Link => {
-                // A hard link: the same file as its target, which an earlier
-                // entry of this layer created. One to a lower layer's file
-                // isn't supported (docker writes none: its layers' links are
-                // within the layer).
-                let missing = || format!("hard link to {link}, not in its layer");
-                let node = builder.get(&link).filter(|n| !matches!(n.kind, Kind::Whiteout));
-                builder.insert(&path, node.ok_or_else(missing)?.clone());
-                continue;
-            }
+            tar::EntryType::Directory => DIR,
+            tar::EntryType::Symlink => SYMLINK,
+            tar::EntryType::Link => LINK,
             _ => continue, // devices and FIFOs: our layer has /dev's
         };
-        let node = Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime };
-        builder.insert(&path, node);
+        if matches!(kind, SYMLINK | LINK) {
+            let target = entry.link_name_bytes().unwrap_or_default();
+            builder.entry(&path, kind, file, target.as_ref())?;
+        } else {
+            builder.entry(&path, kind, file, entry)?;
+        }
     }
     Ok(())
 }
@@ -354,7 +337,7 @@ mod tests {
 
         let (mode, _, _, mtime) = img.shown(img.lookup(&["etc", "passwd"]));
         assert_eq!(img.data(&["etc", "passwd"]), b"root\nuser\n");
-        assert_eq!((mode, mtime), (0o100644, 1000 * super::SEC));
+        assert_eq!((mode, mtime), (0o100644, 1000 * crate::builder::SEC));
         assert_eq!(img.data(&["bin", "sh"]), b"bb");
         // A hard link is the same inode, with two names.
         let [bb, sh] = [["bin", "busybox"], ["bin", "sh"]].map(|path| img.lookup(&path));
@@ -520,7 +503,10 @@ mod tests {
         let img = build("implied", GZIP, &[lower.clone(), upper, top]).unwrap();
         assert_eq!(img.names(&["a", "b"]), ["c"]);
         assert_eq!(img.names(&["tmp"]), ["new", "old", "top"]);
-        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
+        assert_eq!(
+            img.shown(img.lookup(&["tmp"])),
+            (0o41777, 1000, 1000, 2000 * crate::builder::SEC)
+        );
         // Implied and opaque: lower entries hidden, the metadata still theirs.
         let opaque = tar_layer(|t| {
             file(t, "tmp/.wh..wh..opq", b"");
@@ -528,7 +514,10 @@ mod tests {
         });
         let img = build("implied-opaque", GZIP, &[lower.clone(), opaque]).unwrap();
         assert_eq!(img.names(&["tmp"]), ["new"]);
-        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o41777, 1000, 1000, 2000 * super::SEC));
+        assert_eq!(
+            img.shown(img.lookup(&["tmp"])),
+            (0o41777, 1000, 1000, 2000 * crate::builder::SEC)
+        );
         // A directory not implied over an older one: its metadata, the
         // older entries kept.
         let explicit = tar_layer(|t| {
@@ -538,7 +527,7 @@ mod tests {
         });
         let img = build("explicit-over-dir", GZIP, &[lower, explicit]).unwrap();
         assert_eq!(img.names(&["tmp"]), ["old"]);
-        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o40700, 0, 0, 3000 * super::SEC));
+        assert_eq!(img.shown(img.lookup(&["tmp"])), (0o40700, 0, 0, 3000 * crate::builder::SEC));
     }
 
     /// An opaque marker at the root hides every older layer's entry.

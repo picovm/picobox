@@ -477,7 +477,7 @@ fn a_run_layer_matches_the_environment() {
     let busybox = reference("busybox");
     let live = started(&busybox);
     let id = live.name();
-    let change = "mkdir /new && echo made > /new/file && echo more >> /etc/group \
+    let change = "mkdir /new && echo made > /new/file && touch /new/.wh.literal && echo more >> /etc/group \
         && chmod 600 /etc/passwd && rm /etc/shadow && rm -r /var/spool \
         && mv /etc/localtime /root/zone && mv /etc/network /network \
         && echo hook > /network/if-up.d/hook && ln -s ../etc/passwd /new/sym \
@@ -940,6 +940,7 @@ fn a_copy_s_names_are_checked() {
     // get still writes: each fails the build, none hangs.
     let cases = [
         (format!("COPY odd /{long}"), "a name past 255 bytes"),
+        (format!("RUN touch /{long}"), "layer path with a name past 255 bytes"),
         ("COPY odd /d/".into(), "not UTF-8"),
         ("COPY --from=0 /nosuch /x/".into(), "get failed"),
         ("COPY --from=0 /bin /etc/passwd/x".into(), "put failed"),

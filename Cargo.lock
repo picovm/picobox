@@ -185,7 +185,6 @@ dependencies = [
  "picobox-abi",
  "serde",
  "serde_json",
- "tar",
 ]
 
 [[package]]
@@ -509,6 +508,7 @@ dependencies = [
  "libc",
  "picobox",
  "picobox-abi",
+ "picobox-client",
  "picobox-oci",
  "picobox-py",
  "picobox-runtime",

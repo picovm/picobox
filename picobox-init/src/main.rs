@@ -16,7 +16,6 @@ mod put;
 mod serve;
 mod spawn;
 mod sys;
-mod tar;
 mod user;
 
 use core::arch::naked_asm;

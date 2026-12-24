@@ -124,7 +124,7 @@ GET and PUT use the same EXEC envelope. A plain read or write streams a
 little-endian `u64` length followed by the bytes. A copy in either direction
 starts the stream with a `FileHeader` instead. These lengths let the receiver
 detect short files. The client consumes GET replies as a reader, checking the
-exit status even when a tar ends early. PUT sends its buffered input on the calling thread,
+exit status even when the reader stops early. PUT sends its buffered input on the calling thread,
 so a build copy can stream directly from GET to PUT. On failure the server
 shuts down its read side before sending diagnostics to unblock the writer.
 The server forwards the complete EXEC frame to init after clearing the
@@ -242,8 +242,8 @@ A file request chooses content or copy format. The client encodes borrowed
 paths directly into the EXEC frame. Init uses the argument
 strings for a path relative to `/` and, for Dockerfile COPY into a
 directory, a basename. A `GET` reads that path as root. A `GET` without a
-path exports the layer tar, as root too. A `PUT` writes
-content as that user or unpacks a copy as root.
+path exports layer records as root, including removals. A `PUT` writes
+content as the environment user or unpacks a copy as root.
 
 For directory uploads and Dockerfile COPY, the client sorts each directory's
 entry names and closes it before descending into its children.
@@ -262,8 +262,8 @@ errno (little-endian `u32`) followed by the failing path. The client
 formats the diagnostic. Replay repeats the request without printing
 its private response to the terminal.
 The client reads file data from the socket into the caller’s buffer.
-It tracks the bytes left in the current frame and drains any final tar
-padding before checking the exit status. Commands reuse one buffer for
+It tracks the bytes left in the current frame and drains remaining output
+on success before checking the exit status. Commands reuse one buffer for
 stdout and stderr and poll between frames.
 Rust `read` reserves up to 64 MiB from the reported size and grows as data arrives.
 Python fills its final bytes directly up to the same limit.

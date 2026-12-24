@@ -557,11 +557,11 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
                 Content::Dir(mode) => Node::dir(*mode),
                 Content::Link(target) => builder.get(target).unwrap().clone(),
                 Content::Whiteout => {
-                    builder.whiteout(at);
+                    builder.whiteout(at)?;
                     continue;
                 }
                 Content::Opaque => {
-                    builder.opaque(at);
+                    builder.opaque(at)?;
                     continue;
                 }
             };

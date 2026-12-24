@@ -1,5 +1,5 @@
 //! GET in copy format sends a FileHeader and raw file bytes or a
-//! directory tar. `put` consumes the same stream. A file-only request
+//! directory stream. `put` consumes the same stream. A file-only request
 //! rejects directories before walking them. The path itself, if a
 //! symlink, is what it leads to (a COPY --from's source, a download's);
 //! symlinks under it stay symlinks. A directory is named `.`, what is in
@@ -7,19 +7,18 @@
 //! the times what went in changed. /proc, /dev and
 //! /sys are skipped, and sockets left out. A GET with no path writes what
 //! the run changed instead, from the kernel's /proc/diff, as a layer: a
-//! name gone a whiteout (`.wh.<name>`), names from the root (docs/images.md,
+//! name gone a REMOVE record, names from the root (docs/images.md,
 //! "Building layers"). An error ends the tool, its errno and path on
 //! the private diagnostic stream, exit code 1.
 
 use crate::sys::*;
-use crate::tar::{self, *};
 use core::cmp::Ordering;
 use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{Format, STDERR, STDOUT};
+use picobox_abi::control::{FileHeader, Format, Record, STDERR, STDOUT, record::*};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -83,14 +82,7 @@ pub fn get(source: Option<(&[u8], Format)>) -> ! {
             }
             dump.out.put(&x.stx_size.to_le_bytes());
         } else {
-            let file = picobox_abi::control::FileHeader {
-                size: x.stx_size,
-                mode: x.stx_mode.into(),
-                uid: x.stx_uid,
-                gid: x.stx_gid,
-                mtime: x.stx_mtime.tv_sec.max(0) as u64,
-            };
-            dump.out.put(&file.encode());
+            dump.out.put(&metadata(&x).encode());
         }
         if kind == S_IFREG {
             dump.copy(end, x.stx_size);
@@ -108,7 +100,7 @@ pub fn get(source: Option<(&[u8], Format)>) -> ! {
     } else {
         dump.changed();
     }
-    dump.out.put(&[0; 2 * BLOCK]);
+    dump.out.put(&Record::default().encode());
     dump.out.flush();
     exit(0)
 }
@@ -171,7 +163,7 @@ impl Dump {
             }
             let end = self.set_path(path);
             match record[0] {
-                DELETED => self.gone(end),
+                DELETED => self.out.record(REMOVE, &self.path[1..end], FileHeader::default()),
                 ADDED => {
                     added = Some(path);
                     self.entry(end);
@@ -245,20 +237,6 @@ impl Dump {
         self.path[end] = 0;
     }
 
-    /// A whiteout: `path[..end]` is gone from the image.
-    fn gone(&mut self, end: usize) {
-        if end + 4 > PATH_MAX {
-            fail(&self.path[..end], ENAMETOOLONG)
-        }
-        // `.wh.` before its last name, in place: the next record sets the
-        // path anew.
-        let cut = self.path[..end].iter().rposition(|&c| c == b'/').unwrap() + 1;
-        self.path.copy_within(cut..end, cut + 4);
-        self.path[cut..cut + 4].copy_from_slice(b".wh.");
-        let head = Head { kind: FILE, ..Head::default() };
-        tar::put(&head, &self.path[1..end + 4], b"", &mut |b| self.out.put(b));
-    }
-
     /// The names not yet written of the files written with more than one
     /// (`links`): a file the image names elsewhere too, written in place or
     /// given a new name. One walk of the tree finds them, if a file has any.
@@ -291,8 +269,7 @@ impl Dump {
         }
     }
 
-    /// The entry of the file at `path[..end]`: its header (and its name's
-    /// and link's entries, if long), its data; its statx.
+    /// The entry of the file at `path[..end]`: its header, path and data. Returns its statx.
     // Not inlined: its buffers stay off the walk's stack, a frame each level.
     #[inline(never)]
     fn write(&mut self, end: usize) -> statx {
@@ -317,18 +294,15 @@ impl Dump {
             (S_IFIFO, _) => (FIFO, &[]),
             _ => return x, // a socket
         };
-        let head = Head {
-            kind,
-            mode: x.stx_mode as u32 & 0o7777,
-            uid: x.stx_uid,
-            gid: x.stx_gid,
-            mtime: x.stx_mtime.tv_sec.max(0) as u64,
-            size: if kind == FILE { x.stx_size } else { 0 },
-        };
-        tar::put(&head, name, link, &mut |b| self.out.put(b));
+        let mut file = metadata(&x);
+        if kind != FILE {
+            file.size = link.len() as u64;
+        }
+        self.out.record(kind, name, file);
         if kind == FILE {
-            self.copy(end, head.size);
-            self.out.put(&[0; BLOCK][..padding(head.size)]);
+            self.copy(end, x.stx_size);
+        } else {
+            self.out.put(link);
         }
         x
     }
@@ -408,6 +382,16 @@ impl Dump {
     }
 }
 
+fn metadata(x: &statx) -> FileHeader {
+    FileHeader {
+        size: x.stx_size,
+        mode: x.stx_mode.into(),
+        uid: x.stx_uid,
+        gid: x.stx_gid,
+        mtime: x.stx_mtime.tv_sec.max(0) as u64,
+    }
+}
+
 /// Whether absolute `path` is /proc, /dev or /sys, or under one: the
 /// kernel's own.
 fn is_kernels(path: &[u8]) -> bool {
@@ -445,6 +429,12 @@ impl<'a> Out<'a> {
     fn new(kind: u8, bytes: &'a mut [u8]) -> Self {
         bytes[0] = kind;
         Self { bytes, used: 1 }
+    }
+
+    fn record(&mut self, kind: u8, name: &[u8], file: FileHeader) {
+        let record = Record { kind, path_len: name.len(), file };
+        self.put(&record.encode());
+        self.put(name);
     }
 
     fn put(&mut self, mut bytes: &[u8]) {

@@ -18,7 +18,7 @@ pub const EXEC: u8 = b'x';
 /// output dropped if the client left; PUT reads raw bytes.
 pub const GET: u8 = 1;
 pub const PUT: u8 = 4;
-/// In copy format, a FileHeader precedes the bytes or directory tar.
+/// In copy format, a FileHeader precedes the bytes or directory records.
 /// Content format carries only the length and raw bytes.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Format {
@@ -121,8 +121,8 @@ pub const DEFAULT_PATH: &core::ffi::CStr =
     c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// The get and put stream. A regular file carries exactly `size` bytes,
-/// a directory carries a tar of its contents. The destination is an argument.
-#[derive(Default)]
+/// a directory carries records for its contents. The destination is an argument.
+#[derive(Default, Clone, Copy)]
 pub struct FileHeader {
     pub size: u64,
     pub mtime: u64,
@@ -151,6 +151,46 @@ impl FileHeader {
             mode: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
             uid: u32::from_le_bytes(bytes[20..24].try_into().unwrap()),
             gid: u32::from_le_bytes(bytes[24..].try_into().unwrap()),
+        }
+    }
+}
+
+pub mod record {
+    pub const END: u8 = 0;
+    pub const FILE: u8 = 1;
+    pub const DIR: u8 = 2;
+    pub const SYMLINK: u8 = 3;
+    pub const LINK: u8 = 4;
+    pub const REMOVE: u8 = 5;
+    pub const CHAR: u8 = 6;
+    pub const BLOCK_DEVICE: u8 = 7;
+    pub const FIFO: u8 = 8;
+}
+
+/// Followed by the path and any file contents or link target.
+#[derive(Clone, Copy, Default)]
+pub struct Record {
+    pub kind: u8,
+    pub path_len: usize,
+    pub file: FileHeader,
+}
+
+impl Record {
+    pub const LEN: usize = HEAD + FileHeader::LEN;
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..HEAD].copy_from_slice(&head(self.kind, self.path_len));
+        bytes[HEAD..].copy_from_slice(&self.file.encode());
+        bytes
+    }
+
+    pub fn decode(bytes: [u8; Self::LEN]) -> Self {
+        let (header, file) = bytes.split_first_chunk().unwrap();
+        Self {
+            kind: header[0],
+            path_len: payload_len(header),
+            file: FileHeader::decode(file.try_into().unwrap()),
         }
     }
 }

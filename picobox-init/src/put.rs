@@ -1,14 +1,13 @@
-//! PUT receives one file or directory tar on stdin.
+//! PUT receives one file or directory stream on stdin.
 //! Only Dockerfile COPY supplies a basename for a directory destination.
 //! Directory copies merge contents and keep the destination's metadata.
-//! File ownership, mode and mtime apply equally to raw and tar entries.
+//! File ownership, mode and mtime apply equally to single files and directory entries.
 
 use crate::dump::{PATH_MAX, check, fail};
 use crate::sys::*;
-use crate::tar::{self, *};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{FileHeader, MOST_STDIN};
+use picobox_abi::control::{FileHeader, MOST_STDIN, Record, record::*};
 
 // Read an entire host reply so a child exiting early cannot leave
 // prefetched bytes in CONTROL for init's next command.
@@ -71,33 +70,33 @@ impl<'a> Input<'a> {
         let (at, file_as) = open_dest(dest, single, basename);
         let mut name = [0u8; PATH_MAX + 1];
         let mut link = [0u8; PATH_MAX + 1];
-        let mut block = [0u8; BLOCK];
         loop {
-            let head = if single {
-                Head {
-                    kind: FILE,
-                    mode: file.mode,
-                    size: file.size,
-                    mtime: file.mtime,
-                    uid: file.uid,
-                    gid: file.gid,
-                }
+            let (kind, head, name) = if let Some(name) = file_as {
+                (FILE, file, name)
             } else {
-                self.next_entry(&mut name, &mut link, &mut block)
+                let mut bytes = [0; Record::LEN];
+                self.read_exact(&mut bytes);
+                let record = Record::decode(bytes);
+                if record.kind == END {
+                    exit(0)
+                }
+                let name = self.path(&mut name, record.path_len);
+                if matches!(record.kind, CHAR | BLOCK_DEVICE | FIFO)
+                    || (record.kind == DIR && name == b".")
+                {
+                    continue;
+                }
+                (record.kind, record.file, name)
             };
-            let name = file_as.unwrap_or_else(|| cstr(name.as_ptr()));
-            if !single && (name == b"." || matches!(head.kind, CHAR | BLOCK_DEVICE | FIFO)) {
-                continue;
-            }
             let mode = (head.mode & 0o7777) as usize;
             let path = name.as_ptr() as usize;
             let mtime = timespec { tv_sec: head.mtime as _, tv_nsec: 0 };
             let times = [mtime, mtime];
             let (uid, gid) = (head.uid as usize, head.gid as usize);
-            match head.kind {
+            match kind {
                 FILE => {
                     // Not a symlink (readlinkat's EINVAL): replaced, not written through.
-                    if syscall!(__NR_readlinkat, at, path, block.as_mut_ptr(), 1) < 0 {
+                    if syscall!(__NR_readlinkat, at, path, link.as_mut_ptr(), 1) < 0 {
                         syscall!(__NR_unlinkat, at, path, 0);
                     }
                     let flags = O_WRONLY | O_NONBLOCK | O_CREAT | O_TRUNC | O_CLOEXEC;
@@ -107,9 +106,6 @@ impl<'a> Input<'a> {
                     check(name, syscall!(__NR_fchown, fd, uid, gid));
                     check(name, syscall!(__NR_fchmod, fd, mode));
                     self.copy(fd, name, head.size);
-                    if !single {
-                        self.read_exact(&mut block[..padding(head.size)]);
-                    }
                     close(fd);
                 }
                 DIR => {
@@ -124,8 +120,9 @@ impl<'a> Input<'a> {
                     check(name, syscall!(__NR_fchmodat, at, path, mode));
                 }
                 SYMLINK | LINK => {
+                    let link = self.path(&mut link, head.size as usize);
                     syscall!(__NR_unlinkat, at, path, 0);
-                    let made = if head.kind == SYMLINK {
+                    let made = if kind == SYMLINK {
                         syscall!(__NR_symlinkat, link.as_ptr(), at, path)
                     } else {
                         syscall!(__NR_linkat, at, link.as_ptr(), at, path, 0)
@@ -137,7 +134,7 @@ impl<'a> Input<'a> {
                 _ => fail(name, EINVAL),
             }
             // A file's or directory's times through a symlink it went through.
-            let follow = if matches!(head.kind, DIR | FILE) { 0 } else { AT_SYMLINK_NOFOLLOW };
+            let follow = if matches!(kind, DIR | FILE) { 0 } else { AT_SYMLINK_NOFOLLOW };
             check(name, syscall!(__NR_utimensat, at, path, times.as_ptr(), follow));
             if single {
                 exit(0);
@@ -145,46 +142,16 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn next_entry(&mut self, name: &mut [u8], link: &mut [u8], block: &mut [u8; BLOCK]) -> Head {
-        let (mut name_len, mut link_len) = (None, None);
-        loop {
-            self.read_exact(block);
-            if block.iter().all(|&c| c == 0) {
-                exit(0) // the tar's end
-            }
-            let head = Head::of(block);
-            let long = match head.kind {
-                LONG_NAME => Some((&mut *name, &mut name_len)),
-                LONG_LINK => Some((&mut *link, &mut link_len)),
-                _ => None,
-            };
-            if let Some((long, len)) = long {
-                // Room for its NUL, which it may lack.
-                if head.size >= long.len() as u64 {
-                    fail(b"stdin", ENAMETOOLONG)
-                }
-                let size = head.size as usize;
-                self.read_exact(&mut long[..size]);
-                self.read_exact(&mut block[..padding(head.size)]);
-                *len = Some(until_nul(&long[..size]).len());
-                continue;
-            }
-            // The name and link, from their entries or the header's fields.
-            let fields = [
-                (tar::name(block), &mut *name, &mut name_len),
-                (tar::link(block), &mut *link, &mut link_len),
-            ];
-            for (field, buf, len) in fields {
-                let n = len.take().unwrap_or_else(|| {
-                    buf[..field.len()].copy_from_slice(field);
-                    field.len()
-                });
-                buf[n] = 0;
-            }
-            return head;
+    fn path<'b>(&mut self, buf: &'b mut [u8], len: usize) -> &'b [u8] {
+        if len >= buf.len() {
+            fail(b"stdin", ENAMETOOLONG)
         }
+        self.read_exact(&mut buf[..len]);
+        buf[len] = 0;
+        &buf[..len]
     }
 }
+
 /// A directory to write into and an optional replacement basename.
 /// Resolve it once before reading the contents.
 fn open_dest<'a>(

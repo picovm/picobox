@@ -4,11 +4,28 @@
 //! so does the padding that page-aligns every file.
 
 use picobox_abi::PAGE_SIZE;
+use picobox_abi::control::{FileHeader, record::*};
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::io::{self, Read, Write};
 use std::ops::Bound;
+
+pub(crate) const SEC: i64 = 1_000_000_000;
+
+/// Validate the actual image path, after decoding any OCI whiteout.
+fn check_path(path: &str) -> Result<(), Box<dyn Error>> {
+    for name in path.split('/') {
+        if name == ".." {
+            return Err(format!("layer path with ..: {path}").into());
+        }
+        if name.len() > 255 {
+            return Err(format!("layer path with a name past 255 bytes: {path}").into());
+        }
+    }
+    Ok(())
+}
 
 /// A layer's changeset: each path's node (normalized: no leading or
 /// trailing slash, the root is ""), the directories a layer only implies
@@ -108,7 +125,42 @@ impl<W: Write> LayerBuilder<W> {
         Ok(LayerBuilder { nodes, out, end: PAGE_SIZE, files: 0 })
     }
 
-    /// Write `data` out, for a file node.
+    /// File bytes or a link target come from the archive or the guest.
+    pub(crate) fn entry(
+        &mut self,
+        path: &str,
+        kind: u8,
+        file: FileHeader,
+        mut data: impl Read,
+    ) -> Result<(), Box<dyn Error>> {
+        if kind == REMOVE {
+            return self.whiteout(path);
+        }
+        check_path(path)?;
+        let ns = i64::try_from(file.mtime).ok().and_then(|secs| secs.checked_mul(SEC));
+        let mtime = ns.ok_or_else(|| format!("{path}: an mtime past 2262"))?;
+        let kind = match kind {
+            FILE => self.file(data)?,
+            DIR => Kind::Dir { opaque: false, implied: false },
+            SYMLINK | LINK => {
+                let mut link = String::new();
+                data.read_to_string(&mut link).map_err(|e| format!("link at {path}: {e}"))?;
+                if kind == LINK {
+                    // Hard links must name a file already in this layer.
+                    let missing = || format!("hard link to {link}, not in its layer");
+                    let node = self.get(&link).filter(|n| !matches!(n.kind, Kind::Whiteout));
+                    self.insert(path, node.ok_or_else(missing)?.clone());
+                    return Ok(());
+                }
+                Kind::Symlink(link)
+            }
+            _ => return Ok(()),
+        };
+        let node = Node { kind, mode: file.mode & 0o7777, uid: file.uid, gid: file.gid, mtime };
+        self.insert(path, node);
+        Ok(())
+    }
+
     pub fn file(&mut self, mut data: impl Read) -> io::Result<Kind> {
         self.end = pad(&mut self.out, self.end)?;
         let off = self.end;
@@ -155,20 +207,24 @@ impl<W: Write> LayerBuilder<W> {
     /// A whiteout: `path` goes from older layers. What this layer has there
     /// stays (OCI image spec), and a directory's entries from older layers
     /// stay hidden.
-    pub fn whiteout(&mut self, path: &str) {
+    pub fn whiteout(&mut self, path: &str) -> Result<(), Box<dyn Error>> {
+        check_path(path)?;
         match self.nodes.get_mut(&normalize(path)) {
             Some(Node { kind: Kind::Dir { opaque, .. }, .. }) => *opaque = true,
             Some(_) => {}
             None => self.insert(path, Node::new(Kind::Whiteout, 0)),
         }
+        Ok(())
     }
 
     /// An opaque directory: what older layers have under `path` is hidden.
-    pub fn opaque(&mut self, path: &str) {
+    pub fn opaque(&mut self, path: &str) -> Result<(), Box<dyn Error>> {
+        check_path(path)?;
         match self.nodes.get_mut(&normalize(path)) {
             Some(Node { kind: Kind::Dir { opaque, .. }, .. }) => *opaque = true,
             _ => self.insert(path, Node::new(Kind::Dir { opaque: true, implied: true }, 0o755)),
         }
+        Ok(())
     }
 
     /// The blocks' last page written out, and the changeset.

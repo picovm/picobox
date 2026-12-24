@@ -21,7 +21,7 @@ pub use registry::{Listing, data_dir, list};
 pub use start::{branch, load, memory_size};
 use std::io;
 use std::time::{Duration, Instant};
-pub use transfer::{TransferError, Upload};
+pub use transfer::{TransferError, Upload, read_records};
 
 /// A sparse file can report a huge size before sending any data.
 #[doc(hidden)]
