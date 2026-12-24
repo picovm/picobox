@@ -3,6 +3,7 @@
 //! stops for, a copy then made in a forked child (`branch.rs`); its
 //! replies, the command's output and end.
 
+use self::Flow::{Exec, Get, Put};
 use super::registry::remove_own;
 use crate::counts::{self, TimedCounter};
 use crate::live::{HostIo, Input, Live, epoll_of};
@@ -10,7 +11,7 @@ use crate::record::Recorder;
 use crate::write_parts;
 use picobox_abi::Channel;
 use picobox_abi::control::{
-    CANCEL, EMPTY_STDIN, EXITED, GET, HEAD, MOST_STDIN, PUT, STDERR, STDIN, STDOUT, head,
+    CANCEL, EXITED, HEAD, MOST_STDIN, Operation, STDERR, STDIN, STDOUT, Transfer, head,
 };
 use picobox_client::protocol::{self, is_readable, message, read_frame, reply, request};
 use picobox_vmm::{RunOutcome, Vm};
@@ -54,12 +55,9 @@ impl Endpoint {
     pub fn live(self, console: bool) -> io::Result<Server> {
         let owner_fd = self.owner.as_ref().map(AsRawFd::as_raw_fd);
         // Each copy needs its own waits because fork shares epoll instances.
-        let fd = self.listener.as_raw_fd();
-        let wait = match owner_fd {
-            Some(owner) => epoll(&[fd, owner])?,
-            None => epoll(&[fd])?,
-        };
-        let command_wait = epoll(owner_fd.as_slice())?;
+        let listener = self.listener.as_raw_fd();
+        let wait = epoll(std::iter::once(listener).chain(owner_fd))?;
+        let command_wait = epoll(owner_fd)?;
         let console = console
             .then(|| File::create(self.path.as_ref().unwrap().with_extension("console")))
             .transpose()?;
@@ -113,10 +111,10 @@ impl Server {
     /// A chunk of the command's output to its client; a client gone (timed
     /// out) has it cancelled.
     fn send(&mut self, kind: u8, bytes: &[u8]) {
-        let ServerState::Running { client, transfer, .. } = &mut self.state else { return };
+        let ServerState::Running { client, flow, .. } = &mut self.state else { return };
         // A failed PUT no longer reads. Release a blocked uploader before
         // writing a diagnostic that may itself fill the socket.
-        if *transfer && kind == reply::STDERR {
+        if matches!(flow, Put) && kind == reply::STDERR {
             let _ = client.shutdown(std::net::Shutdown::Read);
         }
         if write_parts(client, [&head(kind, bytes.len()), bytes]).is_err() {
@@ -185,12 +183,14 @@ impl Server {
                     let counted = protocol::take_counted_flag(payload);
                     // This thread is the vCPU's: the guest's counts
                     // from here until its EXITED.
-                    let open = || counts::timed_counter().ok();
-                    let counter = counted.then(open);
+                    let counter = counted.then(|| counts::timed_counter().ok());
                     let flags = payload.first().copied().unwrap_or_default();
-                    let transfer = flags & (GET | PUT) != 0;
-                    let reading = flags & (GET | EMPTY_STDIN) == 0;
-                    self.state = ServerState::Running { client, transfer, reading, counter };
+                    let flow = match Operation::from_flags(flags) {
+                        Operation::Exec { stdin, .. } => Exec { ready: stdin },
+                        Operation::File(Transfer::Get(_)) => Get,
+                        Operation::File(Transfer::Put(_)) => Put,
+                    };
+                    self.state = ServerState::Running { client, flow, counter };
                     // Its watch failed (no memory for it): the client let
                     // go, as one cut short, and the guest runs on.
                     if self.watch(libc::EPOLL_CTL_ADD).is_err() {
@@ -211,23 +211,15 @@ impl Server {
     /// While the pipe is full, and after
     /// EOF, only a disconnected client or a dead owner wakes CONTROL.
     fn take_from_client(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        let ServerState::Running { client, reading, transfer, .. } = &mut self.state else {
-            unreachable!()
-        };
-        if !*reading {
-            if !is_readable(self.command_wait.as_raw_fd(), 0) {
-                return Ok(Input::NoneYet);
+        let ServerState::Running { client, flow, .. } = &mut self.state else { unreachable!() };
+        let ready = match flow {
+            Get | Exec { ready: false } => return Ok(self.cancel(buf)),
+            Put => {
+                let most = buf.len().min(MOST_STDIN);
+                return Ok(Input::Read(client.read(&mut buf[..most]).unwrap_or(0)));
             }
-            return Ok(self.cancel(buf));
-        }
-        if !is_readable(client.as_raw_fd(), 0) {
-            return Ok(Input::NoneYet);
-        }
-        if *transfer {
-            // PUT consumes a whole reply per read, even for an eight-byte header.
-            let most = buf.len().min(MOST_STDIN);
-            return Ok(Input::Read(client.read(&mut buf[..most]).unwrap_or(0)));
-        }
+            Exec { ready } => ready,
+        };
         // The kernel requests MAX_RECV. A shorter buffer must still fit
         // a header and at least one byte to distinguish a read from EOF.
         if buf.len() <= HEAD {
@@ -239,14 +231,15 @@ impl Server {
             return Ok(self.cancel(buf));
         };
         header.copy_from_slice(&head(STDIN, n));
-        *reading = false;
+        *ready = false;
         self.watch(libc::EPOLL_CTL_MOD)?;
         Ok(Input::Read(HEAD + n))
     }
 
     fn watch(&self, op: i32) -> io::Result<()> {
-        let ServerState::Running { client, reading, .. } = &self.state else { return Ok(()) };
-        let events = if *reading { libc::EPOLLIN as u32 } else { 0 };
+        let ServerState::Running { client, flow, .. } = &self.state else { return Ok(()) };
+        let reading = matches!(flow, Put | Exec { ready: true });
+        let events = if reading { libc::EPOLLIN as u32 } else { 0 };
         let mut event = libc::epoll_event { events, u64: 0 };
         let (epoll, fd) = (self.command_wait.as_raw_fd(), client.as_raw_fd());
         // SAFETY: the kernel reads `event`.
@@ -314,6 +307,13 @@ pub(super) fn accept_request(
     Ok(Some((client, request)))
 }
 
+/// The current client socket. Only EXEC changes readiness while it runs.
+enum Flow {
+    Exec { ready: bool },
+    Get,
+    Put,
+}
+
 /// Only an idle server takes a request. The client stays here until its
 /// command exits, the VM pauses for a copy, or the server shuts down.
 #[derive(Default)]
@@ -323,13 +323,12 @@ enum ServerState {
     Pausing(StateOp, UnixStream),
     /// The owner exited, or a stop client is waiting for STOPPED.
     Stopping(Option<UnixStream>),
-    /// Read stdin until EOF. Only ordinary commands acknowledge chunks.
+    /// Only EXEC waits for an acknowledgement before taking more input.
     /// `counter`: with `pbox exec --stat`, the guest's counters, if this
     /// host has them, read at its end.
     Running {
         client: UnixStream,
-        transfer: bool,
-        reading: bool,
+        flow: Flow,
         counter: Option<Option<TimedCounter>>,
     },
     /// The client disconnected. Wait before queuing CANCEL so that a
@@ -343,13 +342,13 @@ impl HostIo for Server {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.console) {
             (Channel::STDOUT | Channel::STDERR, _)
-                if matches!(self.state, ServerState::Running { transfer: true, .. }) => {}
+                if matches!(self.state, ServerState::Running { flow: Get | Put, .. }) => {}
             (Channel::STDOUT, _) => self.send(reply::STDOUT, bytes),
             (Channel::STDERR, _) => self.send(reply::STDERR, bytes),
             (Channel::CONTROL, _) => match bytes {
                 [STDIN] => {
-                    if let ServerState::Running { reading, .. } = &mut self.state {
-                        *reading = true;
+                    if let ServerState::Running { flow: Exec { ready }, .. } = &mut self.state {
+                        *ready = true;
                         self.watch(libc::EPOLL_CTL_MOD)?;
                     }
                 }
@@ -376,6 +375,10 @@ impl HostIo for Server {
             ServerState::Idle => Ok(Input::NoneYet),
             ServerState::Stopping(_) => Ok(Input::Read(0)),
             ServerState::Pausing(..) => Ok(Input::Pause),
+            // Check the owner after the shared wait, before reading the client.
+            ServerState::Running { .. } if !is_readable(self.command_wait.as_raw_fd(), 0) => {
+                Ok(Input::NoneYet)
+            }
             _ if self.is_orphaned() => Ok(Input::Read(0)),
             ServerState::Running { .. } => self.take_from_client(buf),
             ServerState::Cancelling => Ok(Input::NoneYet),
@@ -462,7 +465,7 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 }
 
 /// `epoll_of`, its -errno an `io::Error`.
-fn epoll(fds: &[i32]) -> io::Result<OwnedFd> {
+fn epoll(fds: impl IntoIterator<Item = RawFd>) -> io::Result<OwnedFd> {
     epoll_of(fds, libc::EPOLLIN as u32).map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }
 
@@ -533,7 +536,39 @@ unsafe fn bare_syscall(number: libc::c_long, a: usize, b: usize, c: usize) -> is
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::os::unix::net::SocketAddr;
+
+    fn test_server() -> (Server, SocketAddr) {
+        // Linux autobinds an abstract socket. No registry files to clean up.
+        let listener = UnixListener::bind("").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = Endpoint { listener, path: None, owner: None, image: String::new() };
+        (endpoint.live(false).unwrap(), addr)
+    }
+
+    #[test]
+    fn file_input_does_not_follow_command_acknowledgements() {
+        use picobox_abi::control::{GET, PUT};
+        let (mut server, addr) = test_server();
+        for flags in [GET, PUT] {
+            let mut client = UnixStream::connect_addr(&addr).unwrap();
+            let frame = crate::Exec::default().message(flags).unwrap();
+            client.write_all(&frame).unwrap();
+            client.write_all(b"x").unwrap();
+            let mut buf = [0; 64];
+            assert!(matches!(server.stdin(&mut buf), Ok(Input::Read(n)) if n == frame.len()));
+            server.output(Channel::CONTROL, &[STDIN]).unwrap();
+            let input = server.stdin(&mut buf).unwrap();
+            if flags == GET {
+                assert!(matches!(input, Input::NoneYet));
+            } else {
+                assert!(matches!(input, Input::Read(1)));
+                assert_eq!(buf[0], b'x');
+                assert!(matches!(server.stdin(&mut buf), Ok(Input::NoneYet)));
+            }
+            server.output(Channel::CONTROL, &[EXITED, 0, 0, 0, 0]).unwrap();
+        }
+    }
 
     /// An exec requested with one fd left, the accept's, runs: its watch takes
     /// no fd (`command_wait`). In a process of its own, its fd limit 64.
@@ -543,13 +578,8 @@ mod tests {
         if !crate::tests::run_alone(test) {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("pbox-one-fd-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("env.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut server =
-            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
-        let mut client = UnixStream::connect(&path).unwrap();
+        let (mut server, addr) = test_server();
+        let mut client = UnixStream::connect_addr(&addr).unwrap();
         let exec = crate::Exec { argv: vec!["true".into()], ..Default::default() };
         client.write_all(&exec.message(0).unwrap()).unwrap();
         let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
@@ -565,7 +595,6 @@ mod tests {
             "the exec not given to the guest"
         );
         drop(taken);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A client that connects and sends no request (stopped between the two)
@@ -573,13 +602,8 @@ mod tests {
     /// then it is let go, and the guest runs on.
     #[test]
     fn a_client_that_never_asks_is_let_go() {
-        let dir = std::env::temp_dir().join(format!("pbox-never-asks-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("env.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut server =
-            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
-        let stalled = UnixStream::connect(&path).unwrap();
+        let (mut server, addr) = test_server();
+        let stalled = UnixStream::connect_addr(&addr).unwrap();
         let (done, asked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let none_yet = matches!(server.stdin(&mut [0; 64]), Ok(Input::NoneYet));
@@ -588,7 +612,6 @@ mod tests {
         let within = REQUEST_READ_TIMEOUT + Duration::from_secs(5);
         assert_eq!(asked.recv_timeout(within), Ok(true), "the server held by a silent client");
         drop(stalled);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A command whose output finds its client gone: SIGKILL is the
@@ -602,18 +625,13 @@ mod tests {
         if !crate::tests::run_alone(test) {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("pbox-failed-send-{}", process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("env.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut server =
-            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
+        let (mut server, addr) = test_server();
         let exec =
             crate::Exec { argv: vec!["yes".into()], ..Default::default() }.message(0).unwrap();
         let kill = message(CANCEL, &[]);
         // The client goes with all of its EXEC read, or part of it.
         for read_before in [exec.len(), HEAD] {
-            let mut client = UnixStream::connect(&path).unwrap();
+            let mut client = UnixStream::connect_addr(&addr).unwrap();
             client.write_all(&exec).unwrap();
             let mut given = vec![0; read_before];
             let first = server.stdin(&mut given).unwrap();
@@ -634,23 +652,18 @@ mod tests {
             let exited = [&[EXITED][..], &137i32.to_le_bytes()].concat();
             server.output(Channel::CONTROL, &exited).unwrap();
         }
-        drop(server);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn an_abandoned_exec_releases_its_frame() {
-        let path = std::env::temp_dir().join(format!("pbox-abandoned-{}.sock", process::id()));
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut server =
-            Endpoint::new(listener, path.clone(), None, String::new()).live(false).unwrap();
-        let mut client = UnixStream::connect(&path).unwrap();
+        let (mut server, addr) = test_server();
+        let mut client = UnixStream::connect_addr(&addr).unwrap();
         client.write_all(&head(request::EXEC, 2 * MOST_STDIN)).unwrap();
         drop(client);
         assert!(matches!(server.stdin(&mut [0; 64]), Ok(Input::NoneYet)));
         assert!(server.input.capacity() <= HEAD + MOST_STDIN);
 
-        let mut client = UnixStream::connect(path).unwrap();
+        let mut client = UnixStream::connect_addr(&addr).unwrap();
         let exec = crate::Exec::default().message(0).unwrap();
         client.write_all(&exec).unwrap();
         let mut buf = [0; 64];

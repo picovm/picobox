@@ -127,7 +127,10 @@ detect short files. The client consumes GET replies as a reader, checking the
 exit status even when the reader stops early. PUT sends its buffered input on the calling thread,
 so a build copy can stream directly from GET to PUT. On failure the server
 shuts down its read side before sending diagnostics to unblock the writer.
-The server forwards the complete EXEC frame to init after clearing the
+The server and init decode the same flags byte. The server watches
+for client input throughout PUT, never during GET, and only while EXEC
+can accept a stdin chunk. Disconnects and owner exit still wake the
+server. It forwards the complete EXEC frame after clearing the
 host-only counting flag. For ordinary commands, init closes the input writer
 at launch with `EMPTY_STDIN`. For other command stdin the server reads
 raw bytes directly into the guest response buffer after the `STDIN` header.
@@ -135,8 +138,7 @@ A socket write half-close ends
 the input stream. The server can still send output and the exit status.
 For output it writes the client header and guest bytes together without
 copying the payload. The header length comes from the actual byte count.
-For command stdin the server waits for init's acknowledgement after each nonempty chunk
-before reading again. It watches for disconnects throughout.
+For EXEC, init acknowledges each nonempty chunk before the server reads again.
 The reply carries stdout and stderr chunks in deterministic write order,
 followed by the exit code and the post-command journal index. Because commands arrive over
 VM stdin and return over VM output, `--journal` records live environments like
@@ -211,8 +213,8 @@ command, resolved environment variables, working directory and user (`USER`
 or `--user`, empty for root). An empty argument list starts init as a command
 server (`pbox create`). The host writes the message with
 `control::Command::message`. Both init and the journal
-reader use `control::Command::read` to read the flags, argument and environment
-counts, and the remaining bytes as a borrowed slice.
+reader use `control::Command::read` to decode the flags into an `Operation`,
+read the argument and environment counts, and borrow the remaining bytes.
 
 Init resolves the user against `/etc/passwd` and `/etc/group` (numeric IDs not
 present in those files are accepted as-is; unknown names fail startup with

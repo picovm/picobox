@@ -235,7 +235,7 @@ impl Net {
     /// `socket` on `channel`, with its edges' epoll.
     fn add_socket(&mut self, channel: u32, socket: OwnedFd, kind: SocketKind) -> Result<(), i64> {
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
-        let edges = epoll_of(&[socket.as_raw_fd()], both)?;
+        let edges = epoll_of([socket.as_raw_fd()], both)?;
         self.channels.insert(channel, HostSocket { socket, edges, kind });
         Ok(())
     }
@@ -404,12 +404,12 @@ impl Net {
 }
 
 /// A new epoll of `fds`, each awaited for `events`.
-pub(crate) fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
+pub(crate) fn epoll_of(fds: impl IntoIterator<Item = RawFd>, events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.
     let epoll = ok_or_errno(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
     // SAFETY: a new fd, owned by nothing else.
     let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
-    for &fd in fds {
+    for fd in fds {
         let mut event = libc::epoll_event { events, u64: 0 };
         // SAFETY: the kernel reads `event`.
         ok_or_errno(unsafe {

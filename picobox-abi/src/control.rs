@@ -33,6 +33,32 @@ pub const STDERR: u8 = b'r';
 pub const TERMINAL: u8 = 2;
 /// No STDIN messages follow this EXEC. Init closes the writer at startup.
 pub const EMPTY_STDIN: u8 = 16;
+
+#[derive(Clone, Copy)]
+pub enum Operation {
+    Exec { terminal: bool, stdin: bool },
+    File(Transfer),
+}
+
+#[derive(Clone, Copy)]
+pub enum Transfer {
+    Get(Format),
+    Put(Format),
+}
+
+impl Operation {
+    pub fn from_flags(flags: u8) -> Self {
+        let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
+        if flags & GET != 0 {
+            Self::File(Transfer::Get(format))
+        } else if flags & PUT != 0 {
+            Self::File(Transfer::Put(format))
+        } else {
+            Self::Exec { terminal: flags & TERMINAL != 0, stdin: flags & EMPTY_STDIN == 0 }
+        }
+    }
+}
+
 /// Bytes of stdin for the command running; empty, the end of its input.
 /// Init's, always empty: the last nonempty STDIN taken (written whole to the
 /// pipe, or dropped), so its next may come.
@@ -63,7 +89,7 @@ pub const EXEC_PREFIX: usize = FLAGS + 2 * size_of::<u32>();
 /// An EXEC payload. Its strings are the directory, user, arguments and
 /// variables in order, each NUL-ended.
 pub struct Command<'a> {
-    pub flags: u8,
+    pub operation: Operation,
     pub argc: usize,
     pub envc: usize,
     pub strings: &'a [u8],
@@ -78,7 +104,7 @@ impl<'a> Command<'a> {
         let (envc, strings) = rest.split_first_chunk()?;
         let argc = u32::from_le_bytes(*argc) as usize;
         let envc = u32::from_le_bytes(*envc) as usize;
-        Some(Self { flags, argc, envc, strings })
+        Some(Self { operation: Operation::from_flags(flags), argc, envc, strings })
     }
 
     /// A complete EXEC, optionally preceded by the machine header.

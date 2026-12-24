@@ -141,21 +141,21 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     let Some(command) = Command::read(&memory.exec[..len]) else {
         return exited(126);
     };
-    let flags = command.flags;
+    let operation = command.operation;
     let argc = command.argc;
-    let terminal = flags & TERMINAL != 0;
     let envc = command.envc;
     // More strings than an exec takes (E2BIG): `envp` has room for that
     // many of its own, as many of the environment's, and the defaults.
-    if command.argc > MOST_STRINGS || envc > MOST_STRINGS {
+    if argc > MOST_STRINGS || envc > MOST_STRINGS {
         return exited(126);
     }
     let Some((cwd, user)) = parse(command, &mut memory.argv, &mut memory.envp) else {
         return exited(126);
     };
-    if flags & (GET | PUT) != 0 {
-        return transfer(memory, flags, argc);
-    }
+    let (terminal, has_stdin) = match operation {
+        Operation::Exec { terminal, stdin } => (terminal, stdin),
+        Operation::File(file) => return transfer(memory, file, argc),
+    };
     // Its user, if it names one, else the entrypoint's.
     let user = if user.is_empty() {
         &memory.entry_user
@@ -187,7 +187,7 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     let pid = spawn(&Spawn { argv, envp, cwd, stdio, user }, &mut memory.stack);
     close(theirs);
     let mut command = Child { pid, stdin, feeding: 0..0, master };
-    if pid < 0 || flags & EMPTY_STDIN != 0 {
+    if pid < 0 || !has_stdin {
         end_input(&mut command);
     }
     if pid < 0 {
@@ -198,7 +198,7 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
 }
 
 /// The file child has CONTROL to itself until it exits, even on a fault.
-fn transfer(memory: &mut Memory, flags: u8, argc: usize) -> Option<Child> {
+fn transfer(memory: &mut Memory, file: Transfer, argc: usize) -> Option<Child> {
     let pid = syscall!(__NR_fork);
     if pid == 0 {
         let args = &memory.argv[..argc];
@@ -206,10 +206,10 @@ fn transfer(memory: &mut Memory, flags: u8, argc: usize) -> Option<Child> {
         crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
         let Some(&path) = args.first() else { crate::dump::get(None) };
         let path = cstr(path as *const u8);
-        let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
-        if flags & GET != 0 {
-            crate::dump::get(Some((path, format)))
-        }
+        let format = match file {
+            Transfer::Get(format) => crate::dump::get(Some((path, format))),
+            Transfer::Put(format) => format,
+        };
         // PUT has no stdout or stderr consumer.
         close(1);
         close(2);
