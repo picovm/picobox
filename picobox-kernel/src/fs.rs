@@ -213,7 +213,7 @@ pub struct FileData {
     image: ImageExtent,
     frames: Vec<Option<NonZeroU64>>,
     // Shared reads can cache a page without changing the file.
-    pub is_pristine: bool,
+    is_pristine: bool,
 }
 
 impl FileData {

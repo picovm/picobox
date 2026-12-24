@@ -648,8 +648,7 @@ fn copyup_full() {
 import errno, mmap, os, signal
 f = "/usr/local/lib/libpython3.15.so.1.0"
 fd = os.open(f, os.O_RDWR)
-m = mmap.mmap(fd, 0)
-original = os.pread(fd, len(m), 0)[::4096]
+original = os.pread(fd, os.fstat(fd).st_size, 0)[::4096]
 fill = os.open("/tmp/fill", os.O_CREAT | os.O_WRONLY)
 block = bytes(1048576)
 try:
@@ -666,6 +665,8 @@ else:
 os.ftruncate(fill, os.fstat(fill).st_size - len(block))
 assert os.pread(fd, 1, 0) == original[:1]
 assert f.encode() not in open("/proc/diff", "rb").read()
+# Mapped writable only now: that alone puts the file in /proc/diff.
+m = mmap.mmap(fd, 0)
 pid = os.fork()
 if not pid:
     for i, b in enumerate(original):

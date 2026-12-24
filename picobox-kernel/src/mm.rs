@@ -277,6 +277,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         mm.unmap(addr, end);
         addr
     };
+    mark_if_writable(&map, prot as u32);
     mm.insert(start, start + len, prot as u32 & ACCESS, map);
     Ok(start)
 }
@@ -346,6 +347,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let range = mm.split(addr, end);
     for vma in &mut mm.vmas[range.clone()] {
         vma.prot = prot as u32 & ACCESS;
+        mark_if_writable(&vma.map, vma.prot);
         paging::protect_range(mm.pml4, vma.start, vma.end, &|frame| page_prot(vma, frame));
     }
     mm.join(range);
@@ -414,12 +416,21 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
     end.filter(|&e| addr.is_multiple_of(PAGE_SIZE) && e <= TASK_SIZE_MAX).ok_or(EINVAL)
 }
 
-/// Keep the first shared write trapped until the vnode records the change.
+/// A shared mapping that can write counts as a change to its file when it
+/// is made, so that its writes need no trap: the file is pinned, and in
+/// /proc/diff, even if nothing is written.
+fn mark_if_writable(map: &Map, prot: u32) {
+    if let Map::Shared { vnode, .. } = map
+        && prot & PROT_WRITE != 0
+    {
+        vnode.borrow_mut().mark_modified();
+    }
+}
+
+/// A private page another holds stays read-only until a write copies it; a
+/// shared mapping's frames are its file's, written in place.
 fn page_prot(vma: &Vma, frame: u64) -> u32 {
-    let read_only = match &vma.map {
-        Map::Shared { vnode, .. } => vnode.borrow().file().is_pristine,
-        _ => frame::has_other_holders(frame),
-    };
+    let read_only = !vma.map.is_shared() && frame::has_other_holders(frame);
     if read_only { vma.prot & !PROT_WRITE } else { vma.prot }
 }
 
@@ -580,9 +591,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         if !write {
             return Err(Fault::Segv);
         }
-        if let Map::Shared { vnode, .. } = &vma.map {
-            vnode.borrow_mut().mark_modified();
-        } else if frame::has_other_holders(frame) {
+        if !vma.map.is_shared() && frame::has_other_holders(frame) {
             let copy = page_frame(Init::CopyFrom(frame))?;
             paging::set_entry(e, page, copy, vma.prot);
             frame::release(frame);
@@ -619,10 +628,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     // so that later file writes show there (Wine's session memory).
     if shared || vnode.file().frame(index).is_none() {
         let frame = vnode.ensure_ram_frame(index, 0).ok_or(Fault::Bus)?;
-        if write {
-            vnode.mark_modified();
-        }
-        if shared && !vnode.file().is_pristine {
+        if shared {
             frame::hold(frame);
             paging::set_entry(e, page, frame, vma.prot);
         }
