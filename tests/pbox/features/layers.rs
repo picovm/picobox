@@ -1065,6 +1065,13 @@ fn a_numeric_user_is_its_ids() {
     assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/\n".into(), String::new()));
 }
 
+/// USER takes ARG's variables, as docker's does.
+#[test]
+fn a_user_from_an_arg() {
+    let (image, _owned) = built("arg-user", &format!("ARG ID=1000\nUSER $ID:${{ID}}\n{IDS}\n"));
+    assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/\n".into(), String::new()));
+}
+
 /// USER as a name: its uid, group and home from /etc/passwd, for later
 /// RUNs, the entrypoint and every `pbox exec` (no supplementary groups);
 /// an exec's `-u` names another, by name or uid, with `name:group` too.

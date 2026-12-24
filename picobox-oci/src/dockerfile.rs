@@ -320,7 +320,10 @@ impl Building<'_> {
                 config["WorkingDir"] = format!("/{dir}").into();
                 self.workdirs.push(dir);
             }
-            "USER" => config["User"] = args.into(),
+            "USER" => {
+                let [user] = &words(args, &vars)?[..] else { return Err("one user".into()) };
+                config["User"] = user.as_str().into();
+            }
             "ENTRYPOINT" => {
                 config["Entrypoint"] = json!(command(args));
                 config["Cmd"] = Value::Null; // the base image's goes, as docker's
