@@ -163,8 +163,10 @@ port cannot be bound, the branch continues with that listener guest-only and
 reports `port P isn't reachable in the copy: <error>` in its record and on
 `pbox branch`'s stderr. Snapshots from checkpoints or journals
 do not re-create host listeners; existing listeners continue
-guest-only after `POLL` reports their host channel gone (an `accept` blocked at
-the checkpoint sees `ECONNRESET` first).
+guest-only after `POLL` reports their host channel gone, or an `accept` gets
+`ECONNRESET` from it: that `accept` lets the host listener go and then waits
+on the guest's queue (`EAGAIN` if non-blocking), so the program never sees
+`ECONNRESET`.
 
 ### UDP bind and routing limits
 
