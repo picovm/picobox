@@ -454,13 +454,20 @@ fn find_or_create(
     })
 }
 
-/// The file behind `fd`, for mmap, and whether `fd` may write it.
-pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
+/// The file behind an fd, for mmap.
+pub struct Mappable {
+    pub vnode: VnodeRef,
+    /// The fd is open to write it too, so a shared mapping may write.
+    pub may_write: bool,
+}
+
+pub fn mappable(fd: u64) -> Result<Mappable> {
     let f = fd::hold(fd)?;
     let f = f.borrow();
     let vnode = f.vnode().ok_or(ENODEV)?;
+    let may_write = f.flags & O_ACCMODE == O_RDWR;
     match (&vnode.borrow().body, f.flags & O_ACCMODE) {
-        (Body::File(_), O_RDONLY | O_RDWR) => Ok((vnode.clone(), f.flags & O_ACCMODE == O_RDWR)),
+        (Body::File(_), O_RDONLY | O_RDWR) => Ok(Mappable { vnode: vnode.clone(), may_write }),
         (Body::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }

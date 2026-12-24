@@ -6,7 +6,7 @@ use crate::arch::{Context, Regs, XSTATE_BV};
 use crate::sched::reschedule;
 use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::wait::{Key, end_for_signal, wait_on, wait_until, wake};
+use crate::wait::{Interrupted, Key, end_for_signal, wait_on, wait_until, wake};
 use crate::{Result, time, uaccess};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -516,7 +516,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> SignalOutcome {
     // A syscall waiting to run again ends with EINTR, unless the handler
     // asks for restarts (SA_RESTART) and the syscall restarts. Because it
     // ends here, not in `after_syscall`, its time is charged here.
-    if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
+    if let Interrupted::Eintr = end_for_signal(t, flags & SA_RESTART as u64 != 0) {
         regs.end_rewound_syscall(Err(EINTR));
         time::advance_clock();
     }

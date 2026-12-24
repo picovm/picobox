@@ -6,6 +6,7 @@
 //! grows down from below the stack. Syscalls reach the program's memory
 //! through uaccess.rs.
 
+use crate::file::{Mappable, mappable};
 use crate::frame;
 use crate::frame::Init;
 use crate::fs::{Body, VnodeRef, new_owned, new_vnode};
@@ -256,13 +257,12 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
             Map::Shared { vnode, offset: 0, may_write: true }
         }
         (false, _) if !file_range_fits(off, len) => return Err(EOVERFLOW),
-        (false, false) => {
-            let (vnode, _) = crate::file::mappable(fd)?;
-            Map::Private { vnode, offset: off }
-        }
-        (false, true) => match crate::file::mappable(fd)? {
-            (_, false) if prot as u32 & PROT_WRITE != 0 => return Err(EACCES),
-            (vnode, may_write) => Map::Shared { vnode, offset: off, may_write },
+        (false, false) => Map::Private { vnode: mappable(fd)?.vnode, offset: off },
+        (false, true) => match mappable(fd)? {
+            Mappable { may_write: false, .. } if prot as u32 & PROT_WRITE != 0 => {
+                return Err(EACCES);
+            }
+            Mappable { vnode, may_write } => Map::Shared { vnode, offset: off, may_write },
         },
     };
     let mm = process().mm();

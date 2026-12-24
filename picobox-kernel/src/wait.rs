@@ -296,14 +296,22 @@ fn bucket(key: Key) -> usize {
 /// two because `bucket` takes as many of the hash's bits (8).
 const BUCKETS: usize = 256;
 
-/// If thread `t` waits, its wait ends for a signal's handler. Returns true
-/// if its syscall then fails with EINTR rather than running again; only a
-/// `restart` (SA_RESTART) of a `Wait::Restartable` (or of a vfork parent's
-/// wait, which no signal ends) runs again.
-pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
-    let Run::Waiting { kind, .. } = t.run else { return false };
+/// What a signal's handler leaves of a thread's syscall.
+pub(crate) enum Interrupted {
+    /// It wasn't waiting, or it runs again after the handler.
+    No,
+    /// It ends with EINTR.
+    Eintr,
+}
+
+/// If thread `t` waits, its wait ends for a signal's handler. Its syscall
+/// then fails with EINTR, unless a `restart` (SA_RESTART) of a
+/// `Wait::Restartable` (or of a vfork parent's wait, which no signal ends)
+/// runs it again.
+pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> Interrupted {
+    let Run::Waiting { kind, .. } = t.run else { return Interrupted::No };
     t.run = Run::Ready;
-    !restart || matches!(kind, Wait::Timed(_))
+    if restart && !matches!(kind, Wait::Timed(_)) { Interrupted::No } else { Interrupted::Eintr }
 }
 
 /// The current thread's syscall waits (`Err(BLOCK)`, rewound). It begins
