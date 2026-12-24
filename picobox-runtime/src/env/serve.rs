@@ -187,8 +187,8 @@ impl Server {
                     let flags = payload.first().copied().unwrap_or_default();
                     let flow = match Operation::from_flags(flags) {
                         Operation::Exec { stdin, .. } => Exec { ready: stdin },
-                        Operation::File(Transfer::Get(_)) => Get,
-                        Operation::File(Transfer::Put(_)) => Put,
+                        Operation::File(Transfer::Get) => Get,
+                        Operation::File(Transfer::Put) => Put,
                     };
                     self.state = ServerState::Running { client, flow, counter };
                     // Its watch failed (no memory for it): the client let

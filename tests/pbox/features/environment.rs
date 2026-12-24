@@ -4,7 +4,7 @@
 
 use picobox::{Env, Exec, ExecOptions, Source, Stdin, Upload};
 use picobox_abi::control::{
-    self, EXEC, FLAGS, FileHeader, Format, GET, HEAD, PUT, Record, head, payload_len, record,
+    self, EXEC, FLAGS, FileHeader, GET, HEAD, PUT, Record, head, payload_len, record,
 };
 use picobox_runtime::checkpoint::Checkpoint;
 use picobox_runtime::env::Endpoint;
@@ -1050,14 +1050,14 @@ fn get_writes_a_directory() {
          && chown 3000000:7 /d/sub && touch -d @1000000000 /d/a && seq 30000 > /d/big"
     );
     assert_eq!(run(env, "", &["sh", "-c", &make]), out("", 0));
-    let (tree, errors, code) = transfer(&served, GET | Format::Copy as u8, "/d", &[]);
+    let (tree, errors, code) = transfer(&served, GET, "/d", &[]);
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
     // An entry a line: its kind, mode, owner, size and name, and a link's
     // target; a file's data and mtime kept apart.
     let (mut lines, mut data, mut mtimes) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
-    for (name, header, bytes) in entries(&tree[FileHeader::LEN..]) {
+    for (name, header, bytes) in entries(&tree[..]) {
         let FileHeader { mode, uid, gid, size, mtime } = header.file;
         let mode = mode & 0o7777;
         let mut line = format!("{} {mode:o} {uid}/{gid} {size} {name}", kind(&header));
@@ -1108,11 +1108,8 @@ fn a_tree_goes_in_and_out_the_same() {
     env.upload(Upload::from_path(&from).unwrap(), "/up").unwrap();
     env.download("/up", &back).unwrap();
     let read = env.read("/up/to-long").unwrap();
-    // Reject the directory before sending any of its contents.
-    let (out, errors, code) = transfer(&served, GET, "/up", &[]);
-    assert!(out.is_empty());
-    assert_eq!(code, 1);
-    assert_eq!(errors, diagnostic(libc::EISDIR, b"/up"));
+    let why = env.read("/up").unwrap_err().downcast::<picobox::TransferError>().unwrap();
+    assert_eq!(why.errno, libc::EISDIR);
     // A layer export would return the first changed file instead.
     env.write("/!first", b"other").unwrap();
     env.write("--changed", b"literal").unwrap();
@@ -1188,14 +1185,15 @@ fn background_logs_stay_out_of_put_and_layer_export() {
     let log = "(while sleep 0.001; do echo log; echo noise >&2; done) &";
     assert_eq!(run(env, "", &["sh", "-c", log]).1, 0);
     let size = 8u64 << 20;
-    let mut input = (size + 1).to_le_bytes().to_vec();
-    input.resize(8 + size as usize, 0);
+    let file = FileHeader { size: size + 1, ..FileHeader::default() };
+    let mut input = Record { kind: record::FILE, path_len: 0, file }.encode().to_vec();
+    input.resize(Record::LEN + size as usize, 0);
     let (out, err, code) = transfer(&served, PUT, "/artifact", &input);
     assert_eq!(code, 1);
     assert!(out.is_empty());
     assert_eq!(err, diagnostic(libc::EIO, b"stdin"));
     let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
-    assert_eq!(layer[0].2, input[8..]);
+    assert_eq!(layer[0].2, input[Record::LEN..]);
     served.stop();
 }
 
@@ -1222,22 +1220,21 @@ fn put_fails_a_stream_cut_short() {
     assert!(served.env.write("/proc/self/fd/0", b"lost").is_err());
     assert!(served.env.write("/proc/self/fd/2", b"").is_err());
     assert!(served.env.write("/dev/stdout", b"lost").is_err());
-    let put = PUT | Format::Copy as u8;
     let cut = (Vec::new(), diagnostic(libc::EIO, b"stdin"), 1);
-    assert_eq!(transfer(&served, PUT, "/file", &1u64.to_le_bytes()), cut);
-    assert_eq!(transfer(&served, put, "/up", &[b'f'; 10]), cut);
-    let file = FileHeader { mode: libc::S_IFREG, size: 2, ..FileHeader::default() };
-    let mut input = file.encode().to_vec();
+    assert_eq!(transfer(&served, PUT, "/up", &[b'f'; 10]), cut);
+    let file = FileHeader { size: 2, ..FileHeader::default() };
+    let mut input = Record { kind: record::FILE, path_len: 0, file }.encode().to_vec();
     input.push(b'x');
-    assert_eq!(transfer(&served, put, "/up", &input), cut);
+    assert_eq!(transfer(&served, PUT, "/up", &input), cut);
     let long = Record { kind: record::FILE, path_len: 4097, ..Record::default() };
-    let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
-    let mut input = tree.encode().to_vec();
-    assert_eq!(transfer(&served, put, "/tree", &input), cut);
+    let mut input =
+        Record { kind: record::DIR, path_len: 1, ..Record::default() }.encode().to_vec();
+    input.push(b'.');
+    assert_eq!(transfer(&served, PUT, "/tree", &input), cut);
     input.extend(long.encode());
     input.extend([b'n'; 4097]);
     let too_long = (Vec::new(), diagnostic(libc::ENAMETOOLONG, b"stdin"), 1);
-    assert_eq!(transfer(&served, put, "/tree", &input), too_long);
+    assert_eq!(transfer(&served, PUT, "/tree", &input), too_long);
     // The rejected entry's bytes must not become the next command.
     served.env.write("/next", b"ok").unwrap();
     assert_eq!(served.env.read("/next").unwrap(), b"ok");
@@ -1269,11 +1266,11 @@ fn changes_writes_the_layer() {
     let nlink: usize = nlink.trim().parse().unwrap();
     let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
     // /dev is the kernel's, left out of the changes, but `get <path>`
-    // still writes a regular file there without directory records.
-    let (shm, _, _) = transfer(&served, GET | Format::Copy as u8, "/dev/shm/x", &[]);
-    let head = FileHeader::decode(shm[..FileHeader::LEN].try_into().unwrap());
-    assert_eq!(head.size, 2);
-    assert_eq!(&shm[FileHeader::LEN..], b"s\n");
+    // still writes a regular file there, alone.
+    let (shm, _, _) = transfer(&served, GET, "/dev/shm/x", &[]);
+    let shm = entries(&shm[..]);
+    assert_eq!(shm.len(), 1);
+    assert_eq!((shm[0].0.as_str(), shm[0].1.kind, &shm[0].2[..]), ("", record::FILE, &b"s\n"[..]));
     served.stop();
 
     // An entry its kind and path (`D` a whiteout's), and a link's first

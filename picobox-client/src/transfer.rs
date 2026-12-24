@@ -1,10 +1,10 @@
-//! Init's put and get share one stream (FileHeader, then a file or
-//! directory records). copy_to pipes them together. The guest needs no
+//! Init's put and get share one stream, records to an END: a file alone
+//! one, named by nothing. copy_to pipes them together. The guest needs no
 //! image tools. All input travels through exec so replay sees it too.
 //! A GET without a path emits layer records.
 
 use crate::{Env, Exited, Source, exec::Replies};
-use picobox_abi::control::{Command, FileHeader, Format, GET, MOST_STDIN, PUT};
+use picobox_abi::control::{Command, FileHeader, GET, MOST_STDIN, PUT};
 use picobox_abi::control::{Record, record::*};
 use std::collections::HashSet;
 use std::error::Error;
@@ -15,16 +15,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 impl Env {
-    /// Read layer records with `read_records`, without an outer file header. Publish the result only
+    /// Read layer records with `read_records`. Publish the result only
     /// once this method returns success, as GET can fail after the last entry.
     pub fn export_layer<T>(
         &self,
         consume: impl FnOnce(&mut dyn Read) -> Result<T, Box<dyn Error>>,
     ) -> Result<T, Box<dyn Error>> {
-        self.get(&[], Format::Copy, |input| consume(input)).map(|(layer, _)| layer)
+        self.get(&[], |input| consume(input)).map(|(layer, _)| layer)
     }
 
     /// Copy to exactly `path`, following guest symlinks and merging
@@ -37,34 +37,15 @@ impl Env {
         if entries.is_empty() {
             none_skipped(&skipped)?;
         }
-        if let [Entry { name, mode, mtime, content }] = entries.as_slice() {
-            let head = |size| file_header(*mode, *mtime, size);
-            // Even an empty directory has two entries.
-            let source = match content {
-                Content::BuildFile(bytes) => {
-                    let header = head(bytes.len() as u64);
-                    let name = name.to_str().ok_or("invalid COPY basename")?;
-                    return self.put(&[path, name], Format::Copy, |out| {
-                        out.write_all(&header)?;
-                        out.write_all(bytes)
-                    });
-                }
-                Content::File(source) => source,
-                _ => return Err("source changed during upload".into()),
-            };
-            file_dest(path)?;
-            let (file, size) = open_source(source)?;
-            return self.put(&[path], Format::Copy, |out| {
-                out.write_all(&head(size))?;
-                io::copy(&mut file.take(size), out)?;
-                Ok(())
-            });
-        }
-        let at = self.put(&[path], Format::Copy, |out| {
-            let tree = FileHeader { mode: libc::S_IFDIR, ..FileHeader::default() };
-            out.write_all(&tree.encode())?;
-            write_records(&entries, true, out)
-        })?;
+        // Only a COPY's one file may go into a directory there, by its name.
+        let name = match entries.as_slice() {
+            [Entry { name, content: Content::BuildFile(_), .. }] => {
+                Some(name.to_str().ok_or("invalid COPY basename")?)
+            }
+            _ => None,
+        };
+        let args: Vec<&str> = [path].into_iter().chain(name).collect();
+        let at = self.put(&args, |out| write_records(&entries, true, out))?;
         none_skipped(&skipped)?;
         Ok(at)
     }
@@ -73,26 +54,27 @@ impl Env {
     /// links, using the source basename if the target is a directory.
     pub fn copy_to(&self, path: &str, other: &Env, dest: &str) -> Result<u64, Box<dyn Error>> {
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap();
-        self.get(&[path], Format::Copy, |input| {
-            other.put(&[dest, name], Format::Copy, |out| io::copy(input, out).map(|_| ()))
-        })
-        .map(|(destination, _)| destination)
+        self.get(&[path], |input| other.put(&[dest, name], |out| io::copy(input, out).map(|_| ())))
+            .map(|(destination, _)| destination)
     }
 
     /// The environment's `path` copied out to the host's `local` (`get
     /// <path>`, then `receive`): a file as the file `local`, a directory's
     /// contents into the directory `local`, made if missing. Return the journal index.
     pub fn download(&self, path: &str, local: &Path) -> Result<u64, Box<dyn Error>> {
-        self.get(&[path], Format::Copy, |input| receive(input, local)).map(|((), index)| index)
+        self.get(&[path], |input| receive(input, local)).map(|((), index)| index)
     }
 
-    /// Create or truncate `path` as the environment's user, following
-    /// symlinks. Its parent must exist. Return the journal index.
+    /// `data` as the file `path`, as an upload of a file is: root's, of
+    /// mode 0644 and mtime now. Return the journal index.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<u64, Box<dyn Error>> {
-        let size = (data.len() as u64).to_le_bytes();
-        self.put(&[path], Format::Content, |out| {
-            out.write_all(&size)?;
-            out.write_all(data)
+        let mtime = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let size = data.len() as u64;
+        let file = FileHeader { size, mode: 0o644, mtime, ..FileHeader::default() };
+        self.put(&[path], |out| {
+            out.write_all(&Record { kind: FILE, path_len: 0, file }.encode())?;
+            out.write_all(data)?;
+            out.write_all(&Record::default().encode())
         })
     }
 
@@ -117,11 +99,16 @@ impl Env {
         if ["/proc/", "/sys/"].iter().any(|kernel| path.starts_with(kernel)) {
             return Err(format!("{path}: the kernel's, read it with the image's cat").into());
         }
-        self.get(&[path], Format::Content, |input| {
-            let mut size = [0; 8];
-            input.read_exact(&mut size)?;
-            let size = u64::from_le_bytes(size);
-            Ok(read(size as usize, &mut input.take(size)))
+        self.get(&[path], |input| {
+            let mut bytes = [0; Record::LEN];
+            input.read_exact(&mut bytes)?;
+            let Record { kind, file, .. } = Record::decode(bytes);
+            let errno = match kind {
+                FILE => return Ok(read(file.size as usize, &mut input.take(file.size))),
+                DIR => libc::EISDIR,
+                _ => libc::EINVAL,
+            };
+            Err(TransferError { tool: "get", errno, path: path.into() }.into())
         })
         .map(|(value, _)| value)
     }
@@ -129,10 +116,9 @@ impl Env {
     fn put(
         &self,
         args: &[&str],
-        format: Format,
         send: impl FnOnce(&mut BufWriter<&UnixStream>) -> io::Result<()>,
     ) -> Result<u64, Box<dyn Error>> {
-        let (mut input, request) = self.file_request(args, PUT | format as u8)?;
+        let (mut input, request) = self.file_request(args, PUT)?;
         // A PUT produces no output until completion or failure.
         let sent = {
             let mut out = BufWriter::with_capacity(MOST_STDIN, &input.replies.s);
@@ -155,10 +141,9 @@ impl Env {
     fn get<T>(
         &self,
         args: &[&str],
-        format: Format,
         read: impl FnOnce(&mut FileReply) -> Result<T, Box<dyn Error>>,
     ) -> Result<(T, u64), Box<dyn Error>> {
-        let (mut input, request) = self.file_request(args, GET | format as u8)?;
+        let (mut input, request) = self.file_request(args, GET)?;
         input.replies.s.write_all(&request)?;
         let result = read(&mut input);
         // A reader can stop at the last record. Still wait for exit.
@@ -223,18 +208,6 @@ fn failed(tool: &'static str, code: i32, stderr: &[u8]) -> Box<dyn Error> {
     };
     let path = PathBuf::from(OsStr::from_bytes(path));
     TransferError { tool, errno: i32::from_le_bytes(*errno), path }.into()
-}
-
-fn file_dest(path: &str) -> Result<(), Box<dyn Error>> {
-    if path.is_empty() || path.ends_with('/') {
-        return Err(format!("{path}: names no file").into());
-    }
-    Ok(())
-}
-
-fn file_header(mode: u32, mtime: u64, size: u64) -> [u8; FileHeader::LEN] {
-    let mode = mode | libc::S_IFREG;
-    FileHeader { mode, mtime, size, ..FileHeader::default() }.encode()
 }
 
 struct Entry {
@@ -370,18 +343,11 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
     Err(format!("skipped, not a file, directory or symlink: {}", skipped.join(", ")).into())
 }
 
-fn receive(mut input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
-    let mut bytes = [0; FileHeader::LEN];
-    input.read_exact(&mut bytes)?;
-    let head = FileHeader::decode(bytes);
+fn receive(input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    if head.mode & libc::S_IFMT != libc::S_IFREG {
-        return unpack(input, dest);
-    }
-    let target = place(dest, Path::new(""), &HashSet::new())?;
-    save(&target, input, head.mode, head.mtime)
+    unpack(input, dest)
 }
 
 fn save(target: &Path, mut data: impl Read, mode: u32, mtime: u64) -> Result<(), Box<dyn Error>> {
@@ -397,9 +363,9 @@ fn restore_metadata(file: File, mode: u32, mtime: u64) -> Result<(), Box<dyn Err
     Ok(file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?)
 }
 
-/// Unpack a directory's contents into the directory `dest` (made if
-/// missing), each entry of its mode and mtime, owned by this process's
-/// user. A directory's mode is set once all in it is written, so one
+/// Unpack a file alone as the file `dest`, or a directory's contents into
+/// the directory `dest` (made if missing), each entry of its mode and
+/// mtime, owned by this process's user. A directory's mode is set once all in it is written, so one
 /// without write permission is filled first. A device or fifo is skipped,
 /// an error naming it once the rest is written. Nothing goes outside
 /// `dest`: a name with `..`, or through a symlink, fails.
@@ -573,14 +539,7 @@ mod tests {
     #[test]
     fn a_file_as_a_file() {
         let dir = scratch("file");
-        let data = b"127.0.0.1\n";
-        let head = FileHeader {
-            mode: libc::S_IFREG | 0o644,
-            mtime: 1000,
-            size: data.len() as u64,
-            ..FileHeader::default()
-        };
-        let hosts = [&head.encode()[..], data].concat();
+        let hosts = records(&[("", FILE, "127.0.0.1\n")]);
         receive(&hosts[..], &dir.join("copy")).unwrap();
         fs::write(dir.join("there"), "longer than the file").unwrap();
         receive(&hosts[..], &dir.join("there")).unwrap();

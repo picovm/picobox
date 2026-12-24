@@ -1,8 +1,7 @@
-//! GET in copy format sends a FileHeader and raw file bytes or a
-//! directory stream. `put` consumes the same stream. A file-only request
-//! rejects directories before walking them. The path itself, if a
-//! symlink, is what it leads to (a COPY --from's source, a download's);
-//! symlinks under it stay symlinks. A directory is named `.`, what is in
+//! GET sends records (`Record`) to an END, as `put` takes them: a file
+//! alone one, its name empty. The path itself, if a symlink, is what it
+//! leads to (a COPY --from's source, a download's); symlinks under it
+//! stay symlinks. A directory is named `.`, what is in
 //! it by its names under it, and its entry comes again after them, for
 //! the times what went in changed. /proc, /dev and
 //! /sys are skipped, and sockets left out. A GET with no path writes what
@@ -18,7 +17,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{FileHeader, Format, Record, STDERR, STDOUT, record::*};
+use picobox_abi::control::{FileHeader, Record, STDERR, STDOUT, record::*};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -60,7 +59,7 @@ struct Link {
     len: u32,
 }
 
-pub fn get(source: Option<(&[u8], Format)>) -> ! {
+pub fn get(source: Option<&[u8]>) -> ! {
     let mut dump = Dump {
         top: 0,
         start: 1,
@@ -71,25 +70,15 @@ pub fn get(source: Option<(&[u8], Format)>) -> ! {
         names: &mut [],
         named: 0,
     };
-    if let Some((path, format)) = source {
+    if let Some(path) = source {
         let end = dump.set_path(path);
         dump.top = end;
-        let x = dump.statx(end);
-        let kind = x.stx_mode as u32 & S_IFMT;
-        if format == Format::Content {
-            if kind != S_IFREG {
-                fail(path, if kind == S_IFDIR { EISDIR } else { EINVAL })
-            }
-            dump.out.put(&x.stx_size.to_le_bytes());
-        } else {
-            dump.out.put(&metadata(&x).encode());
-        }
-        if kind == S_IFREG {
-            dump.copy(end, x.stx_size);
-            dump.out.flush();
-            exit(0)
-        }
-        dump.start = if kind != S_IFDIR {
+        let kind = dump.statx(end).stx_mode as u32 & S_IFMT;
+        // A file alone is named by nothing; anything else not a directory,
+        // by its own name.
+        dump.start = if kind == S_IFREG {
+            end
+        } else if kind != S_IFDIR {
             path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1)
         } else if path.ends_with(b"/") {
             end

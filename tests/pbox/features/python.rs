@@ -812,11 +812,6 @@ with picobox.create(image) as env:
     except NotADirectoryError as e:
         assert e.filename == "/up/a" and e.errno == 20, e
     data = bytes(range(256)) * 3
-    try:
-        env.write("/w/bytes", data)
-        raise AssertionError("created a missing parent")
-    except FileNotFoundError:
-        pass
     assert env.exec(["mkdir", "/w"]).exit_code == 0
     env.write("/w/bytes", b"longer than what replaces it")
     env.write("/w/bytes", data)

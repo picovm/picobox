@@ -1,4 +1,4 @@
-//! PUT receives one file or directory stream on stdin.
+//! PUT receives one file's or directory's records on stdin.
 //! Only Dockerfile COPY supplies a basename for a directory destination.
 //! Directory copies merge contents and keep the destination's metadata.
 //! File ownership, mode and mtime apply equally to single files and directory entries.
@@ -7,7 +7,7 @@ use crate::dump::{PATH_MAX, check, fail};
 use crate::sys::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{FileHeader, MOST_STDIN, Record, record::*};
+use picobox_abi::control::{MOST_STDIN, Record, record::*};
 
 // Read an entire host reply so a child exiting early cannot leave
 // prefetched bytes in CONTROL for init's next command.
@@ -38,16 +38,6 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// Like shell redirection. The length catches a stream cut short.
-    pub fn write(&mut self, path: &[u8]) -> ! {
-        let mut size = [0; 8];
-        self.read_exact(&mut size);
-        let flags = O_WRONLY | O_NONBLOCK | O_CREAT | O_TRUNC;
-        let fd = check(path, syscall!(__NR_open, path.as_ptr(), flags, 0o666)) as usize;
-        self.copy(fd, path, u64::from_le_bytes(size));
-        exit(0)
-    }
-
     fn copy(&mut self, fd: usize, name: &[u8], len: u64) {
         let mut left = len;
         while left > 0 {
@@ -60,36 +50,28 @@ impl<'a> Input<'a> {
     }
 
     pub fn put(&mut self, dest: &[u8], basename: Option<&[u8]>) -> ! {
-        let mut bytes = [0; FileHeader::LEN];
-        self.read_exact(&mut bytes);
-        let file = FileHeader::decode(bytes);
-        let single = file.mode & S_IFMT == S_IFREG;
-        if !single && file.mode & S_IFMT != S_IFDIR {
-            exit(0)
-        }
+        let mut next = Some(self.record());
+        // A file alone (its record the first) goes to `dest` itself.
+        let single = next.is_some_and(|record| record.kind == FILE);
         let (at, file_as) = open_dest(dest, single, basename);
-        let mut name = [0u8; PATH_MAX + 1];
+        let mut names = [0u8; PATH_MAX + 1];
         let mut link = [0u8; PATH_MAX + 1];
         loop {
-            let (kind, head, name) = if let Some(name) = file_as {
-                (FILE, file, name)
-            } else {
-                let mut bytes = [0; Record::LEN];
-                self.read_exact(&mut bytes);
-                let record = Record::decode(bytes);
-                if record.kind == END {
-                    exit(0)
-                }
-                let name = self.path(&mut name, record.path_len);
-                if matches!(record.kind, CHAR | BLOCK_DEVICE | FIFO)
-                    || (record.kind == DIR && name == b".")
-                {
-                    continue;
-                }
-                (record.kind, record.file, name)
-            };
+            let record = next.take().unwrap_or_else(|| self.record());
+            let (kind, head) = (record.kind, record.file);
+            if kind == END {
+                exit(0)
+            }
+            let path = self.path(&mut names, record.path_len);
+            let is_device = matches!(kind, CHAR | BLOCK_DEVICE | FIFO);
+            if is_device || (kind == DIR && path == b".") {
+                continue;
+            }
+            let name = file_as.unwrap_or(path);
             let mode = (head.mode & 0o7777) as usize;
             let path = name.as_ptr() as usize;
+            // A file alone named in errors by its destination.
+            let name = if single { dest } else { name };
             let mtime = timespec { tv_sec: head.mtime as _, tv_nsec: 0 };
             let times = [mtime, mtime];
             let (uid, gid) = (head.uid as usize, head.gid as usize);
@@ -136,10 +118,13 @@ impl<'a> Input<'a> {
             // A file's or directory's times through a symlink it went through.
             let follow = if matches!(kind, DIR | FILE) { 0 } else { AT_SYMLINK_NOFOLLOW };
             check(name, syscall!(__NR_utimensat, at, path, times.as_ptr(), follow));
-            if single {
-                exit(0);
-            }
         }
+    }
+
+    fn record(&mut self) -> Record {
+        let mut bytes = [0; Record::LEN];
+        self.read_exact(&mut bytes);
+        Record::decode(bytes)
     }
 
     fn path<'b>(&mut self, buf: &'b mut [u8], len: usize) -> &'b [u8] {
@@ -181,6 +166,10 @@ fn open_dest<'a>(
         if into >= 0 {
             return (into as usize, Some(base));
         }
+    }
+    // A file alone to `dir/`.
+    if file_as == Some(b"") {
+        fail(dest, EISDIR)
     }
     (fd, file_as)
 }

@@ -202,28 +202,17 @@ fn transfer(memory: &mut Memory, file: Transfer, argc: usize) -> Option<Child> {
     let pid = syscall!(__NR_fork);
     if pid == 0 {
         let args = &memory.argv[..argc];
-        let user = &memory.entry_user;
         crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
         let Some(&path) = args.first() else { crate::dump::get(None) };
         let path = cstr(path as *const u8);
-        let format = match file {
-            Transfer::Get(format) => crate::dump::get(Some((path, format))),
-            Transfer::Put(format) => format,
-        };
+        if let Transfer::Get = file {
+            crate::dump::get(Some(path))
+        }
         // PUT has no stdout or stderr consumer.
         close(1);
         close(2);
-        let mut input = crate::put::Input::new(&mut memory.chunk);
-        match format {
-            Format::Content => {
-                user.take();
-                input.write(path)
-            }
-            Format::Copy => {
-                let name = args.get(1).map(|&p| cstr(p as *const u8));
-                input.put(path, name)
-            }
-        }
+        let name = args.get(1).map(|&p| cstr(p as *const u8));
+        crate::put::Input::new(&mut memory.chunk).put(path, name)
     }
     let mut status = 0u32;
     if pid < 0 || syscall!(__NR_wait4, pid, &raw mut status, 0) != pid {

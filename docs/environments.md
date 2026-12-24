@@ -120,10 +120,10 @@ The client tries a nonblocking vectored write of the request and
 input and output until it finishes sending or the command exits. Only
 `Stdin::Stream` needs a sender thread, since reading from an external
 source can block even after the command has exited.
-GET and PUT use the same EXEC envelope. A plain read or write streams a
-little-endian `u64` length followed by the bytes. A copy in either direction
-starts the stream with a `FileHeader` instead. These lengths let the receiver
-detect short files. The client consumes GET replies as a reader, checking the
+GET and PUT use the same EXEC envelope. Both streams are records ending
+in an END record: a file alone is one FILE record with an empty path, a
+directory its records from its own (`.`). Each record's length lets the
+receiver detect a short stream. The client consumes GET replies as a reader, checking the
 exit status even when the reader stops early. PUT sends its buffered input on the calling thread,
 so a build copy can stream directly from GET to PUT. On failure the server
 shuts down its read side before sending diagnostics to unblock the writer.
@@ -240,12 +240,12 @@ directory, user and additional environment variables. Strings are
 NUL-delimited with no shell parsing. The client rejects an embedded NUL
 before boot or a later request with `InvalidInput`.
 
-A file request chooses content or copy format. The client encodes borrowed
+The client encodes a file request's
 paths directly into the EXEC frame. Init uses the argument
 strings for a path relative to `/` and, for Dockerfile COPY into a
 directory, a basename. A `GET` reads that path as root. A `GET` without a
-path exports layer records as root, including removals. A `PUT` writes
-content as the environment user or unpacks a copy as root.
+path exports layer records as root, including removals. A `PUT` unpacks
+its records as root, a file alone at the path itself.
 
 For directory uploads and Dockerfile COPY, the client sorts each directory's
 entry names and closes it before descending into its children.

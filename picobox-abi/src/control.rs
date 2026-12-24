@@ -1,6 +1,6 @@
 //! CONTROL (channel 0, init's fd 0). The host sends EXEC, STDIN and
 //! CANCEL as a type byte, a little-endian u32 length and a payload.
-//! After a PUT request, CONTROL carries raw input until EXITED.
+//! After a PUT request, CONTROL carries its records raw until EXITED.
 //! Each reply (STDIN, STDOUT, STDERR or EXITED) fits one SEND, so
 //! init writes only its type byte and payload.
 
@@ -14,17 +14,11 @@ pub const HEAD: usize = 5;
 /// default to. With no arguments, the first starts a command server.
 /// A later command receives stdin in STDIN.
 pub const EXEC: u8 = b'x';
-/// File requests share EXEC's envelope. A GET runs to its end, its
-/// output dropped if the client left; PUT reads raw bytes.
+/// File requests share EXEC's envelope; their stream is records to an
+/// END. A GET runs to its end, its output dropped if the client left;
+/// a PUT reads its stream raw.
 pub const GET: u8 = 1;
 pub const PUT: u8 = 4;
-/// In copy format, a FileHeader precedes the bytes or directory records.
-/// Content format carries only the length and raw bytes.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Format {
-    Content = 0,
-    Copy = 8,
-}
 pub const STDOUT: u8 = b'o';
 pub const STDERR: u8 = b'r';
 /// A later command's flag: on a pseudo-terminal, its stdio and controlling
@@ -42,17 +36,16 @@ pub enum Operation {
 
 #[derive(Clone, Copy)]
 pub enum Transfer {
-    Get(Format),
-    Put(Format),
+    Get,
+    Put,
 }
 
 impl Operation {
     pub fn from_flags(flags: u8) -> Self {
-        let format = if flags & Format::Copy as u8 != 0 { Format::Copy } else { Format::Content };
         if flags & GET != 0 {
-            Self::File(Transfer::Get(format))
+            Self::File(Transfer::Get)
         } else if flags & PUT != 0 {
-            Self::File(Transfer::Put(format))
+            Self::File(Transfer::Put)
         } else {
             Self::Exec { terminal: flags & TERMINAL != 0, stdin: flags & EMPTY_STDIN == 0 }
         }
@@ -146,8 +139,8 @@ impl<'a> Command<'a> {
 pub const DEFAULT_PATH: &core::ffi::CStr =
     c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The get and put stream. A regular file carries exactly `size` bytes,
-/// a directory carries records for its contents. The destination is an argument.
+/// A record's metadata. A file's record carries exactly `size` bytes, a
+/// link's its target, `size` long.
 #[derive(Default, Clone, Copy)]
 pub struct FileHeader {
     pub size: u64,
@@ -193,7 +186,9 @@ pub mod record {
     pub const FIFO: u8 = 8;
 }
 
-/// Followed by the path and any file contents or link target.
+/// Followed by the path and any file contents or link target. A file
+/// alone is one FILE record, its path empty; a directory, its records
+/// from its own (`.`); a layer, its changes' from the root.
 #[derive(Clone, Copy, Default)]
 pub struct Record {
     pub kind: u8,
