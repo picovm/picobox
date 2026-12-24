@@ -7,7 +7,7 @@
 //! /sys are skipped, and sockets left out. A GET with no path writes what
 //! the run changed instead, from the kernel's /proc/diff, as a layer: a
 //! name gone a REMOVE record, names from the root (docs/images.md,
-//! "Building layers"). An error ends the tool, its errno and path on
+//! "Building layers"). An error ends the transfer, its errno and path on
 //! the private diagnostic stream, exit code 1.
 
 use crate::sys::*;
@@ -22,16 +22,26 @@ use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
 /// Room for the names of files with more than one (`Dump::names`), and
-/// for as many `Link`s; mapped as it is used.
+/// for as many `Link`s.
 const LINKS: usize = 64 << 20;
 /// Room for /proc/diff' records, and for their offsets, a record at
-/// least 3 bytes (its kind, `/` and a NUL); mapped as it is used.
+/// least 3 bytes (its kind, `/` and a NUL).
 const RECORDS: usize = 256 << 20;
 const RECLEN: usize = offset_of!(linux_dirent64, d_reclen);
 const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 const D_TYPE: usize = offset_of!(linux_dirent64, d_type);
 
-struct Dump {
+/// GET's tables, in init's .bss, backed as they are used; what a GET
+/// touched dropped after it (whole pages: madvise's).
+#[repr(align(4096))]
+pub struct Tables {
+    records: [u8; RECORDS],
+    starts: [u32; RECORDS / 3],
+    links: [Link; LINKS],
+    names: [u8; LINKS],
+}
+
+struct Dump<'a> {
     /// The end of `get <path>`'s path in `path`, whose statx follows a
     /// symlink; 0 for a layer.
     top: usize,
@@ -39,13 +49,13 @@ struct Dump {
     start: usize,
     /// The entry's path, NUL-ended.
     path: [u8; PATH_MAX + 1],
-    out: Out<'static>,
+    out: Out<'a>,
     /// The names written of each file with more than one, in the order
     /// written, so a later name is a link to its first; the names
     /// themselves in `names`, its first `named` bytes.
-    links: &'static mut [Link],
+    links: &'a mut [Link],
     linked: usize,
-    names: &'static mut [u8],
+    names: &'a mut [u8],
     named: usize,
 }
 
@@ -59,24 +69,42 @@ struct Link {
     len: u32,
 }
 
-pub fn get(source: Option<&[u8]>) -> ! {
+/// GET's records sent, `reply` the buffer of each write to CONTROL; on
+/// an error its diagnostic sent, and the errno.
+pub fn get(source: Option<&[u8]>, reply: &mut [u8], tables: &mut Tables) -> Result<(), u32> {
     let mut dump = Dump {
         top: 0,
         start: 1,
         path: [0; PATH_MAX + 1],
-        out: Out::new(STDOUT, mapped(REPLY_SIZE, b"GET")),
-        links: &mut [],
+        out: Out::new(STDOUT, reply),
+        links: &mut tables.links,
         linked: 0,
-        names: &mut [],
+        names: &mut tables.names,
         named: 0,
     };
-    if let Some(path) = source {
-        let end = dump.set_path(path);
-        dump.top = end;
-        let kind = dump.statx(end).stx_mode as u32 & S_IFMT;
+    let done = match source {
+        Some(path) => dump.top(path),
+        None => dump.changed(&mut tables.records, &mut tables.starts),
+    };
+    if done.is_ok() {
+        dump.out.put(&Record::default().encode());
+        dump.out.flush();
+    }
+    // Zeros again on their next touch.
+    let touched = size_of_val(tables);
+    syscall!(__NR_madvise, &raw mut *tables, touched, MADV_DONTNEED);
+    done
+}
+
+impl Dump<'_> {
+    /// `get <path>`: the entry at `path`, and what is under it.
+    fn top(&mut self, path: &[u8]) -> Result<(), u32> {
+        let end = self.set_path(path)?;
+        self.top = end;
+        let kind = self.statx(end)?.stx_mode as u32 & S_IFMT;
         // A file alone is named by nothing; anything else not a directory,
         // by its own name.
-        dump.start = if kind == S_IFREG {
+        self.start = if kind == S_IFREG {
             end
         } else if kind != S_IFDIR {
             path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1)
@@ -85,52 +113,32 @@ pub fn get(source: Option<&[u8]>) -> ! {
         } else {
             end + 1
         };
-        dump.entry(end);
-    } else {
-        dump.changed();
+        self.entry(end)
     }
-    dump.out.put(&Record::default().encode());
-    dump.out.flush();
-    exit(0)
-}
 
-/// A fresh mapping of `count` `T`s, zeros, backed as it is used; `name`
-/// the error's if there is no room.
-fn mapped<T>(count: usize, name: &[u8]) -> &'static mut [T] {
-    let flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    let bytes = count * size_of::<T>();
-    let at = check(name, syscall!(__NR_mmap, 0, bytes, PROT_READ | PROT_WRITE, flags));
-    // SAFETY: a fresh mapping, writable, ours alone; the integers this
-    // takes are values as zeros.
-    unsafe { core::slice::from_raw_parts_mut(at as *mut T, count) }
-}
-
-impl Dump {
     /// What the run changed: /proc/diff' records in order of path, a
     /// directory just before what is under it, each a name gone (a `DELETED`
     /// entry), changed in place (its entry), or added (its entry and all
     /// under it, `entry`; what the list has under it is then passed over,
     /// written already). Then the other names of files written that have
     /// more (`other_names`).
-    fn changed(&mut self) {
+    fn changed(&mut self, records: &mut [u8], starts: &mut [u32]) -> Result<(), u32> {
         const PATH: &CStr = c"/proc/diff";
         const CHANGES: &[u8] = PATH.to_bytes();
-        let records: &mut [u8] = mapped(RECORDS, CHANGES);
-        let fd = check(CHANGES, syscall!(__NR_open, PATH.as_ptr(), O_RDONLY | O_CLOEXEC));
+        let fd = check(CHANGES, syscall!(__NR_open, PATH.as_ptr(), O_RDONLY | O_CLOEXEC))?;
         let mut len = 0;
         loop {
             let room = &mut records[len..];
             if room.is_empty() {
-                fail(CHANGES, ENOMEM)
+                return fail(CHANGES, ENOMEM);
             }
-            match check(CHANGES, syscall!(__NR_read, fd, room.as_mut_ptr(), room.len())) {
+            match check(CHANGES, syscall!(__NR_read, fd, room.as_mut_ptr(), room.len()))? {
                 0 => break,
-                got => len += got as usize,
+                got => len += got,
             }
         }
-        close(fd as usize);
+        close(fd);
         let records = &records[..len];
-        let starts: &mut [u32] = mapped(RECORDS / 3, CHANGES);
         let mut count = 0;
         let mut at = 0;
         while at < len {
@@ -150,56 +158,61 @@ impl Dump {
             if path == b"/" || is_kernels(path) || is_written {
                 continue;
             }
-            let end = self.set_path(path);
+            let end = self.set_path(path)?;
             match record[0] {
                 DELETED => self.out.record(REMOVE, &self.path[1..end], FileHeader::default()),
                 ADDED => {
                     added = Some(path);
-                    self.entry(end);
+                    self.entry(end)?;
                 }
                 _ => {
-                    self.write(end);
+                    self.write(end)?;
                 }
             }
         }
-        self.other_names();
+        self.other_names()
     }
 
     /// The entry at `path[..end]`, and what is under it, then the entry
     /// again for a directory (`put` sets its times after what is in it).
-    fn entry(&mut self, end: usize) {
+    fn entry(&mut self, end: usize) -> Result<(), u32> {
         // The kernel's own.
         if matches!(&self.path[..end], b"/proc" | b"/dev" | b"/sys") {
-            return;
+            return Ok(());
         }
-        let x = self.write(end);
+        let x = self.write(end)?;
         if x.stx_mode as u32 & S_IFMT == S_IFDIR {
-            self.each(end, |dump, child, _, _| dump.entry(child));
-            self.write(end);
+            self.each(end, |dump, child, _, _| dump.entry(child))?;
+            self.write(end)?;
         }
+        Ok(())
     }
 
     /// `path` as the entry's path, NUL-ended: its end.
-    fn set_path(&mut self, path: &[u8]) -> usize {
+    fn set_path(&mut self, path: &[u8]) -> Result<usize, u32> {
         if path.len() > PATH_MAX {
-            fail(path, ENAMETOOLONG)
+            return fail(path, ENAMETOOLONG);
         }
         self.path[..path.len()].copy_from_slice(path);
         self.path[path.len()] = 0;
-        path.len()
+        Ok(path.len())
     }
 
     /// `f` on each entry of the directory at `path[..end]`: the path the
     /// entry's, then its inode and type (getdents64's).
-    fn each(&mut self, end: usize, f: fn(&mut Dump, usize, u64, u8)) {
+    fn each(
+        &mut self,
+        end: usize,
+        f: fn(&mut Self, usize, u64, u8) -> Result<(), u32>,
+    ) -> Result<(), u32> {
         let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-        let fd = self.at(end, __NR_openat, flags as usize, 0) as usize;
+        let fd = self.at(end, __NR_openat, flags as usize, 0)?;
         // A name goes after a `/`, but the root's own.
         let at = if self.path[end - 1] == b'/' { end } else { end + 1 };
         let mut records = [0u8; 2048];
         loop {
             let got = syscall!(__NR_getdents64, fd, records.as_mut_ptr(), records.len());
-            let got = self.check(end, got) as usize;
+            let got = self.check(end, got)?;
             if got == 0 {
                 break;
             }
@@ -213,60 +226,65 @@ impl Dump {
                 }
                 let child = at + name.len();
                 if child > PATH_MAX {
-                    fail(&self.path[..end], ENAMETOOLONG)
+                    return fail(&self.path[..end], ENAMETOOLONG);
                 }
                 self.path[end] = b'/';
                 self.path[at..child].copy_from_slice(name);
                 self.path[child] = 0;
                 let ino = u64::from_le_bytes(record[..8].try_into().unwrap());
-                f(self, child, ino, record[D_TYPE]);
+                f(self, child, ino, record[D_TYPE])?;
             }
         }
         close(fd);
         self.path[end] = 0;
+        Ok(())
     }
 
     /// The names not yet written of the files written with more than one
     /// (`links`): a file the image names elsewhere too, written in place or
     /// given a new name. One walk of the tree finds them, if a file has any.
-    fn other_names(&mut self) {
+    fn other_names(&mut self) -> Result<(), u32> {
         let links = &self.links[..self.linked];
         if !links.iter().any(|l| self.names_of(l.ino).count() < l.names as usize) {
-            return;
+            return Ok(());
         }
-        let end = self.set_path(b"/");
-        self.each(end, Dump::other_name);
+        let end = self.set_path(b"/")?;
+        self.each(end, Self::other_name)
     }
 
     /// The name at `path[..end]`, of inode `ino` and type `ty`: written if
     /// it is a name not yet written of a file `links` has; a directory's
     /// names looked at in turn.
-    fn other_name(&mut self, end: usize, ino: u64, ty: u8) {
+    fn other_name(&mut self, end: usize, ino: u64, ty: u8) -> Result<(), u32> {
         if is_kernels(&self.path[..end]) {
-            return;
+            return Ok(());
         }
         if ty == DT_DIR as u8 {
-            return self.each(end, Dump::other_name);
+            return self.each(end, Self::other_name);
         }
         if ty != DT_REG as u8 {
-            return;
+            return Ok(());
         }
         let name = &self.path[1..end];
         let is_linked = self.names_of(ino).next().is_some();
         if is_linked && !self.names_of(ino).any(|n| self.names[n] == *name) {
-            self.write(end);
+            self.write(end)?;
         }
+        Ok(())
     }
 
     /// The entry of the file at `path[..end]`: its header, path and data. Returns its statx.
     // Not inlined: its buffers stay off the walk's stack, a frame each level.
     #[inline(never)]
-    fn write(&mut self, end: usize) -> statx {
-        let x = self.statx(end);
+    fn write(&mut self, end: usize) -> Result<statx, u32> {
+        let x = self.statx(end)?;
         let kind = x.stx_mode as u32 & S_IFMT;
         let start = self.start;
-        let first =
-            if kind == S_IFREG && x.stx_nlink > 1 { self.first_name(&x, start..end) } else { None };
+        let first = if kind == S_IFREG && x.stx_nlink > 1 {
+            self.first_name(&x, start..end)?
+        } else {
+            None
+        };
         let name: &[u8] =
             if end == self.top && kind == S_IFDIR { b"." } else { &self.path[start..end] };
         let mut target = [0u8; PATH_MAX];
@@ -274,14 +292,14 @@ impl Dump {
             (_, Some(first)) => (LINK, &self.names[first]),
             (S_IFREG, _) => (FILE, &[]),
             (S_IFLNK, _) => {
-                let len = self.at(end, __NR_readlinkat, target.as_mut_ptr() as usize, PATH_MAX);
-                (SYMLINK, &target[..len as usize])
+                let len = self.at(end, __NR_readlinkat, target.as_mut_ptr() as usize, PATH_MAX)?;
+                (SYMLINK, &target[..len])
             }
             (S_IFDIR, _) => (DIR, &[]),
             (S_IFCHR, _) => (CHAR, &[]),
             (S_IFBLK, _) => (BLOCK_DEVICE, &[]),
             (S_IFIFO, _) => (FIFO, &[]),
-            _ => return x, // a socket
+            _ => return Ok(x), // a socket
         };
         let mut file = metadata(&x);
         if kind != FILE {
@@ -289,11 +307,11 @@ impl Dump {
         }
         self.out.record(kind, name, file);
         if kind == FILE {
-            self.copy(end, x.stx_size);
+            self.copy(end, x.stx_size)?;
         } else {
             self.out.put(link);
         }
-        x
+        Ok(x)
     }
 
     /// Where the names written of inode `ino` are in `names`.
@@ -304,29 +322,25 @@ impl Dump {
 
     /// The first name written of `x`'s file, if `path[name]` is a later
     /// one; `path[name]` kept in `links` either way.
-    fn first_name(&mut self, x: &statx, name: Range<usize>) -> Option<Range<usize>> {
-        if self.links.is_empty() {
-            self.links = mapped(LINKS, &self.path[name.clone()]);
-            self.names = mapped(LINKS, &self.path[name.clone()]);
-        }
+    fn first_name(&mut self, x: &statx, name: Range<usize>) -> Result<Option<Range<usize>>, u32> {
         let first = self.names_of(x.stx_ino).next();
         let (at, len) = (self.named, name.len());
         if at + len > LINKS {
-            fail(&self.path[name], ENOMEM)
+            return fail(&self.path[name], ENOMEM);
         }
         self.names[at..at + len].copy_from_slice(&self.path[name]);
         self.named = at + len;
         let link = Link { ino: x.stx_ino, names: x.stx_nlink, at: at as u32, len: len as u32 };
         self.links[self.linked] = link;
         self.linked += 1;
-        first
+        Ok(first)
     }
 
     /// A file's `size` bytes (zeros for any it lost since its statx).
-    fn copy(&mut self, end: usize, size: u64) {
+    fn copy(&mut self, end: usize, size: u64) -> Result<(), u32> {
         // Not blocking: a fifo put in the file's place meanwhile reads as zeros.
         let flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
-        let fd = self.at(end, __NR_openat, flags as usize, 0) as usize;
+        let fd = self.at(end, __NR_openat, flags as usize, 0)?;
         let mut left = size;
         while left > 0 {
             let out = &mut self.out;
@@ -336,37 +350,38 @@ impl Dump {
             let room = left.min((out.bytes.len() - out.used) as u64) as usize;
             let at = out.used;
             let into = out.bytes[at..].as_mut_ptr() as usize;
-            let got = match self.check(end, syscall!(__NR_read, fd, into, room)) {
+            let got = match self.check(end, syscall!(__NR_read, fd, into, room))? {
                 0 => {
                     self.out.bytes[at..at + room].fill(0);
                     room
                 }
-                got => got as usize,
+                got => got,
             };
             self.out.used += got;
             left -= got as u64;
         }
         close(fd);
+        Ok(())
     }
 
-    fn statx(&self, end: usize) -> statx {
+    fn statx(&self, end: usize) -> Result<statx, u32> {
         // SAFETY: a C struct of integers: all zeros is a value.
         let mut x: statx = unsafe { core::mem::zeroed() };
         let path = self.path.as_ptr();
         let flags = if end == self.top { 0 } else { AT_SYMLINK_NOFOLLOW };
         let got = syscall!(__NR_statx, AT_FDCWD, path, flags, STATX_BASIC_STATS, &raw mut x);
-        self.check(end, got);
-        x
+        self.check(end, got)?;
+        Ok(x)
     }
 
     /// A syscall `nr` on `path[..end]` from the working directory (openat's
     /// or readlinkat's), its two arguments after the path.
-    fn at(&self, end: usize, nr: u32, a: usize, b: usize) -> isize {
+    fn at(&self, end: usize, nr: u32, a: usize, b: usize) -> Result<usize, u32> {
         let path = self.path.as_ptr() as usize;
         self.check(end, syscall!(nr, AT_FDCWD, path, a, b))
     }
 
-    fn check(&self, end: usize, got: isize) -> isize {
+    fn check(&self, end: usize, got: isize) -> Result<usize, u32> {
         check(&self.path[..end], got)
     }
 }
@@ -405,9 +420,9 @@ fn order(a: &[u8], b: &[u8]) -> Ordering {
     path(a).cmp(path(b)).then(kind(a).cmp(&kind(b)))
 }
 
-// One write must fit one SEND, which supplies the reply length.
-const REPLY_SIZE: usize = 64 << 10;
-const _: () = assert!(REPLY_SIZE <= picobox_abi::MAX_SEND);
+// One write, at most the reply buffer (init's stdin chunk), must fit one
+// SEND, which supplies the reply length.
+const _: () = assert!(picobox_abi::control::MOST_STDIN <= picobox_abi::MAX_SEND);
 
 struct Out<'a> {
     bytes: &'a mut [u8],
@@ -438,27 +453,28 @@ impl<'a> Out<'a> {
         }
     }
 
+    /// Sent; a failed write is the host gone, which init sees next as
+    /// CONTROL's end.
     fn flush(&mut self) {
-        if write_all(CONTROL, &self.bytes[..self.used]).is_err() {
-            exit(1)
-        }
+        let _ = write_all(CONTROL, &self.bytes[..self.used]);
         self.used = 1;
     }
 }
 
-pub fn fail(path: &[u8], e: u32) -> ! {
+/// Errno `e` and `path` sent as the transfer's diagnostic; `e`.
+pub fn fail<T>(path: &[u8], e: u32) -> Result<T, u32> {
     let mut buf = [0; 1 + size_of::<u32>() + PATH_MAX];
     let mut err = Out::new(STDERR, &mut buf);
     err.put(&e.to_le_bytes());
     err.put(path);
     err.flush();
-    exit(1)
+    Err(e)
 }
 
-/// `got`, unless an error, which ends the tool, `name` its path.
-pub fn check(name: &[u8], got: isize) -> isize {
+/// `got`, unless an error, which `fail`s with `name` its path.
+pub fn check(name: &[u8], got: isize) -> Result<usize, u32> {
     if got < 0 {
-        fail(name, -got as u32)
+        return fail(name, -got as u32);
     }
-    got
+    Ok(got as usize)
 }

@@ -1,6 +1,7 @@
 //! `pbox create`'s pid 1: the commands, their stdin, terminals and
 //! signals, and the orphans' reaping.
 
+use crate::put::Input;
 use crate::spawn::*;
 use crate::sys::*;
 use crate::{MOST_STRINGS, Memory};
@@ -197,28 +198,29 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     Some(command)
 }
 
-/// The file child has CONTROL to itself until it exits, even on a fault.
+/// A GET or PUT, done by init itself, its paths from the root. Every fd
+/// it left open closed after it: no command runs meanwhile, so init's
+/// own are CONTROL, stdout and stderr alone.
 fn transfer(memory: &mut Memory, file: Operation, argc: usize) -> Option<Child> {
-    let pid = syscall!(__NR_fork);
-    if pid == 0 {
-        let args = &memory.argv[..argc];
-        crate::dump::check(b"/", syscall!(__NR_chdir, c"/".as_ptr()));
-        let Some(&path) = args.first() else { crate::dump::get(None) };
-        let path = cstr(path as *const u8);
-        if let Operation::Get = file {
-            crate::dump::get(Some(path))
-        }
-        // PUT has no stdout or stderr consumer.
-        close(1);
-        close(2);
-        let name = args.get(1).map(|&p| cstr(p as *const u8));
-        crate::put::Input::new(&mut memory.chunk).put(path, name)
-    }
-    let mut status = 0u32;
-    if pid < 0 || syscall!(__NR_wait4, pid, &raw mut status, 0) != pid {
-        return exited(126);
-    }
-    exited(exit_code(status))
+    let args = &memory.argv[..argc];
+    let path = args.first().map(|&p| cstr(p as *const u8));
+    let name = args.get(1).map(|&p| cstr(p as *const u8));
+    let workdir = syscall!(__NR_open, c".".as_ptr(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    syscall!(__NR_chdir, c"/".as_ptr());
+    // No stdout or stderr meanwhile, as no one reads a transfer's: a PUT
+    // to /dev/stdout fails.
+    let stdio = [1, 2].map(|fd| syscall!(__NR_fcntl, fd, F_DUPFD_CLOEXEC, 3));
+    close(1);
+    close(2);
+    let done = match (file, path) {
+        (Operation::Put, Some(path)) => Input::new(&mut memory.chunk).put(path, name),
+        _ => crate::dump::get(path, &mut memory.chunk, &mut memory.tables),
+    };
+    syscall!(__NR_fchdir, workdir);
+    syscall!(__NR_dup2, stdio[0], 1);
+    syscall!(__NR_dup2, stdio[1], 2);
+    syscall!(__NR_close_range, 3, u32::MAX, 0);
+    exited(if done.is_ok() { 0 } else { 1 })
 }
 
 /// A pipe for a command's stdin, its ends: the read end blocking, as a

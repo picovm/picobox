@@ -36,10 +36,10 @@ const MOST_STRINGS: usize = ROOM / 9;
 /// What init keeps, in its .bss (beside its code, so no page tables of its
 /// own): the entrypoint's EXEC, a later EXEC, a chunk of stdin on its way
 /// to a pipe (or a passwd or group file), the pointer arrays an exec
-/// takes, a child's stack, the users, and the HOSTNAME variable. The
-/// fields' order is fixed (`repr(C)`) so a foreground entrypoint's `argv`
-/// and `entry` start in the leaf table of init's code, and its exec frees
-/// no other.
+/// takes, a child's stack, the users, the HOSTNAME variable, and GET's
+/// tables. The fields' order is fixed (`repr(C)`) so a foreground
+/// entrypoint's `argv` and `entry` start in the leaf table of init's code,
+/// and its exec frees no other.
 #[repr(C)]
 struct Memory {
     argv: [usize; MOST_STRINGS + DEFAULTS + 2],
@@ -52,6 +52,7 @@ struct Memory {
     entry_user: User,
     user: User,
     hostname: Hostname,
+    tables: dump::Tables,
 }
 
 #[unsafe(naked)]

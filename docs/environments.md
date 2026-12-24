@@ -250,14 +250,16 @@ its records as root, a file alone at the path itself.
 For directory uploads and Dockerfile COPY, the client sorts each directory's
 entry names and closes it before descending into its children.
 
-Init forks a child for each file request and waits for it to exit. The
-child has CONTROL to itself. GET maps its 64 KiB output buffer on demand,
-so a small read touches only the pages it fills. Diagnostics use the stack
-so that the child can report a failed mapping. PUT reads on demand without a pipe
+Init does each file request itself, from `/`, with stdout and stderr
+closed meanwhile. An error returns to its loop, the fds the transfer
+opened closed after it (`close_range`) and the pages GET's tables
+touched dropped (`madvise`). GET writes through init's stdin chunk.
+PUT reads on demand without a pipe
 or acknowledgements. Each read takes a whole server reply (up to 64 KiB)
-so an early exit leaves no prefetched bytes for init. Premature EOF
-fails the transfer. GET reads only the size statx gave, so it always
-ends; a cancelled one runs on with its output dropped. The child writes each data or diagnostic frame to
+so an early end leaves no prefetched bytes for init's next request. Premature EOF
+fails the transfer. A fault in transfer code ends init, and so the
+environment. GET reads only the size statx gave, so it always
+ends; a cancelled one runs on with its output dropped. Init writes each data or diagnostic frame to
 CONTROL in one write. The server forwards these as `o` and `r` replies and ignores ordinary
 stdout and stderr during either transfer. A file error on `r` carries the
 errno (little-endian `u32`) followed by the failing path. The client

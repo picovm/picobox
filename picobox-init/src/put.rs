@@ -9,7 +9,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::control::{MOST_STDIN, Record, record::*};
 
-// Read an entire host reply so a child exiting early cannot leave
+// Read an entire host reply so a transfer ending early leaves no
 // prefetched bytes in CONTROL for init's next command.
 pub struct Input<'a> {
     buf: &'a mut [u8; MOST_STDIN],
@@ -21,48 +21,58 @@ impl<'a> Input<'a> {
         Self { buf, pending: 0..0 }
     }
 
-    fn take(&mut self, most: usize) -> &[u8] {
+    fn take(&mut self, most: usize) -> Result<&[u8], u32> {
         if self.pending.is_empty() {
-            self.pending = 0..read_control(self.buf).unwrap_or_else(|e| fail(b"stdin", e));
+            match read_control(self.buf) {
+                Ok(got) => self.pending = 0..got,
+                Err(e) => return fail(b"stdin", e),
+            }
         }
         let start = self.pending.start;
         self.pending.start += most.min(self.pending.len());
-        &self.buf[start..self.pending.start]
+        Ok(&self.buf[start..self.pending.start])
     }
 
-    fn read_exact(&mut self, mut out: &mut [u8]) {
+    fn read_exact(&mut self, mut out: &mut [u8]) -> Result<(), u32> {
         while !out.is_empty() {
-            let data = self.take(out.len());
+            let data = self.take(out.len())?;
             out[..data.len()].copy_from_slice(data);
             out = &mut out[data.len()..];
         }
+        Ok(())
     }
 
-    fn copy(&mut self, fd: usize, name: &[u8], len: u64) {
+    fn copy(&mut self, fd: usize, name: &[u8], len: u64) -> Result<(), u32> {
         let mut left = len;
         while left > 0 {
-            let data = self.take(left as usize);
+            let data = self.take(left as usize)?;
             if let Err(e) = write_all(fd, data) {
-                fail(name, e)
+                return fail(name, e);
             }
             left -= data.len() as u64;
         }
+        Ok(())
     }
 
-    pub fn put(&mut self, dest: &[u8], basename: Option<&[u8]>) -> ! {
-        let mut next = Some(self.record());
+    /// PUT's records written under `dest`; on an error its diagnostic
+    /// sent, and the errno.
+    pub fn put(&mut self, dest: &[u8], basename: Option<&[u8]>) -> Result<(), u32> {
+        let mut next = Some(self.record()?);
         // A file alone (its record the first) goes to `dest` itself.
         let single = next.is_some_and(|record| record.kind == FILE);
-        let (at, file_as) = open_dest(dest, single, basename);
+        let (at, file_as) = open_dest(dest, single, basename)?;
         let mut names = [0u8; PATH_MAX + 1];
         let mut link = [0u8; PATH_MAX + 1];
         loop {
-            let record = next.take().unwrap_or_else(|| self.record());
+            let record = match next.take() {
+                Some(record) => record,
+                None => self.record()?,
+            };
             let (kind, head) = (record.kind, record.file);
             if kind == END {
-                exit(0)
+                return Ok(());
             }
-            let path = self.path(&mut names, record.path_len);
+            let path = self.path(&mut names, record.path_len)?;
             let is_device = matches!(kind, CHAR | BLOCK_DEVICE | FIFO);
             if is_device || (kind == DIR && path == b".") {
                 continue;
@@ -82,58 +92,58 @@ impl<'a> Input<'a> {
                         syscall!(__NR_unlinkat, at, path, 0);
                     }
                     let flags = O_WRONLY | O_NONBLOCK | O_CREAT | O_TRUNC | O_CLOEXEC;
-                    let fd = check(name, syscall!(__NR_openat, at, path, flags, mode)) as usize;
+                    let fd = check(name, syscall!(__NR_openat, at, path, flags, mode))?;
                     // Its owner, then its mode whole (past the umask, and the
                     // set-id bits a chown clears).
-                    check(name, syscall!(__NR_fchown, fd, uid, gid));
-                    check(name, syscall!(__NR_fchmod, fd, mode));
-                    self.copy(fd, name, head.size);
+                    check(name, syscall!(__NR_fchown, fd, uid, gid))?;
+                    check(name, syscall!(__NR_fchmod, fd, mode))?;
+                    self.copy(fd, name, head.size)?;
                     close(fd);
                 }
                 DIR => {
                     let made = syscall!(__NR_mkdirat, at, path, mode);
                     if made != -(EEXIST as isize) {
-                        check(name, made);
+                        check(name, made)?;
                     }
                     // A symlink there to a directory is followed, as the
                     // kernel follows it for what goes in: owner, mode and times
                     // are the directory's.
-                    check(name, syscall!(__NR_fchownat, at, path, uid, gid, 0));
-                    check(name, syscall!(__NR_fchmodat, at, path, mode));
+                    check(name, syscall!(__NR_fchownat, at, path, uid, gid, 0))?;
+                    check(name, syscall!(__NR_fchmodat, at, path, mode))?;
                 }
                 SYMLINK | LINK => {
-                    let link = self.path(&mut link, head.size as usize);
+                    let link = self.path(&mut link, head.size as usize)?;
                     syscall!(__NR_unlinkat, at, path, 0);
                     let made = if kind == SYMLINK {
                         syscall!(__NR_symlinkat, link.as_ptr(), at, path)
                     } else {
                         syscall!(__NR_linkat, at, link.as_ptr(), at, path, 0)
                     };
-                    check(name, made);
+                    check(name, made)?;
                     let owned = syscall!(__NR_fchownat, at, path, uid, gid, AT_SYMLINK_NOFOLLOW);
-                    check(name, owned);
+                    check(name, owned)?;
                 }
-                _ => fail(name, EINVAL),
+                _ => return fail(name, EINVAL),
             }
             // A file's or directory's times through a symlink it went through.
             let follow = if matches!(kind, DIR | FILE) { 0 } else { AT_SYMLINK_NOFOLLOW };
-            check(name, syscall!(__NR_utimensat, at, path, times.as_ptr(), follow));
+            check(name, syscall!(__NR_utimensat, at, path, times.as_ptr(), follow))?;
         }
     }
 
-    fn record(&mut self) -> Record {
+    fn record(&mut self) -> Result<Record, u32> {
         let mut bytes = [0; Record::LEN];
-        self.read_exact(&mut bytes);
-        Record::decode(bytes)
+        self.read_exact(&mut bytes)?;
+        Ok(Record::decode(bytes))
     }
 
-    fn path<'b>(&mut self, buf: &'b mut [u8], len: usize) -> &'b [u8] {
+    fn path<'b>(&mut self, buf: &'b mut [u8], len: usize) -> Result<&'b [u8], u32> {
         if len >= buf.len() {
-            fail(b"stdin", ENAMETOOLONG)
+            return fail(b"stdin", ENAMETOOLONG);
         }
-        self.read_exact(&mut buf[..len]);
+        self.read_exact(&mut buf[..len])?;
         buf[len] = 0;
-        &buf[..len]
+        Ok(&buf[..len])
     }
 }
 
@@ -143,33 +153,33 @@ fn open_dest<'a>(
     dest: &'a [u8],
     single: bool,
     basename: Option<&'a [u8]>,
-) -> (usize, Option<&'a [u8]>) {
+) -> Result<(usize, Option<&'a [u8]>), u32> {
     let (dir, file_as) = match (single, dest.iter().rposition(|&c| c == b'/')) {
         (false, _) => (dest, None),
         (true, Some(cut)) => (&dest[..cut.max(1)], Some(&dest[cut + 1..])),
         (true, None) => (&b"/"[..], Some(dest)),
     };
     if dir.len() > PATH_MAX {
-        fail(dir, ENAMETOOLONG)
+        return fail(dir, ENAMETOOLONG);
     }
     let mut path = [0u8; PATH_MAX + 1]; // NUL-ended
     path[..dir.len()].copy_from_slice(dir);
     let dir = &path[..dir.len()];
     make_dirs(dir);
     let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-    let fd = check(dir, syscall!(__NR_open, dir.as_ptr(), flags)) as usize;
+    let fd = check(dir, syscall!(__NR_open, dir.as_ptr(), flags))?;
     if let (Some(name), Some(base)) = (file_as, basename) {
         if name.is_empty() {
-            return (fd, Some(base));
+            return Ok((fd, Some(base)));
         }
         let into = syscall!(__NR_openat, fd, name.as_ptr(), flags);
         if into >= 0 {
-            return (into as usize, Some(base));
+            return Ok((into as usize, Some(base)));
         }
     }
     // A file alone to `dir/`.
     if file_as == Some(b"") {
-        fail(dest, EISDIR)
+        return fail(dest, EISDIR);
     }
-    (fd, file_as)
+    Ok((fd, file_as))
 }
