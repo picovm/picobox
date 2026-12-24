@@ -229,17 +229,19 @@ pub enum Event<T> {
     Timeout(u32),
 }
 
+// Responses fit the hypercall area, leaving the top length bit free.
+pub(crate) const POLL_TIMEOUT: u32 = 1 << 31;
+
 /// Read just the framing so replay can receive the payload directly into
 /// the VM's call area, while inspection can borrow or skip it.
 pub(crate) fn event(input: &mut impl Read) -> io::Result<Event<usize>> {
     let mut word = [0; 4];
     input.read_exact(&mut word)?;
-    let len = u32::from_le_bytes(word) as usize;
-    if len == 4 {
-        input.read_exact(&mut word)?;
-        return Ok(Event::Timeout(u32::from_le_bytes(word)));
+    let word = u32::from_le_bytes(word);
+    if word & POLL_TIMEOUT != 0 {
+        return Ok(Event::Timeout(word & !POLL_TIMEOUT));
     }
-    let len = len.checked_sub(RESPONSE_HEAD).ok_or(io::ErrorKind::InvalidData)?;
+    let len = (word as usize).checked_sub(RESPONSE_HEAD).ok_or(io::ErrorKind::InvalidData)?;
     let mut head = [0; RESPONSE_HEAD];
     input.read_exact(&mut head)?;
     Ok(Event::Response(Response::read(&head), len))
@@ -762,7 +764,7 @@ mod tests {
     /// timeout, in order; one cut short ends them.
     #[test]
     fn a_journals_events() {
-        let timeout = [4u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+        let timeout = (POLL_TIMEOUT | 2).to_le_bytes().to_vec();
         let responses =
             [response(RECV, 4, 5, 7, b"hello"), timeout, response(DIAL, 5, 0, 0, b"")].concat();
         let hello = Response { op: RECV, channel: 4, result: 5, time: 7 };
@@ -786,7 +788,7 @@ mod tests {
 
     /// A POLL's own timeouts, a run of them before an input, each the
     /// guest's: answered with nothing ready and no host time, recorded as
-    /// their channel count alone (8 bytes each, with the length), and made
+    /// their channel count alone (one tagged word each), and made
     /// again by the replay as the run had them, its words too.
     #[test]
     fn timeouts_record_as_their_channel_count() {
@@ -805,7 +807,10 @@ mod tests {
         let timed_out = Response { op: POLL, channel: 0, result: 0, time: 0 };
         assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
         let events = parse(&journal).unwrap().1;
-        assert_eq!(events[..24], [4, 0, 0, 0, 1, 0, 0, 0].repeat(3));
+        assert_eq!(events[..12], [1, 0, 0, 128].repeat(3));
+        for end in 0..=12 {
+            assert_eq!(super::events(&events[..end]).count(), end / 4);
+        }
         let shown = display(&journal);
         let line = "       0          - POLL on 0       timeout      4 \n";
         assert!(shown.starts_with(line), "{shown}");
@@ -820,7 +825,7 @@ mod tests {
     /// for a POLL awaiting another count of channels, is caught.
     #[test]
     fn a_timeout_replayed_for_another_call_is_caught() {
-        let journal = [boot_frame(), framed(&1u32.to_le_bytes())].concat();
+        let journal = [boot_frame(), (POLL_TIMEOUT | 1).to_le_bytes().to_vec()].concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, 64).unwrap_err();
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";

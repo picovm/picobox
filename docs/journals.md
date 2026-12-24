@@ -38,7 +38,8 @@ A few special cases keep journals compact and exact:
 
 - **Self-timed `POLL` timeouts:** When a `POLL` times out (or a zero-timeout
   poll finds nothing ready), nothing arrived from outside. The event stores
-  only the `u32` channel count (no host time), and replay synthesizes the
+  one `u32` with the high bit set and the channel count in the remaining
+  bits. Ordinary responses use that word for their length. Replay synthesizes the
   timeout response (`live::is_timed_out`, `journal::event`).
 - **Non-blocking reads:** When input is not yet available, both the `-EAGAIN`
   response and the subsequent `POLL` are recorded, preserving exact arrival
@@ -51,10 +52,10 @@ A few special cases keep journals compact and exact:
 ### Durability, permissions, and compatibility
 
 The recorder wraps `Responder` so it captures exactly what crosses the VM
-boundary. Each event is written in a single `writev` (length, header, and
-payload without copying) before returning to the guest. There is no user-space
-buffering and no `fsync`: if the VMM dies, at most the in-progress event is
-truncated; if the host crashes, unwritten page-cache data may be lost.
+boundary. Before returning to the guest, it writes one word for a timeout
+or uses `writev` for an ordinary response (length, header and payload).
+There is no user-space buffering or `fsync`. If the VMM dies, at most the
+in-progress event is truncated. A host crash can lose unwritten page-cache data.
 
 Journals and checkpoints are created with mode `0600` (owner-only, ignoring
 umask) because they contain all inputs sent to the guest. Runs without

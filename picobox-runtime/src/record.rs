@@ -1,7 +1,7 @@
 //! Recording a run: each response it is given, written to its journal
 //! as it comes (the format is journal.rs's).
 
-use crate::journal::{Header, Prefix};
+use crate::journal::{Header, POLL_TIMEOUT, Prefix};
 use crate::live::is_timed_out;
 use picobox_abi::*;
 use picobox_vmm::{Answer, Responder};
@@ -65,20 +65,21 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         let answer = self.host.respond(call, data, give_back)?;
         let Some(Recording { out, prefix }) = &mut self.recording else { return Ok(answer) };
         let data = &data[..answer.len];
-        let mut head = [0; RESPONSE_HEAD];
-        answer.response.write(&mut head);
-        let channels;
-        let (written_head, written_data) = if is_timed_out(&call, answer.response.result, data) {
-            channels = ((data.len() / size_of::<u32>()) as u32).to_le_bytes();
-            (&channels[..], &[][..])
+        let written = if is_timed_out(&call, answer.response.result, data) {
+            let channels = (data.len() / size_of::<u32>()) as u32;
+            let word = (POLL_TIMEOUT | channels).to_le_bytes();
+            out.write_all(&word)?;
+            word.len()
         } else {
-            (&head[..], data)
+            let mut head = [0; RESPONSE_HEAD];
+            answer.response.write(&mut head);
+            let len = head.len() + data.len();
+            let word = (len as u32).to_le_bytes();
+            crate::write_parts(out, [&word, &head, data])?;
+            word.len() + len
         };
-        let event_len = written_head.len() + written_data.len();
-        let len = (event_len as u32).to_le_bytes();
-        crate::write_parts(out, [&len, written_head, written_data])?;
         if let Some(journal) = prefix {
-            journal.end += (len.len() + event_len) as u64;
+            journal.end += written as u64;
         }
         Ok(answer)
     }
