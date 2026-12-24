@@ -145,8 +145,7 @@ impl Env {
         {
             return Err(e.into());
         }
-        let ran = input.replies.exit.take().unwrap();
-        match ran {
+        match input.replies.exit.take().unwrap() {
             Exited { code: 0, index, .. } => Ok(index),
             Exited { code, .. } => Err(failed("put", code, &input.err)),
         }
