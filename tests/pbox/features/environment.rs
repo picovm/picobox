@@ -1163,7 +1163,7 @@ fn a_large_upload() {
 }
 
 /// A tar's entries: each one's name, header, link, and data.
-fn entries(tar: &[u8]) -> Vec<(String, tar::Header, Option<String>, Vec<u8>)> {
+fn entries(tar: impl Read) -> Vec<(String, tar::Header, Option<String>, Vec<u8>)> {
     let mut archive = tar::Archive::new(tar);
     let entries = archive.entries().unwrap().map(|entry| {
         let mut entry = entry.unwrap();
@@ -1203,10 +1203,8 @@ fn background_logs_stay_out_of_put_and_layer_export() {
     assert_eq!(code, 1);
     assert!(out.is_empty());
     assert_eq!(err, diagnostic(libc::EIO, b"stdin"));
-    let layer = served.dir.join("layer");
-    env.export_layer(&mut File::create(&layer).unwrap()).unwrap();
-    let tar = fs::read(layer).unwrap();
-    assert_eq!(entries(&tar)[0].3, input[8..]);
+    let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
+    assert_eq!(layer[0].3, input[8..]);
     served.stop();
 }
 
@@ -1284,9 +1282,7 @@ fn changes_writes_the_layer() {
     let (nlink, code) = run(env, "", &["sh", "-c", change]);
     assert_eq!(code, 0, "{nlink}");
     let nlink: usize = nlink.trim().parse().unwrap();
-    let layer = served.dir.join("layer");
-    env.export_layer(&mut File::create(&layer).unwrap()).unwrap();
-    let tar = fs::read(layer).unwrap();
+    let layer = env.export_layer(|input| Ok(entries(input))).unwrap();
     // /dev is the kernel's, left out of the changes, but `get <path>`
     // still writes a regular file there without tar framing.
     let (shm, _, _) = transfer(&served, GET | Format::Copy as u8, "/dev/shm/x", &[]);
@@ -1298,7 +1294,7 @@ fn changes_writes_the_layer() {
     // An entry its kind and path (`D` a whiteout's), and a link's first
     // name: /bin's names apart.
     let (mut lines, mut bin, mut nw) = (Vec::new(), Vec::new(), Vec::new());
-    for (path, header, link, _) in entries(&tar) {
+    for (path, header, link, _) in layer {
         let gone = path.rsplit_once(".wh.").map(|(dir, name)| format!("D {dir}{name}"));
         let line = match (gone, link) {
             (Some(gone), _) => gone,

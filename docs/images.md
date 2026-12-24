@@ -215,10 +215,11 @@ run exits with code `125` and an error on stderr.
 content-addressed layer pipeline:
 
 - **`RUN` layers (`picobox-oci/src/layer.rs`):** A GET without a path
-  returns the step's layer as a tar, which the host reads as it reads a
-  pulled layer's (`import::entries`): from the kernel's `/proc/diff`
-  ([files.md](files.md)),
-  sorted by path, a whiteout (`.wh.<name>`) for each image name gone, each
+  streams the step's tar directly into the same layer builder used for
+  pulls (`import::entries`). The host waits for GET to succeed before
+  installing the layer. Init reads the kernel's `/proc/diff`
+  ([files.md](files.md)) and emits entries in path order, with a whiteout
+  (`.wh.<name>`) for each image name gone, each
   entry changed in place, and each name added with all under it (a renamed
   image tree read in the guest, as the run left it; a directory's entry again
   after what is in it). A name gone and added again is a whiteout and then

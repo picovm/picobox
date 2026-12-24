@@ -17,14 +17,13 @@ use std::time::{Duration, UNIX_EPOCH};
 use tar::{Archive, Builder, EntryType, Header};
 
 impl Env {
-    /// What this environment's run changed: a
-    /// layer's tar of each entry it changed and a whiteout for each name
-    /// gone, to `out`.
-    pub fn export_layer(&self, out: &mut File) -> Result<(), Box<dyn Error>> {
-        self.get(&[], Format::Copy, |input| {
-            io::copy(input, out)?;
-            Ok(())
-        })
+    /// Read the changes since boot as a layer tar. Publish the result only
+    /// once this method returns success, as GET can fail after the last entry.
+    pub fn export_layer<T>(
+        &self,
+        consume: impl FnOnce(&mut dyn Read) -> Result<T, Box<dyn Error>>,
+    ) -> Result<T, Box<dyn Error>> {
+        self.get(&[], Format::Copy, |input| consume(input))
     }
 
     /// Copy to exactly `path`, following guest symlinks and merging

@@ -12,30 +12,18 @@ use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 /// A built layer's media type: ours, its blocks and then its changeset
 /// (`store_layer`), not a tar, as no registry's layer is.
 pub(crate) const LAYER_TYPE: &str = "application/vnd.picobox.layer.v1";
 
-/// The layer of a run's changes, the tar init writes for GET without a path
-/// (each entry, and a whiteout for each name gone), read as a pulled
-/// layer is (`import::entries`) and stored (`store_layer`): its hex and
-/// size.
-fn changes(data: &Path, dump: impl Read) -> Result<(String, u64), Box<dyn Error>> {
-    store_layer(data, |layer| crate::import::entries(io::BufReader::new(dump), layer))
-}
-
-/// What `env`'s run changed (`Env::export_layer`), as a layer (`changes`), then
-/// the environment stopped.
+/// Store a build step directly from init's stream, then stop the environment.
 pub(crate) fn changes_then_stop(data: &Path, env: Env) -> Result<(String, u64), Box<dyn Error>> {
-    let aside = store::aside(&blob(data, "dump"));
-    let dumped =
-        File::create(&aside).map_err(Box::from).and_then(|mut out| env.export_layer(&mut out));
-    let made = dumped.and_then(|()| changes(data, File::open(&aside)?));
-    let _ = fs::remove_file(&aside);
-    let made = made?;
+    let made = store_layer(data, |layer| {
+        env.export_layer(|dump| crate::import::entries(io::BufReader::new(dump), layer))
+    })?;
     env.stop()?;
     Ok(made)
 }
@@ -179,6 +167,10 @@ mod tests {
         let mut image = Manifest::read(data, base)?;
         image.push(layer)?;
         Ok(image.store(data)?.0)
+    }
+
+    fn changes(data: &Path, dump: &[u8]) -> Result<(String, u64), Box<dyn Error>> {
+        store_layer(data, |layer| crate::import::entries(dump, layer))
     }
 
     /// The same changes made into an image twice are one layer, one image.
