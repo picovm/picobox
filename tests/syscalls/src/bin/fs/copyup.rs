@@ -31,15 +31,12 @@ pub fn run() -> u64 {
     println!("its last page: {n}, as it was: {}", last.iter().all(|&b| b == b'x'));
 
     // Fault in an unchanged page after modifying its neighbor. A write
-    // through the fd must still reach both mappings.
+    // through the fd must still reach the shared mapping.
     let shared = map(rw, 8192, PROT_READ);
-    let private = syscall6(__NR_mmap, 0, 8192, PROT_READ as u64, MAP_PRIVATE as u64, rw, 0) as *const u8;
-    for p in [private, shared.cast_const()] {
-        unsafe { p.add(4096).read_volatile() };
-        unsafe { p.read_volatile() };
-    }
+    unsafe { shared.add(4096).read_volatile() };
+    unsafe { shared.read_volatile() };
     guest::write(rw, &[b'a'; 4096]);
-    if unsafe { private.read_volatile() != b'a' || shared.read_volatile() != b'a' } {
+    if unsafe { shared.read_volatile() != b'a' } {
         return 1;
     }
 

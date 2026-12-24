@@ -295,7 +295,8 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(PAGE_SIZE);
             let offset = ph.p_offset - (addr - start);
-            mm::map_fixed(start, file_end, prot, mm::Map::private(elf.vnode.clone(), offset));
+            let map = mm::Map::Private { vnode: elf.vnode.clone(), offset };
+            mm::map_fixed(start, file_end, prot, map);
         }
         let end = (addr + ph.p_memsz).next_multiple_of(PAGE_SIZE);
         if end > file_end {

@@ -8,7 +8,7 @@
 
 use crate::frame;
 use crate::frame::Init;
-use crate::fs::{Body, ImageExtent, VnodeRef, new_owned, new_vnode};
+use crate::fs::{Body, VnodeRef, new_owned, new_vnode};
 use crate::task::process;
 use crate::{Result, Unchecked, paging, uaccess};
 use alloc::rc::Rc;
@@ -47,12 +47,9 @@ pub(crate) struct Vma {
 pub enum Map {
     /// Zeroed pages of its own.
     Anon,
-    /// MAP_PRIVATE of a file. If the file was unchanged when it was mapped,
-    /// `extent` holds its first page in the image and how many pages it has
-    /// there, so that a fault finds its page by arithmetic, borrowing no
-    /// vnode. The mapping keeps these even if the file changes later,
-    /// unlike Linux's. With no `extent`, a fault goes through the vnode.
-    Private { vnode: VnodeRef, offset: u64, extent: Option<ImageExtent> },
+    /// MAP_PRIVATE of a file: a read maps the file's page as it is then,
+    /// read-only; a write copies it.
+    Private { vnode: VnodeRef, offset: u64 },
     /// MAP_SHARED maps the file's RAM frames.
     /// `may_write` is false for a file open only to read, so the mapping
     /// can't be made writable (EACCES).
@@ -60,11 +57,6 @@ pub enum Map {
 }
 
 impl Map {
-    pub fn private(vnode: VnodeRef, offset: u64) -> Map {
-        let extent = vnode.borrow().file().pristine_extent();
-        Map::Private { vnode, offset, extent }
-    }
-
     pub fn is_shared(&self) -> bool {
         matches!(self, Map::Shared { .. })
     }
@@ -266,7 +258,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         (false, _) if !file_range_fits(off, len) => return Err(EOVERFLOW),
         (false, false) => {
             let (vnode, _) = crate::file::mappable(fd)?;
-            Map::private(vnode, off)
+            Map::Private { vnode, offset: off }
         }
         (false, true) => match crate::file::mappable(fd)? {
             (_, false) if prot as u32 & PROT_WRITE != 0 => return Err(EACCES),
@@ -599,39 +591,33 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
         paging::set_entry(e, page, frame, vma.prot);
         return Ok(());
     }
-    let (vnode, offset, image) = match &vma.map {
+    let (vnode, offset, shared) = match &vma.map {
         Map::Anon => {
             // A read maps the zero frame, which a write then copies (above).
             let frame = if write { page_frame(Init::Zero)? } else { ZERO_FRAME };
             paging::set_entry(e, page, frame, page_prot(vma, frame));
             return Ok(());
         }
-        Map::Private { vnode, offset, extent } => (vnode, *offset, *extent),
-        Map::Shared { vnode, offset, .. } => (vnode, *offset, None),
+        Map::Private { vnode, offset } => (vnode, *offset, false),
+        Map::Shared { vnode, offset, .. } => (vnode, *offset, true),
     };
-    let shared = vma.map.is_shared();
     let at = offset + page - vma.start;
     let index = at / PAGE_SIZE;
-    let end = match image {
-        Some(image) => image.pages as u64,
-        None => vnode.borrow().stat.size.div_ceil(PAGE_SIZE),
-    };
+    let end = vnode.borrow().stat.size.div_ceil(PAGE_SIZE);
     if shared && index >= end {
         return Err(Fault::Bus);
     }
     if !shared && (write || index >= end) {
-        let src = image.and_then(|image| image.frame(index));
+        let src = vnode.borrow().file().frame(index).filter(|_| index < end);
         let frame = page_frame(src.map_or(Init::Zero, Init::CopyFrom))?;
-        if src.is_none() && index < end {
-            vnode.borrow().read(at, frame::bytes_mut(frame));
-        }
         paging::set_entry(e, page, frame, vma.prot);
-    } else if !write && let Some(image) = image {
-        map_around(leaf, page, vma, offset, |i| image.frame(i));
-    } else {
-        // Even a private read needs a stable frame so later file writes
-        // are visible (Wine's session memory).
-        let mut vnode = vnode.borrow_mut();
+        return Ok(());
+    }
+    // A shared mapping needs the file's RAM frame, which its writes reach;
+    // a private read maps whatever the file has, and RAM only for a hole,
+    // so that later file writes show there (Wine's session memory).
+    let mut vnode = vnode.borrow_mut();
+    if shared || vnode.file().frame(index).is_none() {
         let frame = vnode.ensure_ram_frame(index, 0).ok_or(Fault::Bus)?;
         if write {
             vnode.mark_modified();
@@ -640,10 +626,11 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             frame::hold(frame);
             paging::set_entry(e, page, frame, vma.prot);
         }
-        if !write {
-            let pages = vnode.file();
-            map_around(leaf, page, vma, offset, |i| pages.ram_frame(i).filter(|_| i < end));
-        }
+    }
+    if !write {
+        let file = vnode.file();
+        let page_of = |i| if shared { file.ram_frame(i) } else { file.frame(i) };
+        map_around(leaf, page, vma, offset, |i| page_of(i).filter(|_| i < end));
     }
     Ok(())
 }

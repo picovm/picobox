@@ -227,16 +227,15 @@ impl DirData {
     }
 }
 
-/// A file's retained prefix in the image, in pages. Private mappings
-/// of unchanged files keep their own copy even if the file changes.
+/// A file's retained prefix in the image, in pages.
 #[derive(Clone, Copy)]
-pub struct ImageExtent {
+struct ImageExtent {
     start: u32,
-    pub pages: u32,
+    pages: u32,
 }
 
 impl ImageExtent {
-    pub fn frame(self, index: u64) -> Option<u64> {
+    fn frame(self, index: u64) -> Option<u64> {
         (index < self.pages as u64).then(|| LAYERS + (self.start as u64 + index) * PAGE_SIZE)
     }
 }
@@ -249,10 +248,6 @@ pub struct FileData {
 }
 
 impl FileData {
-    pub fn pristine_extent(&self) -> Option<ImageExtent> {
-        self.is_pristine.then_some(self.image)
-    }
-
     pub fn ram_frame(&self, index: u64) -> Option<u64> {
         self.frames.get(index as usize)?.map(NonZeroU64::get)
     }

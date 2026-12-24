@@ -3,4 +3,4 @@
 #![no_std]
 #![no_main]
 
-guest::cases!(mmap, sharedmap, sysvshm, freedfault, meminfo, procstat, procpid);
+guest::cases!(mmap, sharedmap, sysvshm, freedfault, meminfo, procstat, procpid, privatemap);

@@ -507,7 +507,7 @@ assert is_full((1 << 40) - 1)
 os.pwrite(fd, b'z', 4096)
 assert os.pread(fd, 1, 4096) == b'z'
 
-fd = os.open('/usr/local/lib/libpython3.15.so.1.0', os.O_RDWR)
+fd = os.open(os.__file__, os.O_RDWR)
 base = os.pread(fd, 12288, 0)
 os.pwrite(fd, bytes(4096), 8192)
 assert os.pread(fd, 12288, 0) == base[:8192] + bytes(4096)
@@ -736,13 +736,11 @@ fn image_files_are_copied_not_written() {
     assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
-/// A private mapping of an unchanged image file finds its pages in the
-/// image from where it was when mapped (`mm::Map::Private`), so after a write
-/// to the file even a page it never read before reads the image's byte
-/// (unlike Linux), at any offset in the file; one mapped after the
-/// write reads the copy's. libcrypto is over 4 MiB.
+/// A private mapping's page not yet read follows a write to the file, as
+/// on Linux, at any offset in the file, in a mapping made before the write
+/// or after it. libcrypto is over 4 MiB.
 #[test]
-fn a_private_mapping_keeps_the_image() {
+fn a_private_mapping_follows_the_file() {
     let script = "import mmap, os
 fd = os.open('/usr/lib/x86_64-linux-gnu/libcrypto.so.3', os.O_RDWR)
 at = 4 << 20
@@ -765,7 +763,7 @@ os.ftruncate(other, 4096)
 regrown = mmap.mmap(other, 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
 os.pwrite(other, b'X', 0)
 assert regrown[:2] == b'X' + bytes(1)
-print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
+print(before[at:at + 1] != old, tail[:1] != old, after[at:at + 1] != old)";
     let out = python(script);
     assert_eq!(out.output, "True True True\n");
 }

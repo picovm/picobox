@@ -626,6 +626,16 @@ fn procstat_fixed() {
     assert_eq!(out.output, want, "{out:?}");
 }
 
+/// A private mapping of an image file changed in one page reads the rest
+/// from the image, in place (privatemap.rs): VM only, as a host's free
+/// memory moves under load.
+#[test]
+fn privatemap_ram() {
+    let out = run_in_vm_with("privatemap", &["ram"]);
+    let want = "pages read: 64, changed: 1, RAM taken under 64 kB: true\n";
+    assert_eq!(out.output, want, "{out:?}");
+}
+
 /// pid 1 ends too, killed by SIGILL (exit 132): signals.rs has the rest.
 #[test]
 fn udf() {
@@ -698,7 +708,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(sysvshm openat2 limits syscallslice sentsiginfo scmmax killmany childinfo futexwakeop syscallregs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr deadlinekept futexbitset spinsleeper procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc closedwait fpe int3 deepdirs sameprefix sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr pgrpwait splicekeeps pidwrap sigunblock futexshared ptyintr splicepart vforksig futexrestart);
+same_as_host!(sysvshm openat2 limits syscallslice sentsiginfo scmmax killmany childinfo futexwakeop syscallregs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr deadlinekept futexbitset spinsleeper procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc closedwait fpe int3 deepdirs sameprefix sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr pgrpwait splicekeeps pidwrap sigunblock futexshared ptyintr splicepart vforksig futexrestart privatemap);
 
 /// Programs whose output and exit in the VM are fixed text, not the host's.
 macro_rules! fixed_text {

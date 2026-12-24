@@ -117,14 +117,12 @@ Pages are populated on first touch in a single page-table walk to the leaf table
 
 - **Anonymous**: reads share the zero frame, read-only. A write copies it into the page's own RAM frame.
 - **Shared file** faults use stable RAM frames even for reads. The first write traps so a read alone never marks the file as changed. Faults past the last page raise `SIGBUS`.
-- **Private file** reads use the original image if the file was unchanged at mapping time. The mapping keeps that view even after writes or truncation.
-- **File RAM** backs other in-range reads. A missing frame is initialized from the retained image page or filled with zeros for a hole. Subsequent file writes are visible through that frame.
+- **Private file** reads map the file's page as it is at the fault, read-only: its RAM frame if it has one, else its image page in place. Only a hole (a page in range with neither) gets a RAM frame, zeroed, so later file writes show through it (Wine's session memory). A page not faulted yet follows the file, as on Linux; an image page already mapped keeps its bytes when a later write gives the file a RAM frame for it, where Linux's mapping shows the write.
+- **Shared file** reads use the file's RAM frame, made from the retained image page or zeroed for a hole. Subsequent file writes are visible through that frame.
 - **Fault-around (reads)**: maps up to an aligned 32 KiB window (`FAULT_AROUND`) of present file pages read-only around the faulting page.
-- **Private file (write) or past EOF**: allocates a private copy (zeroed past EOF).
+- **Private file (write) or past EOF**: allocates a private copy of the file's current page (zeroed past EOF). A write to a page mapped from the file copies it, since the file or the image holds that frame too.
 
-Private mappings of unmodified image files record the file's image `extent` (start page and page count) directly in the VMA so faults compute the physical frame by arithmetic without touching the vnode.
-
-Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncation frees unmapped file RAM frames past the new end and zeroes those still mapped. Private copies and private mappings of the original image keep their bytes.
+Invalid user faults deliver `SIGSEGV` ([processes.md](processes.md)); a syscall's probe of a bad address makes it `EFAULT` ([kernel.md](kernel.md)). Truncation frees unmapped file RAM frames past the new end and zeroes those still mapped, private mappings' too, where Linux gives `SIGBUS`. Private copies and image pages already mapped keep their bytes.
 
 ### Fork, mmap, mremap, and page-table walks
 
