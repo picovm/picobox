@@ -196,7 +196,8 @@ impl std::fmt::Display for TransferError {
 impl Error for TransferError {}
 
 fn failed(tool: &'static str, code: i32, stderr: &[u8]) -> Box<dyn Error> {
-    // A killed child can exit without reporting a filesystem error.
+    // Init refuses a request too long for its room (126) before any transfer:
+    // no diagnostic then.
     let Some((errno, path)) = stderr.split_first_chunk() else {
         return format!("{tool} failed ({code})").into();
     };
