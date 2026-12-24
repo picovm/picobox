@@ -197,7 +197,7 @@ pub(super) fn record<H: picobox_vmm::Responder>(
     journal: Option<(File, &str)>,
 ) -> io::Result<Recorder<H, File>> {
     match journal {
-        Some((out, name)) => Recorder::new(host, out, header, Some(name.to_owned())),
+        Some((out, name)) => Recorder::new(host, out, header, name.to_owned()),
         None => Ok(Recorder { host, header, recording: None }),
     }
 }

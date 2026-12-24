@@ -186,7 +186,7 @@ fn a_give_back_is_not_in_the_journal() {
     let mut live = Idle::lines(&[program]);
     live.live.source.input.pop_back(); // the end, not a pause: sh exits
     let mut journal = Vec::new();
-    let mut record = Recorder::new(live, &mut journal, header, None).unwrap();
+    let mut record = Recorder::new(live, &mut journal, header, String::new()).unwrap();
     let mut vm = boot(busybox, &run);
     assert_eq!(
         picobox_runtime::run(&mut vm, &mut record).unwrap(),
@@ -382,7 +382,7 @@ fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Op
         let live = Captured::lines(&[command]);
         let header = tests_common::test_header(&test_run(&["sh"], &[], "/"));
         let said = vm.into_state(cpu).resume().ok().and_then(|mut copy| {
-            let mut host = Recorder::new(live, Vec::new(), header, None).ok()?;
+            let mut host = Recorder::new(live, Vec::new(), header, String::new()).ok()?;
             let stopped = picobox_runtime::run(&mut copy, &mut host).ok()? == RunOutcome::Paused;
             let live = host.finish().ok()?;
             let output = String::from_utf8_lossy(&live.source.output).into_owned();

@@ -17,25 +17,26 @@ pub struct Recorder<H, W: Write> {
     pub(crate) header: Header,
 }
 
-/// A sink and its logical end. Only a named journal can have descendants.
+/// A sink, and its journal's name and logical end, which its branches
+/// start from.
 pub(crate) struct Recording<W> {
     out: W,
-    pub(crate) prefix: Option<Prefix>,
+    pub(crate) prefix: Prefix,
 }
 
 impl<W: Write> Recording<W> {
     pub(crate) fn branch(mut out: W, name: String, parent: Prefix, index: u64) -> io::Result<Self> {
         parent.write_branch(&mut out, index)?;
         let prefix = Prefix { name, end: parent.end };
-        Ok(Self { out, prefix: Some(prefix) })
+        Ok(Self { out, prefix })
     }
 }
 
 impl<H: Responder, W: Write> Recorder<H, W> {
-    /// Record to a writer, optionally naming its journal for future branches.
-    pub fn new(host: H, mut out: W, header: Header, name: Option<String>) -> io::Result<Self> {
+    /// Record to a writer, its journal named `name` for branches.
+    pub fn new(host: H, mut out: W, header: Header, name: String) -> io::Result<Self> {
         let end = header.write_boot(&mut out)?;
-        let prefix = name.map(|name| Prefix { name, end });
+        let prefix = Prefix { name, end };
         Ok(Self { host, header, recording: Some(Recording { out, prefix }) })
     }
 
@@ -78,9 +79,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
             crate::write_parts(out, [&word, &head, data])?;
             word.len() + len
         };
-        if let Some(journal) = prefix {
-            journal.end += written as u64;
-        }
+        prefix.end += written as u64;
         Ok(answer)
     }
 }

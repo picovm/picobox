@@ -964,7 +964,7 @@ impl Served {
                     env.net.listen_at = Some(LISTEN_AT);
                 }
                 let journal = File::create(&record).unwrap();
-                let host = Recorder::new(env, journal, header.clone(), Some(record)).unwrap();
+                let host = Recorder::new(env, journal, header.clone(), record).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
                     None => picobox_runtime::boot(data(), image(&header.image), &header.boot, true)

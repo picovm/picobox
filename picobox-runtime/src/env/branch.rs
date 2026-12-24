@@ -48,7 +48,7 @@ impl Outside {
     /// Drop all live I/O, including the address reservation and open connections.
     pub(super) fn freeze(self, state: VmState) -> (Snapshot, Endpoint) {
         let Recorder { host: live, header, recording } = self;
-        let journal = recording.and_then(|r| r.prefix);
+        let journal = recording.map(|r| r.prefix);
         let Live { source: server, net } = live;
         let listeners = net.listeners();
         let console = server.console.is_some();
@@ -106,7 +106,7 @@ impl StateOp {
                 let name = made.as_ref().map(|(_, outside)| outside.host.source.endpoint.name());
                 tell(client, name).inspect_err(|_| {
                     if let Ok((_, outside)) = &made
-                        && let Some(Recording { prefix: Some(prefix), .. }) = &outside.recording
+                        && let Some(Recording { prefix, .. }) = &outside.recording
                     {
                         let _ = std::fs::remove_file(&prefix.name);
                     }

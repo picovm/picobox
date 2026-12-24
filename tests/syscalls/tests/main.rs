@@ -288,9 +288,13 @@ fn signals_traced() {
     let header = test_header(&test_run(&["/signals"], &[], "/"));
     let record = |traced: bool| {
         let mut journal = Vec::new();
-        let mut record =
-            Recorder::new(Live::new(Captured::default()), &mut journal, header.clone(), None)
-                .unwrap();
+        let mut record = Recorder::new(
+            Live::new(Captured::default()),
+            &mut journal,
+            header.clone(),
+            String::new(),
+        )
+        .unwrap();
         let mut vm = picobox_runtime::boot(data(), image, &header.boot, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
