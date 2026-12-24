@@ -14,7 +14,8 @@ pub const HEAD: usize = 5;
 /// default to. With no arguments, the first starts a command server.
 /// A later command receives stdin in STDIN.
 pub const EXEC: u8 = b'x';
-/// File requests share EXEC's envelope. GET accepts CANCEL, PUT reads raw bytes.
+/// File requests share EXEC's envelope. A GET runs to its end, its
+/// output dropped if the client left; PUT reads raw bytes.
 pub const GET: u8 = 1;
 pub const PUT: u8 = 4;
 /// In copy format, a FileHeader precedes the bytes or directory tar.

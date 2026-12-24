@@ -254,8 +254,8 @@ so a small read touches only the pages it fills. Diagnostics use the stack
 so that the child can report a failed mapping. PUT reads on demand without a pipe
 or acknowledgements. Each read takes a whole server reply (up to 64 KiB)
 so an early exit leaves no prefetched bytes for init. Premature EOF
-fails the transfer. GET checks for cancellation every eight data frames
-(about 512 KiB). The child writes each data or diagnostic frame to
+fails the transfer. GET reads only the size statx gave, so it always
+ends; a cancelled one runs on with its output dropped. The child writes each data or diagnostic frame to
 CONTROL in one write. The server forwards these as `o` and `r` replies and ignores ordinary
 stdout and stderr during either transfer. A file error on `r` carries the
 errno (little-endian `u32`) followed by the failing path. The client

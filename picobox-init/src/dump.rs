@@ -19,7 +19,7 @@ use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_abi::control::{Format, HEAD, STDERR, STDOUT};
+use picobox_abi::control::{Format, STDERR, STDOUT};
 use picobox_abi::diff::{ADDED, CHANGED, DELETED};
 
 pub const PATH_MAX: usize = 4096;
@@ -439,13 +439,12 @@ const _: () = assert!(REPLY_SIZE <= picobox_abi::MAX_SEND);
 struct Out<'a> {
     bytes: &'a mut [u8],
     used: usize,
-    chunks: u8,
 }
 
 impl<'a> Out<'a> {
     fn new(kind: u8, bytes: &'a mut [u8]) -> Self {
         bytes[0] = kind;
-        Self { bytes, used: 1, chunks: 0 }
+        Self { bytes, used: 1 }
     }
 
     fn put(&mut self, mut bytes: &[u8]) {
@@ -465,19 +464,6 @@ impl<'a> Out<'a> {
             exit(1)
         }
         self.used = 1;
-        // A PUT diagnostic can span many replies. Reading CONTROL there
-        // would consume its input or mistake its EOF for cancellation.
-        if self.bytes[0] != STDOUT {
-            return;
-        }
-        self.chunks += 1;
-        if self.chunks == 8 {
-            self.chunks = 0;
-            let mut cancel = [0u8; HEAD];
-            if syscall!(__NR_read, CONTROL, cancel.as_mut_ptr(), HEAD) >= 0 {
-                exit(137)
-            }
-        }
     }
 }
 
