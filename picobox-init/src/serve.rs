@@ -153,6 +153,7 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     let Some((cwd, user)) = parse(command, &mut memory.argv, &mut memory.envp) else {
         return exited(126);
     };
+    let cwd = if cstr(cwd).is_empty() { memory.workdir } else { cwd };
     let (terminal, has_stdin) = match operation {
         Operation::Exec { terminal, stdin } => (terminal, stdin),
         file => return transfer(memory, file, argc),
@@ -198,15 +199,13 @@ fn start(memory: &mut Memory, len: usize) -> Option<Child> {
     Some(command)
 }
 
-/// A GET or PUT, done by init itself, its paths from the root. Every fd
+/// A GET or PUT, done by init itself, its paths from init's root. Every fd
 /// it left open closed after it: no command runs meanwhile, so init's
 /// own are CONTROL, stdout and stderr alone.
 fn transfer(memory: &mut Memory, file: Operation, argc: usize) -> Option<Child> {
     let args = &memory.argv[..argc];
     let path = args.first().map(|&p| cstr(p as *const u8));
     let name = args.get(1).map(|&p| cstr(p as *const u8));
-    let workdir = syscall!(__NR_open, c".".as_ptr(), O_PATH | O_DIRECTORY | O_CLOEXEC);
-    syscall!(__NR_chdir, c"/".as_ptr());
     // No stdout or stderr meanwhile, as no one reads a transfer's: a PUT
     // to /dev/stdout fails.
     let stdio = [1, 2].map(|fd| syscall!(__NR_fcntl, fd, F_DUPFD_CLOEXEC, 3));
@@ -216,7 +215,6 @@ fn transfer(memory: &mut Memory, file: Operation, argc: usize) -> Option<Child> 
         (Operation::Put, Some(path)) => Input::new(&mut memory.chunk).put(path, name),
         _ => crate::dump::get(path, &mut memory.chunk, &mut memory.tables),
     };
-    syscall!(__NR_fchdir, workdir);
     syscall!(__NR_dup2, stdio[0], 1);
     syscall!(__NR_dup2, stdio[1], 2);
     syscall!(__NR_close_range, 3, u32::MAX, 0);

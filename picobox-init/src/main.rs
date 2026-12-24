@@ -52,6 +52,9 @@ struct Memory {
     entry_user: User,
     user: User,
     hostname: Hostname,
+    /// The entrypoint's directory, in `entry`: a command's when it names
+    /// none. Init itself stays at the root.
+    workdir: *const u8,
     tables: dump::Tables,
 }
 
@@ -63,8 +66,8 @@ extern "C" fn _start() -> ! {
 
 extern "C" fn main() -> ! {
     static mut MEMORY: MaybeUninit<Memory> = MaybeUninit::zeroed();
-    // SAFETY: zeroed integers alone (a Memory), and main's only reference
-    // to it.
+    // SAFETY: zeroed integers and a null pointer alone (a Memory), and
+    // main's only reference to it.
     let memory = unsafe { &mut *(&raw mut MEMORY).cast::<Memory>() };
     let mut head = [0u8; HEAD];
     read_exact(&mut head);
@@ -102,6 +105,8 @@ extern "C" fn main() -> ! {
         exit(125) // as Docker's run refusing a bad workdir
     }
     if background {
+        memory.workdir = cwd;
+        syscall!(__NR_chdir, c"/".as_ptr());
         serve(memory)
     }
     // In the foreground: its program in init's place, the rest of CONTROL
