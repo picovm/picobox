@@ -201,7 +201,7 @@ Init starts with three open [channel descriptors](files.md).
 `CONTROL` carries **the exec protocol** (the third of
 [design.md](design.md)'s three interfaces). Requests to init are a byte
 stream framed with a type byte and a little-endian `u32` payload length.
-A PUT request switches to raw input until the child exits.
+A PUT request switches to raw input until the transfer ends.
 Init replies with a type byte and payload in one write. Each reply fits
 one `SEND` hypercall (at most 64 KiB against a 256 KiB limit), so the
 hypercall supplies the length.
