@@ -41,7 +41,7 @@ struct Dump {
     start: usize,
     /// The entry's path, NUL-ended.
     path: [u8; PATH_MAX + 1],
-    out: Out,
+    out: Out<'static>,
     /// The names written of each file with more than one, in the order
     /// written, so a later name is a link to its first; the names
     /// themselves in `names`, its first `named` bytes.
@@ -66,7 +66,7 @@ pub fn get(source: Option<(&[u8], Format)>) -> ! {
         top: 0,
         start: 1,
         path: [0; PATH_MAX + 1],
-        out: Out::new(STDOUT),
+        out: Out::new(STDOUT, mapped(REPLY_SIZE, b"GET")),
         links: &mut [],
         linked: 0,
         names: &mut [],
@@ -436,15 +436,14 @@ fn order(a: &[u8], b: &[u8]) -> Ordering {
 const REPLY_SIZE: usize = 64 << 10;
 const _: () = assert!(REPLY_SIZE <= picobox_abi::MAX_SEND);
 
-struct Out {
-    bytes: [u8; REPLY_SIZE],
+struct Out<'a> {
+    bytes: &'a mut [u8],
     used: usize,
     chunks: u8,
 }
 
-impl Out {
-    fn new(kind: u8) -> Self {
-        let mut bytes = [0; REPLY_SIZE];
+impl<'a> Out<'a> {
+    fn new(kind: u8, bytes: &'a mut [u8]) -> Self {
         bytes[0] = kind;
         Self { bytes, used: 1, chunks: 0 }
     }
@@ -483,7 +482,8 @@ impl Out {
 }
 
 pub fn fail(path: &[u8], e: u32) -> ! {
-    let mut err = Out::new(STDERR);
+    let mut buf = [0; 1 + size_of::<u32>() + PATH_MAX];
+    let mut err = Out::new(STDERR, &mut buf);
     err.put(&e.to_le_bytes());
     err.put(path);
     err.flush();

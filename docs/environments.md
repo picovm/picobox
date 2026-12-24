@@ -249,7 +249,9 @@ For directory uploads and Dockerfile COPY, the client sorts each directory's
 entry names and closes it before descending into its children.
 
 Init forks a child for each file request and waits for it to exit. The
-child has CONTROL to itself. It reads PUT bytes on demand without a pipe
+child has CONTROL to itself. GET maps its 64 KiB output buffer on demand,
+so a small read touches only the pages it fills. Diagnostics use the stack
+so that the child can report a failed mapping. PUT reads on demand without a pipe
 or acknowledgements. Each read takes a whole server reply (up to 64 KiB)
 so an early exit leaves no prefetched bytes for init. Premature EOF
 fails the transfer. GET checks for cancellation every eight data frames
