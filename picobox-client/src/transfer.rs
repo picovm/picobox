@@ -6,6 +6,7 @@
 use crate::{Env, Exited, Source, exec::Replies};
 use picobox_abi::control::{Command, FileHeader, Format, GET, MOST_STDIN, PUT};
 use picobox_abi::control::{Record, record::*};
+use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -379,7 +380,7 @@ fn receive(mut input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
     if head.mode & libc::S_IFMT != libc::S_IFREG {
         return unpack(input, dest);
     }
-    let target = place(dest, Path::new(""))?;
+    let target = place(dest, Path::new(""), &HashSet::new())?;
     save(&target, input, head.mode, head.mtime)
 }
 
@@ -404,14 +405,16 @@ fn restore_metadata(file: File, mode: u32, mtime: u64) -> Result<(), Box<dyn Err
 /// `dest`: a name with `..`, or through a symlink, fails.
 fn unpack(input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
     let (mut dirs, mut skipped) = (Vec::new(), Vec::new());
+    let mut made = HashSet::new();
     read_records(input, |path, record, data| {
-        let target = place(dest, path)?;
+        let target = place(dest, path, &made)?;
         let FileHeader { mode, mtime, size, .. } = record.file;
         match record.kind {
             DIR => {
                 if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
                     fs::create_dir(&target)?;
                 }
+                made.insert(target.clone());
                 dirs.push((target, mode, mtime));
             }
             FILE => save(&target, data, mode, mtime)?,
@@ -419,7 +422,7 @@ fn unpack(input: impl Read, dest: &Path) -> Result<(), Box<dyn Error>> {
                 let mut names = [0; libc::PATH_MAX as usize];
                 let link = read_path(data, &mut names, size as usize)?;
                 if record.kind == LINK {
-                    fs::hard_link(place(dest, link)?, &target)?;
+                    fs::hard_link(place(dest, link, &made)?, &target)?;
                 } else {
                     std::os::unix::fs::symlink(link, &target)?;
                 }
@@ -463,15 +466,16 @@ fn read_path<'a>(input: &mut dyn Read, buf: &'a mut [u8], size: usize) -> io::Re
 
 /// Where a directory entry `name` goes, `base` standing for the
 /// directory: an error if it has `..` or a root, or passes through a
-/// symlink (one an earlier entry made).
-fn place(base: &Path, name: &Path) -> Result<PathBuf, Box<dyn Error>> {
+/// symlink (one an earlier entry made); directories `made` (or found
+/// there) by this unpack need no check.
+fn place(base: &Path, name: &Path, made: &HashSet<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
     let outside = || format!("{}: not under {}", name.display(), base.display());
     let mut target = base.to_owned();
     let mut parts = name.components();
     loop {
         // `base` too, as an entry for the directory itself may be a symlink;
         // and the entry's own, as a file written there would follow it.
-        if target.is_symlink() {
+        if !made.contains(&target) && target.is_symlink() {
             return Err(outside().into());
         }
         match parts.next() {
